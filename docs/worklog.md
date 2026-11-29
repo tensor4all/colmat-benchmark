@@ -64,8 +64,7 @@ passed and the later one was cancelled. A cancelled required context blocks the 
 check that ran is green. Re-running the cancelled run did not clear it (its run reached attempt 3).
 The next push (`824a6b6`) produced a fresh pair 3 s apart and the same cancellation again (`index`
 cancelled beside a green `index`, `mergeStateStatus: BLOCKED`), so no remedy is established: a new
-head did not prevent the repeat, and topping up an open PR with pushes is against the project's
-rules anyway. The cause, two `ci` runs per head (`push` and `pull_request`) with one of them cancelled,
+head did not prevent the repeat. The cause, two `ci` runs per head (`push` and `pull_request`) with one of them cancelled,
 is open.
 
 ## 2026-11-22 — the dataset pages open with their charts (#106)
