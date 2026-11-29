@@ -2,6 +2,66 @@
 
 Decisions, fixed failures and open items for this campaign. Newest first.
 
+## 2026-11-29 — the ohtaka campaign, and four ways a long run fails
+
+**The set.** `docs/benchmark-set.md` (#156, #157) fixes seven pages: `evo2` with OpenBLAS, MKL and
+AOCL on `small`; `ohtaka-cpu` (Zen 2) with OpenBLAS on `small`, `large` and `c64`; `ohtaka-fat`
+(Cascade Lake, 112 CPUs) with MKL only on the same three suites. The arms follow what a user may link:
+on an AMD host OpenBLAS, MKL and AOCL all qualify, on an Intel host MKL is what is linked. `ohtaka-cpu`
+staying OpenBLAS-only is a budget decision, not a principle. The four `ohtaka-fat` chunk suites
+(`gemm`, `qr`, `factor`, `xlarge`) were shaped around the 30-minute debug queue, so they stay as files
+and are not the campaign set (#158).
+
+**The timing policy is the frozen one, and some pages are below it.** The baseline was frozen on
+2026-10-18 at `--prime-ms 250 --reps 5 --aa 3 --statistic median`. The `ohtaka-fat` pages recorded on
+2026-11-22 (`2026-11-22T03:59:19Z`, five weeks after the freeze) carry `median of 3 reps, priming
+100 ms`. The policy lets a sub-frozen run publish with a sentence in its header, so the page was
+published and labelled `timing-v2` like the pages it is not comparable with (#151). For the set they
+count for nothing: cells below the frozen baseline do not count however many there are, the 11-22 fat
+runs are chunk suites besides, and they stay in `result/HISTORY.md` without being relabelled. Nothing
+refuses such a run yet; that is #151, still open. `ohtaka-cpu`'s earlier pages are below it too
+(`priming 100 ms; 3 reps`, pin `93da6217`), so six of the seven pages were missing at the start of the day.
+
+Everything below is a way a long run failed before it produced a number.
+
+**1. One child exited 1 and the run kept nothing (#163).** The `ohtaka-cpu` large arm (Slurm
+`3230299`) ran 7 h 39 min (`wall=27551s`, ended `2026-11-29T17:35:27`) and died with
+`pinned.sh: command failed (1); no post-check or retry`. The run directory held 25 CSVs of four rows
+each and no `report.md`; the evidence directory held `pinned-stdout.x3ayfn` at 0 bytes and no stderr at
+all, because `pinned.sh` captured stdout alone. The reason is unrecoverable, and a retry that can fail
+at the same place with the same empty evidence is a coin flip. This is the second time: the earlier
+large arm (`3228236`, #143) died after 4 h 23 min with its evidence in node-local `/tmp`, which
+vanished with the job; #145 moved that evidence to the shared filesystem and #163 is the part that
+fix did not reach, a failed cell ending the whole run. The rule it asks for is the one this campaign
+already applies to the power state, record the deviation instead of refusing: archive stdout, stderr,
+status and the guard snapshot, mark the cell failed, continue, never retry silently, and stop only when
+every cell of a suite fails (#164, open at the time of writing). A run that loses one cell in forty is
+publishable with that cell marked; one that dies loses all forty.
+
+**2. The boost check refused after the build had paid for itself (#162).** Job `3231999`
+(`cb101-small`, `F2fat`) built, then the recorder stopped 25 s into the measurement:
+`CPU boost/turbo is enabled (intel_pstate_no_turbo=0); disable it before measuring`. The switch is
+exposed, but an unprivileged job cannot flip it (sudo asks for a password), which is also the condition
+the 11-22 fat pages were recorded under. The refusal was right; the run was just unable to comply.
+`FBENCH_ALLOW_BOOST=1` now makes the recorder keep the raw `no_turbo` value in `host.power` and record
+the deviation (`docs/protocol-v2-baseline.md` section 2), and the three shared suites' blind-spot
+notes say that `ohtaka-fat` runs are boost-on and not comparable with a boost-off run, so the page
+header says it. Nothing about a measured number changed.
+
+**3. The build is 27 minutes, and it sits inside the measurement job.** That same job built for
+1614 s with `CARGO_BUILD_JOBS=112` across 188 crates (#162). The cost is what justified building inside
+the measurement job rather than in a separate one
+(the fat profile records build-in-job, #160). It is also what made the refusal in 2 expensive:
+27 minutes of compilation ran before a check that fired 25 s into the recorder.
+
+**4. A cancelled `ci` run blocks a green PR.** On #164 the head `ab11e06` produced two `ci` runs 12
+seconds apart (the `push` run at 10:00:54 and the `pull_request` run at 10:01:06); the `push` run
+passed and the later one was cancelled. A cancelled required context blocks the merge although every
+check that ran is green, and re-running does not clear it; moving the head does. The next push
+(`824a6b6`) produced a fresh pair 3 s apart and the same cancellation again (`index` cancelled beside a
+green `index`, `mergeStateStatus: BLOCKED`), so a new head is the remedy, not a guarantee. Treat a
+cancelled required check as a reason to push a new head, not to press re-run.
+
 ## 2026-11-22 — the dataset pages open with their charts (#106)
 
 On `result/throughput-f64-f.html` the charts started below the fold: the page opened with
