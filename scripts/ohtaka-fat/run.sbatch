@@ -30,7 +30,7 @@ export PINNED_EVIDENCE_DIR=$HOME/work/cb101-evidence/$SLURM_JOB_ID; mkdir -p "$P
 export CARGO_BUILD_JOBS=112
 echo "build: CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS nproc=$(nproc) host=$(hostname) start=$(date -Is)"
 tb=$(date +%s)
-BENCH_VENDOR=mkl BENCH_FEATURES=fbench/link-mkl timeout 3600 scripts/build_for_faer_rev.sh --checkout "$CB101/extern/colmat" \
+BENCH_VENDOR=mkl BENCH_FEATURES=fbench/link-mkl timeout 10800 scripts/build_for_faer_rev.sh --checkout "$CB101/extern/colmat" \
     --upstream "$CB101/extern/upstream-faer" --vendor mkl --out "$CB101/target/pin-mkl.env" --bin fbench \
     > "$HOME/work/cb101-logs/build-$SHORT.$SLURM_JOB_ID.full.log" 2>&1
 brc=$?
