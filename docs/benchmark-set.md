@@ -32,6 +32,8 @@ declarations; this table says which of them count.
    MKL is what downstream stacks pull in, OpenBLAS is the reference. `evo2` therefore runs all three, each a
    binary and an arm page of its own. On Intel, MKL is what a user links, so `ohtaka-fat` is **MKL only**.
    A page recorded with an arm the table does not list for a host is outside the set.
+   Known exception to clean up: `faer-kernels-ohtaka-large` still declares `lapack-mkl`, which is why `result/INDEX.md`
+   carries an `ohtaka-cpu`/`mkl` cell; that cell is outside the set.
    **`ohtaka-cpu` is OpenBLAS-only as a budget decision** (128 cores × three arms × three suites), **not a
    principle**. Adding MKL and AOCL there is revisitable; it is a change to this table.
 2. **No cross-vendor ratio is published.** A page compares colmat with one library on one host. A figure
@@ -47,16 +49,16 @@ declarations; this table says which of them count.
 5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** Its MKL
    arm page carries the upstream faer row (`--engines colmat,faer,lapack-mkl`); the OpenBLAS and AOCL pages carry
    colmat and the vendor only. The one-arm hosts (`ohtaka-cpu`, `ohtaka-fat`) do not measure faer at all
-   (`--aa 2` needs a 2-row arm), so they answer "colmat versus the vendor" only.
+   (their suites' run `engines` omit `faer-upstream`), so they answer "colmat versus the vendor" only.
 
 ## Done
 
-Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-zen5-16c/`) **at the current pin** (`pins/colmat.rev`), each with a
+Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-zen5-16c/`) **at the current pins** (`pins/colmat.rev` and `pins/upstream-faer.rev`; `result/INDEX.md` shows `stale` otherwise), each with a
 `timing policy` line reading the frozen v2 settings (`median of 5 reps, priming 250 ms`,
 [`protocol-v2-baseline.md`](protocol-v2-baseline.md)), and each with a `result/INDEX.md` row that is not `missing`.
 `evo2` `small` counts as one page and is complete only when every arm of the table (three) has its row.
 Open point: the evo2 pages at the pin are `partial` (no 16T row; it needs SMT off). They meet this definition but not
-rule 4, so rule 4 and "Done" disagree until evo2 has a single 1,4,8,16 run; the maintainer decides which governs.
+rule 4, so rule 4 and "Done" disagree until evo2 has a single 1,4,8,16 run; the maintainer decides which governs. That run is blocked at the pinned toolkit: `colmat-kernels` scopes evo2's grid with `profile_threads`, and `validate_run` compares a manifest with the unscoped `threads`, so a complete scoped run fails the manifest gate (toolkit follow-up).
 
 1. `evo2` · `small` (OpenBLAS, MKL, AOCL)
 2. `ohtaka-cpu` · `small`
