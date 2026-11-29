@@ -83,7 +83,7 @@ before timing; a mismatch or an undeclared skip fails acceptance).
 
 > Which hosts, arms and suites the campaign publishes is defined in [`benchmark-set.md`](benchmark-set.md); where this
 > block disagrees (the retired `zen5-cpu` host, two arms only, `--dtypes f64,c64`, narrower `--engines` than the suite
-> declares, so its pages would be `partial`), that file wins and this block is the recipe, not the set.
+> declares, and the suites no longer list that host, so the recorder refuses it), that file wins and this block is the recipe, not the set.
 
 ```sh
 # both suites, both arms; run serially, commit after each so publication cannot dirty the next run

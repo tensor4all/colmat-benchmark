@@ -44,7 +44,7 @@ declarations; this table says which of them count.
    cover the families the suite declares for each of the host's arms (`vendor_families` narrows them per arm, e.g.
    evo2's OpenBLAS arm) at every thread row the suite declares for that host (`threads`, `profile_threads`; the
    `large` and `c64` suites declare fewer rows than the ohtaka-cpu profile does). The `coverage` column of
-   `result/INDEX.md` is exactly this test. Families the harness records as `skipped` for every arm (`eig`,
+   `result/INDEX.md` is the same test over the suite's whole declared spec (grid, dtypes, orders and engines) per arm. Families the harness records as `skipped` for every arm (`eig`,
    `upgrade_factor`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
    would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete
    host (`evo2` or `ohtaka-cpu`), Intel needs `ohtaka-fat`.
@@ -59,8 +59,10 @@ Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-ze
 `timing policy` line reading the frozen v2 settings (`median of 5 reps, priming 250 ms`,
 [`protocol-v2-baseline.md`](protocol-v2-baseline.md)), and each with a `result/INDEX.md` row that is not `missing`.
 `evo2` `small` counts as one page and is complete only when every arm of the table (three) has its row.
-Open point: the evo2 pages at the pin are `partial` (no 16T row; it needs SMT off). They meet this definition but not
-rule 4, so rule 4 and "Done" disagree until evo2 has a single 1,4,8,16 run; the maintainer decides which governs. That run is blocked at the pinned toolkit: `colmat-kernels` scopes evo2's grid with `profile_threads`, and `validate_run` compares a manifest with the unscoped `threads`, so a complete scoped run fails the manifest gate (toolkit follow-up).
+Open point: the evo2 pages at the pin are `partial` (no 16T row; no `faer` row on the OpenBLAS and AOCL arms). They meet
+this definition but not rule 4. Making them `full` needs a recordable 16T run (it needs SMT off, which the recorder
+and `validate_run` do not accept today: toolkit follow-up) and the `faer` engine on those arms. The maintainer decides
+whether rule 4 or "Done" governs until then.
 
 1. `evo2` · `small` (OpenBLAS, MKL, AOCL)
 2. `ohtaka-cpu` · `small`
