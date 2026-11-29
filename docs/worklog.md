@@ -65,16 +65,17 @@ upper end of that estimate, not a reason to revisit it; the cost that bit was or
 
 **4. A cancelled `ci` run blocks a PR, and the cancellation is a timeout.** `index` is the only
 required context. On #164 the `pull_request` run of head `ab11e06` (started 10:01:06, 12 s after the
-`push` run at 10:00:54) had its `index` job cancelled at 10:16:36, 15 m 26 s after it started, inside the
+`push` run at 10:00:54) had its `index` job (started 10:01:10) cancelled at 10:16:36, 15 m 26 s later, inside the
 step `Publication site keeps the measured identity`; the `push` run of the same head passed. A cancelled
 required context blocks the merge, and re-running did not clear it: attempts 2 and 3 were cancelled
 after 15 m 18 s and 15 m 16 s in the same step. The next head (`824a6b6`) repeated it (`index` cancelled
 at 15 m 19 s beside a green `index`, `mergeStateStatus: BLOCKED`), so moving the head did not help
-either. What the numbers show is a job ended at a fixed 15 minutes on `ubuntu-slim`, consistent with that
-runner's job limit (not confirmed against GitHub's documentation here), not a duplicate-trigger race;
-the `pull_request` run also skipped the content checks, so only its `push` sibling verified the head.
-The step is slow on that runner, which is the defect to fix. Until it is, a red-looking cancelled `index`
-beside a green one means the head passed on `push` and the context still blocks.
+either. All four cancelled `index` jobs ran 15 m 16 s to 15 m 26 s from job start, in the same step, while the
+`push` runs of the same heads passed that job in under 12 minutes: a ceiling near 15 minutes (the
+`ubuntu-slim` job limit is the suspect, not confirmed here) being crossed by a step whose duration varies,
+not a duplicate-trigger race. The `pull_request` run also skipped the content checks after the cancelled
+step, so only its `push` sibling verified the head. The cause of the slow step is open. Until it is
+fixed, a cancelled `index` beside a green one means the head passed on `push` and the context still blocks.
 
 ## 2026-11-22 — the dataset pages open with their charts (#106)
 
