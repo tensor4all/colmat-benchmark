@@ -41,11 +41,13 @@ declarations; this table says which of them count.
 3. **Thread rows are the profile's declared rows.** A suite does not invent its own: it may restate or re-scope a
    profile's rows (`profile_threads`, `cpu_sets`), and every row it records is one the profile declares.
 4. **Completeness is per host, and each vendor needs one complete host.** A host's suite is complete when its pages
-   cover the suite's measured families at every thread row the host declares (the `coverage` column of
-   `result/INDEX.md` says what a page covers). "Measured families" excludes the families the harness records as
-   `skipped` for every arm (`eig`, `upgrade_factor`). A cell is complete in one run: a page is one run, and a
-   later 16T-only run would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete host (`evo2` or `ohtaka-cpu`),
-   Intel needs `ohtaka-fat`.
+   cover the families the suite declares for each of the host's arms (`vendor_families` narrows them per arm, e.g.
+   evo2's OpenBLAS arm) at every thread row the suite declares for that host (`threads`, `profile_threads`; the
+   `large` and `c64` suites declare fewer rows than the ohtaka-cpu profile does). The `coverage` column of
+   `result/INDEX.md` is exactly this test. Families the harness records as `skipped` for every arm (`eig`,
+   `upgrade_factor`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
+   would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete
+   host (`evo2` or `ohtaka-cpu`), Intel needs `ohtaka-fat`.
 5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** Its MKL
    arm page carries the upstream faer row (`--engines colmat,faer,lapack-mkl`); the OpenBLAS and AOCL pages carry
    colmat and the vendor only. The one-arm hosts (`ohtaka-cpu`, `ohtaka-fat`) do not measure faer at all
@@ -90,8 +92,10 @@ exist yet. They reuse the `ohtaka-cpu` shape grids with fat's thread rows (16, 3
   `ohtaka-fat`/`openblas` cell that rule 1 says does not exist), and `validate_run` compares a manifest's thread
   counts with the unscoped `threads`, so a complete scoped run fails the manifest gate. Re-check against the
   toolkit revision in force when the suites are written.
-- **Host-correct notes are required either way.** The L3 note in `faer-kernels-ohtaka-small` ("NOT L3-LOCAL ... 4
-  CPUs each, 32 of them") describes a 32-domain Zen 2 node and is false on four 28-core Cascade Lake sockets (one
-  39424 KiB L3 per socket, 28 CPUs). The same holds for its cpufreq, "2 sockets, 8 NUMA nodes", "No MKL arm" and
-  128T entries. The suite's prose (`description`, `known_blind_spots`) is suite-wide, so a shared suite needs
-  host-neutral wording; that is a second argument for separate `-fat-` files.
+- **Host-correct prose is required either way.** The `ohtaka-cpu` suites carry Zen 2 prose that is false on four
+  28-core Cascade Lake sockets (one 39424 KiB L3 per socket, 28 CPUs): "NOT L3-LOCAL ... 4 CPUs each, 32 of them",
+  the "2 sockets, 8 NUMA nodes" layout, "exposes no cpufreq" (fat does expose it), and "No MKL arm"
+  (`grep -rn "NOT L3-LOCAL\|2 sockets, 8 NUMA nodes\|exposes no cpufreq\|No MKL arm" benchmarks/suites/`: `small`,
+  `large` and `c64`; `large` instead says "No OpenBLAS arm here"). They also state "reps 3 ... priming 100 ms", which the
+  re-recording at the frozen settings falsifies. The `-fat-` files copy these grids, so each source needs the
+  fix, not one.
