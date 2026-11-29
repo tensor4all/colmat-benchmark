@@ -6,15 +6,17 @@ Decisions, fixed failures and open items for this campaign. Newest first.
 
 **The set.** `docs/benchmark-set.md` (#156, #157) fixes seven pages (`evo2` `small` is one page,
 complete only when all three arms have their row): `evo2` with OpenBLAS, MKL and AOCL on `small`; `ohtaka-cpu` (Zen 2) with OpenBLAS on `small`, `large` and `c64`; `ohtaka-fat`
-(Cascade Lake, 112 CPUs) with MKL only on the same three suites. The arms follow what a user may link:
+(Cascade Lake, 112 CPUs) with MKL only on the same three suites (#158 binds them to the shared suites with
+`profile_threads`, where the set doc still plans three separate `-fat-` files). The arms follow what a user may link:
 on an AMD host OpenBLAS, MKL and AOCL all qualify, on an Intel host MKL is what is linked. `ohtaka-cpu`
 staying OpenBLAS-only is a budget decision, not a principle. The `ohtaka-fat` chunk suites
 (`gemm`, `qr`, `factor`) were shaped around the 30-minute debug queue and `xlarge` is sized for a 12 h
-limit; they stay as files and are not the campaign set (#158).
+limit; they stay as files and are not the campaign set (`docs/benchmark-set.md`).
 
-**The timing policy is the frozen one, and some pages are below it.** The baseline was frozen on
-2026-10-18 at `--prime-ms 250 --reps 5 --aa 3 --statistic median`. The `ohtaka-fat` pages recorded on
-2026-11-22 (`2026-11-22T03:59:19Z`, five weeks after the freeze) carry `median of 3 reps, priming
+**The timing policy is the frozen one, and some pages are below it.** The settings are those of
+`docs/protocol-v2-baseline.md`: `--prime-ms 250`, `--reps 5`, `--statistic median`, `--aa` 3 for the
+MKL arm and 2 for the OpenBLAS arm. The `ohtaka-fat` pages recorded on
+2026-11-22 (`2026-11-22T03:59:19Z`, more than a month after the baseline was frozen) carry `median of 3 reps, priming
 100 ms`. The policy lets a sub-frozen run publish with a sentence in its header, so the page was
 published and labelled `timing-v2` like the pages it is not comparable with (#151). For the set they
 count for nothing: cells below the frozen baseline do not count however many there are, the 11-22 fat
