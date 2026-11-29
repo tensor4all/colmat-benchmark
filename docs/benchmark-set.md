@@ -12,7 +12,7 @@ Two vendors, three hosts. The vendor arms follow the host's CPU.
 |---|---|---|---|---|
 | `evo2` (`evo2-zen5-16c`) | Ryzen AI MAX+ 395 (Zen 5) | OpenBLAS, MKL, AOCL | 1, 4, 8, 16† | `small` (`colmat-kernels`) only |
 | `ohtaka-cpu` | 2× EPYC 7702 (Zen 2) | OpenBLAS | 1, 16, 32, 64, 128† | `small` (`faer-kernels-ohtaka-small`), `large` (`faer-kernels-ohtaka-large`), `c64` (`faer-kernels-ohtaka-c64`) |
-| `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small`, `large`, `c64` (the same three suites as `ohtaka-cpu`, at fat's own thread rows) |
+| `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small`, `large`, `c64` (the `ohtaka-cpu` shape grids at fat's own rows; suite ids `faer-kernels-ohtaka-fat-small/-large/-c64`, not yet written) |
 
 † The top thread row has no observing CPU: `ohtaka-cpu`'s 128T and `ohtaka-fat`'s 112T measure every core
 (declared in `benchmarks/profiles.yaml`); `evo2`'s 16T leaves only the SMT siblings of the measured cores, so it is
@@ -49,11 +49,11 @@ declarations; this table says which of them count.
 5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** Its MKL
    arm page carries the upstream faer row (`--engines colmat,faer,lapack-mkl`); the OpenBLAS and AOCL pages carry
    colmat and the vendor only. The one-arm hosts (`ohtaka-cpu`, `ohtaka-fat`) do not measure faer at all
-   (their suites' run `engines` omit `faer-upstream`), so they answer "colmat versus the vendor" only.
+   (their suites' run `engines` omit `faer`), so they answer "colmat versus the vendor" only.
 
 ## Done
 
-Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-zen5-16c/`) **at the current pins** (`pins/colmat.rev` and `pins/upstream-faer.rev`; `result/INDEX.md` shows `stale` otherwise), each with a
+Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-zen5-16c/`) **at the current pins** (`pins/colmat.rev` and `pins/upstream-faer.rev`: a page at older pins is in `result/HISTORY.md`, not in the index cells), each with a
 `timing policy` line reading the frozen v2 settings (`median of 5 reps, priming 250 ms`,
 [`protocol-v2-baseline.md`](protocol-v2-baseline.md)), and each with a `result/INDEX.md` row that is not `missing`.
 `evo2` `small` counts as one page and is complete only when every arm of the table (three) has its row.
