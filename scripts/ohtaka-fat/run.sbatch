@@ -13,6 +13,9 @@
 # The job BUILDS ITS OWN fbench (record_run builds before it times; the build is outside every timing).
 set -u
 SHORT=${1:?small|large|c64}; SUITE=faer-kernels-ohtaka-$SHORT; LABEL=ohtaka-101-$SHORT-mkl-v2
+# One checkout per suite: record_run holds a non-blocking exclusive lock at <checkout>/target/campaign.lock,
+# so three jobs in one checkout would refuse each other. Three jobs run at the same time on three nodes.
+export CB101=$HOME/work/cb101-$SHORT
 source $HOME/work/cb101-ops/env-mkl.sh
 source $HOME/work/cb101-ops/tunnel.sh
 cd "$CB101" || exit 1
@@ -20,6 +23,19 @@ echo "job=$SLURM_JOB_ID host=$(hostname) start=$(date -Is) suite=$SUITE head=$(g
 echo "timing-policy: reps=5 aa=2 prime-ms=250 (frozen v2)"
 lscpu | grep -q 'Xeon.*8280' || { echo "ERROR: not a fat node" >&2; exit 2; }
 export PINNED_EVIDENCE_DIR=$HOME/work/cb101-evidence/$SLURM_JOB_ID; mkdir -p "$PINNED_EVIDENCE_DIR"
+# The build, inside this job and on every core of the allocation. Stated, not assumed: cargo's own default
+# would also be the CPUs it sees, but a silent fall-back to one core is indistinguishable from a serial
+# build in the timing, so the job sets it and the log names what the build used. A hung build is capped
+# (timeout) instead of burning the 24 h allocation. record_run's own build afterwards is then a no-op.
+export CARGO_BUILD_JOBS=112
+echo "build: CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS nproc=$(nproc) host=$(hostname) start=$(date -Is)"
+tb=$(date +%s)
+BENCH_VENDOR=mkl BENCH_FEATURES=fbench/link-mkl timeout 3600 scripts/build_for_faer_rev.sh --checkout "$CB101/extern/colmat" \
+    --upstream "$CB101/extern/upstream-faer" --vendor mkl --out "$CB101/target/pin-mkl.env" --bin fbench \
+    > "$HOME/work/cb101-logs/build-$SHORT.$SLURM_JOB_ID.full.log" 2>&1
+brc=$?
+echo "build: rc=$brc wall=$(( $(date +%s)-tb ))s jobs_used=$(grep -c '^ *Compiling' "$HOME/work/cb101-logs/build-$SHORT.$SLURM_JOB_ID.full.log") crates compiled; log=build-$SHORT.$SLURM_JOB_ID.full.log"
+[ $brc = 0 ] || { echo "ERROR: in-job build failed or timed out (rc=$brc)" >&2; exit $brc; }
 t0=$(date +%s)
 PINNED_RETRIES=8 PINNED_WAIT=30 taskset -c "$CB101_OBS" python scripts/record_run.py ohtaka-fat "$SUITE" --vendor mkl \
     --checkout "$CB101/extern/colmat" --upstream "$CB101/extern/upstream-faer" --label "$LABEL" \
