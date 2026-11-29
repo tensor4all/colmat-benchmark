@@ -14,9 +14,9 @@ Two vendors, three hosts. The vendor arms follow the host's CPU.
 | `ohtaka-cpu` | 2× EPYC 7702 (Zen 2) | OpenBLAS | 1, 16, 32, 64, 128† | `small` (`faer-kernels-ohtaka-small`), `large` (`faer-kernels-ohtaka-large`), `c64` (`faer-kernels-ohtaka-c64`) |
 | `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small`, `large`, `c64` (the same three suites as `ohtaka-cpu`, at fat's own thread rows) |
 
-† The top thread row measures every core, so no CPU is left to observe it: `evo2`'s 16T row (declared in
-`campaign_toolkit/profiles/evo2-zen5-16c.yaml`, which also needs SMT off for that run), `ohtaka-cpu`'s 128T and
-`ohtaka-fat`'s 112T (declared in `benchmarks/profiles.yaml`). Each is recorded as "observer unavailable".
+† The top thread row has no observing CPU: `ohtaka-cpu`'s 128T and `ohtaka-fat`'s 112T measure every core
+(declared in `benchmarks/profiles.yaml`); `evo2`'s 16T leaves only the SMT siblings of the measured cores, so it is
+recorded only with SMT off (declared in `campaign_toolkit/profiles/evo2-zen5-16c.yaml`). Each is recorded as "observer unavailable".
 
 Not in the set: `colmat-kernels-large` on `evo2` (its pages exist at the current pin; they neither complete
 nor block the set), the four chunk suites `faer-kernels-ohtaka-fat-gemm`, `-qr`, `-factor` and `-xlarge`
@@ -41,8 +41,8 @@ declarations; this table says which of them count.
 4. **Completeness is per host, and each vendor needs one complete host.** A host's suite is complete when its pages
    cover the suite's measured families at every thread row the host declares (the `coverage` column of
    `result/INDEX.md` says what a page covers). "Measured families" excludes the families the harness records as
-   `skipped` for every arm (`eig`, `upgrade_factor`). `evo2`'s 16T row is recorded with SMT off, so it may come
-   from a separate run of the suite. Across hosts, AMD needs at least one complete host (`evo2` or `ohtaka-cpu`),
+   `skipped` for every arm (`eig`, `upgrade_factor`). A cell is complete in one run: a page is one run, and a
+   later 16T-only run would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete host (`evo2` or `ohtaka-cpu`),
    Intel needs `ohtaka-fat`.
 5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** Its MKL
    arm page carries the upstream faer row (`--engines colmat,faer,lapack-mkl`); the OpenBLAS and AOCL pages carry
@@ -55,6 +55,8 @@ Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-ze
 `timing policy` line reading the frozen v2 settings (`median of 5 reps, priming 250 ms`,
 [`protocol-v2-baseline.md`](protocol-v2-baseline.md)), and each with a `result/INDEX.md` row that is not `missing`.
 `evo2` `small` counts as one page and is complete only when every arm of the table (three) has its row.
+Open point: the evo2 pages at the pin are `partial` (no 16T row; it needs SMT off). They meet this definition but not
+rule 4, so rule 4 and "Done" disagree until evo2 has a single 1,4,8,16 run; the maintainer decides which governs.
 
 1. `evo2` · `small` (OpenBLAS, MKL, AOCL)
 2. `ohtaka-cpu` · `small`
@@ -78,17 +80,16 @@ pin `93da6217` with `priming 100 ms; 3 reps`, so they do not count (above) and a
 they are to be re-recorded at `pins/colmat.rev` with `--reps 5 --prime-ms 250`. The three `ohtaka-fat` suites do not
 exist yet. They reuse the `ohtaka-cpu` shape grids with fat's thread rows (16, 32, 64, 112), MKL as the only arm.
 
-- **Binding one suite to two profiles works for thread rows, but not for the arm.** A suite may list several profiles
-  in `optional_profiles`, and `profile_threads` plus a `cpu_sets` mapping give each profile its own budgets
-  (`colmat-kernels` does this for `evo2-zen5-16c`; `campaign_toolkit.declarations` checks it). But the suite's
-  `engines` decide which vendor arms it accepts: `faer-kernels-ohtaka-small` and `-c64` declare `lapack-openblas`
-  only, and `campaign_toolkit.validate_run` rejects a recorded engine the suite does not declare. Binding fat
-  therefore also means adding `lapack-mkl` to those suites' `engines`, and `gen_index` would then list a
-  `missing` `ohtaka-cpu`/`mkl` cell for each, as it already does for `-large`. Three separate files
-  (`faer-kernels-ohtaka-fat-small/-large/-c64`) avoid that at the cost of three copies of the grids. Choose
-  deliberately; this PR does not.
+- **Prefer three separate `-fat-` suite files over binding fat to the ohtaka-cpu suites.** A suite can list several
+  profiles and give each its own `profile_threads` and `cpu_sets`, but at the pinned toolkit that route has costs:
+  the suite's `engines` gate the arm (`faer-kernels-ohtaka-small` and `-c64` declare `lapack-openblas` only, and
+  `validate_run` rejects a recorded engine the suite does not declare), arms are crossed with every listed
+  profile (so adding `lapack-mkl` also declares a `missing` `ohtaka-cpu`/`mkl` cell and a permanent
+  `ohtaka-fat`/`openblas` cell that rule 1 says does not exist), and `validate_run` compares a manifest's thread
+  counts with the unscoped `threads`, so a complete scoped run fails the manifest gate. Re-check against the
+  toolkit revision in force when the suites are written.
 - **Host-correct notes are required either way.** The L3 note in `faer-kernels-ohtaka-small` ("NOT L3-LOCAL ... 4
   CPUs each, 32 of them") describes a 32-domain Zen 2 node and is false on four 28-core Cascade Lake sockets (one
   39424 KiB L3 per socket, 28 CPUs). The same holds for its cpufreq, "2 sockets, 8 NUMA nodes", "No MKL arm" and
   128T entries. The suite's prose (`description`, `known_blind_spots`) is suite-wide, so a shared suite needs
-  host-neutral wording; that, or the engines edit above, is the argument for separate `-fat-` files.
+  host-neutral wording; that is a second argument for separate `-fat-` files.
