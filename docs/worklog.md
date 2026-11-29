@@ -22,7 +22,9 @@ published and labelled `timing-v2` like the pages it is not comparable with (#15
 count for nothing: cells below the frozen baseline do not count however many there are, the 11-22 fat
 runs are chunk suites besides, and they stay in `result/HISTORY.md` without being relabelled. Nothing
 refuses such a run yet; that is #151, still open. `ohtaka-cpu`'s earlier pages are below it too
-(`priming 100 ms; 3 reps`, pin `93da6217`), so six of the seven pages were missing at the start of the day.
+(`priming 100 ms; 3 reps`, pin `93da6217`, not the current one), and no `ohtaka-fat` page of the set
+had been recorded at all (the 11-22 pages are chunk suites), so six of the seven pages were missing at the
+start of the day.
 
 Everything below is a way a long run failed before it produced a number.
 
@@ -61,13 +63,18 @@ anyway, or a binary whose identity the runs only assume (`benchmarks/profiles.ya
 upper end of that estimate, not a reason to revisit it; the cost that bit was ordering, because
 27 minutes of compilation ran before a check that fired 25 s into the recorder.
 
-**4. A cancelled `ci` run blocks a green PR.** On #164 the head `ab11e06` produced two `ci` runs 12
-seconds apart (the `push` run at 10:00:54 and the `pull_request` run at 10:01:06); the `push` run
-passed and the later one was cancelled. A cancelled required context blocks the merge although every
-check that ran is green. Re-running the cancelled run did not clear it (its run reached attempt 3).
-The next push (`824a6b6`) produced a fresh pair 3 s apart and the same cancellation again (`index`
-cancelled beside a green `index`, `mergeStateStatus: BLOCKED`), so no remedy is established: a new
-head did not prevent the repeat. Each head gets a `push` and a `pull_request` run; what cancels one of them is not established.
+**4. A cancelled `ci` run blocks a PR, and the cancellation is a timeout.** `index` is the only
+required context. On #164 the `pull_request` run of head `ab11e06` (started 10:01:06, 12 s after the
+`push` run at 10:00:54) had its `index` job cancelled at 10:16:36, 15 m 26 s after it started, inside the
+step `Publication site keeps the measured identity`; the `push` run of the same head passed. A cancelled
+required context blocks the merge, and re-running did not clear it: attempts 2 and 3 were cancelled
+after 15 m 18 s and 15 m 16 s in the same step. The next head (`824a6b6`) repeated it (`index` cancelled
+at 15 m 19 s beside a green `index`, `mergeStateStatus: BLOCKED`), so moving the head did not help
+either. What the numbers show is a job ended at a fixed 15 minutes on `ubuntu-slim`, consistent with that
+runner's job limit (not confirmed against GitHub's documentation here), not a duplicate-trigger race;
+the `pull_request` run also skipped the content checks, so only its `push` sibling verified the head.
+The step is slow on that runner, which is the defect to fix. Until it is, a red-looking cancelled `index`
+beside a green one means the head passed on `push` and the context still blocks.
 
 ## 2026-11-22 — the dataset pages open with their charts (#106)
 
