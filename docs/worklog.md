@@ -14,9 +14,9 @@ staying OpenBLAS-only is a budget decision, not a principle. The `ohtaka-fat` ch
 limit; they stay as files and are not the campaign set (`docs/benchmark-set.md`).
 
 **The timing policy is the frozen one, and some pages are below it.** The settings are those of
-`docs/protocol-v2-baseline.md`: `--prime-ms 250`, `--reps 5`, `--statistic median`, `--aa` 3 for the
-MKL arm and 2 for the OpenBLAS arm. The `ohtaka-fat` pages recorded on
-2026-11-22 (`2026-11-22T03:59:19Z`, more than a month after the baseline was frozen) carry `median of 3 reps, priming
+`docs/protocol-v2-baseline.md`: `--prime-ms 250`, `--reps 5`, `--statistic median`, and `--aa` set by the
+arm's row count (a complete rotation cycle). The `ohtaka-fat` pages recorded on
+2026-11-22 (the `gemm` page is stamped `2026-11-22T03:59:19Z`, more than a month after the baseline was frozen) carry `median of 3 reps, priming
 100 ms`. The policy lets a sub-frozen run publish with a sentence in its header, so the page was
 published and labelled `timing-v2` like the pages it is not comparable with (#151). For the set they
 count for nothing: cells below the frozen baseline do not count however many there are, the 11-22 fat
@@ -44,19 +44,19 @@ publishable with that cell marked, which no publisher does today; a run that die
 CSVs and no report.
 
 **2. The boost check refused after the build had paid for itself (#162).** Job `3231999`
-(`cb101-small`, `F2fat`) built, then the recorder stopped 25 s into the measurement:
+(`cb101-small`, `F2fat`) built, then the recorder refused at the boost check, 25 s in:
 `CPU boost/turbo is enabled (intel_pstate_no_turbo=0); disable it before measuring`. The switch is
 exposed, but an unprivileged job cannot flip it (sudo asks for a password), which is also the condition
 the 11-22 fat pages were recorded under. The refusal was right; the run was just unable to comply.
 `FBENCH_ALLOW_BOOST=1` now makes the recorder keep the raw `no_turbo` value in `host.power` and record
 the deviation (`docs/protocol-v2-baseline.md` section 2), and the three shared suites' blind-spot
 notes say that `ohtaka-fat` runs are boost-on and not comparable with a boost-off run, so the page
-header says it. Nothing about a measured number changed.
+header says it. #162 states that it changes no measured number.
 
 **3. The build is 27 minutes, and it sits inside the measurement job.** That same job built for
 1614 s with `CARGO_BUILD_JOBS=112` across 188 crates (#162). Building inside the measurement job was
-chosen because fbench times only priming and measurement, so the build enters no number, and 15-30
-minutes in a 24 h allocation was judged free; a separate build job would mean one build per suite
+chosen because fbench times only priming and measurement, so the build enters no number, and `benchmarks/profiles.yaml` judges 15-30
+minutes in a 24 h allocation free; a separate build job would mean one build per suite
 anyway, or a binary whose identity the runs only assume (`benchmarks/profiles.yaml`). 1614 s is the
 upper end of that estimate, not a reason to revisit it; the cost that bit was ordering, because
 27 minutes of compilation ran before a check that fired 25 s into the recorder.
