@@ -26,7 +26,7 @@ refuses such a run yet; that is #151, still open. `ohtaka-cpu`'s earlier pages a
 
 Everything below is a way a long run failed before it produced a number.
 
-**1. One child exited 1 and the run kept nothing (#163).** The `ohtaka-cpu` large arm (Slurm
+**1. One child exited 1 and the run kept no report (#163).** The `ohtaka-cpu` large arm (Slurm
 `3230299`) ran 7 h 39 min (`wall=27551s`, ended `2026-11-29T17:35:27`) and died with
 `pinned.sh: command failed (1); no post-check or retry`. The run directory held 25 CSVs of four rows
 each and no `report.md`; the evidence directory held `pinned-stdout.x3ayfn` at 0 bytes and no stderr at
@@ -39,8 +39,9 @@ vanished with the job; #145 moved that evidence to the shared filesystem and #16
 fix did not reach, a failed cell ending the whole run. The rule it asks for is the one this campaign
 already applies to the power state, record the deviation instead of refusing: archive stdout, stderr,
 status and the guard snapshot, mark the cell failed, continue, never retry silently, and stop only when
-every cell of a suite fails (#164, open at the time of writing). A run that loses one cell is
-publishable with that cell marked; one that dies loses every cell.
+every cell of a suite fails (#164, open at the time of writing). The intent is that a run that loses one cell is
+publishable with that cell marked, which no publisher does today; a run that dies is left with 25
+CSVs and no report.
 
 **2. The boost check refused after the build had paid for itself (#162).** Job `3231999`
 (`cb101-small`, `F2fat`) built, then the recorder stopped 25 s into the measurement:
@@ -66,8 +67,7 @@ passed and the later one was cancelled. A cancelled required context blocks the 
 check that ran is green. Re-running the cancelled run did not clear it (its run reached attempt 3).
 The next push (`824a6b6`) produced a fresh pair 3 s apart and the same cancellation again (`index`
 cancelled beside a green `index`, `mergeStateStatus: BLOCKED`), so no remedy is established: a new
-head did not prevent the repeat. The cause, two `ci` runs per head (`push` and `pull_request`) with one of them cancelled,
-is open.
+head did not prevent the repeat. Each head gets a `push` and a `pull_request` run; what cancels one of them is not established.
 
 ## 2026-11-22 — the dataset pages open with their charts (#106)
 
