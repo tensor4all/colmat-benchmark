@@ -122,6 +122,9 @@ FORK_EXTRA="${FBENCH_FORK_EXTRA_FEATURES:-}"
 [[ "$FORK_EXTRA" =~ ^[A-Za-z0-9_,-]*$ ]] || { echo "ERROR: FBENCH_FORK_EXTRA_FEATURES='$FORK_EXTRA' is not a comma-separated feature list" >&2; exit 2; }
 extra_key=""
 [[ -n "$FORK_EXTRA" ]] && extra_key="-${FORK_EXTRA//,/+}"
+# `FBENCH_OPENBLAS_SYSTEM` (the OpenBLAS arm against the distribution's shared library, see the
+# `openblas)` case) is a different feature set from the from-source arm, so it keys the directory too.
+[[ "$VENDOR" == openblas && -n "${FBENCH_OPENBLAS_SYSTEM:-}" ]] && extra_key="${extra_key}-system"
 target="$PROJECT_DIR/target/faer-rev/${fork_rev:0:12}-${VENDOR}${extra_key}${suffix}"
 profile_flag=(); subdir=debug
 if [[ "$PROFILE" == release ]]; then profile_flag=(--release); subdir=release; fi
@@ -137,6 +140,42 @@ case "$VENDOR" in
     VENDOR_BUILD_ENV="vendor=none"
     ;;
   openblas)
+    if [[ -n "${FBENCH_OPENBLAS_SYSTEM:-}" ]]; then
+    # The distribution's OpenBLAS, named by `FBENCH_OPENBLAS_SYSTEM` (the shared library, e.g.
+    # /usr/lib64/libopenblasp.so.0 on ohtaka-cpu), instead of the from-source static build
+    # (colmat-benchmark#143: `openblas-src` downloads its tarball and the compute nodes have no
+    # DNS). The runtime-only package has neither `libopenblas.so` nor an `openblas.pc`, so a shim
+    # directory under the target holds a `libopenblas.so` link to the named file and an `openblas.pc`
+    # pointing at it; `openblas-src`'s `system` feature finds it through pkg-config and fetches or
+    # builds nothing. The library must be the *threaded* build: the serial one (`libopenblas.so.0`
+    # on EL8, `SINGLE_THREADED`) would run every multi-thread row of the vendor on one thread.
+    OPENBLAS_SYS_LIB="$(readlink -f "$FBENCH_OPENBLAS_SYSTEM")"
+    [[ -f "$OPENBLAS_SYS_LIB" ]] || { echo "ERROR: FBENCH_OPENBLAS_SYSTEM=$FBENCH_OPENBLAS_SYSTEM is not a file" >&2; exit 1; }
+    OPENBLAS_SYS_CFG="$(python3 -I - "$OPENBLAS_SYS_LIB" <<'PY'
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+lib.openblas_get_config.restype = ctypes.c_char_p
+if lib.openblas_get_parallel() == 0:
+    sys.exit("sequential")
+print(lib.openblas_get_config().decode())
+PY
+)" || { echo "ERROR: $OPENBLAS_SYS_LIB is a sequential OpenBLAS build (openblas_get_parallel() == 0); name the threaded one (EL8: libopenblasp.so.0)" >&2; exit 1; }
+    OPENBLAS_SYS_RPM="$(rpm -qf "$OPENBLAS_SYS_LIB" 2>/dev/null | head -1 || true)"
+    OPENBLAS_SHIM="$target/openblas-system"
+    mkdir -p "$OPENBLAS_SHIM"
+    ln -sfn "$OPENBLAS_SYS_LIB" "$OPENBLAS_SHIM/libopenblas.so"
+    cat > "$OPENBLAS_SHIM/openblas.pc" <<PC
+Name: openblas
+Description: system OpenBLAS named by FBENCH_OPENBLAS_SYSTEM
+Version: 0
+Libs: -L$OPENBLAS_SHIM -lopenblas
+Cflags:
+PC
+    export PKG_CONFIG_PATH="$OPENBLAS_SHIM${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    export PKG_CONFIG_ALLOW_SYSTEM_LIBS=1
+    FEATURES="fbench/link-openblas-system"
+    VENDOR_BUILD_ENV="OPENBLAS_SYSTEM_LIB=$OPENBLAS_SYS_LIB package=${OPENBLAS_SYS_RPM:-unknown} config=\"$OPENBLAS_SYS_CFG\""
+    else
     FEATURES="fbench/link-openblas"
     # Declared, not inherited. `openblas-src` reads `OPENBLAS_DYNAMIC_ARCH` at build time; without
     # it the from-source OpenBLAS guesses a target from the build host (here `COOPERLAKE`, an
@@ -193,6 +232,7 @@ case "$VENDOR" in
     OPENBLAS_RPATH="$(printf -- '-C link-arg=-Wl,--disable-new-dtags -C link-arg=-Wl,-rpath,%s ' $OPENBLAS_FC_LIB $OPENBLAS_RUNTIME_LIB)"
     export RUSTFLAGS="${RUSTFLAGS:-} ${OPENBLAS_RPATH% }"
     VENDOR_BUILD_ENV="OPENBLAS_DYNAMIC_ARCH=1 FC=$OPENBLAS_FC LD_LIBRARY_PATH=$OPENBLAS_LIBS rpath=$OPENBLAS_FC_LIB${OPENBLAS_RUNTIME_LIB:+:$OPENBLAS_RUNTIME_LIB}"
+    fi
     ;;
   mkl)
     FEATURES="fbench/link-mkl"

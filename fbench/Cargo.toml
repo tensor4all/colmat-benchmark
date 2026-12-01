@@ -46,6 +46,19 @@ link-openblas = [
     "lapack-src/openblas",
     "openblas-src/static",
 ]
+# The same OpenBLAS arm against the *distribution's* shared library instead of a from-source static
+# build (colmat-benchmark#143): `openblas-src`'s build script downloads the OpenBLAS tarball, and the
+# `ohtaka-cpu` compute nodes have no DNS. `openblas-src-system` is the same crate with default
+# features off (no `openblas-build`/TLS download stack) and only `system`, so its build script runs
+# no build and fetches nothing; it links `-lopenblas`, which `scripts/build_for_faer_rev.sh`
+# resolves to a named library (`FBENCH_OPENBLAS_SYSTEM`). Mutually exclusive with `link-openblas`.
+link-openblas-system = [
+    "dep:blas-src",
+    "dep:lapack-src",
+    "dep:openblas-src-system",
+    "blas-src/openblas",
+    "lapack-src/openblas",
+]
 link-mkl = [
     "dep:blas-src",
     "dep:lapack-src",
@@ -82,3 +95,4 @@ rayon = "1"
 blas-src = { version = "0.14", default-features = false, optional = true }
 lapack-src = { version = "0.13", default-features = false, optional = true }
 openblas-src = { version = "0.10", optional = true }
+openblas-src-system = { package = "openblas-src", version = "0.10", default-features = false, features = ["system", "cblas", "lapacke"], optional = true }
