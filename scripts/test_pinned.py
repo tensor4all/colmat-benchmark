@@ -28,6 +28,10 @@ if name == 'python3':
 if name == 'taskset':
     (root / 'taskset').write_text(' '.join(sys.argv[1:3]))
     os.execv(sys.argv[3],sys.argv[3:])
+if name == 'srun':
+    (root / 'srun').write_text(' '.join(a for a in sys.argv[1:] if a.startswith('--')))
+    rest = [a for a in sys.argv[1:] if not a.startswith('--')]
+    os.execv(rest[0], rest)
 if name == 'mktemp':
     if '-d' in sys.argv and os.environ.get('FAIL_ARCHIVE') == 'mkdir':
         sys.exit(1)
@@ -128,7 +132,7 @@ class PinnedTest(unittest.TestCase):
         script = bindir/'fake.py'
         script.write_text(f'#!{sys.executable}\n'+FAKE)
         script.chmod(0o755)
-        for program in ('python3','taskset','writer'):
+        for program in ('python3','taskset','writer','srun'):
             (bindir/program).symlink_to(script)
         local = root/'node-local-tmp'
         local.mkdir()
@@ -148,15 +152,24 @@ class PinnedTest(unittest.TestCase):
         self.assertEqual((root/'placement').read_text(), 'declared')
         self.assertIn('cpus=4 placement=declared', result.stderr)
 
-    def test_an_allocated_placement_does_not_pin_and_says_so(self):
-        # #172: the scheduler's binding is what is measured; the CPUS argument is only what the idle
-        # guard watches and what the recorder compares the recorded allocation with.
-        root, local, result = self._run_evidence(0, PINNED_PLACEMENT='allocated')
+    def test_an_allocated_placement_launches_through_srun_with_the_thread_count_and_no_pinning(self):
+        # #176: the site places the process: srun asks for the number of CPUs in CPUS (4 -> 1) and passes
+        # no --cpu-bind, so Slurm's default binding is what is measured. The idle guard still runs.
+        root, local, result = self._run_evidence(0, PINNED_PLACEMENT='allocated', SLURM_JOB_ID='7',
+                                                 PINNED_EVIDENCE_DIR=str(Path(tempfile.gettempdir())/'pinned-test-ev'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((root/'taskset').exists(), 'allocated: this script must not pin the command')
+        self.assertEqual((root/'srun').read_text(), '--ntasks=1 --cpus-per-task=1 --exact')
+        self.assertNotIn('cpu-bind', (root/'srun').read_text())
         self.assertEqual((root/'placement').read_text(), 'allocated')
         self.assertEqual((root/'checks').read_text(), '2', 'the idle guard still runs before and after')
         self.assertIn('placement=allocated: not pinning', result.stderr)
+
+    def test_allocated_without_a_slurm_job_or_srun_is_refused_not_silently_unpinned(self):
+        root, local, result = self._run_evidence(0, PINNED_PLACEMENT='allocated')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((root/'commands').exists())
+        self.assertIn('needs a Slurm job', result.stderr)
 
     def test_an_unknown_placement_is_refused_before_anything_runs(self):
         root, local, result = self._run_evidence(0, PINNED_PLACEMENT='whatever')

@@ -52,6 +52,9 @@ profiles:
   - minisforum-p-core
   - name: zen2-64-smt-off
     role: measurement
+    # placement (#176): `declared` = pinned.sh taskset-pins each row to its list; the page says "declared set".
+    # This host is not scheduled by Slurm, so no site allocates for it.
+    placement: declared
     description: >-
       The measurement host with SMT disabled in the BIOS: AMD EPYC 7702P (Zen 2),
       1 socket, 8 CCDs of 2 CCXs of 4 cores, 64 physical / 64 logical cores, 16 L3
@@ -94,6 +97,12 @@ profiles:
   # recorder records the power state as unrecorded, and the pages must say that.
   - name: ohtaka-cpu
     role: measurement
+    # placement (#176): `allocated` = pinned.sh launches each row as `srun --ntasks=1 --cpus-per-task=<threads>
+    # --exact` with Slurm's default --cpu-bind, and the row's list below is what the recorder expects Slurm to
+    # have given (the lowest free CPUs of the job); a different answer fails the run (campaign-toolkit
+    # allocation.judge). The observer reservation is unchanged: the recorder still runs off the measured
+    # CPUs and the idle guard still watches the row's list.
+    placement: allocated
     description: >-
       2x AMD EPYC 7702 (Zen 2), 128 physical / 128 logical cores (SMT off), 8 NUMA nodes of 16
       cores, 16 MiB L3 per 4-core CCX (32 L3 domains of 4 CPUs, no larger L3 group exists). NO
@@ -197,6 +206,12 @@ profiles:
     # observer. The 112T row's `observer: ""` below is the per-row declaration, and the recorder
     # admits exactly that case (`unobserved_rows`) and records "observer unavailable" itself.
     role: measurement
+    # placement (#176): `declared`, withdrawn on purpose. The #171 rows are NUMA-interleaved over nodes 0-2
+    # (16T is 6/5/5, CPUs k mod 4) and node 3 is the observer's; Slurm's default binding for
+    # `srun -c <threads>` takes the lowest free CPUs of the job and cannot be asked for that shape without
+    # naming the CPUs (`--cpu-bind=map_cpu`), which is a declaration again. Rows are pinned with taskset, the
+    # page says "declared set", and the symmetry rule (#171) still judges what the process reported.
+    placement: declared
     description: >-
       4x Intel Xeon Platinum 8280 (Cascade Lake), 112 physical / 112 logical cores (SMT off),
       4 NUMA nodes of 28 cores of 774 GB each, 39424 KiB of L3 per socket. Rows below 112T are
