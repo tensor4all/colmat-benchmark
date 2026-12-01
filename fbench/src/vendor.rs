@@ -259,13 +259,15 @@ mod sys {
         }
     }
 
-    /// The vendor's own config string, plus -- when OpenBLAS is a shared library (the
-    /// `link-openblas-system` arm; the from-source static arm maps none) -- the file the loader
+    /// The vendor's own config string, plus -- for the shared `link-openblas-system` arm only -- the file the loader
     /// actually mapped, from `/proc/self/maps`: an inherited `LD_LIBRARY_PATH` can put another copy
     /// first, so what was mapped is recorded rather than assumed.
     pub fn config() -> Option<String> {
         // SAFETY: returns a pointer to a static string owned by the vendor.
         let config = string_of(unsafe { openblas_get_config() })?;
+        if !cfg!(feature = "link-openblas-system") {
+            return Some(config);
+        }
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
         let mut mapped: Vec<&str> = maps
             .lines()

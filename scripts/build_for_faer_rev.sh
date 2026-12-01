@@ -151,16 +151,33 @@ case "$VENDOR" in
     # on EL8, `SINGLE_THREADED`) would run every multi-thread row of the vendor on one thread.
     OPENBLAS_SYS_LIB="$(readlink -f "$FBENCH_OPENBLAS_SYSTEM")"
     [[ -f "$OPENBLAS_SYS_LIB" ]] || { echo "ERROR: FBENCH_OPENBLAS_SYSTEM=$FBENCH_OPENBLAS_SYSTEM is not a file" >&2; exit 1; }
+    # exit 3: loaded, but sequential; any other failure is the probe's own (load error, no python3)
+    set +e
     OPENBLAS_SYS_CFG="$(python3 -I - "$OPENBLAS_SYS_LIB" <<'PY'
 import ctypes, sys
-lib = ctypes.CDLL(sys.argv[1])
-lib.openblas_get_config.restype = ctypes.c_char_p
-if lib.openblas_get_parallel() == 0:
-    sys.exit("sequential")
-print(lib.openblas_get_config().decode())
+try:
+    lib = ctypes.CDLL(sys.argv[1])
+    lib.openblas_get_config.restype = ctypes.c_char_p
+    parallel = lib.openblas_get_parallel()
+    config = lib.openblas_get_config().decode()
+except Exception as e:
+    sys.stderr.write(f"cannot probe {sys.argv[1]}: {e}\n")
+    sys.exit(2)
+if parallel == 0:
+    sys.exit(3)
+print(config)
 PY
-)" || { echo "ERROR: $OPENBLAS_SYS_LIB is a sequential OpenBLAS build (openblas_get_parallel() == 0); name the threaded one (EL8: libopenblasp.so.0)" >&2; exit 1; }
-    OPENBLAS_SYS_RPM="$(rpm -qf "$OPENBLAS_SYS_LIB" 2>/dev/null | head -1 || true)"
+)"
+    probe_rc=$?
+    set -e
+    case "$probe_rc" in
+      0) ;;
+      3) echo "ERROR: $OPENBLAS_SYS_LIB is a sequential OpenBLAS build (openblas_get_parallel() == 0); name the threaded one (EL8: libopenblasp.so.0)" >&2; exit 1 ;;
+      *) echo "ERROR: could not probe $OPENBLAS_SYS_LIB (rc $probe_rc, see above)" >&2; exit 1 ;;
+    esac
+    # `rpm -qf` prints "file X is not owned by any package" on stdout when it fails: keep only a real answer.
+    OPENBLAS_SYS_RPM="$(rpm -qf --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' "$OPENBLAS_SYS_LIB" 2>/dev/null | head -1)" || OPENBLAS_SYS_RPM=""
+    [[ "$OPENBLAS_SYS_RPM" == *"not owned"* ]] && OPENBLAS_SYS_RPM=""
     OPENBLAS_SHIM="$target/openblas-system"
     mkdir -p "$OPENBLAS_SHIM"
     ln -sfn "$OPENBLAS_SYS_LIB" "$OPENBLAS_SHIM/libopenblas.so"
@@ -174,7 +191,7 @@ PC
     export PKG_CONFIG_PATH="$OPENBLAS_SHIM${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
     export PKG_CONFIG_ALLOW_SYSTEM_LIBS=1
     FEATURES="fbench/link-openblas-system"
-    VENDOR_BUILD_ENV="OPENBLAS_SYSTEM_LIB=$OPENBLAS_SYS_LIB package=${OPENBLAS_SYS_RPM:-unknown} config=\"$OPENBLAS_SYS_CFG\""
+    VENDOR_BUILD_ENV="OPENBLAS_SYSTEM_LIB=$OPENBLAS_SYS_LIB package=${OPENBLAS_SYS_RPM:-not-packaged} config=\"$OPENBLAS_SYS_CFG\""
     else
     FEATURES="fbench/link-openblas"
     # Declared, not inherited. `openblas-src` reads `OPENBLAS_DYNAMIC_ARCH` at build time; without
