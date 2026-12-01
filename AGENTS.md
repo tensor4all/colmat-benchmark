@@ -71,6 +71,19 @@ was launched through the site's placement (`srun -c <threads>`) and the list is 
 and what the recorded set is compared with). A page without this line has CPU sets nobody read back.
 The idle-window guard and the observer reservation are the same in both modes.
 
+**`require_allocation: true` is enforced, per profile (#176).** Before #176 the toolkit read the flag only to
+decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
+that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
+so a withdrawal is written down) is the placement every cell's sidecar must report; anything else fails the run
+and `publish_report` refuses it. `allocated` makes `pinned.sh` launch the row as `srun --ntasks=1
+--cpus-per-task=<threads> --exact` with Slurm's default `--cpu-bind`: the wrapper no longer pins (no `taskset`),
+Slurm's binding replaces it, the row's list is only what the idle guard watches and what the recorded set is
+compared with, and the observer reservation is unchanged (the recorder stays off the measured CPUs). It refuses to
+run outside a Slurm job or without `srun` rather than fall back. `ohtaka-cpu` is `allocated`; `ohtaka-fat` and
+`zen2-64-smt-off` are `declared` on purpose (the #171 interleaved node-0-2 rows cannot be asked of `srun -c`
+without naming CPUs, which is a declaration again) and their pages say "declared set". The page of every dataset
+carries one line saying which: "(a) allocated" or "(b) declared set".
+
 ## Timing discipline
 
 One measurement at a time, and **no build while a measurement is running**. `scripts/record_run.py`

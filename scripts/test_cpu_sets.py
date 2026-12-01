@@ -181,7 +181,7 @@ class RecordedAllocationAgreesWithTheCheckerTest(unittest.TestCase):
         threads = len(cpus)
         checker, _ = cpu_sets.judge_interleaved_row('row', threads, row, '', self.NODES)
         cells = [{'observed_cpus': row, 'placement': 'declared'}] * 2
-        toolkit = allocation.judge({str(threads): row}, {threads: cells}, self.numa())['rows'][str(threads)]['problems']
+        toolkit = allocation.judge({str(threads): row}, {threads: cells}, self.numa(), 'declared')['rows'][str(threads)]['problems']
         return bool(checker), bool(toolkit)
 
     def test_the_published_ohtaka_fat_rows_of_170_fail_in_both(self):
