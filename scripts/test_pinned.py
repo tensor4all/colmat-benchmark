@@ -20,6 +20,9 @@ def count(kind):
     value = int(path.read_text())+1 if path.exists() else 1
     path.write_text(str(value))
     return value
+if name == 'python3' and sys.argv[2:3] == ['who']:
+    print('idle_cpus: running on cpus ' + sys.argv[3] + ': FAKE-WHO ' + ' '.join(sys.argv[4:]), file=sys.stderr)
+    sys.exit(0)
 if name == 'python3':
     n = count('checks')
     bad = str(n) in os.environ.get('FAIL_CHECKS','').split(',')
@@ -143,6 +146,17 @@ class PinnedTest(unittest.TestCase):
         result = subprocess.run(['bash',str(PINNED),'4','--',str(bindir/'writer')],
                                 env=env,text=True,capture_output=True,cwd=root)
         return root, local, result
+
+    def test_exit_75_names_the_run_and_who_the_guard_found(self):
+        # Every attempt fails the pre-run check: nothing ran, the verdict is 75 and carries the who-line.
+        root, _, result = self._run_evidence(0, FAIL_CHECKS='1,2', PINNED_RETRIES='2')
+        self.assertEqual(result.returncode, 75)
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertEqual(
+            last.split(' (exit 75')[0],
+            'pinned.sh: no valid run on cpus 4 after 2 attempts of 0s')
+        self.assertRegex(last, r"\(exit 75 is the guard's verdict, not a failed cell\); "
+                               r'idle_cpus: running on cpus 4: FAKE-WHO --own \d+ --own \d+$')
 
     def test_placement_is_declared_by_default_and_the_harness_is_told(self):
         # #172: the command is pinned with taskset and the harness learns the CPUs were declared.

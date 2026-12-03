@@ -2,7 +2,8 @@
 # Run one measurement pinned to CPUS, valid only if CPUS were idle right
 # before and right after it. The command's stdout is printed only for a valid
 # run; a run spoiled by other load is retried up to PINNED_RETRIES times
-# (default 3), waiting PINNED_WAIT seconds (default 30) for the cores to become
+# (default 3; the large grid uses PINNED_RETRIES=40 PINNED_WAIT=60, see docs/protocol-v2-baseline.md
+# "Large-grid retry policy", #183), waiting PINNED_WAIT seconds (default 30) for the cores to become
 # idle. Rejected executions are archived, never silently overwritten. A caller
 # writing a CSV must declare its effective output path with PINNED_CSV; this
 # generic wrapper does not guess a program's argument grammar.
@@ -188,5 +189,9 @@ for attempt in $(seq 1 "$retries"); do
     cp -- "$guard" "$archive/guard.log"
     keep=0
 done
-echo "pinned.sh: no valid run on cpus $cpus" >&2
+# #183: name who was running on the measured CPUs at this instant (one /proc/<pid>/task scan of the
+# threads in state R), own tree (this script and its parent launcher, with all their descendants)
+# vs foreign. It is the line a reader of the exit-75 verdict gets, so it comes last.
+who=$(python3 "$here/idle_cpus.py" who "$cpus" --own "$$" --own "$PPID" 2>&1) || who="idle_cpus: who unavailable"
+echo "pinned.sh: no valid run on cpus $cpus after $retries attempts of ${seconds}s (exit 75 is the guard's verdict, not a failed cell); $who" >&2
 exit 75
