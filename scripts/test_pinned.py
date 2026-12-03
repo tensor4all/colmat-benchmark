@@ -158,6 +158,30 @@ class PinnedTest(unittest.TestCase):
         self.assertRegex(last, r"\(exit 75 is the guard's verdict, not a failed cell\); "
                                r'idle_cpus: running on cpus 4: FAKE-WHO --own \d+ --own \d+$')
 
+    def test_a_failed_cell_is_listed_refused_at_publication_and_does_not_stop_the_next_cell(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('failed_cells', Path(__file__).with_name('failed_cells.py'))
+        fc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fc)
+        tmp = tempfile.TemporaryDirectory(prefix='run ')
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)/'run'
+        run.mkdir()
+        # cell 1: the child exits 1 and is archived beside its CSV; cell 2 (a fresh invocation) still runs.
+        _, _, bad = self._run_evidence(1, PINNED_CSV=str(run/'cell1.csv'))
+        self.assertEqual(bad.returncode, 76)
+        _, _, good = self._run_evidence(0, PINNED_CSV=str(run/'cell2.csv'))
+        self.assertEqual(good.returncode, 0)
+        (run/'cell2.csv').write_text('fake,1\n')
+        [rec] = fc.failed(run)
+        self.assertEqual((rec['cell'], rec['status']), ('cell1.csv', 1))
+        self.assertTrue((Path(rec['archive'])/'command.stderr').exists())
+        self.assertIn('`cell1.csv`: status 1', fc.section(run))
+        self.assertEqual(fc.main(['guard', str(run)]), 1)       # publication refuses
+        self.assertEqual(fc.main(['all-failed', str(run)]), 0)  # one good cell: keep going
+        (run/'cell2.csv').unlink()
+        self.assertEqual(fc.main(['all-failed', str(run)]), 1)  # every cell failed: stop
+
     def test_placement_is_declared_by_default_and_the_harness_is_told(self):
         # #172: the command is pinned with taskset and the harness learns the CPUs were declared.
         root, local, result = self._run_evidence(0, FBENCH_PLACEMENT='ambient-guess')
