@@ -251,3 +251,14 @@ Establishing the mechanism of the remaining between-start variation; publishing
 candidate numbers as if they displaced the baseline; treating the vendor rows as
 identical low-level implementations; and any claim about cells the declared suite
 does not contain.
+
+## Large-grid retry policy (#183)
+
+Exit 75 is the idle guard's verdict (no quiet window was found), not a failed cell, and the toolkit
+turns it into a run-level failure. With `PINNED_RETRIES=8 PINNED_WAIT=30` the guard gives up after
+about five minutes, so one busy neighbour could cost an eight-hour large-grid arm. The policy is to
+**widen the budget** for the large grid: `PINNED_RETRIES=40 PINNED_WAIT=60` (about 40 minutes of
+waiting for a quiet node per cell, spent only when the node is busy; a quiet node still passes on
+attempt 1). Requeueing an arm on 75 needs the toolkit's `record_run.py`, which this repository does
+not carry, so it is not done here. The failure line now names the threads on the measured CPUs
+(`pid/tid: comm`) as this run's own tree or foreign.

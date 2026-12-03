@@ -20,6 +20,9 @@ def count(kind):
     value = int(path.read_text())+1 if path.exists() else 1
     path.write_text(str(value))
     return value
+if name == 'python3' and sys.argv[2:3] == ['who']:
+    print('idle_cpus: running on cpus ' + sys.argv[3] + ': FAKE-WHO ' + ' '.join(sys.argv[4:]), file=sys.stderr)
+    sys.exit(0)
 if name == 'python3':
     n = count('checks')
     bad = str(n) in os.environ.get('FAIL_CHECKS','').split(',')
@@ -143,6 +146,41 @@ class PinnedTest(unittest.TestCase):
         result = subprocess.run(['bash',str(PINNED),'4','--',str(bindir/'writer')],
                                 env=env,text=True,capture_output=True,cwd=root)
         return root, local, result
+
+    def test_exit_75_names_the_run_and_who_the_guard_found(self):
+        # Every attempt fails the pre-run check: nothing ran, the verdict is 75 and carries the who-line.
+        root, _, result = self._run_evidence(0, FAIL_CHECKS='1,2', PINNED_RETRIES='2')
+        self.assertEqual(result.returncode, 75)
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertEqual(
+            last.split(' (exit 75')[0],
+            'pinned.sh: no valid run on cpus 4 after 2 attempts of 0s')
+        self.assertRegex(last, r"\(exit 75 is the guard's verdict, not a failed cell\); "
+                               r'idle_cpus: running on cpus 4: FAKE-WHO --own \d+ --own \d+$')
+
+    def test_a_failed_cell_is_listed_refused_at_publication_and_does_not_stop_the_next_cell(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('failed_cells', Path(__file__).with_name('failed_cells.py'))
+        fc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fc)
+        tmp = tempfile.TemporaryDirectory(prefix='run ')
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)/'run'
+        run.mkdir()
+        # cell 1: the child exits 1 and is archived beside its CSV; cell 2 (a fresh invocation) still runs.
+        _, _, bad = self._run_evidence(1, PINNED_CSV=str(run/'cell1.csv'))
+        self.assertEqual(bad.returncode, 76)
+        _, _, good = self._run_evidence(0, PINNED_CSV=str(run/'cell2.csv'))
+        self.assertEqual(good.returncode, 0)
+        (run/'cell2.csv').write_text('fake,1\n')
+        [rec] = fc.failed(run)
+        self.assertEqual((rec['cell'], rec['status']), ('cell1.csv', 1))
+        self.assertTrue((Path(rec['archive'])/'command.stderr').exists())
+        self.assertIn('`cell1.csv`: status 1', fc.section(run))
+        self.assertEqual(fc.main(['guard', str(run)]), 1)       # publication refuses
+        self.assertEqual(fc.main(['all-failed', str(run)]), 0)  # one good cell: keep going
+        (run/'cell2.csv').unlink()
+        self.assertEqual(fc.main(['all-failed', str(run)]), 1)  # every cell failed: stop
 
     def test_placement_is_declared_by_default_and_the_harness_is_told(self):
         # #172: the command is pinned with taskset and the harness learns the CPUs were declared.

@@ -21,6 +21,7 @@ Linux with the standard library only.
 
     idle_cpus.py pick N [--seconds S] [--max-busy F]   # prints e.g. 8,9,10,11
     idle_cpus.py check CPUS [--seconds S] [--max-busy F]
+    idle_cpus.py who CPUS --own PID [--own PID ...]   # running threads on CPUS: own tree vs foreign
 
 `pick` exits 2 when no L3 domain has N idle CPUs; `check` exits 1 when a CPU
 or one of its siblings is busy. Both exit 3 off Linux (CPU affinity is
@@ -123,9 +124,68 @@ def pick(root: Path, n: int, frac: dict[int, float], max_busy: float) -> list[in
     return None if best is None else best[:n]
 
 
+def parse_stat(text: str) -> tuple[str, str, int, int]:
+    """`/proc/.../stat` -> (comm, state, ppid, last cpu); comm may contain spaces and parentheses."""
+    head, _, tail = text.rpartition(")")
+    f = tail.split()  # f[0] state (field 3), f[1] ppid (field 4), f[36] processor (field 39)
+    return head.partition("(")[2], f[0], int(f[1]), int(f[36])
+
+
+def running_threads(root: Path, cpus: set[int]) -> list[tuple[int, int, str]]:
+    """(pid, tid, comm) of threads in state R whose last CPU is in `cpus`.
+
+    Reads `proc/<pid>/task/<tid>/stat` only (no new dependency); a thread that exits mid-scan is skipped.
+    """
+    out = []
+    for pdir in (root / "proc").iterdir():
+        if not pdir.name.isdigit():
+            continue
+        try:
+            tasks = list((pdir / "task").iterdir())
+        except OSError:
+            continue
+        for t in tasks:
+            try:
+                comm, state, _, cpu = parse_stat((t / "stat").read_text())
+            except (OSError, IndexError, ValueError):
+                continue
+            if state == "R" and cpu in cpus:
+                out.append((int(pdir.name), int(t.name), comm))
+    return out
+
+
+def busy_threads_line(root: Path, cpu_list: str, own: list[int]) -> str:
+    """One line naming who ran on the measured CPUs: `pid/tid: comm`, own tree first, then foreign."""
+    cpus = set(with_cache_peers(root, parse_cpu_list(cpu_list)))
+    threads = running_threads(root, cpus)
+    ppids = {}
+    for pdir in (root / "proc").iterdir():
+        if pdir.name.isdigit():
+            try:
+                ppids[int(pdir.name)] = parse_stat((pdir / "stat").read_text())[2]
+            except (OSError, IndexError, ValueError):
+                pass
+
+    def is_own(pid: int) -> bool:
+        seen = 0
+        while pid > 1 and seen < 64:
+            if pid in own:
+                return True
+            pid, seen = ppids.get(pid, 0), seen + 1
+        return False
+
+    mine = sorted(f"{p}/{t}: {c}" for p, t, c in threads if is_own(p))
+    foreign = sorted(f"{p}/{t}: {c}" for p, t, c in threads if not is_own(p))
+    return (f"idle_cpus: running on cpus {cpu_list}: own tree ({len(mine)}) [{'; '.join(mine)}]; "
+            f"foreign ({len(foreign)}) [{'; '.join(foreign)}]")
+
+
 def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("who", help="name the running threads on CPUS, split into own tree and foreign (#183)")
+    w.add_argument("arg", help="a CPU list")
+    w.add_argument("--own", type=int, action="append", default=[], help="a pid whose subtree is this run's own")
     for name in ("pick", "check"):
         p = sub.add_parser(name)
         p.add_argument("arg", help="number of CPUs (pick) or a CPU list (check)")
@@ -135,6 +195,9 @@ def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep
     if not (root / "proc/stat").exists() or (root == Path("/") and not sys.platform.startswith("linux")):
         print("idle_cpus: not Linux; CPU pinning is unavailable on this host", file=sys.stderr)
         return 3
+    if a.cmd == "who":
+        print(busy_threads_line(root, a.arg, a.own), file=sys.stderr)
+        return 0
     frac = busy_fractions(root, a.seconds, sleep)
     if a.cmd == "pick":
         got = pick(root, int(a.arg), frac, a.max_busy)
