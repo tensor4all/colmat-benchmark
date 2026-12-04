@@ -76,6 +76,12 @@ where
 pub struct Op {
     /// A truthful note recorded in the CSV (`block`, or why a route differs).
     pub note: String,
+    /// The vendor workspace this op sized at construction, recorded in the CSV's
+    /// `vendor_workspace` column. Empty for every op but the vendor `?trsyl3` rows, which carry
+    /// what the routine's own `LDSWORK = -1` query returned. It is not part of the note: the note
+    /// is the join key (`KEY` in `scripts/gen_comparison.py`), and a vendor note that differed from
+    /// colmat's would drop the pair from the page.
+    pub workspace: String,
     steps: Box<dyn Steps>,
 }
 
@@ -98,8 +104,14 @@ impl Op {
         }
         Op {
             note: self.note,
+            workspace: self.workspace,
             steps: Box::new(NoRun(self.steps)),
         }
+    }
+    /// The same op, recording `workspace` in the CSV's `vendor_workspace` column.
+    pub fn with_workspace(mut self, workspace: String) -> Op {
+        self.workspace = workspace;
+        self
     }
     pub fn prepare(&mut self) -> Result<(), String> {
         self.steps.prepare()
@@ -122,6 +134,7 @@ pub fn op_from<S: Send + 'static>(
 ) -> Op {
     Op {
         note,
+        workspace: String::new(),
         steps: Box::new(Closures {
             state,
             prepare,
@@ -722,6 +735,195 @@ mod tests {
             .map(|(_, route)| *route)
             .expect("full_piv_lu's route difference is recorded");
         assert!(route.contains("unblocked ?getc2") && route.contains("blocked full_piv_lu"));
+    }
+
+    /// **The Sylvester rows honour the same contract as every other family** (`sylvester.rs`): a
+    /// check passes on the computed result and rejects a result that was never computed, nothing is
+    /// allocated inside a timed `run`, and a vendor row pairs only with colmat notes it can be
+    /// divided by. They are tested here, not through `FAMILIES`, because that list drives tests at
+    /// `batch: 2` and a non-square shape, which these families (one problem; `continuous_lyapunov`
+    /// square) answer with a skip. Where the colmat checkout has no Sylvester API every colmat cell
+    /// is a skip and the loop has nothing to time.
+    #[test]
+    fn sylvester_rows_honour_the_contract() {
+        let _budget = hold_budget();
+        set_budget(1);
+        for row in crate::engine_rows() {
+            for &family in crate::sylvester::FAMILIES {
+                for dtype in [Dtype::F64, Dtype::C64] {
+                    // 24 > 8, the smallest `?trsyl3` tile, so the blocked rows run more than one
+                    // tile; the rectangular shape exercises m != n
+                    for (m, n) in [(24, 24), (24, 40)] {
+                        if family == "continuous_lyapunov" && m != n {
+                            continue;
+                        }
+                        let case = Case { m, n, k: None, batch: 1 };
+                        let ops = match crate::ops_for(&row, dtype, family, case, Order::F) {
+                            Ok(ops) => ops,
+                            // only the documented skips: a real construction failure must fail
+                            Err(e) => {
+                                let known = [
+                                    "no Sylvester API",
+                                    "no upstream row",
+                                    "no vendor library",
+                                    "no vendor row",
+                                ];
+                                assert!(
+                                    known.iter().any(|k| e.contains(k)),
+                                    "{row} {family} {} {m}x{n}: unexpected skip: {e}",
+                                    dtype.label()
+                                );
+                                continue;
+                            }
+                        };
+                        for mut op in ops {
+                            let what = format!(
+                                "{row} {family} {} {m}x{n} [{}]",
+                                dtype.label(),
+                                op.note
+                            );
+                            // one identical call first: the packing buffers of the gemm the
+                            // blocked path calls grow lazily on a shape's first use, and the
+                            // timing loop primes before it times (`colmat-rs`
+                            // `tests/sylvester_no_alloc.rs` warms the same way)
+                            op.prepare().unwrap();
+                            op.run(Token::none()).unwrap();
+                            op.prepare().unwrap();
+                            let _ = alloc_probe::take();
+                            op.run(Token::none()).unwrap();
+                            let (allocs, frees) = alloc_probe::take();
+                            assert_eq!((allocs, frees), (0, 0), "{what}: allocates inside the run");
+                            op.check().unwrap_or_else(|e| panic!("{what}: {e}"));
+                            let mut op = op.without_run();
+                            op.prepare().unwrap();
+                            op.run(Token::none()).unwrap();
+                            assert!(
+                                !matches!(catch_unwind(AssertUnwindSafe(|| op.check())), Ok(Ok(()))),
+                                "{what}: checked a result that was never computed"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The vendor `trsyl` rows are a subset of the colmat rows' notes (`unblocked`, `blocked`), the
+    /// colmat row alone carries `auto`, and the drivers carry one unlabelled row on both sides.
+    #[test]
+    fn sylvester_notes_pair() {
+        let _budget = hold_budget();
+        set_budget(1);
+        let case = Case { m: 16, n: 16, k: None, batch: 1 };
+        let notes = |row: &str, family: &str| -> Option<Vec<String>> {
+            crate::ops_for(row, Dtype::F64, family, case, Order::F)
+                .ok()
+                .map(|ops| ops.into_iter().map(|op| op.note).collect())
+        };
+        if let Some(colmat) = notes(crate::ROW_COLMAT, "trsyl") {
+            assert_eq!(colmat, ["unblocked", "blocked", "auto"]);
+        }
+        if vendor::NAME == "none" {
+            return;
+        }
+        let row = crate::lapack::row_name().to_owned();
+        let vendor_notes = notes(&row, "trsyl").expect("the vendor has a ?trsyl row");
+        assert_eq!(vendor_notes[0], "unblocked");
+        for note in &vendor_notes {
+            assert!(["unblocked", "blocked"].contains(&note.as_str()), "{note}");
+        }
+        assert_eq!(
+            vendor_notes.contains(&"blocked".to_owned()),
+            crate::sylvester_vendor::HAS_TRSYL3
+        );
+        for family in ["sylvester", "continuous_lyapunov"] {
+            assert_eq!(notes(&row, family).unwrap(), [""], "{family}");
+            if let Some(colmat) = notes(crate::ROW_COLMAT, family) {
+                assert_eq!(colmat, [""], "{family}");
+            }
+        }
+        assert!(notes(&row, "trsyl_block").is_none(), "the vendor has no tile-size knob");
+    }
+
+    /// **`vendor_workspace` is filled exactly on the vendor `?trsyl3` cells.** Every op of every
+    /// row and every family the harness knows carries an empty workspace, except the vendor `trsyl`
+    /// op with the note `blocked`: that one carries what `?trsyl3`'s `LDSWORK = -1` query returned
+    /// (`ldswork`, the `swork` column count, and for `dtrsyl3` the `iwork` length). The note stays
+    /// `blocked` verbatim, so the pair with colmat's `blocked` row survives (`sylvester_notes_pair`).
+    /// Where the vendor binds `?trsyl3`, the test also requires that it saw such a cell, so a later
+    /// row cannot drop the value and still pass here.
+    #[test]
+    fn vendor_workspace_only_on_vendor_trsyl3() {
+        let _budget = hold_budget();
+        set_budget(1);
+        let vendor_row = crate::lapack::row_name().to_owned();
+        let mut trsyl3_cells = 0;
+        for row in crate::engine_rows() {
+            for &family in crate::ALL_FAMILIES {
+                for dtype in [Dtype::F64, Dtype::C64] {
+                    for (m, n) in [(24, 24), (24, 40)] {
+                        let case = Case {
+                            m,
+                            n,
+                            k: None,
+                            batch: 1,
+                        };
+                        let Ok(ops) = crate::ops_for(&row, dtype, family, case, Order::F) else {
+                            continue;
+                        };
+                        for op in ops {
+                            let what =
+                                format!("{row} {family} {} {m}x{n} [{}]", dtype.label(), op.note);
+                            let is_trsyl3 =
+                                row == vendor_row && family == "trsyl" && op.note == "blocked";
+                            if !is_trsyl3 {
+                                assert!(
+                                    op.workspace.is_empty(),
+                                    "{what}: carries a workspace {:?}",
+                                    op.workspace
+                                );
+                                continue;
+                            }
+                            trsyl3_cells += 1;
+                            let fields: Vec<(&str, usize)> = op
+                                .workspace
+                                .split(';')
+                                .map(|kv| {
+                                    let (k, v) = kv
+                                        .split_once('=')
+                                        .unwrap_or_else(|| panic!("{what}: {kv:?}"));
+                                    (
+                                        k,
+                                        v.parse().unwrap_or_else(|e| panic!("{what}: {kv:?}: {e}")),
+                                    )
+                                })
+                                .collect();
+                            let keys: Vec<&str> = fields.iter().map(|(k, _)| *k).collect();
+                            let expected: &[&str] = if dtype == Dtype::F64 {
+                                &["ldswork", "swork_cols", "iwork"]
+                            } else {
+                                &["ldswork", "swork_cols"]
+                            };
+                            assert_eq!(keys, expected, "{what}: {:?}", op.workspace);
+                            assert!(
+                                fields.iter().all(|(_, v)| *v >= 1),
+                                "{what}: {:?}",
+                                op.workspace
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if vendor::NAME != "none" && crate::sylvester_vendor::HAS_TRSYL3 {
+            // two dtypes x two shapes of the one `blocked` vendor op
+            assert_eq!(
+                trsyl3_cells, 4,
+                "the vendor ?trsyl3 cells lost their workspace record"
+            );
+        } else {
+            assert_eq!(trsyl3_cells, 0);
+        }
     }
 
     /// **The page divides like with like.** The joined page's cell key includes the `note`
