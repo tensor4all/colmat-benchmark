@@ -84,12 +84,22 @@ run outside a Slurm job or without `srun` rather than fall back. `ohtaka-cpu` is
 without naming CPUs, which is a declaration again) and their pages say "declared set". The page of every dataset
 carries one line saying which: "(a) allocated" or "(b) declared set".
 
-**The profile's `placement` reaches the run (#178).** `scripts/record_run.py` exports it as `PINNED_PLACEMENT`
-for the profile it records (an ambient value that contradicts the profile is refused), and
-`scripts/test_placement.py` runs `pinned.sh` under that environment and fails if the run's placement is not the
-declared one. For `allocated` the launch wrapper must not run `record_run.py` under an outer `taskset`
-(`taskset -c 64-127 python ...`): `srun` inherits the mask and Slurm's placement cannot take effect. Keep the
-recorder off the measured CPUs through the allocation, not through an outer mask.
+**The profile's `placement` reaches the run (#178).** The toolkit's recorder already sets `PINNED_PLACEMENT` for
+the timing steps (campaign-toolkit @33bf3a3); `scripts/record_run.py` does it too, on purpose (two owners),
+and adds: an ambient value that contradicts the profile is refused; the variable is in `os.environ`, so the
+toolkit's verify subprocess, which inherits it, launches the verify cells of an `allocated` profile through
+`srun` as well; an `allocated` profile is refused up front outside a Slurm job or without `srun`. An absent
+`placement` means `allocated` (the toolkit default), never `pinned.sh`'s own `declared`; `zen2-cpu`,
+`evo2-zen5-16c` and `minisforum-p-core` resolve from the package without the field, so they need
+`placement: declared` there (package side) before their next run on a non-Slurm host.
+`scripts/test_placement.py` runs `record_run.main` for every profile `descriptor.profiles()` resolves, then
+`pinned.sh` under the resulting environment, and fails if the placement or the launch route differs from the
+declaration (it fails if the `apply_placement` call in `main` is removed).
+Hypothesis, measured in #192: for `allocated` the launch wrapper should not run `record_run.py` under an outer
+`taskset` (`taskset -c 64-127 python ...`), because `srun` might inherit the mask and defeat Slurm's
+placement. Whether the client-side mask is inherited by the step task is not demonstrated here; the one
+recorded `allocated` run had an unpinned recorder (`observer.affinity: 0-127`). Where the observer then runs
+inside a single `srun -c128` job is also open: #192.
 
 ## Timing discipline
 

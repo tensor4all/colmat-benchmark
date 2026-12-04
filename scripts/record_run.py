@@ -25,9 +25,10 @@ still bypasses the check.
 """
 import os
 import pathlib
+import shutil
 import sys
 
-from campaign_toolkit import descriptor, hostinfo
+from campaign_toolkit import allocation, descriptor, hostinfo
 from campaign_toolkit.campaign import load, run_spec
 from campaign_toolkit import record_run as _toolkit_record_run
 from campaign_toolkit.record_run import main as record_run_main
@@ -137,28 +138,35 @@ def allow_os_shared(profile):
         setattr(_toolkit_record_run, name, skipped(name))
 
 
-PLACEMENTS = ("declared", "allocated")
-
-
-def apply_placement(profile, environ=None):
+def apply_placement(profile, environ=None, which=None):
     """Hand the profile's `placement` to `pinned.sh` as `PINNED_PLACEMENT` (#178).
 
-    The field used to be documentation: `pinned.sh` read `PINNED_PLACEMENT` with a `declared` default and
-    nothing set it, so an `allocated` profile ran, and was recorded, `declared`. A profile without the field
-    clears the variable (pinned.sh's own default applies); an ambient value that contradicts the profile is
-    refused, not overridden silently, because the operator believes the run is placed as they exported."""
+    The toolkit's recorder also sets it for the timing steps (campaign_toolkit/record_run.py @33bf3a3); this
+    is deliberate defence in depth with two additions: the contradiction refusal below, and the variable in
+    `os.environ`, which the toolkit's verify subprocess inherits, so the verify cells of an `allocated`
+    profile go through `srun` too. An absent field means `allocated`, as in the toolkit (profile.schema.json,
+    `profile.get("placement", "allocated")`), never pinned.sh's own `declared` default. An ambient value that
+    contradicts the profile is refused, not overridden silently, because the operator believes the run is
+    placed as they exported. `allocated` needs a Slurm job and `srun`; that is refused here, before the
+    build, and not at pinned.sh's exit 2 after it."""
     environ = os.environ if environ is None else environ
-    wanted = profile.get("placement")
+    which = shutil.which if which is None else which
+    wanted = profile.get("placement", "allocated")
     ambient = environ.get("PINNED_PLACEMENT")
-    if wanted is None:
-        environ.pop("PINNED_PLACEMENT", None)
-        return None
-    if wanted not in PLACEMENTS:
+    if wanted not in allocation.PLACEMENTS:
         sys.exit(f"ERROR: profile {profile['name']!r} declares placement {wanted!r}; it must be one of "
-                 f"{', '.join(PLACEMENTS)}. Nothing was written.")
+                 f"{', '.join(allocation.PLACEMENTS)}. Nothing was written.")
     if ambient not in (None, "", wanted):
         sys.exit(f"ERROR: PINNED_PLACEMENT={ambient} in the environment contradicts profile "
-                 f"{profile['name']!r}, which declares placement: {wanted}. Unset it. Nothing was written.")
+                 f"{profile['name']!r}, which declares placement: {wanted}"
+                 f"{'' if 'placement' in profile else ' (absent means allocated, the toolkit default)'}. "
+                 f"Unset it. Nothing was written.")
+    if wanted == "allocated" and not (environ.get("SLURM_JOB_ID") and which("srun")):
+        sys.exit(f"ERROR: profile {profile['name']!r} has placement: allocated"
+                 f"{'' if 'placement' in profile else ' (absent means allocated, the toolkit default)'}, "
+                 f"which launches each row with srun inside a Slurm job; SLURM_JOB_ID or srun is missing "
+                 f"here. Run it in an allocation, or declare `placement: declared` for the profile. "
+                 f"Nothing was written.")
     environ["PINNED_PLACEMENT"] = wanted
     return wanted
 

@@ -5,10 +5,14 @@ The flag asserted a guarantee that nothing enforced: the toolkit judged the reco
 `srun -c <threads>`; `declared`: pinned with taskset, the page says "declared set") and the judge refuses a
 sidecar that says anything else, so a dataset cannot publish a row that contradicts the flag."""
 from pathlib import Path
+import os
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import yaml
-from campaign_toolkit import allocation
+from campaign_toolkit import allocation, descriptor
 
 import record_run
 import test_pinned
@@ -17,8 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def measured_profiles():
-    declared = yaml.safe_load((ROOT / 'benchmarks/profiles.yaml').read_text())['profiles']
-    return [p for p in declared if isinstance(p, dict) and not p.get('retired') and p.get('role') == 'measurement']
+    """The profiles the recorder uses: descriptor.profiles() resolves the string references (zen2-cpu,
+    evo2-zen5-16c, minisforum-p-core) from the toolkit package, which the raw YAML does not show."""
+    return [p for p in descriptor.set_root(ROOT).profiles() if not p.get('retired') and p.get('role') == 'measurement']
 
 
 def required(profile):
@@ -38,11 +43,12 @@ class PlacementAgreesWithTheFlagTest(unittest.TestCase):
         campaign = yaml.safe_load((ROOT / 'benchmarks/campaign.yaml').read_text())
         self.assertIs(campaign['measured']['require_allocation'], True)
 
-    def test_every_measured_profile_states_its_placement(self):
-        # allocated is the toolkit default, so a withdrawal is explicit; and a profile never leaves it implicit here
+    def test_every_measured_profile_has_a_known_placement(self):
+        # absent means allocated (toolkit default); the string-referenced profiles resolve from the package
+        # without the field, so their effective placement is allocated until the package declares otherwise
         for p in measured_profiles():
             with self.subTest(profile=p['name']):
-                self.assertIn(p.get('placement'), ('allocated', 'declared'))
+                self.assertIn(required(p), allocation.PLACEMENTS)
 
     def test_a_row_whose_sidecar_contradicts_the_profile_cannot_publish(self):
         for p in measured_profiles():
@@ -68,46 +74,90 @@ class PlacementAgreesWithTheFlagTest(unittest.TestCase):
         self.assertTrue(verdict(p, row, 'allocated')['ok'])
 
 
+@unittest.skipUnless(sys.platform.startswith('linux'), 'pinned.sh runs on Linux')
 class ProfilePlacementReachesTheRunTest(unittest.TestCase):
-    """#178: the profile's `placement` is consumed. Take the environment `record_run` builds for the profile,
-    run `pinned.sh` under it with fake programs, and compare what the harness was told with what the profile
-    declares -- so a profile whose placement nothing plumbs through fails here, not on the cluster."""
+    """#178: the profile's `placement` is consumed. Run `record_run.main` (the toolkit recorder mocked) for each
+    profile the recorder resolves, take the environment it leaves, run `pinned.sh` under it with fake programs
+    and compare what the harness was told, and how it was launched, with what the profile declares. Deleting
+    the `apply_placement(profile)` call in `main` turns this red."""
 
-    def launched_with(self, profile, environ):
-        t = test_pinned.PinnedTest('test_placement_is_declared_by_default_and_the_harness_is_told')
-        self.addCleanup(t.doCleanups)
-        extra = {k: v for k, v in environ.items() if k == 'PINNED_PLACEMENT'}
+    def environment_left_by_main(self, name, ambient=None, slurm=True):
+        seen = {}
+
+        def recorder(argv, root=None):
+            seen.update(os.environ)
+            return 0
+        env = {'PINNED_PLACEMENT': ambient} if ambient else {}
+        if slurm:
+            env['SLURM_JOB_ID'] = '7'
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(record_run, 'record_run_main', recorder), \
+                mock.patch.object(record_run, 'require_host'), \
+                mock.patch.object(record_run.shutil, 'which', return_value='/usr/bin/srun'):
+            if not ambient:
+                os.environ.pop('PINNED_PLACEMENT', None)
+            if not slurm:
+                os.environ.pop('SLURM_JOB_ID', None)
+            record_run.main([name], root=ROOT)
+        return seen
+
+    def launched_with(self, environ):
+        extra = {k: environ[k] for k in ('PINNED_PLACEMENT', 'SLURM_JOB_ID') if k in environ}
         if extra.get('PINNED_PLACEMENT') == 'allocated':
-            extra['SLURM_JOB_ID'] = '7'
-            extra['PINNED_EVIDENCE_DIR'] = str(Path(__import__('tempfile').gettempdir()) / 'placement-test-ev')
-        root, _, result = t._run_evidence(0, **extra)
+            extra['PINNED_EVIDENCE_DIR'] = str(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        root, _, result = test_pinned.run_evidence(self.addCleanup, 0, **extra)
         self.assertEqual(result.returncode, 0, result.stderr)
         return (root / 'placement').read_text(), (root / 'srun').exists(), (root / 'taskset').exists()
 
     def test_every_measured_profile_runs_with_the_placement_it_declares(self):
         for p in measured_profiles():
             with self.subTest(profile=p['name']):
-                environ = {}
-                record_run.apply_placement(p, environ)
-                used, srun, taskset = self.launched_with(p, environ)
-                self.assertEqual(used, p['placement'], f"{p['name']} declares {p['placement']} but the run used {used}")
-                self.assertEqual((srun, taskset), (p['placement'] == 'allocated', p['placement'] == 'declared'))
+                environ = self.environment_left_by_main(p['name'])
+                used, srun, taskset = self.launched_with(environ)
+                self.assertEqual(used, required(p), f"{p['name']} declares {required(p)} but the run used {used}")
+                self.assertEqual((srun, taskset), (required(p) == 'allocated', required(p) == 'declared'))
 
-    def test_a_run_that_does_not_set_the_placement_is_caught_for_an_allocated_profile(self):
-        p = next(p for p in measured_profiles() if p['name'] == 'ohtaka-cpu')
-        used, _, _ = self.launched_with(p, {})  # what the recorder did before #178: nothing set
-        self.assertNotEqual(used, p['placement'])
+    def test_the_declared_and_allocated_profiles_are_both_covered(self):
+        self.assertEqual({required(p) for p in measured_profiles()}, {'allocated', 'declared'})
+        self.assertTrue({'zen2-cpu', 'evo2-zen5-16c', 'minisforum-p-core'} <= {p['name'] for p in measured_profiles()})
 
-    def test_a_contradicting_ambient_value_is_refused(self):
-        p = next(p for p in measured_profiles() if p['name'] == 'ohtaka-cpu')
+    def test_a_profile_without_the_field_is_allocated_not_declared(self):
+        # the toolkit default; the three string-referenced profiles are in this case today
+        environ = {}
+        self.assertEqual(record_run.apply_placement({'name': 'x'}, {'SLURM_JOB_ID': '7'}, which=lambda _: 'srun'), 'allocated')
         with self.assertRaises(SystemExit) as raised:
-            record_run.apply_placement(p, {'PINNED_PLACEMENT': 'declared'})
-        self.assertIn('contradicts', str(raised.exception))
+            record_run.apply_placement({'name': 'x'}, {'PINNED_PLACEMENT': 'declared', 'SLURM_JOB_ID': '7'},
+                                       which=lambda _: 'srun')
+        self.assertIn('absent means allocated', str(raised.exception))
+        self.assertEqual(environ, {})
 
-    def test_a_profile_without_the_field_clears_a_stale_value(self):
-        environ = {'PINNED_PLACEMENT': 'allocated'}
-        self.assertIsNone(record_run.apply_placement({'name': 'x'}, environ))
-        self.assertNotIn('PINNED_PLACEMENT', environ)
+    def test_a_run_that_does_not_set_the_placement_is_pinned_shs_default(self):
+        # what pinned.sh does when nothing sets the variable; main() must never leave it to this default
+        used, _, _ = self.launched_with({})
+        self.assertEqual(used, 'declared')
+
+    def test_a_contradicting_ambient_value_is_refused_by_main(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.environment_left_by_main('ohtaka-cpu', ambient='declared')
+        self.assertIn('contradicts', str(raised.exception))
+        with self.assertRaises(SystemExit):
+            self.environment_left_by_main('zen2-64-smt-off', ambient='allocated')
+
+    def test_an_agreeing_ambient_value_passes(self):
+        self.assertEqual(self.environment_left_by_main('zen2-64-smt-off', ambient='declared')['PINNED_PLACEMENT'], 'declared')
+
+    def test_allocated_outside_a_slurm_job_is_refused_before_the_build(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.environment_left_by_main('ohtaka-cpu', slurm=False)
+        self.assertIn('SLURM_JOB_ID or srun is missing', str(raised.exception))
+        self.assertIn('Nothing was written', str(raised.exception))
+
+    def test_a_declared_profile_needs_no_slurm(self):
+        self.assertEqual(self.environment_left_by_main('zen2-64-smt-off', slurm=False)['PINNED_PLACEMENT'], 'declared')
+
+    def test_the_variable_is_in_os_environ_for_the_toolkit_verify_subprocess(self):
+        # (b): the toolkit's verify call passes no env=, so it inherits os.environ; it must carry the placement
+        self.assertEqual(self.environment_left_by_main('ohtaka-cpu')['PINNED_PLACEMENT'], 'allocated')
 
 
 if __name__ == '__main__':
