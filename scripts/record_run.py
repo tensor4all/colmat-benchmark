@@ -25,9 +25,10 @@ still bypasses the check.
 """
 import os
 import pathlib
+import shutil
 import sys
 
-from campaign_toolkit import descriptor, hostinfo
+from campaign_toolkit import allocation, descriptor, hostinfo
 from campaign_toolkit.campaign import load, run_spec
 from campaign_toolkit import record_run as _toolkit_record_run
 from campaign_toolkit.record_run import main as record_run_main
@@ -137,6 +138,42 @@ def allow_os_shared(profile):
         setattr(_toolkit_record_run, name, skipped(name))
 
 
+def apply_placement(profile, environ=None, which=None):
+    """Hand the profile's `placement` to `pinned.sh` as `PINNED_PLACEMENT` (#178).
+
+    The toolkit's recorder also does this (campaign_toolkit/record_run.py @33bf3a3): it snapshots `os.environ`
+    and then sets `PINNED_PLACEMENT` from the profile when the field exists, and passes that environment to
+    both the verify and the timing steps. For a profile that declares `placement` the shim therefore adds only
+    the contradiction refusal below, which the toolkit would otherwise overwrite silently. For a profile
+    **without** the field the toolkit leaves the ambient value alone and `pinned.sh`'s own default would say
+    `declared`, so the export into `os.environ` here is what makes both the verify and the timing cells follow
+    `allocated` - the case #178 is about. An absent field means `allocated`, as in the toolkit
+    (profile.schema.json, `profile.get("placement", "allocated")`), never pinned.sh's own `declared` default.
+    An ambient value that contradicts the profile is refused, not overridden silently, because the operator
+    believes the run is placed as they exported. `allocated` needs a Slurm job and `srun`; that is refused
+    here, before the build, and not at pinned.sh's exit 2 after it."""
+    environ = os.environ if environ is None else environ
+    which = shutil.which if which is None else which
+    wanted = profile.get("placement", "allocated")
+    ambient = environ.get("PINNED_PLACEMENT")
+    if wanted not in allocation.PLACEMENTS:
+        sys.exit(f"ERROR: profile {profile['name']!r} declares placement {wanted!r}; it must be one of "
+                 f"{', '.join(allocation.PLACEMENTS)}. Nothing was written.")
+    if ambient not in (None, "", wanted):
+        sys.exit(f"ERROR: PINNED_PLACEMENT={ambient} in the environment contradicts profile "
+                 f"{profile['name']!r}, which declares placement: {wanted}"
+                 f"{'' if 'placement' in profile else ' (absent means allocated, the toolkit default)'}. "
+                 f"Unset it. Nothing was written.")
+    if wanted == "allocated" and not (environ.get("SLURM_JOB_ID") and which("srun")):
+        sys.exit(f"ERROR: profile {profile['name']!r} has placement: allocated"
+                 f"{'' if 'placement' in profile else ' (absent means allocated, the toolkit default)'}, "
+                 f"which launches each row with srun inside a Slurm job; SLURM_JOB_ID or srun is missing "
+                 f"here. Run it in an allocation, or declare `placement: declared` for the profile. "
+                 f"Nothing was written.")
+    environ["PINNED_PLACEMENT"] = wanted
+    return wanted
+
+
 def main(argv=None, root=None, host_root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(root or pathlib.Path(__file__).resolve().parent.parent)
@@ -170,6 +207,7 @@ def main(argv=None, root=None, host_root="/"):
         # The recorder calls the harness with the static argv its descriptor declares, so the
         # profile reaches the harness through the environment it inherits.
         os.environ["FBENCH_PROFILE"] = profile["name"]
+        apply_placement(profile)
         if profile.get("os_shared"):
             allow_os_shared(profile)
     return record_run_main(argv, root=root)

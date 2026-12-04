@@ -102,6 +102,10 @@ profiles:
     # have given (the lowest free CPUs of the job); a different answer fails the run (campaign-toolkit
     # allocation.judge). The observer reservation is unchanged: the recorder still runs off the measured
     # CPUs and the idle guard still watches the row's list.
+    # The recorder consumes this field (#178): scripts/record_run.py exports it as PINNED_PLACEMENT (the toolkit
+    # does too) and scripts/test_placement.py fails if a run is not placed as declared. Hypothesis, measured in
+    # #192: an outer `taskset` around record_run.py may be inherited by srun and defeat Slurm's placement;
+    # until #192 says otherwise do not add one, and see AGENTS.md for the open observer question.
     placement: allocated
     description: >-
       2x AMD EPYC 7702 (Zen 2), 128 physical / 128 logical cores (SMT off), 8 NUMA nodes of 16

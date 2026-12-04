@@ -84,6 +84,26 @@ run outside a Slurm job or without `srun` rather than fall back. `ohtaka-cpu` is
 without naming CPUs, which is a declaration again) and their pages say "declared set". The page of every dataset
 carries one line saying which: "(a) allocated" or "(b) declared set".
 
+**The profile's `placement` reaches the run (#178).** The toolkit's recorder already snapshots `os.environ` and
+sets `PINNED_PLACEMENT` from the profile when the field exists, passing that environment to both the verify and
+the timing steps (campaign-toolkit @33bf3a3), so for a profile that declares `placement` `scripts/record_run.py`
+adds only the refusal of an ambient value that contradicts the profile — a value the toolkit would overwrite
+silently. For a profile **without** the field the toolkit leaves the ambient value alone and `pinned.sh`'s own
+default would say `declared`, so the shim's export into `os.environ` is what makes both the verify and the
+timing cells follow `allocated`: that is the case #178 is about. The shim also refuses an `allocated` profile
+up front, before the build, outside a Slurm job or without `srun`. An absent `placement` means `allocated` (the
+toolkit default), never `pinned.sh`'s own `declared`; `zen2-cpu`, `evo2-zen5-16c` and `minisforum-p-core`
+resolve from the package without the field, so they need `placement: declared` there (package side) before
+their next run on a non-Slurm host.
+`scripts/test_placement.py` runs `record_run.main` for every profile `descriptor.profiles()` resolves, then
+`pinned.sh` under the resulting environment, and fails if the placement or the launch route differs from the
+declaration (it fails if the `apply_placement` call in `main` is removed).
+Hypothesis, measured in #192: for `allocated` the launch wrapper should not run `record_run.py` under an outer
+`taskset` (`taskset -c 64-127 python ...`), because `srun` might inherit the mask and defeat Slurm's
+placement. Whether the client-side mask is inherited by the step task is not demonstrated here; the one
+recorded `allocated` run had an unpinned recorder (`observer.affinity: 0-127`). Where the observer then runs
+inside a single `srun -c128` job is also open: #192.
+
 ## Timing discipline
 
 One measurement at a time, and **no build while a measurement is running**. `scripts/record_run.py`

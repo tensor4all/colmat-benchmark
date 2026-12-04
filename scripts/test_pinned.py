@@ -69,6 +69,29 @@ raise RuntimeError(name)
 '''
 
 
+def run_evidence(add_cleanup, status, **extra_env):
+    """Run pinned.sh with fake programs; `add_cleanup` is a TestCase's addCleanup."""
+    tmp = tempfile.TemporaryDirectory(prefix='pinned evidence ')
+    add_cleanup(tmp.cleanup)
+    root = Path(tmp.name)
+    bindir = root/'bin'
+    bindir.mkdir()
+    script = bindir/'fake.py'
+    script.write_text(f'#!{sys.executable}\n'+FAKE)
+    script.chmod(0o755)
+    for program in ('python3','taskset','writer','srun','journalctl','dmesg'):
+        (bindir/program).symlink_to(script)
+    local = root/'node-local-tmp'
+    local.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('SLURM_', 'PINNED_'))}
+    env.update(PATH=str(bindir)+os.pathsep+os.environ['PATH'], SIM_ROOT=str(root),
+           TMPDIR=str(local), PINNED_WAIT='0',
+           PINNED_IDLE_SECONDS='0', COMMAND_STATUS=str(status), **{'FAIL_CHECKS': '', 'PINNED_RETRIES': '1', **extra_env})
+    result = subprocess.run(['bash',str(PINNED),'4','--',str(bindir/'writer')],
+                        env=env,text=True,capture_output=True,cwd=root)
+    return root, local, result
+
+
 @unittest.skipUnless(sys.platform.startswith('linux') and Path('/proc/stat').exists(), 'Linux guard branch')
 class PinnedTest(unittest.TestCase):
     def test_rejected_evidence_and_failure_paths(self):
@@ -136,25 +159,7 @@ class PinnedTest(unittest.TestCase):
                     self.assertIn('cpu16 busy=0.20 (cache peer)',result.stderr)
 
     def _run_evidence(self, status, **extra_env):
-        tmp = tempfile.TemporaryDirectory(prefix='pinned evidence ')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        bindir = root/'bin'
-        bindir.mkdir()
-        script = bindir/'fake.py'
-        script.write_text(f'#!{sys.executable}\n'+FAKE)
-        script.chmod(0o755)
-        for program in ('python3','taskset','writer','srun','journalctl','dmesg'):
-            (bindir/program).symlink_to(script)
-        local = root/'node-local-tmp'
-        local.mkdir()
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('SLURM_', 'PINNED_'))}
-        env.update(PATH=str(bindir)+os.pathsep+os.environ['PATH'], SIM_ROOT=str(root),
-                   TMPDIR=str(local), PINNED_WAIT='0',
-                   PINNED_IDLE_SECONDS='0', COMMAND_STATUS=str(status), **{'FAIL_CHECKS': '', 'PINNED_RETRIES': '1', **extra_env})
-        result = subprocess.run(['bash',str(PINNED),'4','--',str(bindir/'writer')],
-                                env=env,text=True,capture_output=True,cwd=root)
-        return root, local, result
+        return run_evidence(self.addCleanup, status, **extra_env)
 
     def test_exit_75_names_the_run_and_who_the_guard_found(self):
         # Every attempt fails the pre-run check: nothing ran, the verdict is 75 and carries the who-line.
