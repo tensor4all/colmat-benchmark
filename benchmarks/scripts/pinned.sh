@@ -153,6 +153,7 @@ exit_path_report() {  # $1 = events snapshot before, $2 = start epoch, $3 = arch
     local before=$1 start=$2 out=$3/exit-path.txt after d key v b any=0 log
     {
         echo "# exit path of the failed cell (#187): evidence for 'the kernel killed it' vs 'it chose to exit'"
+        echo "# note: the parent cgroup's counters also include sibling steps of the same job; a delta there is not necessarily this cell's"
         after=$(events_snapshot)
         if [[ -z $after ]]; then
             echo "cgroup memory.events: unavailable: no readable memory.events for this process's cgroup or its parent (cgroup v1, no /proc/self/cgroup, or not permitted)"
@@ -167,7 +168,10 @@ exit_path_report() {  # $1 = events snapshot before, $2 = start epoch, $3 = arch
         if [[ -n ${PINNED_KERNEL_LOG_FILE:-} ]]; then
             if [[ -r $PINNED_KERNEL_LOG_FILE ]]; then echo "kernel log since start (from $PINNED_KERNEL_LOG_FILE):"; tail -n 200 -- "$PINNED_KERNEL_LOG_FILE"
             else echo "kernel log: unavailable: cannot read $PINNED_KERNEL_LOG_FILE"; fi
-        elif command -v journalctl >/dev/null && log=$(journalctl -k --since "@$start" --no-pager 2>&1); then
+        elif command -v journalctl >/dev/null && log=$(journalctl -k --since "@$start" --no-pager 2>&1) \
+                && [[ -n $log ]] && ! grep -qiE 'no entries|no journal files|insufficient permissions|not seeing messages' <<< "$log"; then
+            # An unprivileged journalctl can exit 0 having seen nothing ("-- No entries --"): that is
+            # "unavailable", not "the kernel logged nothing", so it falls through to dmesg.
             echo "kernel log since start (journalctl -k --since @$start, last 200 lines):"; tail -n 200 <<< "$log"
         elif command -v dmesg >/dev/null && log=$(dmesg 2>&1); then
             echo "kernel log: journalctl unavailable; dmesg tail (NOT a delta; the last 200 lines, compare timestamps with start epoch $start):"; tail -n 200 <<< "$log"
