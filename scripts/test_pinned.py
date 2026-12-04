@@ -237,6 +237,55 @@ class PinnedTest(unittest.TestCase):
                 self.assertIn('boom: panicked', result.stderr, 'the child stderr is still echoed')
                 self.assertEqual(json.loads((archive/'failure.json').read_text())['status'], 1)
 
+    def test_a_failed_cell_records_its_exit_path_cgroup_and_kernel_log(self):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        cg = Path(shared.name)/'cg'
+        cg.mkdir()
+        (cg/'memory.events').write_text('low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\n')
+        klog = Path(shared.name)/'kern.log'
+        klog.write_text('Out of memory: Killed process 99 (bench)\n')
+        where = Path(shared.name)/'ev'
+        root, local, result = self._run_evidence(1, PINNED_EVIDENCE_DIR=str(where), PINNED_CGROUP_DIR=str(cg),
+                                                 PINNED_KERNEL_LOG_FILE=str(klog))
+        self.assertEqual(result.returncode, 76, result.stderr)
+        (archive,) = where.glob('pinned.failed.*')
+        text = (archive/'exit-path.txt').read_text()
+        self.assertIn(f'cgroup memory.events delta: {cg} oom_kill 1 -> 1 (+0)', text)  # fixed file: no change
+        self.assertIn('Out of memory: Killed process 99 (bench)', text)
+
+    def test_exit_path_delta_counts_only_what_happened_during_the_cell(self):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        cg = Path(shared.name)/'cg'
+        cg.mkdir()
+        before = f'{cg}\toom\t0\n{cg}\toom_kill\t0\n'
+        (cg/'memory.events').write_text('oom 1\noom_kill 1\n')
+        out = Path(shared.name)/'out'
+        out.mkdir()
+        src = subprocess.run(['sed', '-n', '/^cg_dirs() {/,/^keep=0$/p', str(PINNED)],
+                             text=True, capture_output=True, check=True).stdout.replace('\nkeep=0', '')
+        subprocess.run(['bash', '-c', src + 'exit_path_report "$1" 100 "$2"', 'x', before, str(out)],
+                       env={**os.environ, 'PINNED_CGROUP_DIR': str(cg),
+                            'PINNED_KERNEL_LOG_FILE': str(Path(shared.name)/'missing')}, check=True)
+        text = (out/'exit-path.txt').read_text()
+        self.assertIn(f'{cg} oom_kill 0 -> 1 (+1)', text)
+        self.assertIn('kernel log: unavailable: cannot read', text)
+
+    def test_unreadable_cgroup_is_recorded_as_unavailable_with_a_reason(self):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        where = Path(shared.name)/'ev'
+        empty = Path(shared.name)/'nocg'
+        empty.mkdir()
+        root, local, result = self._run_evidence(1, PINNED_EVIDENCE_DIR=str(where), PINNED_CGROUP_DIR=str(empty),
+                                                 PINNED_KERNEL_LOG_FILE=str(Path(shared.name)/'nolog'))
+        self.assertEqual(result.returncode, 76, result.stderr)
+        (archive,) = where.glob('pinned.failed.*')
+        text = (archive/'exit-path.txt').read_text()
+        self.assertIn('cgroup memory.events: unavailable: no readable memory.events', text)
+        self.assertIn('kernel log: unavailable', text)
+
     def test_a_killed_command_is_recorded_as_a_signal_not_an_ordinary_exit(self):
         shared = tempfile.TemporaryDirectory(prefix='shared fs ')
         self.addCleanup(shared.cleanup)
