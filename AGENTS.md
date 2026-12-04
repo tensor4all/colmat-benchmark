@@ -84,6 +84,13 @@ run outside a Slurm job or without `srun` rather than fall back. `ohtaka-cpu` is
 without naming CPUs, which is a declaration again) and their pages say "declared set". The page of every dataset
 carries one line saying which: "(a) allocated" or "(b) declared set".
 
+**The profile's `placement` reaches the run (#178).** `scripts/record_run.py` exports it as `PINNED_PLACEMENT`
+for the profile it records (an ambient value that contradicts the profile is refused), and
+`scripts/test_placement.py` runs `pinned.sh` under that environment and fails if the run's placement is not the
+declared one. For `allocated` the launch wrapper must not run `record_run.py` under an outer `taskset`
+(`taskset -c 64-127 python ...`): `srun` inherits the mask and Slurm's placement cannot take effect. Keep the
+recorder off the measured CPUs through the allocation, not through an outer mask.
+
 ## Timing discipline
 
 One measurement at a time, and **no build while a measurement is running**. `scripts/record_run.py`

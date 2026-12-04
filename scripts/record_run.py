@@ -137,6 +137,32 @@ def allow_os_shared(profile):
         setattr(_toolkit_record_run, name, skipped(name))
 
 
+PLACEMENTS = ("declared", "allocated")
+
+
+def apply_placement(profile, environ=None):
+    """Hand the profile's `placement` to `pinned.sh` as `PINNED_PLACEMENT` (#178).
+
+    The field used to be documentation: `pinned.sh` read `PINNED_PLACEMENT` with a `declared` default and
+    nothing set it, so an `allocated` profile ran, and was recorded, `declared`. A profile without the field
+    clears the variable (pinned.sh's own default applies); an ambient value that contradicts the profile is
+    refused, not overridden silently, because the operator believes the run is placed as they exported."""
+    environ = os.environ if environ is None else environ
+    wanted = profile.get("placement")
+    ambient = environ.get("PINNED_PLACEMENT")
+    if wanted is None:
+        environ.pop("PINNED_PLACEMENT", None)
+        return None
+    if wanted not in PLACEMENTS:
+        sys.exit(f"ERROR: profile {profile['name']!r} declares placement {wanted!r}; it must be one of "
+                 f"{', '.join(PLACEMENTS)}. Nothing was written.")
+    if ambient not in (None, "", wanted):
+        sys.exit(f"ERROR: PINNED_PLACEMENT={ambient} in the environment contradicts profile "
+                 f"{profile['name']!r}, which declares placement: {wanted}. Unset it. Nothing was written.")
+    environ["PINNED_PLACEMENT"] = wanted
+    return wanted
+
+
 def main(argv=None, root=None, host_root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(root or pathlib.Path(__file__).resolve().parent.parent)
@@ -170,6 +196,7 @@ def main(argv=None, root=None, host_root="/"):
         # The recorder calls the harness with the static argv its descriptor declares, so the
         # profile reaches the harness through the environment it inherits.
         os.environ["FBENCH_PROFILE"] = profile["name"]
+        apply_placement(profile)
         if profile.get("os_shared"):
             allow_os_shared(profile)
     return record_run_main(argv, root=root)

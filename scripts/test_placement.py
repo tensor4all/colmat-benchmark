@@ -10,6 +10,9 @@ import unittest
 import yaml
 from campaign_toolkit import allocation
 
+import record_run
+import test_pinned
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -63,6 +66,48 @@ class PlacementAgreesWithTheFlagTest(unittest.TestCase):
         row = next(r for r in p['thread_rows'] if r['threads'] == 16)
         self.assertFalse(verdict(p, row, 'declared')['ok'])
         self.assertTrue(verdict(p, row, 'allocated')['ok'])
+
+
+class ProfilePlacementReachesTheRunTest(unittest.TestCase):
+    """#178: the profile's `placement` is consumed. Take the environment `record_run` builds for the profile,
+    run `pinned.sh` under it with fake programs, and compare what the harness was told with what the profile
+    declares -- so a profile whose placement nothing plumbs through fails here, not on the cluster."""
+
+    def launched_with(self, profile, environ):
+        t = test_pinned.PinnedTest('test_placement_is_declared_by_default_and_the_harness_is_told')
+        self.addCleanup(t.doCleanups)
+        extra = {k: v for k, v in environ.items() if k == 'PINNED_PLACEMENT'}
+        if extra.get('PINNED_PLACEMENT') == 'allocated':
+            extra['SLURM_JOB_ID'] = '7'
+            extra['PINNED_EVIDENCE_DIR'] = str(Path(__import__('tempfile').gettempdir()) / 'placement-test-ev')
+        root, _, result = t._run_evidence(0, **extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (root / 'placement').read_text(), (root / 'srun').exists(), (root / 'taskset').exists()
+
+    def test_every_measured_profile_runs_with_the_placement_it_declares(self):
+        for p in measured_profiles():
+            with self.subTest(profile=p['name']):
+                environ = {}
+                record_run.apply_placement(p, environ)
+                used, srun, taskset = self.launched_with(p, environ)
+                self.assertEqual(used, p['placement'], f"{p['name']} declares {p['placement']} but the run used {used}")
+                self.assertEqual((srun, taskset), (p['placement'] == 'allocated', p['placement'] == 'declared'))
+
+    def test_a_run_that_does_not_set_the_placement_is_caught_for_an_allocated_profile(self):
+        p = next(p for p in measured_profiles() if p['name'] == 'ohtaka-cpu')
+        used, _, _ = self.launched_with(p, {})  # what the recorder did before #178: nothing set
+        self.assertNotEqual(used, p['placement'])
+
+    def test_a_contradicting_ambient_value_is_refused(self):
+        p = next(p for p in measured_profiles() if p['name'] == 'ohtaka-cpu')
+        with self.assertRaises(SystemExit) as raised:
+            record_run.apply_placement(p, {'PINNED_PLACEMENT': 'declared'})
+        self.assertIn('contradicts', str(raised.exception))
+
+    def test_a_profile_without_the_field_clears_a_stale_value(self):
+        environ = {'PINNED_PLACEMENT': 'allocated'}
+        self.assertIsNone(record_run.apply_placement({'name': 'x'}, environ))
+        self.assertNotIn('PINNED_PLACEMENT', environ)
 
 
 if __name__ == '__main__':

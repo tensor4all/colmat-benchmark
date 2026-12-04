@@ -102,6 +102,11 @@ profiles:
     # have given (the lowest free CPUs of the job); a different answer fails the run (campaign-toolkit
     # allocation.judge). The observer reservation is unchanged: the recorder still runs off the measured
     # CPUs and the idle guard still watches the row's list.
+    # The recorder consumes this field (#178): scripts/record_run.py exports it as PINNED_PLACEMENT, and
+    # scripts/test_placement.py fails if a run is not placed as declared. The launch wrapper must therefore NOT
+    # wrap record_run.py in an outer `taskset` (e.g. `taskset -c 64-127 python ...`): srun would inherit that
+    # mask, Slurm's placement could not take effect, and the sidecar would not match. Keep the recorder off the
+    # measured CPUs by other means (the job's own allocation / a non-overlapping row list), not by taskset.
     placement: allocated
     description: >-
       2x AMD EPYC 7702 (Zen 2), 128 physical / 128 logical cores (SMT off), 8 NUMA nodes of 16
