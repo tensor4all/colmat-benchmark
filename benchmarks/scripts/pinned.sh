@@ -16,7 +16,8 @@
 # (kept apart, and still echoed on this script's stderr), its exit status, a signal reading of that
 # status and the idle-guard snapshot taken before it ran are archived in one directory,
 # `<PINNED_CSV or evidence/pinned>.failed.XXXXXX/`, the path is printed on a `pinned.sh: cell failed:`
-# line, and the script exits 76 so a caller can record the cell as failed and go on to the next one.
+# line (with `exit-path.txt`, #187: cgroup memory.events delta and kernel-log delta, or why they are
+# unavailable), and the script exits 76 so a caller can record the cell as failed and go on to the next one.
 # There is no post-check and no retry: one failure, one archive. A status above 128 is, by the shell's
 # convention, death by signal (status-128); 137 (SIGKILL) is what the kernel's OOM killer sends.
 #
@@ -125,6 +126,60 @@ else
     guard=$(mktemp)
     errf=$(mktemp)
 fi
+
+# Exit path (#187): when a cell fails, say who ended it. Before the command runs we snapshot the
+# cgroup `memory.events` of this process's cgroup and of its parent (inside a Slurm job the srun step
+# is a sibling of this script's step, so the parent is the job cgroup, which covers it); after a
+# failure the delta of every counter (oom, oom_kill, ...) and the kernel log since the start go to
+# `exit-path.txt` in the archive. A source that cannot be read is written as "unavailable: <why>",
+# never left out. Test hooks: PINNED_CGROUP_DIR (a directory standing in for the cgroup),
+# PINNED_KERNEL_LOG_FILE (a file standing in for the kernel log).
+cg_dirs() {
+    local rel
+    if [[ -n ${PINNED_CGROUP_DIR:-} ]]; then echo "$PINNED_CGROUP_DIR"; return; fi
+    rel=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null) || rel=
+    [[ -n $rel ]] || return 0
+    echo "/sys/fs/cgroup$rel"
+    [[ $rel == / ]] || echo "/sys/fs/cgroup$(dirname -- "$rel")"
+}
+events_snapshot() {  # "<cgroup dir><TAB><counter><TAB><value>" per line
+    local d
+    while IFS= read -r d; do
+        [[ -r $d/memory.events ]] && awk -v d="$d" -v OFS='\t' '{print d, $1, $2}' "$d/memory.events"
+    done < <(cg_dirs)
+    return 0
+}
+exit_path_report() {  # $1 = events snapshot before, $2 = start epoch, $3 = archive dir
+    local before=$1 start=$2 out=$3/exit-path.txt after d key v b any=0 log
+    {
+        echo "# exit path of the failed cell (#187): evidence for 'the kernel killed it' vs 'it chose to exit'"
+        echo "# note: the parent cgroup's counters also include sibling steps of the same job; a delta there is not necessarily this cell's"
+        after=$(events_snapshot)
+        if [[ -z $after ]]; then
+            echo "cgroup memory.events: unavailable: no readable memory.events for this process's cgroup or its parent (cgroup v1, no /proc/self/cgroup, or not permitted)"
+        else
+            while IFS=$'\t' read -r d key v; do
+                b=$(awk -F'\t' -v d="$d" -v k="$key" '$1==d && $2==k {print $3}' <<< "$before")
+                echo "cgroup memory.events delta: $d $key ${b:-0} -> $v (+$((v - ${b:-0})))"
+                any=1
+            done <<< "$after"
+            [[ $any == 1 ]] || echo "cgroup memory.events: unavailable: empty"
+        fi
+        if [[ -n ${PINNED_KERNEL_LOG_FILE:-} ]]; then
+            if [[ -r $PINNED_KERNEL_LOG_FILE ]]; then echo "kernel log since start (from $PINNED_KERNEL_LOG_FILE):"; tail -n 200 -- "$PINNED_KERNEL_LOG_FILE"
+            else echo "kernel log: unavailable: cannot read $PINNED_KERNEL_LOG_FILE"; fi
+        elif command -v journalctl >/dev/null && log=$(journalctl -k --since "@$start" --no-pager 2>&1) \
+                && [[ -n $log ]] && ! grep -qiE 'no entries|no journal files|insufficient permissions|not seeing messages' <<< "$log"; then
+            # An unprivileged journalctl can exit 0 having seen nothing ("-- No entries --"): that is
+            # "unavailable", not "the kernel logged nothing", so it falls through to dmesg.
+            echo "kernel log since start (journalctl -k --since @$start, last 200 lines):"; tail -n 200 <<< "$log"
+        elif command -v dmesg >/dev/null && log=$(dmesg 2>&1); then
+            echo "kernel log: journalctl unavailable; dmesg tail (NOT a delta; the last 200 lines, compare timestamps with start epoch $start):"; tail -n 200 <<< "$log"
+        else
+            echo "kernel log: unavailable: journalctl and dmesg both failed or are missing (a non-root user on a compute node usually may not read the kernel log); ask the site for 'journalctl -k' / 'dmesg' of the node around epoch $start"
+        fi
+    } > "$out" 2>&1 || true
+}
 keep=0
 cleanup() {
     if [[ $keep == 1 ]]; then
@@ -141,6 +196,7 @@ for attempt in $(seq 1 "$retries"); do
         cat "$guard" >&2
         sleep "$wait"; continue
     fi
+    events_before=$(events_snapshot); started=$(date +%s)
     keep=1  # Retain through command execution, post-check and fallible archival.
     if ${runner[@]+"${runner[@]}"} "$@" > "$tmp" 2> "$errf"; then
         cat "$errf" >&2
@@ -164,6 +220,7 @@ for attempt in $(seq 1 "$retries"); do
                 && { [[ -z ${PINNED_CSV:-} || ! -e ${PINNED_CSV:-} ]] || cp -- "$PINNED_CSV" "$archive/partial.csv"; } \
                 && printf '{"status": %s, "kind": "%s", "signal": %s, "signal_name": "%s", "cpus": "%s", "command": "%s"}\n' \
                     "$status" "$kind" "${signal:-null}" "${signame:-}" "$cpus" "$1" > "$archive/failure.json"; then
+            exit_path_report "$events_before" "$started" "$archive"
             keep=0
             echo "pinned.sh: cell failed: status=$status kind=$kind${signame:+ signal=$signame}${signame:+ (status-128; 137/SIGKILL is the signal the OOM killer sends)} archive=$archive" >&2
             exit 76
