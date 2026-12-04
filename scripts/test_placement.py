@@ -156,7 +156,8 @@ class ProfilePlacementReachesTheRunTest(unittest.TestCase):
         self.assertEqual(self.environment_left_by_main('zen2-64-smt-off', slurm=False)['PINNED_PLACEMENT'], 'declared')
 
     def test_the_variable_is_in_os_environ_for_the_toolkit_verify_subprocess(self):
-        # (b): the toolkit's verify call passes no env=, so it inherits os.environ; it must carry the placement
+        # (b): the toolkit snapshots os.environ into the env it hands the verify and timing steps (it overwrites
+        # the value from the profile only when the field exists), so the export has to land in os.environ
         self.assertEqual(self.environment_left_by_main('ohtaka-cpu')['PINNED_PLACEMENT'], 'allocated')
 
 

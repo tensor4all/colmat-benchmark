@@ -141,14 +141,17 @@ def allow_os_shared(profile):
 def apply_placement(profile, environ=None, which=None):
     """Hand the profile's `placement` to `pinned.sh` as `PINNED_PLACEMENT` (#178).
 
-    The toolkit's recorder also sets it for the timing steps (campaign_toolkit/record_run.py @33bf3a3); this
-    is deliberate defence in depth with two additions: the contradiction refusal below, and the variable in
-    `os.environ`, which the toolkit's verify subprocess inherits, so the verify cells of an `allocated`
-    profile go through `srun` too. An absent field means `allocated`, as in the toolkit (profile.schema.json,
-    `profile.get("placement", "allocated")`), never pinned.sh's own `declared` default. An ambient value that
-    contradicts the profile is refused, not overridden silently, because the operator believes the run is
-    placed as they exported. `allocated` needs a Slurm job and `srun`; that is refused here, before the
-    build, and not at pinned.sh's exit 2 after it."""
+    The toolkit's recorder also does this (campaign_toolkit/record_run.py @33bf3a3): it snapshots `os.environ`
+    and then sets `PINNED_PLACEMENT` from the profile when the field exists, and passes that environment to
+    both the verify and the timing steps. For a profile that declares `placement` the shim therefore adds only
+    the contradiction refusal below, which the toolkit would otherwise overwrite silently. For a profile
+    **without** the field the toolkit leaves the ambient value alone and `pinned.sh`'s own default would say
+    `declared`, so the export into `os.environ` here is what makes both the verify and the timing cells follow
+    `allocated` - the case #178 is about. An absent field means `allocated`, as in the toolkit
+    (profile.schema.json, `profile.get("placement", "allocated")`), never pinned.sh's own `declared` default.
+    An ambient value that contradicts the profile is refused, not overridden silently, because the operator
+    believes the run is placed as they exported. `allocated` needs a Slurm job and `srun`; that is refused
+    here, before the build, and not at pinned.sh's exit 2 after it."""
     environ = os.environ if environ is None else environ
     which = shutil.which if which is None else which
     wanted = profile.get("placement", "allocated")
