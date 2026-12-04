@@ -43,8 +43,17 @@ if name == 'cp':
     if sys.argv[-1].endswith('result.csv') and os.environ.get('FAIL_ARCHIVE') == 'copy':
         sys.exit(1)
     os.execv(os.environ['REAL_CP'],[os.environ['REAL_CP'],*sys.argv[1:]])
+if name == 'journalctl':
+    (root / 'journalctl.args').write_text(' '.join(sys.argv[1:]))
+    print(os.environ.get('JOURNAL_OUT', ''))
+    sys.exit(int(os.environ.get('JOURNAL_RC', '1')))
+if name == 'dmesg':
+    print(os.environ.get('DMESG_OUT', ''))
+    sys.exit(int(os.environ.get('DMESG_RC', '1')))
 if name == 'writer':
     n = count('commands')
+    if os.environ.get('BUMP_EVENTS'):
+        Path(os.environ['BUMP_EVENTS']).write_text('oom 1\noom_kill 3\n')
     (root / 'placement').write_text(os.environ.get('FBENCH_PLACEMENT', '<unset>'))
     args = sys.argv[1:]
     paths = [args[i+1] for i,arg in enumerate(args) if arg == '--csv']
@@ -135,7 +144,7 @@ class PinnedTest(unittest.TestCase):
         script = bindir/'fake.py'
         script.write_text(f'#!{sys.executable}\n'+FAKE)
         script.chmod(0o755)
-        for program in ('python3','taskset','writer','srun'):
+        for program in ('python3','taskset','writer','srun','journalctl','dmesg'):
             (bindir/program).symlink_to(script)
         local = root/'node-local-tmp'
         local.mkdir()
@@ -236,6 +245,86 @@ class PinnedTest(unittest.TestCase):
                 self.assertIn(f'cell failed: status=1 kind=exit archive={archive}', result.stderr)
                 self.assertIn('boom: panicked', result.stderr, 'the child stderr is still echoed')
                 self.assertEqual(json.loads((archive/'failure.json').read_text())['status'], 1)
+
+    def test_a_failed_cell_records_its_exit_path_cgroup_and_kernel_log(self):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        cg = Path(shared.name)/'cg'
+        cg.mkdir()
+        (cg/'memory.events').write_text('low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\n')
+        klog = Path(shared.name)/'kern.log'
+        klog.write_text('Out of memory: Killed process 99 (bench)\n')
+        where = Path(shared.name)/'ev'
+        root, local, result = self._run_evidence(1, PINNED_EVIDENCE_DIR=str(where), PINNED_CGROUP_DIR=str(cg),
+                                                 PINNED_KERNEL_LOG_FILE=str(klog))
+        self.assertEqual(result.returncode, 76, result.stderr)
+        (archive,) = where.glob('pinned.failed.*')
+        text = (archive/'exit-path.txt').read_text()
+        self.assertIn(f'cgroup memory.events delta: {cg} oom_kill 1 -> 1 (+0)', text)  # fixed file: no change
+        self.assertIn('Out of memory: Killed process 99 (bench)', text)
+
+    def test_exit_path_delta_counts_only_what_happened_during_the_cell(self):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        cg = Path(shared.name)/'cg'
+        cg.mkdir()
+        events = cg/'memory.events'
+        events.write_text('oom 1\noom_kill 1\n')
+        where = Path(shared.name)/'ev'
+        # the command itself bumps the counter, so the before-snapshot must be wired in end to end
+        root, local, result = self._run_evidence(1, PINNED_EVIDENCE_DIR=str(where), PINNED_CGROUP_DIR=str(cg),
+                                                 PINNED_KERNEL_LOG_FILE=str(Path(shared.name)/'missing'),
+                                                 BUMP_EVENTS=str(events))
+        self.assertEqual(result.returncode, 76, result.stderr)
+        (archive,) = where.glob('pinned.failed.*')
+        text = (archive/'exit-path.txt').read_text()
+        self.assertIn(f'{cg} oom_kill 1 -> 3 (+2)', text)
+        self.assertIn(f'{cg} oom 1 -> 1 (+0)', text)
+        self.assertIn('kernel log: unavailable: cannot read', text)
+
+    def _exit_path_text(self, **env):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        cg = Path(shared.name)/'cg'
+        cg.mkdir()
+        (cg/'memory.events').write_text('oom_kill 0\n')
+        where = Path(shared.name)/'ev'
+        root, _, result = self._run_evidence(1, PINNED_EVIDENCE_DIR=str(where), PINNED_CGROUP_DIR=str(cg), **env)
+        self.assertEqual(result.returncode, 76, result.stderr)
+        (archive,) = where.glob('pinned.failed.*')
+        return root, (archive/'exit-path.txt').read_text()
+
+    def test_journalctl_delta_is_used_with_the_start_epoch(self):
+        root, text = self._exit_path_text(JOURNAL_RC='0', JOURNAL_OUT='kernel: Out of memory: Killed process 7')
+        self.assertIn('Killed process 7', text)
+        self.assertIn('journalctl -k --since @', text)
+        self.assertRegex((root/'journalctl.args').read_text(), r'-k --since @\d+')
+
+    def test_silent_journalctl_is_unavailable_not_an_empty_kernel_log(self):
+        for out in ('-- No entries --', 'Hint: You are currently not seeing messages from other users', '-- No journal files were opened due to insufficient permissions. --', ''):
+            with self.subTest(out=out):
+                _, text = self._exit_path_text(JOURNAL_RC='0', JOURNAL_OUT=out)
+                self.assertNotIn('kernel log since start', text)
+                self.assertIn('kernel log: unavailable', text)
+
+    def test_silent_journalctl_falls_back_to_dmesg_labelled_as_not_a_delta(self):
+        _, text = self._exit_path_text(JOURNAL_RC='0', JOURNAL_OUT='-- No entries --', DMESG_RC='0', DMESG_OUT='oom-kill: constraint=CONSTRAINT_MEMCG')
+        self.assertIn('NOT a delta', text)
+        self.assertIn('oom-kill: constraint', text)
+
+    def test_unreadable_cgroup_is_recorded_as_unavailable_with_a_reason(self):
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        where = Path(shared.name)/'ev'
+        empty = Path(shared.name)/'nocg'
+        empty.mkdir()
+        root, local, result = self._run_evidence(1, PINNED_EVIDENCE_DIR=str(where), PINNED_CGROUP_DIR=str(empty),
+                                                 PINNED_KERNEL_LOG_FILE=str(Path(shared.name)/'nolog'))
+        self.assertEqual(result.returncode, 76, result.stderr)
+        (archive,) = where.glob('pinned.failed.*')
+        text = (archive/'exit-path.txt').read_text()
+        self.assertIn('cgroup memory.events: unavailable: no readable memory.events', text)
+        self.assertIn('kernel log: unavailable', text)
 
     def test_a_killed_command_is_recorded_as_a_signal_not_an_ordinary_exit(self):
         shared = tempfile.TemporaryDirectory(prefix='shared fs ')
