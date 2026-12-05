@@ -120,6 +120,54 @@ def harness_order(suite, ambient):
     return wanted
 
 
+def cell_policy_env(suite_id, path):
+    """The `(FBENCH_CELL_CAPS, FBENCH_CELL_OMIT)` text for `suite_id` from `benchmarks/cell_policy.yaml`.
+
+    Both are empty strings for a suite with no entry. A malformed entry stops the recorder before
+    the build (#189, #190), not after the allocation.
+    """
+    import yaml
+    doc = yaml.safe_load(pathlib.Path(path).read_text()) if pathlib.Path(path).is_file() else {}
+    entry = (doc or {}).get(suite_id) or {}
+
+    def key(item, what):
+        parts = [str(item.get(k, "")) for k in ("family", "shape", "threads")]
+        if not all(parts) or any(c in "".join(parts) for c in "|;="):
+            sys.exit(f"ERROR: cell_policy.yaml {suite_id!r} {what} entry {item!r} needs a family, a shape "
+                     f"and threads without `|`, `;` or `=`. Nothing was written.")
+        return "|".join(parts)
+
+    caps = []
+    for item in entry.get("caps") or []:
+        seconds = item.get("seconds")
+        if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds < 0:
+            sys.exit(f"ERROR: cell_policy.yaml {suite_id!r} cap {item!r}: `seconds` must be a "
+                     f"non-negative integer (0 is no limit). Nothing was written.")
+        caps.append(f"{key(item, 'cap')}={seconds}")
+    omitted = []
+    for item in entry.get("omitted") or []:
+        reason = str(item.get("reason", "")).strip()
+        if not reason or ";" in reason:
+            sys.exit(f"ERROR: cell_policy.yaml {suite_id!r} omission {item!r} needs a `reason` without `;`. "
+                     f"Nothing was written.")
+        omitted.append(f"{key(item, 'omission')}={reason}")
+    return ";".join(caps), ";".join(omitted)
+
+
+def apply_cell_policy(suite_id, root):
+    """Export the suite's declared caps and omissions to the harness, and drop anything ambient.
+
+    Like `harness_order`, the values come from the declaration only: an exported value the file
+    does not declare would change which cells run without the manifest saying so.
+    """
+    caps, omit = cell_policy_env(suite_id, pathlib.Path(root) / "benchmarks" / "cell_policy.yaml")
+    for name, value in (("FBENCH_CELL_CAPS", caps), ("FBENCH_CELL_OMIT", omit)):
+        if value:
+            os.environ[name] = value
+        else:
+            os.environ.pop(name, None)
+
+
 def allow_os_shared(profile):
     """Explicit override for a profile that declares `os_shared: true` (keyaki-64-os-shared).
 
@@ -202,6 +250,7 @@ def main(argv=None, root=None, host_root="/"):
             os.environ["FBENCH_ORDER"] = order
         else:
             os.environ.pop("FBENCH_ORDER", None)
+        apply_cell_policy(d.canonical_suite(suites[0]), root)
     if profile is not None:
         require_host(profile, host_root)
         # The recorder calls the harness with the static argv its descriptor declares, so the

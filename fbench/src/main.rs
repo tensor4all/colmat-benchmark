@@ -18,6 +18,7 @@
 #![allow(clippy::needless_range_loop)]
 
 mod backend;
+mod cell_policy;
 mod lapack;
 mod op;
 mod run_record;
@@ -259,6 +260,10 @@ struct Args {
     /// The wall-clock limit of one cell, in seconds; `0` means no limit. A cell is one `Op` and one
     /// CSV row. The limit is enforced by the parent, which kills the child that runs the cell.
     cell_timeout: u64,
+    /// `--cell-timeout` was given: it beats a cap the suite declared for the cell's shape.
+    cell_timeout_explicit: bool,
+    /// The per-cell caps and omissions the suite declared (`FBENCH_CELL_CAPS`/`FBENCH_CELL_OMIT`).
+    policy: cell_policy::CellPolicy,
     shapes: Vec<RawShape>,
     batches: Vec<usize>,
     dtypes: Vec<Dtype>,
@@ -305,6 +310,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
             command,
             threads,
             cell_timeout: DEFAULT_CELL_TIMEOUT_S,
+            cell_timeout_explicit: false,
+            policy: cell_policy::CellPolicy::parse("", "").expect("empty policy"),
             shapes: vec![],
             batches: vec![],
             dtypes: vec![],
@@ -326,6 +333,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         command,
         threads: None,
         cell_timeout: DEFAULT_CELL_TIMEOUT_S,
+        cell_timeout_explicit: false,
+        policy: cell_policy::CellPolicy::parse("", "").expect("empty policy"),
         shapes: vec![],
         batches: vec![1],
         dtypes: vec![Dtype::F64],
@@ -412,6 +421,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.cell_timeout = value()?
                     .parse()
                     .map_err(|_| "--cell-timeout is a number of seconds".to_owned())?;
+                a.cell_timeout_explicit = true;
             }
             "--reps" => a.reps = value()?.parse().map_err(|_| USAGE.to_owned())?,
             "--prime-ms" => a.prime_ms = value()?.parse().map_err(|_| USAGE.to_owned())?,
@@ -603,6 +613,7 @@ fn profile_from_env() -> String {
 fn args_from_env(argv: &[String]) -> Result<Args, String> {
     let mut args = parse(argv)?;
     args.profile = profile_from_env();
+    args.policy = cell_policy::CellPolicy::from_env()?;
     Ok(args)
 }
 
@@ -996,7 +1007,16 @@ fn run_build_in_child(
     case: Case,
     order: Order,
 ) {
-    let limit = (args.cell_timeout > 0).then(|| Duration::from_secs(args.cell_timeout));
+    // The cap of this cell: an explicit `--cell-timeout`, else the one the suite declared for its
+    // shape and size, else the flat default. `0` means no limit.
+    let cap = if args.cell_timeout_explicit {
+        args.cell_timeout
+    } else {
+        args.policy
+            .cap(family, &case.shape(), threads)
+            .unwrap_or(args.cell_timeout)
+    };
+    let limit = (cap > 0).then(|| Duration::from_secs(cap));
     let exe = std::env::var_os("FBENCH_CELL_CHILD")
         .map(std::path::PathBuf::from)
         .map(Ok)
@@ -1202,11 +1222,17 @@ fn run_build_in_child(
                                 all_ok,
                                 expected,
                                 "timeout",
-                                format!("timeout {}", args.cell_timeout),
+                                format!("timeout {cap}"),
                                 Vec::new(),
                             );
                             cut = true;
                             from = expected + 1;
+                            // The cut variant was the last: nothing is left to measure. Respawning
+                            // a child for zero variants would exit cleanly and be recorded as a
+                            // second, `failed` row for the same cell (#189).
+                            if from >= n {
+                                return;
+                            }
                         }
                         // The child died before it said how many variants the build has: nothing more
                         // is known, so the variant that was started is the cut one.
@@ -1216,7 +1242,7 @@ fn run_build_in_child(
                                 all_ok,
                                 from,
                                 "timeout",
-                                format!("timeout {}", args.cell_timeout),
+                                format!("timeout {cap}"),
                                 Vec::new(),
                             );
                             return;
@@ -1372,6 +1398,26 @@ fn main() -> ExitCode {
                             if let Err(e) = require_threads(threads) {
                                 eprintln!("{e}");
                                 return ExitCode::from(2);
+                            }
+                            if let Some(reason) =
+                                args.policy.omitted(family, &case.shape(), threads)
+                            {
+                                // Declared omitted (#190): the arm cannot finish this cell inside its
+                                // wall, and the row says so instead of the cell silently missing.
+                                emit(
+                                    &mut records,
+                                    &args,
+                                    threads,
+                                    dtype,
+                                    family,
+                                    case,
+                                    order,
+                                    row,
+                                    None,
+                                    "skipped",
+                                    format!("omitted by the suite's declaration: {reason}"),
+                                );
+                                continue;
                             }
                             if run {
                                 // One build in its own process: the parent writes the rows and

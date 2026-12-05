@@ -1,0 +1,26 @@
+# Per-cell policy of a suite, read by `scripts/record_run.py` and exported to `fbench` as
+# FBENCH_CELL_CAPS / FBENCH_CELL_OMIT (colmat-benchmark#189, #190). The toolkit's suite schema is closed, so
+# this lives beside the suites, keyed by suite id. `fbench/src/cell_policy.rs` is the matcher.
+#
+# caps:    the wall-clock limit of one cell (one row), in seconds, by family / shape / threads. First match
+#          wins; `*` matches anything; a cell with no entry keeps the flat 3600 s default; an explicit
+#          `--cell-timeout` beats a declared cap. A cell killed at its cap leaves exactly one `timeout` row.
+# omitted: cells the arm cannot finish; the harness writes a `skipped` row carrying the reason instead of
+#          running them, so the page shows the gap and no page can claim the whole arm.
+#
+# Shapes are the suite's own strings: `N`, `MxN`, `MxKxN` (gemm).
+faer-kernels-ohtaka-large:
+  caps:
+    # #189: a 2048 full_piv_lu on 16T already exceeded 3600 s (the vendor route `?getc2` is unblocked and
+    # level-2; see known_blind_spots), so 4096 is declared at its own cap rather than inheriting the flat
+    # default. This is a declared bound, not a measured one: a cell that needs longer is a `timeout` row.
+    - {family: full_piv_lu, shape: "4096", threads: "*", seconds: 3600}
+    # 8192-class cells cost 8x a 4096 cell of the same family: twice the flat default, still far below the
+    # allocation wall, so one hung cell cannot take the window.
+    - {family: "*", shape: "8192", threads: "*", seconds: 7200}
+    - {family: "*", shape: "8192x8192x8192", threads: "*", seconds: 7200}
+  omitted:
+    # #190: 2048 -> >3600 s at 16T, and cost scales as n^3, so 8192 is >64x that (>64 h) on the same route.
+    # Extrapolated from #189's evidence, not measured; no 24 h allocation holds it.
+    - {family: full_piv_lu, shape: "8192", threads: "*",
+       reason: "full_piv_lu at 8192 cannot finish inside any allocation wall (2048 on 16T already exceeded 3600 s, and cost scales as n^3)"}
