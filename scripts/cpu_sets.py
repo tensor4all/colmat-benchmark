@@ -27,6 +27,12 @@ Two kinds of profile (colmat-benchmark#170):
     cpu_sets.py derive --threads 1,16,32,64,128 [--sysfs-root /]
     cpu_sets.py check ohtaka-cpu [--sysfs-root /]
     cpu_sets.py check ohtaka-fat [--sysfs-root SYSFS]
+    cpu_sets.py check evo2-zen5-16c      # also minisforum-p-core, zen2-cpu (#195)
+
+A profile listed by bare name in profiles.yaml (evo2-zen5-16c, minisforum-p-core, zen2-cpu) is resolved
+through `campaign_toolkit/profiles/<name>.yaml`; its rows are compared with the suites' `cpu_sets` as
+declared (the host running the check is not that machine, so nothing is derived from sysfs). A missing
+descriptor is an error naming that file.
 """
 import argparse
 import json
@@ -173,24 +179,87 @@ def cmd_check_interleaved(args, nodes):
     return 1 if bad else 0
 
 
-def declared(profile_name):
+def local_profile(profile_name):
+    """The profile's mapping in this repository's profiles.yaml, or None (absent, or a bare name)."""
     profiles = yaml.safe_load((ROOT / 'benchmarks/profiles.yaml').read_text())
-    prof = next((p for p in profiles['profiles']
+    return next((p for p in profiles['profiles']
                  if isinstance(p, dict) and p.get('name') == profile_name), None)
+
+
+def toolkit_profile(profile_name):
+    """The profile's declaration in `campaign_toolkit/profiles/<name>.yaml`, when profiles.yaml carries
+    only the bare name (colmat-benchmark#195); None if the name is not listed bare in profiles.yaml."""
+    profiles = yaml.safe_load((ROOT / 'benchmarks/profiles.yaml').read_text())
+    if profile_name not in profiles['profiles']:
+        return None
+    from campaign_toolkit import descriptor
+    path = descriptor.profiles_dir() / f'{profile_name}.yaml'
+    if not path.exists():
+        raise SystemExit(f'profile {profile_name!r} is a bare name in profiles.yaml, but its declaration '
+                         f'campaign_toolkit/profiles/{profile_name}.yaml ({path}) does not exist')
+    prof = descriptor.shared_profile(profile_name)
+    if 'thread_rows' not in prof:
+        raise SystemExit(f'campaign_toolkit/profiles/{profile_name}.yaml ({path}) declares no thread_rows')
+    return prof
+
+
+def declared(profile_name):
+    prof = local_profile(profile_name)
+    if prof is None:
+        prof = toolkit_profile(profile_name)
     if prof is None or 'thread_rows' not in prof:
-        raise SystemExit(f'profile {profile_name!r} is not declared with thread_rows in profiles.yaml')
+        raise SystemExit(f'profile {profile_name!r} is not declared with thread_rows in profiles.yaml '
+                         f'or in campaign_toolkit/profiles/{profile_name}.yaml')
     rows = {r['threads']: r for r in prof['thread_rows']}
     suites = {}
+    # A toolkit-declared profile's thread grid may be scoped to it by `profile_threads` (#137); the
+    # profiles declared here keep judging against the run's `threads`, as before.
+    scoped = local_profile(profile_name) is None
     for path in sorted((ROOT / 'benchmarks/suites').glob('*.yaml')):
         for run in yaml.safe_load(path.read_text()).get('runs') or []:
             sets = run.get('cpu_sets') or {}
             sets = sets.get(profile_name) if isinstance(sets, dict) else None
             if sets:
-                suites[path.stem] = suites.get(path.stem, []) + [(run['threads'], sets)]
+                threads = run['threads']
+                if scoped and isinstance(run.get('profile_threads'), dict):
+                    threads = run['profile_threads'].get(profile_name, threads)
+                suites[path.stem] = suites.get(path.stem, []) + [(threads, sets)]
     return rows, suites
 
 
+def cmd_check_toolkit(args):
+    """A profile declared in the toolkit's descriptor: this host is not that machine, so there is no
+    sysfs to derive from. Each row must name `threads` distinct CPUs and keep its observer off them, and
+    each suite's cpu_sets must equal the declared row of the same thread count."""
+    rows, suites = declared(args.profile)
+    bad = []
+    print(f'profile {args.profile}: rows declared in campaign_toolkit/profiles/{args.profile}.yaml')
+    for t, row in rows.items():
+        cpus = parse_cpu_list(row['measured'])
+        if len(cpus) != t or len(set(cpus)) != len(cpus):
+            bad.append(f'profile row {t}T: names {len(cpus)} CPUs ({len(set(cpus))} distinct), not {t}')
+        clash = set(cpus) & set(parse_cpu_list(row.get('observer') or ''))
+        if clash:
+            bad.append(f'profile row {t}T: observer {row.get("observer")!r} overlaps the measured CPUs ({fmt_cpu_list(clash)})')
+        print(f'{t:>4}T measured={row["measured"]:<8} observer={row.get("observer") or "(none)"}')
+    for suite, runs in suites.items():
+        for threads, sets in runs:
+            if len(threads) != len(sets):
+                bad.append(f'suite {suite}: {len(threads)} thread counts but {len(sets)} cpu_sets')
+            for t, cpus in zip(threads, sets):
+                if t not in rows:
+                    bad.append(f'suite {suite} {t}T: no such row in the profile')
+                elif sorted(parse_cpu_list(cpus)) != sorted(parse_cpu_list(rows[t]['measured'])):
+                    bad.append(f'suite {suite} {t}T: cpu_sets {cpus!r}, declared row {rows[t]["measured"]!r}')
+    for b in bad:
+        print('MISMATCH', b, file=sys.stderr)
+    print('cpu_sets check:', 'FAIL' if bad else 'PASS')
+    return 1 if bad else 0
+
+
 def cmd_check(args):
+    if local_profile(args.profile) is None and toolkit_profile(args.profile) is not None:
+        return cmd_check_toolkit(args)
     nodes = numa_declaration(args.profile)
     if nodes:
         return cmd_check_interleaved(args, nodes)
