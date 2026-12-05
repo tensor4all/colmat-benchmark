@@ -25,6 +25,18 @@ struct Run {
 }
 
 fn run(name: &str, fake: Option<(&str, usize)>, extra: &[&str]) -> Run {
+    run_with(name, fake, extra, &[], true)
+}
+
+/// `run` with extra environment, and optionally without the default `--cell-timeout 1`, so a cap
+/// the suite declared (not the flag) is what ends the cell.
+fn run_with(
+    name: &str,
+    fake: Option<(&str, usize)>,
+    extra: &[&str],
+    env: &[(&str, &str)],
+    default_timeout: bool,
+) -> Run {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let csv = csv_path(name);
@@ -34,11 +46,16 @@ fn run(name: &str, fake: Option<(&str, usize)>, extra: &[&str]) -> Run {
     command
         .args([
             "run", "--threads", "1", "--n", "8", "--family", "gemm", "--dtype", "f64", "--rows",
-            "colmat", "--reps", "1", "--prime-ms", "0", "--cell-timeout", "1", "--csv",
+            "colmat", "--reps", "1", "--prime-ms", "0",
         ])
+        .args(if default_timeout { vec!["--cell-timeout", "1"] } else { vec![] })
+        .arg("--csv")
         .arg(&csv)
         .args(extra)
         .env_remove("FBENCH_PLACEMENT")
+        .env_remove("FBENCH_CELL_CAPS")
+        .env_remove("FBENCH_CELL_OMIT")
+        .envs(env.iter().copied())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr))
         .process_group(0);
@@ -206,6 +223,78 @@ fn a_cell_past_its_limit_is_killed_and_leaves_no_child() {
     );
 }
 
+/// A cell killed at its cap on its *last* variant leaves exactly one `timeout` row for it (#189): the
+/// harness used to respawn a child for zero variants, which exited cleanly (the fake child does too, at
+/// `from >= n`) and was recorded as a second, `failed` row for the same variant.
+#[test]
+fn a_cell_cut_on_its_last_variant_has_one_timeout_row() {
+    let run = run("hang-last", Some(("hang_at_last", 2)), &[]);
+    assert_eq!(run.code, Some(1), "{:?}", run.csv);
+    assert_eq!(statuses(&run), ["ok", "timeout", "ok", "timeout"], "{:?}", run.csv);
+}
+
+/// A cap declared for the cell's shape applies when `--cell-timeout` is absent, and ends the cell.
+#[test]
+fn a_declared_cap_ends_the_cell_without_the_flag() {
+    let run = run_with(
+        "declared-cap",
+        Some(("hang", 1)),
+        &[],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*=1")],
+        false,
+    );
+    assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
+}
+
+/// An explicit `--cell-timeout` beats a declared cap: the cap says 60 s, the flag says 1 s, and the
+/// hanging child is cut at 1 s (the note carries the value that decided). With the flag ignored the
+/// cell would hang for the cap and the run would take 60 s.
+#[test]
+fn an_explicit_cell_timeout_beats_a_declared_cap() {
+    let run = run_with(
+        "explicit-beats-cap",
+        Some(("hang", 1)),
+        &["--cell-timeout", "1"],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*=60")],
+        false,
+    );
+    assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
+    let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("timeout 1"), "{note}");
+}
+
+/// A cap with a row axis binds the row it names: with no flag, the declared 1 s cap for the colmat row
+/// cuts the hanging child (the flat default is 3600 s, so only the cap can end it in time).
+#[test]
+fn a_cap_with_a_row_axis_binds_the_named_row() {
+    let run = run_with(
+        "cap-row-axis",
+        Some(("hang", 1)),
+        &[],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*|colmat=1")],
+        false,
+    );
+    assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
+    let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("timeout 1"), "{note}");
+}
+
+/// A declared omission is a `skipped` row that says so, not a missing cell and not a failure.
+#[test]
+fn a_declared_omission_is_a_skipped_row_with_its_reason() {
+    let run = run_with(
+        "omit",
+        None,
+        &[],
+        &[("FBENCH_CELL_OMIT", "gemm|8x8x8|*=does not fit the wall")],
+        true,
+    );
+    assert_eq!(run.code, Some(0), "{:?}", run.csv);
+    assert_eq!(statuses(&run), ["skipped", "skipped"], "{:?}", run.csv);
+    let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("does not fit the wall"), "{note}");
+}
+
 /// Broken output is never an `ok` row: a line with a field too many, and one whose sample is not a
 /// number, each close their cell as `failed` and fail the run.
 #[test]
@@ -309,4 +398,24 @@ fn library_only_svd_accepts_parallel_budgets() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("all comparisons within tolerance"));
     }
+}
+
+/// An omission with a row axis skips only the named row: the same cell on `colmat` is still run.
+#[test]
+fn an_omission_with_a_row_axis_skips_only_that_row() {
+    let run = run_with(
+        "omit-row-axis",
+        Some(("fast", 1)),
+        &["--rows", "colmat,faer"],
+        &[("FBENCH_CELL_OMIT", "gemm|8x8x8|*|faer=vendor route only")],
+        true,
+    );
+    let rows: Vec<(String, String)> = run
+        .csv
+        .iter()
+        .skip(1)
+        .map(|r| (r[8].clone(), r[12].clone()))
+        .collect();
+    assert!(rows.contains(&("colmat".into(), "ok".into())), "{rows:?}");
+    assert!(rows.contains(&("faer".into(), "skipped".into())), "{rows:?}");
 }

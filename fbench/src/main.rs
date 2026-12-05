@@ -18,6 +18,7 @@
 #![allow(clippy::needless_range_loop)]
 
 mod backend;
+mod cell_policy;
 mod lapack;
 mod op;
 mod run_record;
@@ -223,6 +224,34 @@ fn verify_once(
     (ran.and_then(|()| ops.check()), t1 - t0, t2 - t1)
 }
 
+/// Ends the verification census at `cap` seconds (`0`: no limit) when the cell it guards is still
+/// running; dropping the guard disarms it. The census has no child to kill, so the process exits
+/// non-zero with the cell named, rather than hanging until an outer wall removes it silently.
+/// With no cap and no flag the limit is the flat `--cell-timeout` default (3600 s): the census had no
+/// limit before #189, so a census cell longer than that now ends the run, on purpose.
+fn census_watchdog(cap: u64, cell: &str) -> impl Drop {
+    struct Guard(Option<std::sync::mpsc::Sender<()>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.take();
+        }
+    }
+    if cap == 0 {
+        return Guard(None);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let cell = cell.to_owned();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            rx.recv_timeout(Duration::from_secs(cap))
+        {
+            eprintln!("census cell {cell} passed its {cap} s cap: the census is cut here and writes no row");
+            std::process::exit(1);
+        }
+    });
+    Guard(Some(tx))
+}
+
 /// `FBENCH_PHASES=1` asks for one `PHASES` line on stderr per measured or verified variant: where
 /// the wall time outside the clocked region went. Diagnostic only: stderr is the guard log, never
 /// the CSV, and the instants it reads are all taken between clocked regions.
@@ -259,6 +288,10 @@ struct Args {
     /// The wall-clock limit of one cell, in seconds; `0` means no limit. A cell is one `Op` and one
     /// CSV row. The limit is enforced by the parent, which kills the child that runs the cell.
     cell_timeout: u64,
+    /// `--cell-timeout` was given: it beats a cap the suite declared for the cell's shape.
+    cell_timeout_explicit: bool,
+    /// The per-cell caps and omissions the suite declared (`FBENCH_CELL_CAPS`/`FBENCH_CELL_OMIT`).
+    policy: cell_policy::CellPolicy,
     shapes: Vec<RawShape>,
     batches: Vec<usize>,
     dtypes: Vec<Dtype>,
@@ -305,6 +338,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
             command,
             threads,
             cell_timeout: DEFAULT_CELL_TIMEOUT_S,
+            cell_timeout_explicit: false,
+            policy: cell_policy::CellPolicy::parse("", "").expect("empty policy"),
             shapes: vec![],
             batches: vec![],
             dtypes: vec![],
@@ -326,6 +361,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         command,
         threads: None,
         cell_timeout: DEFAULT_CELL_TIMEOUT_S,
+        cell_timeout_explicit: false,
+        policy: cell_policy::CellPolicy::parse("", "").expect("empty policy"),
         shapes: vec![],
         batches: vec![1],
         dtypes: vec![Dtype::F64],
@@ -412,6 +449,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.cell_timeout = value()?
                     .parse()
                     .map_err(|_| "--cell-timeout is a number of seconds".to_owned())?;
+                a.cell_timeout_explicit = true;
             }
             "--reps" => a.reps = value()?.parse().map_err(|_| USAGE.to_owned())?,
             "--prime-ms" => a.prime_ms = value()?.parse().map_err(|_| USAGE.to_owned())?,
@@ -603,6 +641,7 @@ fn profile_from_env() -> String {
 fn args_from_env(argv: &[String]) -> Result<Args, String> {
     let mut args = parse(argv)?;
     args.profile = profile_from_env();
+    args.policy = cell_policy::CellPolicy::from_env()?;
     Ok(args)
 }
 
@@ -996,7 +1035,16 @@ fn run_build_in_child(
     case: Case,
     order: Order,
 ) {
-    let limit = (args.cell_timeout > 0).then(|| Duration::from_secs(args.cell_timeout));
+    // The cap of this cell: an explicit `--cell-timeout`, else the one the suite declared for its
+    // shape and size, else the flat default. `0` means no limit.
+    let cap = if args.cell_timeout_explicit {
+        args.cell_timeout
+    } else {
+        args.policy
+            .cap(row, family, &case.shape(), threads)
+            .unwrap_or(args.cell_timeout)
+    };
+    let limit = (cap > 0).then(|| Duration::from_secs(cap));
     let exe = std::env::var_os("FBENCH_CELL_CHILD")
         .map(std::path::PathBuf::from)
         .map(Ok)
@@ -1202,11 +1250,17 @@ fn run_build_in_child(
                                 all_ok,
                                 expected,
                                 "timeout",
-                                format!("timeout {}", args.cell_timeout),
+                                format!("timeout {cap}"),
                                 Vec::new(),
                             );
                             cut = true;
                             from = expected + 1;
+                            // The cut variant was the last: nothing is left to measure. Respawning
+                            // a child for zero variants would exit cleanly and be recorded as a
+                            // second, `failed` row for the same cell (#189).
+                            if from >= n {
+                                return;
+                            }
                         }
                         // The child died before it said how many variants the build has: nothing more
                         // is known, so the variant that was started is the cut one.
@@ -1216,7 +1270,7 @@ fn run_build_in_child(
                                 all_ok,
                                 from,
                                 "timeout",
-                                format!("timeout {}", args.cell_timeout),
+                                format!("timeout {cap}"),
                                 Vec::new(),
                             );
                             return;
@@ -1373,6 +1427,35 @@ fn main() -> ExitCode {
                                 eprintln!("{e}");
                                 return ExitCode::from(2);
                             }
+                            if let Some(reason) =
+                                args.policy.omitted(row, family, &case.shape(), threads)
+                            {
+                                // Declared omitted (#190): the row says so instead of the cell
+                                // silently missing. The census prints it like every other skip.
+                                if !run {
+                                    println!(
+                                        "skip {row} {} {} {} {} omitted by the suite's declaration: {reason}",
+                                        family,
+                                        dtype.label(),
+                                        order.label(),
+                                        case.shape()
+                                    );
+                                }
+                                emit(
+                                    &mut records,
+                                    &args,
+                                    threads,
+                                    dtype,
+                                    family,
+                                    case,
+                                    order,
+                                    row,
+                                    None,
+                                    "skipped",
+                                    format!("omitted by the suite's declaration: {reason}"),
+                                );
+                                continue;
+                            }
                             if run {
                                 // One build in its own process: the parent writes the rows and
                                 // enforces the cell's limit by killing it.
@@ -1399,6 +1482,16 @@ fn main() -> ExitCode {
                                 }
                                 continue;
                             }
+                            // The census runs in this process, so a cap cannot kill a child: a
+                            // watchdog ends the whole census at the cell's cap instead of letting an
+                            // allocation wall end it with no word (#189). No row is written for it.
+                            let _watchdog = census_watchdog(
+                                args.cell_timeout_explicit
+                                    .then_some(args.cell_timeout)
+                                    .or_else(|| args.policy.cap(row, family, &case.shape(), threads))
+                                    .unwrap_or(args.cell_timeout),
+                                &format!("{row} {family} {} {}", order.label(), case.shape()),
+                            );
                             let building = Instant::now();
                             let ops = match ops_for(row, *dtype, family, case, order) {
                                 Ok(ops) => ops,
