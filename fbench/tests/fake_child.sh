@@ -34,7 +34,8 @@ while [ "$i" -lt "$last" ]; do
     i=$((i + 1))
 done
 case "$mode" in
-    hang_at_last) exec sleep 300 ;;
+    # a respawn at from >= n has nothing to measure: like the real child, it exits cleanly after COUNT
+    hang_at_last) [ "$from" -ge "$n" ] && exit 0; exec sleep 300 ;;
     hang_after) exec sleep 300 ;;
     crash_after_last) exit 3 ;;
     kill_after_last) kill -KILL $$ ;;

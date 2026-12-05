@@ -224,8 +224,8 @@ fn a_cell_past_its_limit_is_killed_and_leaves_no_child() {
 }
 
 /// A cell killed at its cap on its *last* variant leaves exactly one `timeout` row for it (#189): the
-/// harness used to respawn a child for zero variants, which exited cleanly and was recorded as a second,
-/// `failed` row for the same cell.
+/// harness used to respawn a child for zero variants, which exited cleanly (the fake child does too, at
+/// `from >= n`) and was recorded as a second, `failed` row for the same variant.
 #[test]
 fn a_cell_cut_on_its_last_variant_has_one_timeout_row() {
     let run = run("hang-last", Some(("hang_at_last", 2)), &[]);
@@ -241,6 +241,33 @@ fn a_declared_cap_ends_the_cell_without_the_flag() {
         Some(("hang", 1)),
         &[],
         &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*=1")],
+        false,
+    );
+    assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
+}
+
+/// An explicit `--cell-timeout` beats a declared cap: a cap of 1 s would cut this cell, the flag's 60 s
+/// does not (the fast child finishes at once).
+#[test]
+fn an_explicit_cell_timeout_beats_a_declared_cap() {
+    let run = run_with(
+        "explicit-beats-cap",
+        Some(("fast", 1)),
+        &["--cell-timeout", "60"],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*=1")],
+        false,
+    );
+    assert_eq!(statuses(&run), ["ok", "ok"], "{:?}", run.csv);
+}
+
+/// A cap with a row axis binds only that row; another row's cell is not cut by it.
+#[test]
+fn a_cap_with_a_row_axis_binds_only_that_row() {
+    let run = run_with(
+        "cap-row-axis",
+        Some(("hang", 1)),
+        &["--cell-timeout", "1"],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*|faer=60")],
         false,
     );
     assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
@@ -365,4 +392,24 @@ fn library_only_svd_accepts_parallel_budgets() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("all comparisons within tolerance"));
     }
+}
+
+/// An omission with a row axis skips only the named row: the same cell on `colmat` is still run.
+#[test]
+fn an_omission_with_a_row_axis_skips_only_that_row() {
+    let run = run_with(
+        "omit-row-axis",
+        Some(("fast", 1)),
+        &["--rows", "colmat,faer"],
+        &[("FBENCH_CELL_OMIT", "gemm|8x8x8|*|faer=vendor route only")],
+        true,
+    );
+    let rows: Vec<(String, String)> = run
+        .csv
+        .iter()
+        .skip(1)
+        .map(|r| (r[8].clone(), r[12].clone()))
+        .collect();
+    assert!(rows.contains(&("colmat".into(), "ok".into())), "{rows:?}");
+    assert!(rows.contains(&("faer".into(), "skipped".into())), "{rows:?}");
 }

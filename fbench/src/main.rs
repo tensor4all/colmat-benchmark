@@ -224,6 +224,32 @@ fn verify_once(
     (ran.and_then(|()| ops.check()), t1 - t0, t2 - t1)
 }
 
+/// Ends the verification census at `cap` seconds (`0`: no limit) when the cell it guards is still
+/// running; dropping the guard disarms it. The census has no child to kill, so the process exits
+/// non-zero with the cell named, rather than hanging until an outer wall removes it silently.
+fn census_watchdog(cap: u64, cell: &str) -> impl Drop {
+    struct Guard(Option<std::sync::mpsc::Sender<()>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.take();
+        }
+    }
+    if cap == 0 {
+        return Guard(None);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let cell = cell.to_owned();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            rx.recv_timeout(Duration::from_secs(cap))
+        {
+            eprintln!("census cell {cell} passed its {cap} s cap: the census is cut here and writes no row");
+            std::process::exit(1);
+        }
+    });
+    Guard(Some(tx))
+}
+
 /// `FBENCH_PHASES=1` asks for one `PHASES` line on stderr per measured or verified variant: where
 /// the wall time outside the clocked region went. Diagnostic only: stderr is the guard log, never
 /// the CSV, and the instants it reads are all taken between clocked regions.
@@ -1013,7 +1039,7 @@ fn run_build_in_child(
         args.cell_timeout
     } else {
         args.policy
-            .cap(family, &case.shape(), threads)
+            .cap(row, family, &case.shape(), threads)
             .unwrap_or(args.cell_timeout)
     };
     let limit = (cap > 0).then(|| Duration::from_secs(cap));
@@ -1400,10 +1426,19 @@ fn main() -> ExitCode {
                                 return ExitCode::from(2);
                             }
                             if let Some(reason) =
-                                args.policy.omitted(family, &case.shape(), threads)
+                                args.policy.omitted(row, family, &case.shape(), threads)
                             {
-                                // Declared omitted (#190): the arm cannot finish this cell inside its
-                                // wall, and the row says so instead of the cell silently missing.
+                                // Declared omitted (#190): the row says so instead of the cell
+                                // silently missing. The census prints it like every other skip.
+                                if !run {
+                                    println!(
+                                        "skip {row} {} {} {} {} omitted by the suite's declaration: {reason}",
+                                        family,
+                                        dtype.label(),
+                                        order.label(),
+                                        case.shape()
+                                    );
+                                }
                                 emit(
                                     &mut records,
                                     &args,
@@ -1445,6 +1480,16 @@ fn main() -> ExitCode {
                                 }
                                 continue;
                             }
+                            // The census runs in this process, so a cap cannot kill a child: a
+                            // watchdog ends the whole census at the cell's cap instead of letting an
+                            // allocation wall end it with no word (#189). No row is written for it.
+                            let _watchdog = census_watchdog(
+                                args.cell_timeout_explicit
+                                    .then_some(args.cell_timeout)
+                                    .or_else(|| args.policy.cap(row, family, &case.shape(), threads))
+                                    .unwrap_or(args.cell_timeout),
+                                &format!("{row} {family} {} {}", order.label(), case.shape()),
+                            );
                             let building = Instant::now();
                             let ops = match ops_for(row, *dtype, family, case, order) {
                                 Ok(ops) => ops,

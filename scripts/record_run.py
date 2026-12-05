@@ -21,7 +21,8 @@ descriptor's `measured.recorded_env` writes both values into the manifest.
 Both live here, not in the shared package: the package is pinned by revision in
 `requirements.txt`, so a package fix could not be pinned without merging it
 first. The entry point is this script; `python -m campaign_toolkit.record_run`
-still bypasses the check.
+still bypasses the check, and inherits any exported `FBENCH_CELL_CAPS`/`FBENCH_CELL_OMIT`; the
+manifest's `harness_env` then records them, so the bypass is visible, not silent.
 """
 import os
 import pathlib
@@ -127,7 +128,10 @@ def cell_policy_env(suite_id, path):
     the build (#189, #190), not after the allocation.
     """
     import yaml
-    doc = yaml.safe_load(pathlib.Path(path).read_text()) if pathlib.Path(path).is_file() else {}
+    try:
+        doc = yaml.safe_load(pathlib.Path(path).read_text()) if pathlib.Path(path).is_file() else {}
+    except yaml.YAMLError as error:
+        sys.exit(f"ERROR: {path} is not valid YAML ({error}). Nothing was written.")
     entry = (doc or {}).get(suite_id) or {}
 
     def key(item, what):
@@ -135,6 +139,12 @@ def cell_policy_env(suite_id, path):
         if not all(parts) or any(c in "".join(parts) for c in "|;="):
             sys.exit(f"ERROR: cell_policy.yaml {suite_id!r} {what} entry {item!r} needs a family, a shape "
                      f"and threads without `|`, `;` or `=`. Nothing was written.")
+        if "row" in item:
+            row = str(item["row"])
+            if not row or any(c in row for c in "|;="):
+                sys.exit(f"ERROR: cell_policy.yaml {suite_id!r} {what} entry {item!r}: `row` is an engine "
+                         f"row name without `|`, `;` or `=`. Nothing was written.")
+            parts.append(row)
         return "|".join(parts)
 
     caps = []
@@ -157,8 +167,9 @@ def cell_policy_env(suite_id, path):
 def apply_cell_policy(suite_id, root):
     """Export the suite's declared caps and omissions to the harness, and drop anything ambient.
 
-    Like `harness_order`, the values come from the declaration only: an exported value the file
-    does not declare would change which cells run without the manifest saying so.
+    Like `harness_order`, the values come from the declaration only. `main` has already dropped the
+    ambient ones; they are dropped again here for a caller that does not go through it. Both names
+    are in `measured.recorded_env`, so the manifest records what was exported.
     """
     caps, omit = cell_policy_env(suite_id, pathlib.Path(root) / "benchmarks" / "cell_policy.yaml")
     for name, value in (("FBENCH_CELL_CAPS", caps), ("FBENCH_CELL_OMIT", omit)):
@@ -244,6 +255,12 @@ def main(argv=None, root=None, host_root="/"):
     if len(set(suites)) > 1:
         sys.exit(f"ERROR: the arguments name more than one suite ({', '.join(dict.fromkeys(suites))}); "
                  f"a run is one suite. Nothing was written.")
+    # The policy reaches the harness only from the declaration: whatever the shell exported is dropped
+    # first, unconditionally, so an argv this shim cannot resolve to a suite (a path, an unknown alias)
+    # runs with no policy rather than with an ambient one. The manifest records both names
+    # (`measured.recorded_env`), so what ran is on the page either way (#189, #190).
+    for name in ("FBENCH_CELL_CAPS", "FBENCH_CELL_OMIT"):
+        os.environ.pop(name, None)
     if suites:
         order = harness_order(load(d.suite_path(suites[0])), os.environ.get("FBENCH_ORDER"))
         if order:
