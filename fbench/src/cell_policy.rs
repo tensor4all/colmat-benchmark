@@ -116,6 +116,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cap_row_axis_selects_that_row_only() {
+        let p = CellPolicy::parse("gemm|8x8x8|*|colmat=1;gemm|8x8x8|*|lapack-*=7", "").unwrap();
+        assert_eq!(p.cap("colmat", "gemm", "8x8x8", 1), Some(1));
+        assert_eq!(p.cap("lapack-mkl", "gemm", "8x8x8", 1), Some(7));
+        assert_eq!(p.cap("faer", "gemm", "8x8x8", 1), None);
+    }
+
+    #[test]
     fn malformed_entries_are_refused() {
         assert!(CellPolicy::parse("lu|8192=5", "").is_err());
         assert!(CellPolicy::parse("lu|8192|*=abc", "").is_err());

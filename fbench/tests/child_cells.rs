@@ -246,31 +246,37 @@ fn a_declared_cap_ends_the_cell_without_the_flag() {
     assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
 }
 
-/// An explicit `--cell-timeout` beats a declared cap: a cap of 1 s would cut this cell, the flag's 60 s
-/// does not (the fast child finishes at once).
+/// An explicit `--cell-timeout` beats a declared cap: the cap says 60 s, the flag says 1 s, and the
+/// hanging child is cut at 1 s (the note carries the value that decided). With the flag ignored the
+/// cell would hang for the cap and the run would take 60 s.
 #[test]
 fn an_explicit_cell_timeout_beats_a_declared_cap() {
     let run = run_with(
         "explicit-beats-cap",
-        Some(("fast", 1)),
-        &["--cell-timeout", "60"],
-        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*=1")],
-        false,
-    );
-    assert_eq!(statuses(&run), ["ok", "ok"], "{:?}", run.csv);
-}
-
-/// A cap with a row axis binds only that row; another row's cell is not cut by it.
-#[test]
-fn a_cap_with_a_row_axis_binds_only_that_row() {
-    let run = run_with(
-        "cap-row-axis",
         Some(("hang", 1)),
         &["--cell-timeout", "1"],
-        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*|faer=60")],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*=60")],
         false,
     );
     assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
+    let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("timeout 1"), "{note}");
+}
+
+/// A cap with a row axis binds the row it names: with no flag, the declared 1 s cap for the colmat row
+/// cuts the hanging child (the flat default is 3600 s, so only the cap can end it in time).
+#[test]
+fn a_cap_with_a_row_axis_binds_the_named_row() {
+    let run = run_with(
+        "cap-row-axis",
+        Some(("hang", 1)),
+        &[],
+        &[("FBENCH_CELL_CAPS", "gemm|8x8x8|*|colmat=1")],
+        false,
+    );
+    assert_eq!(statuses(&run), ["timeout", "timeout"], "{:?}", run.csv);
+    let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("timeout 1"), "{note}");
 }
 
 /// A declared omission is a `skipped` row that says so, not a missing cell and not a failure.

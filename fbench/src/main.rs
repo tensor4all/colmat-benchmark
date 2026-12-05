@@ -227,6 +227,8 @@ fn verify_once(
 /// Ends the verification census at `cap` seconds (`0`: no limit) when the cell it guards is still
 /// running; dropping the guard disarms it. The census has no child to kill, so the process exits
 /// non-zero with the cell named, rather than hanging until an outer wall removes it silently.
+/// With no cap and no flag the limit is the flat `--cell-timeout` default (3600 s): the census had no
+/// limit before #189, so a census cell longer than that now ends the run, on purpose.
 fn census_watchdog(cap: u64, cell: &str) -> impl Drop {
     struct Guard(Option<std::sync::mpsc::Sender<()>>);
     impl Drop for Guard {
