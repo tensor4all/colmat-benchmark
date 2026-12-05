@@ -166,6 +166,40 @@ class CpuSetsTest(unittest.TestCase):
             cpu_sets.numa_declaration = real
 
 
+class ToolkitDeclaredProfileTest(unittest.TestCase):
+    """colmat-benchmark#195: bare-name profiles resolve through campaign_toolkit/profiles/<name>.yaml."""
+
+    def test_the_toolkit_declared_profiles_pass(self):
+        for name in ('evo2-zen5-16c', 'minisforum-p-core', 'zen2-cpu'):
+            self.assertEqual(cpu_sets.main(['check', name]), 0, name)
+
+    def test_the_rows_come_from_the_toolkit_file(self):
+        rows, suites = cpu_sets.declared('evo2-zen5-16c')
+        self.assertEqual({t: r['measured'] for t, r in rows.items()}, {1: '0', 4: '0-3', 8: '0-7', 16: '0-15'})
+        self.assertIn('colmat-kernels', suites)
+
+    def test_a_suite_set_that_drifts_from_the_toolkit_row_fails(self):
+        real = cpu_sets.declared
+        def drift(profile):
+            rows, _ = real(profile)
+            return rows, {'s': [([8], ['0-3,8-11'])]}
+        cpu_sets.declared = drift
+        try:
+            self.assertEqual(cpu_sets.main(['check', 'evo2-zen5-16c']), 1)
+        finally:
+            cpu_sets.declared = real
+
+    def test_a_missing_descriptor_names_the_file(self):
+        real = cpu_sets.yaml.safe_load
+        cpu_sets.yaml.safe_load = lambda text: {'profiles': ['no-such-profile']}
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                cpu_sets.declared('no-such-profile')
+            self.assertIn('campaign_toolkit/profiles/no-such-profile.yaml', str(cm.exception))
+        finally:
+            cpu_sets.yaml.safe_load = real
+
+
 class RecordedAllocationAgreesWithTheCheckerTest(unittest.TestCase):
     """The toolkit judges the *recorded* CPU set (#172) with the rule `cpu_sets.py check` applies to the
     *declared* one (#171). They live in two repositories, so this is where they are held together."""
