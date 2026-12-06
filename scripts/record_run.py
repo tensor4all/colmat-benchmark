@@ -200,7 +200,7 @@ def allow_os_shared(profile):
 def apply_placement(profile, environ=None, which=None):
     """Hand the profile's `placement` to `pinned.sh` as `PINNED_PLACEMENT` (#178).
 
-    The toolkit's recorder also does this (campaign_toolkit/record_run.py @33bf3a3): it snapshots `os.environ`
+    The toolkit's recorder also does this (campaign_toolkit/record_run.py @6f2135c): it snapshots `os.environ`
     and then sets `PINNED_PLACEMENT` from the profile when the field exists, and passes that environment to
     both the verify and the timing steps. For a profile that declares `placement` the shim therefore adds only
     the contradiction refusal below, which the toolkit would otherwise overwrite silently. For a profile

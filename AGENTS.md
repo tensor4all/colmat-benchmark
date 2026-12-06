@@ -86,7 +86,7 @@ carries one line saying which: "(a) allocated" or "(b) declared set".
 
 **The profile's `placement` reaches the run (#178).** The toolkit's recorder already snapshots `os.environ` and
 sets `PINNED_PLACEMENT` from the profile when the field exists, passing that environment to both the verify and
-the timing steps (campaign-toolkit @33bf3a3), so for a profile that declares `placement` `scripts/record_run.py`
+the timing steps (campaign-toolkit @6f2135c), so for a profile that declares `placement` `scripts/record_run.py`
 adds only the refusal of an ambient value that contradicts the profile — a value the toolkit would overwrite
 silently. For a profile **without** the field the toolkit leaves the ambient value alone and `pinned.sh`'s own
 default would say `declared`, so the shim's export into `os.environ` is what makes both the verify and the
