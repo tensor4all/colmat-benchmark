@@ -20,9 +20,8 @@ number or `result/INDEX.md` line changes, and the pages stay in the repository.
 - **`colmat-kernels` and `colmat-kernels-large` on `evo2-zen5-16c`** (recorded 2026-11-25/26 at
   `81560db94498/0539947ffb75`; openblas, mkl and aocl arms): `result/INDEX.md` marks them
   **boost-on** (`cpufreq_boost` was enabled).
-- **The `ohtaka-fat` pages** (`faer-kernels-ohtaka-fat-*`): their own "Known blind spot" note says boost
-  is ON (`intel_pstate/no_turbo` = 0, and an unprivileged job cannot switch it). They are run with
-  `FBENCH_ALLOW_BOOST=1`, which records the deviation instead of refusing.
+- **The `ohtaka-fat` pages** (`faer-kernels-ohtaka-fat-*`, #101): boost is on (`intel_pstate/no_turbo` = 0;
+  an unprivileged job cannot switch it), recorded with `FBENCH_ALLOW_BOOST=1`.
 
 What that means for a reader: clocks float above the fixed-frequency setting, so a boost-on cell is
 compared only with other boost-on cells, never with a boost-off page (for example `zen5-cpu` or the
