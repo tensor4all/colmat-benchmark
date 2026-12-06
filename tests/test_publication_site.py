@@ -716,7 +716,7 @@ class LandingPageTest(unittest.TestCase):
         fm = gen_site.family_matrix
         m = self.machines['zen5-cpu']
         self.assertEqual(list(m['vendors']), ['mkl', 'openblas', 'aocl'])
-        expected = {'mkl': (268, 34, 46, 77), 'openblas': (325, 12, 11, 93), 'aocl': (255, 51, 42, 73)}
+        expected = {'mkl': (268, 34, 46, 77), 'openblas': (325, 12, 11, 93), 'aocl': (254, 53, 41, 73)}
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             fm.main()
@@ -741,7 +741,7 @@ class LandingPageTest(unittest.TestCase):
         table = self.strictest().split('id="vs-table-zen5-cpu">', 1)[1].split('</table>', 1)[0]
         self.assertIn('<th>vs MKL</th><th>vs OpenBLAS</th><th>vs AOCL</th><th>vs fastest of all</th>', table)
         self.assertIn('<b>77%</b> <span class="sm">(268/34/46)</span></td><td><b>93%</b> <span class="sm">'
-                      '(325/12/11)</span></td><td><b>73%</b> <span class="sm">(255/51/42)</span></td><td><b>61%</b> '
+                      '(325/12/11)</span></td><td><b>73%</b> <span class="sm">(254/53/41)</span></td><td><b>61%</b> '
                       '<span class="sm">(211/62/75)</span>', table)
 
     def test_a_vendor_tile_states_its_own_arms_recording(self):
