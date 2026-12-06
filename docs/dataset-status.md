@@ -11,6 +11,25 @@ Terms are the ones of [docs/provisional-and-clean-datasets.md](../docs/provision
 recorded by a harness at or after `7bb8105` (#49) replaces it; after #74 the bar is the commit of that
 change, see the section above.
 
+## Boost-on pages: not comparable with the boost-off datasets
+
+Some published pages were recorded with CPU boost **on**; the campaign's contract is boost off with the
+performance governor (`docs/reliable-measurement.md`). This is an annotation only: no page, manifest,
+number or `result/INDEX.md` line changes, and the pages stay in the repository.
+
+- **`colmat-kernels` and `colmat-kernels-large` on `evo2-zen5-16c`** (recorded 2026-11-25/26 at
+  `81560db94498/0539947ffb75`; openblas, mkl and aocl arms): `result/INDEX.md` marks them
+  **boost-on** (`cpufreq_boost` was enabled).
+- **The `ohtaka-fat` pages** (`faer-kernels-ohtaka-fat-*`): their own "Known blind spot" note says boost
+  is ON (`intel_pstate/no_turbo` = 0, and an unprivileged job cannot switch it). They are run with
+  `FBENCH_ALLOW_BOOST=1`, which records the deviation instead of refusing.
+
+What that means for a reader: clocks float above the fixed-frequency setting, so a boost-on cell is
+compared only with other boost-on cells, never with a boost-off page (for example `zen5-cpu` or the
+2026-11-17 baseline below), and a ratio or absolute time must not be quoted across the two. Boost-on
+does not by itself make a page **withdrawn**; it makes the page a different contract. A boost-off
+comparison needs a re-measurement with boost off.
+
 ## 2026-11-17: the colmat 0.34.0 baseline, recorded on one contract
 
 The four arms published on 2026-11-17 were recorded at
