@@ -19,9 +19,9 @@ rather than being implied by the other arm's page.
 
 | suite | profile | vendor | fork/upstream | version | date | coverage | status | page |
 |---|---|---|---|---|---|---|---|---|
-| `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current | [result/evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-openblas-timing-v2.md) |
-| `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current | [result/evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
-| `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current | [result/evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-aocl-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-openblas-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c/colmat-kernels-large/81560db94498-0539947ffb75-aocl-timing-v2.md) |
 | `colmat-kernels-large` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `minisforum-p-core` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `minisforum-p-core` (optional) | `aocl` | - | - | - | - | missing | - |
@@ -31,9 +31,9 @@ rather than being implied by the other arm's page.
 | `colmat-kernels-large` | `zen2-64-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `zen2-64-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `zen2-64-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
-| `colmat-kernels` | `evo2-zen5-16c` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-25 | partial | current | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-openblas-timing-v2.md) |
-| `colmat-kernels` | `evo2-zen5-16c` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-25 | partial | current | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-mkl-timing-v2.md) |
-| `colmat-kernels` | `evo2-zen5-16c` (optional) | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-aocl-timing-v2.md) |
+| `colmat-kernels` | `evo2-zen5-16c` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-25 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-openblas-timing-v2.md) |
+| `colmat-kernels` | `evo2-zen5-16c` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-25 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-mkl-timing-v2.md) |
+| `colmat-kernels` | `evo2-zen5-16c` (optional) | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-aocl-timing-v2.md) |
 | `colmat-kernels` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels` | `minisforum-p-core` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels` | `minisforum-p-core` (optional) | `aocl` | - | - | - | - | missing | - |
@@ -71,3 +71,6 @@ measured revision.
 the whole spec and the declaration has not moved since, `partial` when it covered a
 subset, and `declaration-changed` when the declaration itself changed after the
 measurement. A partial or declaration-changed page never displaces a full-coverage one.
+A `status` marked **boost-on** is a page recorded with `cpufreq_boost` enabled: clocks
+float above the campaign's fixed-frequency setting, so its cells are compared only with
+other boost-on runs, never with the boost-off pages here.
