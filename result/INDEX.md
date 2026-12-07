@@ -57,8 +57,10 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-03 | full | current | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-openblas-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-openblas-timing-v2.md) |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-05 | full | current | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-small` | `ohtaka-fat` (optional) | `aocl` | - | - | - | - | missing | - |
 
 `missing` is a normal cell, not an error: the campaign is not run on every
 profile for every commit. A cell is listed here only with a page measured at the
