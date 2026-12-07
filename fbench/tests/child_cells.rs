@@ -306,6 +306,21 @@ fn broken_output_is_never_an_ok_row() {
     }
 }
 
+/// Each numeric position is checked for finiteness on its own (#64): the old `bad_numbers` fixture's
+/// sample was `garbage`, so it failed to *parse* and the NaN/inf/negative checks were never reached.
+/// Here every other field is valid and the sample is a number the syntax accepts, so only the finiteness
+/// check can reject it (the note names it).
+#[test]
+fn a_non_finite_or_negative_sample_is_rejected_by_the_finiteness_check() {
+    for (name, mode) in [("nan", "nan_sample"), ("inf", "inf_sample"), ("neg", "neg_sample")] {
+        let run = run(name, Some((mode, 1)), &[]);
+        assert_eq!(run.code, Some(1), "{mode}: {:?}", run.csv);
+        assert_eq!(statuses(&run), ["failed", "failed"], "{mode}: {:?}", run.csv);
+        let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+        assert!(note.contains("not a finite non-negative number"), "{mode}: {note}");
+    }
+}
+
 /// A SKIP after a respawn is a protocol error for the pending variant (#62): it used to be taken for a
 /// build-level skip, which wrote a second terminal row for the cut variant's successor and dropped the
 /// remaining variants. Variant 1 is cut, variant 2's replacement child says SKIP, variant 3 must still
