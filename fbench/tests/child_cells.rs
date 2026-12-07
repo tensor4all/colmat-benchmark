@@ -324,6 +324,25 @@ fn a_skip_after_a_respawn_fails_its_variant_and_the_rest_still_run() {
     assert!(note.contains("not a build-level skip"), "{note}");
 }
 
+/// A child that floods stdout with one endless line cannot grow the parent without bound (#63): the
+/// line is capped, the cell is closed as `failed`, and the row says the line was too long rather than
+/// cutting it silently. With a 3600 s limit the old reader would buffer until the child ended.
+#[test]
+fn an_endless_line_closes_the_cell_as_failed_and_is_marked() {
+    let run = run_with(
+        "huge-line",
+        Some(("huge_line", 1)),
+        &["--cell-timeout", "3600"],
+        &[],
+        false,
+    );
+    assert_eq!(run.code, Some(1), "{:?}", run.csv);
+    assert_eq!(statuses(&run), ["failed", "failed"], "{:?}", run.csv);
+    let note = run.csv.get(1).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("longer than") && note.contains("truncated"), "{note}");
+    assert!(run.survivors.is_empty(), "left {:?} running", run.survivors);
+}
+
 /// The last cell's row is held until the child's exit is known: a child that reports every result and
 /// then dies leaves a `failed` row, not an `ok` one.
 #[test]

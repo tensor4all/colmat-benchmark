@@ -969,6 +969,11 @@ fn reap(mut child: std::process::Child) -> Option<String> {
     })
 }
 
+/// The longest line the parent accepts from a cell child, and how many lines may wait unread (#63).
+/// Protocol lines are far shorter; anything longer is broken output and fails the cell.
+const MAX_LINE: usize = 1 << 20;
+const CHANNEL_LINES: usize = 256;
+
 struct CellChild {
     child: std::process::Child,
     rx: std::sync::mpsc::Receiver<String>,
@@ -987,17 +992,32 @@ fn spawn_cell(exe: &std::path::Path, spec: &CellSpec) -> Result<CellChild, Strin
         .spawn()
         .map_err(|e| format!("cannot start the cell child: {e}"))?;
     let stdout = child.stdout.take().expect("piped stdout");
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::sync_channel::<String>(CHANNEL_LINES);
     let reader = std::thread::spawn(move || {
         // `lines()` turns one unreadable byte into a silent end of the stream; reading whole lines and
         // decoding strictly keeps such a byte a line the protocol rejects instead.
         let mut reader = std::io::BufReader::new(stdout);
         loop {
             let mut raw = Vec::new();
-            match std::io::BufRead::read_until(&mut reader, b'\n', &mut raw) {
+            // At most MAX_LINE + 1 bytes are taken per line, so a line that never ends cannot grow
+            // the buffer: the extra byte is what tells "exactly MAX_LINE, then a newline" from "longer".
+            match std::io::BufRead::read_until(
+                &mut std::io::Read::take(&mut reader, MAX_LINE as u64 + 1),
+                b'\n',
+                &mut raw,
+            ) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(_) => break,
+            }
+            if raw.len() > MAX_LINE && raw.last() != Some(&b'\n') {
+                // Stop reading: the parent settles the cell and kills the child, and the marker says
+                // the line was cut, with how it began.
+                let head = String::from_utf8_lossy(&raw[..raw.len().min(64)]).into_owned();
+                let _ = tx.send(format!(
+                    "<the cell child wrote a line longer than {MAX_LINE} bytes; it was truncated at {MAX_LINE} bytes and reading stopped: {head:?}...>"
+                ));
+                break;
             }
             if raw.last() == Some(&b'\n') {
                 raw.pop();
@@ -1009,6 +1029,8 @@ fn spawn_cell(exe: &std::path::Path, spec: &CellSpec) -> Result<CellChild, Strin
                 Ok(line) => line,
                 Err(e) => format!("<the cell child wrote a line that is not text: {e}>"),
             };
+            // A full channel blocks this thread, and with it the child's pipe: the parent's memory is
+            // bounded by CHANNEL_LINES * MAX_LINE whatever the child writes.
             if tx.send(line).is_err() {
                 break;
             }
