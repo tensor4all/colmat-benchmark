@@ -284,43 +284,17 @@ PC
 esac
 
 # ------------------------------------------------------------ fork API generation
-# The fork is measured at two parallelism API generations without editing the library: the 0.24.x
-# line (`Par` is `Copy`, workspace queries take a `Par`, a process-wide setting exists) and the 0.25
-# line (`Par<'team>`, `ParShape` for workspace queries, no process-wide setting). The harness's fork
-# rows call explicit-parallelism entry points only (`backend::fork_par`); the one spelling that
-# differs is the type a `*_scratch` function takes, and the harness feature `fork-par-shape` picks it.
-# The generation is read from the checkout itself (`faer/src/lib.rs` declares `pub enum ParShape`
-# or it does not), so it cannot disagree with the revision that is linked.
-if grep -q '^pub enum ParShape' "$FORK_DIR/faer/src/lib.rs"; then
-    FORK_API="parshape"
-    FEATURES="${FEATURES:+$FEATURES,}fbench/fork-par-shape"
-else
-    FORK_API="par"
-fi
-# The parallelism API generation: from tensor4all/faer#85 on the only route is a threadteam team the
-# caller owns (`faer::team::with_team`), and the fork's `Par` cannot be built from a budget (it is
-# exclusive authority, not `Copy`). Read from the checkout like the generation above, so the harness
-# cannot disagree with the revision it links; a checkout without `with_team` keeps the old path.
-if grep -q 'pub fn with_team' "$FORK_DIR/faer/src/utils/team.rs"; then
-    TEAM_API="threadteam"
-    FEATURES="${FEATURES:+$FEATURES,}fbench/fork-team"
-else
-    TEAM_API="rayon"
-fi
-# The harness default features describe the API of the committed lock (`Cargo.lock` ->
-# `colmat` 0.34.0, registry): `ParShape` for workspace queries, the threadteam team API.
-# That keeps `cargo check -p fbench` working from the registry arm, which is what
-# faer-benchmark#59 caught. A checkout at an older generation has neither spelling, so the
-# build turns the defaults off and names only the features its detection found. That path is
-# untested end to end -- a 0.24-style checkout also lacks `colmat/threadteam`, which
-# `fork-team` names -- and is tracked in #61.
+# Only the current generation is buildable (colmat-benchmark#61): `ParShape` workspace queries and
+# the threadteam team route, which are the harness's default features. A checkout from before that
+# (package still `t4a-faer`, no `ParShape`, no `with_team`) is refused here with its reasons, before
+# anything is built; `scripts/check_fork_generation.sh` documents why no feature flag can fix it.
+bash "$(dirname "${BASH_SOURCE[0]}")/check_fork_generation.sh" "$FORK_DIR" || exit 1
+FORK_API="parshape"
+TEAM_API="threadteam"
+FEATURES="${FEATURES:+$FEATURES,}fbench/fork-par-shape,fbench/fork-team"
 if [[ -n "$FORK_EXTRA" ]]; then
     IFS=, read -ra extra_list <<< "$FORK_EXTRA"
     for f in "${extra_list[@]}"; do FEATURES="${FEATURES:+$FEATURES,}colmat/$f"; done
-fi
-NO_DEFAULT=()
-if [[ "$FORK_API" != "parshape" || "$TEAM_API" != "threadteam" ]]; then
-    NO_DEFAULT=(--no-default-features)
 fi
 # ------------------------------------------------------------------------------
 
@@ -372,7 +346,7 @@ RUSTC_WRAPPER= CARGO_TARGET_DIR="$target" \
         -u BLIS_NUM_THREADS -u FLA_NUM_THREADS \
         OPENBLAS_DYNAMIC_ARCH=1 \
     cargo build --manifest-path "$PROJECT_DIR/Cargo.toml" "${profile_flag[@]}" \
-    -p fbench ${NO_DEFAULT[@]+"${NO_DEFAULT[@]}"} --features "$FEATURES" "${PATCH_ARGS[@]}" "${bin_args[@]}" >&2
+    -p fbench --features "$FEATURES" "${PATCH_ARGS[@]}" "${bin_args[@]}" >&2
 
 bin_dir="$target/$subdir"
 cp "$PROJECT_DIR/Cargo.lock" "$target/Cargo.lock.resolved"
