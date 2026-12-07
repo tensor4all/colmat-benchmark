@@ -9,6 +9,7 @@
 #              crash_after_last report every result, then exit 3
 #              bad_result       one line with a field too many, then exit 0
 #              bad_numbers      a line whose sample is not a number, then exit 0
+#              skip_on_respawn  from=0: COUNT, then sleep (the parent cuts variant 1); from=1: SKIP; else normal
 #              kill_self        SIGKILL itself before any result (an external kill, e.g. the OOM killer)
 #              kill_after_last  report every result, then SIGKILL itself
 #              crash_first      exit 3 before any result
@@ -24,6 +25,10 @@ case "$mode" in
     crash_first) exit 3 ;;
     bad_result) printf 'RESULT\t%s\tok\t\t1.0\textra\n' "$from"; exit 0 ;;
     bad_numbers) printf 'RESULT\t%s\tok\t\tgarbage\n' "$from"; exit 0 ;;
+    skip_on_respawn)
+        [ "$from" -eq 0 ] && { printf 'COUNT\t%s\n' "$n"; exec sleep 300; }
+        [ "$from" -eq 1 ] && { printf 'COUNT\t%s\nSKIP\tunsupported\n' "$n"; exit 0; }
+        ;;
 esac
 printf 'COUNT\t%s\n' "$n"
 i=$from

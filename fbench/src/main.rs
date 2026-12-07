@@ -1117,7 +1117,7 @@ fn run_build_in_child(
                                 variants = Some(n);
                             }
                         }
-                        Some("SKIP") => {
+                        Some("SKIP") if from == 0 && expected == 0 => {
                             let note = fields.get(1).unwrap_or(&"").to_string();
                             let verdict = reap(handle.child);
                             drop(handle.reader);
@@ -1132,6 +1132,43 @@ fn run_build_in_child(
                             };
                             emit_row(records, all_ok, from, status, note, Vec::new());
                             return;
+                        }
+                        Some("SKIP") => {
+                            // A build-level skip is valid only before any result of the build. After a
+                            // result, or in a respawned child, it is a protocol error for the pending
+                            // variant (#62): that variant is closed `failed`, and the remaining ones
+                            // still run in a fresh child, so each variant has exactly one terminal row.
+                            let verdict = reap(handle.child);
+                            drop(handle.reader);
+                            if let Some(previous) = held.take() {
+                                let samples = previous.samples.clone();
+                                emit_row(
+                                    records,
+                                    all_ok,
+                                    expected - 1,
+                                    previous.status,
+                                    previous.note,
+                                    samples,
+                                );
+                            }
+                            let note = fields.get(1).unwrap_or(&"");
+                            emit_row(
+                                records,
+                                all_ok,
+                                expected,
+                                "failed",
+                                format!(
+                                    "the cell child reported a skip after a result or a respawn, which is not a build-level skip: {note}{}",
+                                    verdict.map(|r| format!(" ({r})")).unwrap_or_default()
+                                ),
+                                Vec::new(),
+                            );
+                            from = expected + 1;
+                            if variants.map_or(true, |n| from >= n) {
+                                return;
+                            }
+                            cut = true;
+                            break;
                         }
                         Some("RESULT") => match parse_result(&fields, expected, args.reps) {
                             Ok(result) => {

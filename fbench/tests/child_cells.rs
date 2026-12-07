@@ -306,6 +306,24 @@ fn broken_output_is_never_an_ok_row() {
     }
 }
 
+/// A SKIP after a respawn is a protocol error for the pending variant (#62): it used to be taken for a
+/// build-level skip, which wrote a second terminal row for the cut variant's successor and dropped the
+/// remaining variants. Variant 1 is cut, variant 2's replacement child says SKIP, variant 3 must still
+/// run: exactly one terminal row per variant, per order.
+#[test]
+fn a_skip_after_a_respawn_fails_its_variant_and_the_rest_still_run() {
+    let run = run("skip-respawn", Some(("skip_on_respawn", 3)), &[]);
+    assert_eq!(run.code, Some(1), "{:?}", run.csv);
+    assert_eq!(
+        statuses(&run),
+        ["timeout", "failed", "ok", "timeout", "failed", "ok"],
+        "{:?}",
+        run.csv
+    );
+    let note = run.csv.get(2).and_then(|row| row.get(13)).cloned().unwrap_or_default();
+    assert!(note.contains("not a build-level skip"), "{note}");
+}
+
 /// The last cell's row is held until the child's exit is known: a child that reports every result and
 /// then dies leaves a `failed` row, not an `ok` one.
 #[test]
