@@ -121,7 +121,10 @@ profiles:
       be read on the compute node and are recorded as unrecorded.
     cpu: AMD EPYC 7702
     logical_cpus: 128
-    l3: "16 MiB shared per 4-core CCX, 32 CCXs (CPUs 4k-4k+3)"
+    # This string is printed on every published page as its "L3 domains" line (record_run stores it as
+    # host.l3_domains), so it is where the caveat for the rows above 1T lives; scripts/test_cpu_sets.py
+    # holds its domain counts to what scripts/cpu_sets.py derives.
+    l3: "16 MiB shared per 4-core CCX, 32 CCXs (CPUs 4k-4k+3); NOT L3-local above 1T: a T-thread row spans T/4 L3 domains (16T: 4, 32T: 8, 64T: 16, 128T: 32)"
     smt: {threads_per_core: 1, sibling_offset: 128}
     record_numa: true
     thread_rows:

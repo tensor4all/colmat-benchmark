@@ -234,5 +234,33 @@ class RecordedAllocationAgreesWithTheCheckerTest(unittest.TestCase):
                 self.assertEqual(self.both(cpu_sets.parse_cpu_list(row['measured'])), (False, False))
 
 
+FIXTURES = Path(__file__).resolve().parents[1] / 'tests/fixtures'
+
+
+class CheckedInFixtureTest(unittest.TestCase):
+    """#143: CI runs `check` on a checked-in sysfs, and a hand-written row must not pass."""
+
+    def test_the_checked_in_sysfs_passes(self):
+        self.assertEqual(cpu_sets.main(['check', 'ohtaka-cpu', '--sysfs-root',
+                                        str(FIXTURES / 'sysfs-ohtaka-cpu')]), 0)
+
+    def test_a_hand_written_row_replacing_the_derived_one_is_rejected(self):
+        # fixture profile: 16T hand-written as "0-16" (and in the suite too)
+        real = cpu_sets.ROOT
+        cpu_sets.ROOT = FIXTURES / 'handwritten-ohtaka-cpu'
+        try:
+            self.assertEqual(cpu_sets.main(['check', 'ohtaka-cpu', '--sysfs-root',
+                                            str(FIXTURES / 'sysfs-ohtaka-cpu')]), 1)
+        finally:
+            cpu_sets.ROOT = real
+
+    def test_the_page_caveat_is_the_profile_and_agrees_with_the_derived_domains(self):
+        l3 = cpu_sets.local_profile('ohtaka-cpu')['l3']
+        domains = cpu_sets.l3_domains(FIXTURES / 'sysfs-ohtaka-cpu')
+        self.assertIn('NOT L3-local above 1T', l3)
+        for t in (16, 32, 64, 128):
+            self.assertIn(f'{t}T: {cpu_sets.derive_row(t, domains)["l3_domains_spanned"]}', l3)
+
+
 if __name__ == '__main__':
     unittest.main()
