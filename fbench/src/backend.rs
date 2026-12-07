@@ -198,6 +198,93 @@ macro_rules! define_backend {
                 }
             }
 
+            fn strides_padded(m: usize, n: usize, order: Order, ld_pad: usize) -> (isize, isize) {
+                match order {
+                    Order::C => ((n + ld_pad) as isize, 1),
+                    Order::F => (1, (m + ld_pad) as isize),
+                }
+            }
+
+            fn padded_len(m: usize, n: usize, order: Order, ld_pad: usize) -> usize {
+                match order {
+                    Order::C => m * (n + ld_pad),
+                    Order::F => (m + ld_pad) * n,
+                }
+            }
+
+            fn padded_idx(i: usize, j: usize, m: usize, n: usize, order: Order, ld_pad: usize) -> usize {
+                match order {
+                    Order::C => i * (n + ld_pad) + j,
+                    Order::F => j * (m + ld_pad) + i,
+                }
+            }
+
+            fn mref_padded<'a, T: ComplexField>(
+                d: &'a [T],
+                m: usize,
+                n: usize,
+                order: Order,
+                ld_pad: usize,
+            ) -> MatRef<'a, T> {
+                let (rs, cs) = strides_padded(m, n, order, ld_pad);
+                // SAFETY: the caller owns `d` with at least `padded_len(m, n, order, ld_pad)`
+                // elements for the view's lifetime.
+                unsafe { MatRef::from_raw_parts(d.as_ptr(), m, n, rs, cs) }
+            }
+
+            fn mmut_padded<'a, T: ComplexField>(
+                d: &'a mut [T],
+                m: usize,
+                n: usize,
+                order: Order,
+                ld_pad: usize,
+            ) -> MatMut<'a, T> {
+                let (rs, cs) = strides_padded(m, n, order, ld_pad);
+                // SAFETY: as `mref_padded`, with an exclusive borrow of the buffer.
+                unsafe { MatMut::from_raw_parts_mut(d.as_mut_ptr(), m, n, rs, cs) }
+            }
+
+            fn pack_padded<T: Scalar>(
+                logical: &[T],
+                m: usize,
+                n: usize,
+                order: Order,
+                ld_pad: usize,
+                pad_value: T,
+            ) -> Vec<T> {
+                if ld_pad == 0 {
+                    return logical.to_vec();
+                }
+                let mut out = vec![pad_value; padded_len(m, n, order, ld_pad)];
+                for j in 0..n {
+                    for i in 0..m {
+                        out[padded_idx(i, j, m, n, order, ld_pad)] =
+                            logical[idx(i, j, m, n, order)];
+                    }
+                }
+                out
+            }
+
+            fn unpack_padded<T: Scalar>(
+                padded: &[T],
+                m: usize,
+                n: usize,
+                order: Order,
+                ld_pad: usize,
+            ) -> Vec<T> {
+                if ld_pad == 0 {
+                    return padded.to_vec();
+                }
+                let mut out = vec![T::zero(); m * n];
+                for j in 0..n {
+                    for i in 0..m {
+                        out[idx(i, j, m, n, order)] =
+                            padded[padded_idx(i, j, m, n, order, ld_pad)];
+                    }
+                }
+                out
+            }
+
             fn mref<'a, T: ComplexField>(d: &'a [T], m: usize, n: usize, order: Order) -> MatRef<'a, T> {
                 let (rs, cs) = strides(m, n, order);
                 // SAFETY: the caller owns `d` for the view's lifetime and the strides
@@ -248,12 +335,27 @@ macro_rules! define_backend {
             }
 
             /// Build the ops for one case, per dtype.
+            #[allow(dead_code)]
             pub fn ops(dtype: Dtype, family: &str, case: Case, order: Order) -> Result<Vec<Op>, String> {
+                ops_with_ld_pad(dtype, family, case, order, 0)
+            }
+
+            /// Build the ops for one case, per dtype, with optional leading-dimension padding for `gemm`.
+            pub fn ops_with_ld_pad(
+                dtype: Dtype,
+                family: &str,
+                case: Case,
+                order: Order,
+                ld_pad: usize,
+            ) -> Result<Vec<Op>, String> {
+                if ld_pad > 0 && family != "gemm" {
+                    return Err(format!("--ld-pad is only supported for gemm, not {family}"));
+                }
                 match dtype {
-                    Dtype::F64 => ops_typed::<f64>(family, case, order),
-                    Dtype::C64 => ops_typed::<Complex64>(family, case, order),
-                    Dtype::F32 => ops_typed::<f32>(family, case, order),
-                    Dtype::C32 => ops_typed::<num_complex::Complex32>(family, case, order),
+                    Dtype::F64 => ops_typed::<f64>(family, case, order, ld_pad),
+                    Dtype::C64 => ops_typed::<Complex64>(family, case, order, ld_pad),
+                    Dtype::F32 => ops_typed::<f32>(family, case, order, ld_pad),
+                    Dtype::C32 => ops_typed::<num_complex::Complex32>(family, case, order, ld_pad),
                 }
             }
 
@@ -261,6 +363,7 @@ macro_rules! define_backend {
                 family: &str,
                 case: Case,
                 order: Order,
+                ld_pad: usize,
             ) -> Result<Vec<Op>, String>
             where
                 T::Real: Scalar,
@@ -269,7 +372,7 @@ macro_rules! define_backend {
                 let n = case.n;
                 let batch = case.batch;
                 match family {
-                    "gemm" => Ok(vec![gemm_op::<T>(m, case.k.unwrap_or(m), n, batch, order)?]),
+                    "gemm" => Ok(vec![gemm_op::<T>(m, case.k.unwrap_or(m), n, batch, order, ld_pad)?]),
                     "qr_factor" => Ok(vec![qr_factor_op::<T>(m, n, batch, order)?]),
                     "qr" => Ok(vec![
                         qr_op::<T>(m, n, batch, order)?,
@@ -327,15 +430,42 @@ macro_rules! define_backend {
                 n: usize,
                 batch: usize,
                 order: Order,
+                ld_pad: usize,
             ) -> Result<Op, String> {
-                let a = fill_seeded::<T>(m * k * batch, seed(m, k, n));
-                let b = fill_seeded::<T>(k * n * batch, seed(k, n, m));
+                let a_logical = fill_seeded::<T>(m * k * batch, seed(m, k, n));
+                let b_logical = fill_seeded::<T>(k * n * batch, seed(k, n, m));
+                let a_stride_len = padded_len(m, k, order, ld_pad);
+                let b_stride_len = padded_len(k, n, order, ld_pad);
+                let c_stride_len = padded_len(m, n, order, ld_pad);
+                let pad_sentinel = T::from_f64(777.25);
+                let mut a = Vec::with_capacity(a_stride_len * batch);
+                let mut b = Vec::with_capacity(b_stride_len * batch);
+                for bi in 0..batch {
+                    a.extend_from_slice(&pack_padded(
+                        &a_logical[bi * m * k..(bi + 1) * m * k],
+                        m,
+                        k,
+                        order,
+                        ld_pad,
+                        pad_sentinel,
+                    ));
+                    b.extend_from_slice(&pack_padded(
+                        &b_logical[bi * k * n..(bi + 1) * k * n],
+                        k,
+                        n,
+                        order,
+                        ld_pad,
+                        pad_sentinel,
+                    ));
+                }
                 // Built when `check` first needs it, not at construction: the naive O(m*n*k) reference is
                 // outside every timed region either way, and a row that is never checked never pays it.
                 let c_ref: Vec<T> = Vec::new();
                 struct S<T> {
                     a: Vec<T>,
                     b: Vec<T>,
+                    a_logical: Vec<T>,
+                    b_logical: Vec<T>,
                     c: Vec<T>,
                     c_ref: Vec<T>,
                     m: usize,
@@ -343,31 +473,74 @@ macro_rules! define_backend {
                     n: usize,
                     batch: usize,
                     order: Order,
+                    ld_pad: usize,
+                    a_stride_len: usize,
+                    b_stride_len: usize,
+                    c_stride_len: usize,
+                    pad_sentinel: T,
                 }
                 let par = cfg_par();
                 let state = S {
                     a,
                     b,
-                    c: vec![T::zero(); m * n * batch],
+                    a_logical,
+                    b_logical,
+                    c: vec![T::zero(); c_stride_len * batch],
                     c_ref,
                     m,
                     k,
                     n,
                     batch,
                     order,
+                    ld_pad,
+                    a_stride_len,
+                    b_stride_len,
+                    c_stride_len,
+                    pad_sentinel,
                 };
                 Ok(op_from(
                     state,
                     String::new(),
                     |s| {
-                        s.c.fill(T::zero());
+                        if s.ld_pad == 0 {
+                            s.c.fill(T::zero());
+                        } else {
+                            s.c.fill(s.pad_sentinel);
+                            for bi in 0..s.batch {
+                                let base = bi * s.c_stride_len;
+                                for j in 0..s.n {
+                                    for i in 0..s.m {
+                                        s.c[base + padded_idx(i, j, s.m, s.n, s.order, s.ld_pad)] =
+                                            T::zero();
+                                    }
+                                }
+                            }
+                        }
                         Ok(())
                     },
                     move |s, mut tk| {
                         for bi in 0..s.batch {
-                            let dst = mmut(&mut s.c[bi * s.m * s.n..], s.m, s.n, s.order);
-                            let lhs = mref(&s.a[bi * s.m * s.k..], s.m, s.k, s.order);
-                            let rhs = mref(&s.b[bi * s.k * s.n..], s.k, s.n, s.order);
+                            let dst = mmut_padded(
+                                &mut s.c[bi * s.c_stride_len..(bi + 1) * s.c_stride_len],
+                                s.m,
+                                s.n,
+                                s.order,
+                                s.ld_pad,
+                            );
+                            let lhs = mref_padded(
+                                &s.a[bi * s.a_stride_len..(bi + 1) * s.a_stride_len],
+                                s.m,
+                                s.k,
+                                s.order,
+                                s.ld_pad,
+                            );
+                            let rhs = mref_padded(
+                                &s.b[bi * s.b_stride_len..(bi + 1) * s.b_stride_len],
+                                s.k,
+                                s.n,
+                                s.order,
+                                s.ld_pad,
+                            );
                             $krate::linalg::matmul::matmul(dst, Accum::Replace, lhs, rhs, T::one(), parmod::mk_from(&mut tk, par));
                         }
                         Ok(())
@@ -381,14 +554,55 @@ macro_rules! define_backend {
                                     s.k,
                                     s.n,
                                     s.order,
-                                    &s.a[bi * s.m * s.k..(bi + 1) * s.m * s.k],
-                                    &s.b[bi * s.k * s.n..(bi + 1) * s.k * s.n],
+                                    &s.a_logical[bi * s.m * s.k..(bi + 1) * s.m * s.k],
+                                    &s.b_logical[bi * s.k * s.n..(bi + 1) * s.k * s.n],
                                     &mut c_ref[bi * s.m * s.n..(bi + 1) * s.m * s.n],
                                 );
                             }
                             s.c_ref = c_ref;
                         }
-                        let diff = max_diff(&s.c, &s.c_ref);
+                        if s.ld_pad == 0 {
+                            let diff = max_diff(&s.c, &s.c_ref);
+                            return within::<T>(diff, frob(&s.c_ref), s.n.max(s.m), "gemm");
+                        }
+                        let mut c_logical = Vec::with_capacity(s.m * s.n * s.batch);
+                        for bi in 0..s.batch {
+                            let slice = &s.c[bi * s.c_stride_len..(bi + 1) * s.c_stride_len];
+                            match s.order {
+                                Order::F => {
+                                    let ld = s.m + s.ld_pad;
+                                    for j in 0..s.n {
+                                        for i in s.m..ld {
+                                            if Scalar::abs(Scalar::sub(slice[j * ld + i], s.pad_sentinel)) != 0.0 {
+                                                return Err(format!(
+                                                    "gemm overwrote column padding at ({i}, {j})"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                Order::C => {
+                                    let ld = s.n + s.ld_pad;
+                                    for i in 0..s.m {
+                                        for j in s.n..ld {
+                                            if Scalar::abs(Scalar::sub(slice[i * ld + j], s.pad_sentinel)) != 0.0 {
+                                                return Err(format!(
+                                                    "gemm overwrote row padding at ({i}, {j})"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            c_logical.extend_from_slice(&unpack_padded(
+                                slice,
+                                s.m,
+                                s.n,
+                                s.order,
+                                s.ld_pad,
+                            ));
+                        }
+                        let diff = max_diff(&c_logical, &s.c_ref);
                         within::<T>(diff, frob(&s.c_ref), s.n.max(s.m), "gemm")
                     },
                 ))

@@ -1,0 +1,107 @@
+# Stage 1 tuning grid: colmat-rs f64 GEMM candidate sweep (colmat-benchmark#152,
+# colmat-next-rs#46, docs/design/kernel-selection.md §8).
+#
+# Separate from the publication suites under benchmarks/suites/. Every timed cell is
+# declared here; a cell that is not declared is not timed.
+schema_version: 1
+id: colmat-gemm-f64-stage1
+description: >-
+  Per-primitive candidate sweep on colmat-rs f64 GEMM to validate the tuning harness
+  method on known crossovers before targeting colmat-next (stage 2): the small-product
+  team tile-split crossover (colmat-rs#262) and the f64 cache-aliasing cliff around 512^3.
+
+primitive: gemm
+dtype: f64
+host_profile: evo2-zen5-16c
+
+orders: [f, c]
+
+# Leading-dimension strides: contiguous (ld_pad = 0) and padded by 8 f64 elements (64 B,
+# one cache line, AVX-512 aligned) to separate cache-set aliasing at 512^3 (4 KiB stride)
+# from compute/blocking effects.
+strides:
+  - name: contiguous
+    ld_pad: 0
+  - name: padded8
+    ld_pad: 8
+
+# Team widths lent to colmat::linalg::matmul::matmul through a held threadteam.
+# Widths 1, 2, 4, 8 are compared both within one build (width scaling) and across
+# candidate builds.
+threads: [1, 2, 4, 8]
+
+# Declared shape groups. Each shape is MxKxN (or N for square NxNxN).
+shapes:
+  small_square:
+    description: "Small-product team range (colmat-rs#262 tile-split crossover)"
+    axis: square_n
+    cases:
+      - 32x32x32
+      - 48x48x48
+      - 64x64x64
+      - 80x80x80
+      - 96x96x96
+      - 112x112x112
+      - 128x128x128
+      - 144x144x144
+      - 160x160x160
+      - 176x176x176
+      - 192x192x192
+  cliff_square:
+    description: "Square shapes around the 512^3 f64 cache-aliasing cliff"
+    axis: square_n
+    cases:
+      - 448x448x448
+      - 480x480x480
+      - 512x512x512
+      - 544x544x544
+      - 576x576x576
+  skinny:
+    description: "Skinny shapes (m or n <= 16 with the other dimensions >= 512)"
+    axis: skinny
+    cases:
+      - 8x512x512
+      - 16x512x512
+      - 512x512x8
+      - 512x512x16
+      - 16x1024x1024
+      - 1024x1024x16
+
+# Candidates on colmat-rs. Nothing is added to colmat-rs's API: a candidate is either
+# the pinned build (measured across forced team widths) or a candidate checkout with one
+# internal decision changed (e.g. tile-split ceiling disabled so GEMM always uses the
+# kernel's job grid). Pass candidate checkouts or prebuilt binaries to scripts/tune_run.py
+# via --candidate NAME=CHECKOUT_PATH or --bin NAME=FBENCH_BINARY.
+candidates:
+  - name: colmat-pin
+    kind: colmat
+    source: pin
+    baseline: true
+    description: "colmat-rs at the current campaign pin (pins/colmat.rev)"
+  - name: colmat-no-tile-split
+    kind: colmat
+    source: checkout
+    description: >-
+      colmat-rs candidate build with the tile-split ceiling (TILED_CEILING, colmat-rs#262)
+      disabled so team GEMM always uses the kernel's job grid.
+
+timing:
+  reps: 5
+  aa: 3
+  prime_ms: 250
+  cell_timeout_s: 300
+  rotate_candidates: true
+
+# Pairing rule from scripts/pair_feature_arms.py: a candidate wins a cell only when the
+# median ratio clears max(spread_a, spread_b) AND the two arms' ranges do not overlap.
+noise_rule:
+  method: pair_feature_arms
+  min_ratio: 1.0
+  cliff_drop_ratio: 1.15
+
+# Correctness precedes timing: every candidate is verified against fbench's reference
+# product (fbench/src/shared.rs::mul) before its time counts. A failing candidate is
+# dropped from that cell and recorded in manifest.yaml and samples.jsonl.
+correctness:
+  reference: fbench-shared-mul
+  drop_failing_candidate: true

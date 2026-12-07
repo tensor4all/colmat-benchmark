@@ -39,7 +39,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: fbench info [--threads N] | verify --threads N --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--csv PATH] | run --threads N [--cell-timeout SECS] --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--reps M] [--prime-ms MS] [--rotate-rows K] [--statistic best|median] --csv PATH";
+const USAGE: &str = "usage: fbench info [--threads N] | verify --threads N --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--ld-pad N] [--csv PATH] | run --threads N [--cell-timeout SECS] --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--ld-pad N] [--reps M] [--prime-ms MS] [--rotate-rows K] [--statistic best|median] --csv PATH";
 
 /// Every family name the suite declares, in the harness's priority order.
 const ALL_FAMILIES: &[&str] = &[
@@ -310,6 +310,9 @@ struct Args {
     /// row: a CSV that has to be found in the campaign directory to learn which machine
     /// produced it is a number without its machine. Empty when `fbench` is run by hand.
     profile: String,
+    /// Optional leading-dimension padding in elements for `gemm` (tuning harness #152).
+    /// Zero for all publication suites.
+    ld_pad: usize,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -352,6 +355,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             statistic: Statistic::Best,
             csv: None,
             profile: String::new(),
+            ld_pad: 0,
         });
     }
     if command != "run" && command != "verify" {
@@ -375,6 +379,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         statistic: Statistic::Best,
         csv: None,
         profile: String::new(),
+        ld_pad: 0,
     };
     let mut i = 2;
     while i < args.len() {
@@ -453,6 +458,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--reps" => a.reps = value()?.parse().map_err(|_| USAGE.to_owned())?,
             "--prime-ms" => a.prime_ms = value()?.parse().map_err(|_| USAGE.to_owned())?,
+            "--ld-pad" => {
+                a.ld_pad = value()?
+                    .parse()
+                    .map_err(|_| "--ld-pad must be a non-negative integer".to_owned())?;
+            }
             "--csv" => a.csv = Some(value()?),
             _ => return Err(USAGE.to_owned()),
         }
@@ -488,6 +498,7 @@ fn engine_rows() -> Vec<String> {
     rows
 }
 
+#[cfg(test)]
 fn ops_for(
     row: &str,
     dtype: Dtype,
@@ -495,10 +506,55 @@ fn ops_for(
     case: Case,
     order: Order,
 ) -> Result<Vec<op::Op>, String> {
+    ops_for_with_ld_pad(row, dtype, family, case, order, 0)
+}
+
+fn ops_for_with_ld_pad(
+    row: &str,
+    dtype: Dtype,
+    family: &str,
+    case: Case,
+    order: Order,
+    ld_pad: usize,
+) -> Result<Vec<op::Op>, String> {
     match row {
-        ROW_COLMAT => backend::fork::ops(dtype, family, case, order),
-        ROW_FAER => backend::upstream::ops(dtype, family, case, order),
-        _ => lapack::ops(dtype, family, case, order),
+        ROW_COLMAT => backend::fork::ops_with_ld_pad(dtype, family, case, order, ld_pad),
+        ROW_FAER => backend::upstream::ops_with_ld_pad(dtype, family, case, order, ld_pad),
+        _ => {
+            if ld_pad > 0 {
+                return Err(format!("--ld-pad is not supported for vendor row {row}"));
+            }
+            lapack::ops(dtype, family, case, order)
+        }
+    }
+}
+
+fn detected_isa() -> &'static str {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if std::arch::is_x86_feature_detected!("avx512f") {
+            return "avx512f";
+        }
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+        {
+            return "avx2+fma";
+        }
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return "avx2";
+        }
+        if std::arch::is_x86_feature_detected!("sse2") {
+            return "sse2";
+        }
+        "scalar"
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        "neon"
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        "scalar"
     }
 }
 
@@ -517,6 +573,7 @@ fn info(threads: Option<usize>) {
         "host.logical_cpus={}",
         std::thread::available_parallelism().map_or(0, |n| n.get())
     );
+    println!("host.isa={}", detected_isa());
     if let Some(n) = threads {
         println!("threads.requested={n}");
         if n == 1 {
@@ -667,11 +724,13 @@ struct CellSpec {
     /// The first variant this child must run: a killed child is replaced by one that resumes at the
     /// variant after the one it was measured to have cut.
     from: usize,
+    /// Optional leading-dimension padding in elements for `gemm` (`0` for publication suites).
+    ld_pad: usize,
 }
 
 impl CellSpec {
     fn encode(&self) -> String {
-        format!(
+        let mut s = format!(
             "row={};family={};dtype={};order={};m={};n={};k={};batch={};threads={};prime_ms={};reps={};from={}",
             self.row,
             self.family,
@@ -685,7 +744,11 @@ impl CellSpec {
             self.prime_ms,
             self.reps,
             self.from
-        )
+        );
+        if self.ld_pad > 0 {
+            s.push_str(&format!(";ld_pad={}", self.ld_pad));
+        }
+        s
     }
 
     fn decode(text: &str) -> Result<Self, String> {
@@ -699,6 +762,15 @@ impl CellSpec {
             field(name)?
                 .parse()
                 .map_err(|e| format!("--cell-spec {name}=: {e}"))
+        };
+        let ld_pad = match text
+            .split(';')
+            .find_map(|pair| pair.strip_prefix("ld_pad="))
+        {
+            Some(v) => v
+                .parse()
+                .map_err(|e| format!("--cell-spec ld_pad=: {e}"))?,
+            None => 0,
         };
         Ok(CellSpec {
             row: field("row")?,
@@ -728,6 +800,7 @@ impl CellSpec {
             prime_ms: number("prime_ms")? as u64,
             reps: number("reps")?,
             from: number("from")?,
+            ld_pad,
         })
     }
 }
@@ -764,7 +837,14 @@ fn child_main(spec_text: &str) -> ExitCode {
         vendor::reported_threads()
     );
     let configured = Instant::now();
-    let ops = match ops_for(&spec.row, spec.dtype, &spec.family, spec.case, spec.order) {
+    let ops = match ops_for_with_ld_pad(
+        &spec.row,
+        spec.dtype,
+        &spec.family,
+        spec.case,
+        spec.order,
+        spec.ld_pad,
+    ) {
         Ok(ops) => ops,
         Err(note) => {
             // A family this provider cannot take is a skip, not a wrong answer.
@@ -1060,6 +1140,7 @@ fn run_build_in_child(
         prime_ms: args.prime_ms,
         reps: args.reps,
         from,
+        ld_pad: args.ld_pad,
     };
     // One row per variant, whether it was measured, cut or rejected.
     let emit_row = |records: &mut Vec<Record>,
@@ -1493,7 +1574,14 @@ fn main() -> ExitCode {
                                 &format!("{row} {family} {} {}", order.label(), case.shape()),
                             );
                             let building = Instant::now();
-                            let ops = match ops_for(row, *dtype, family, case, order) {
+                            let ops = match ops_for_with_ld_pad(
+                                row,
+                                *dtype,
+                                family,
+                                case,
+                                order,
+                                args.ld_pad,
+                            ) {
                                 Ok(ops) => ops,
                                 Err(note) => {
                                     if !run {
@@ -1824,5 +1912,74 @@ mod tests {
         assert_eq!(from_args[0].profile, "zen2-64-smt-off");
         assert!(from_args[0].line().ends_with(",zen2-64-smt-off"));
         std::env::remove_var("FBENCH_PROFILE");
+    }
+
+    #[test]
+    fn ld_pad_parses_round_trips_and_verifies_gemm_in_both_orders() {
+        assert_eq!(cli(&[]).unwrap().ld_pad, 0);
+        assert_eq!(cli(&["--ld-pad", "8"]).unwrap().ld_pad, 8);
+        assert!(cli(&["--ld-pad", "bad"]).is_err());
+
+        let spec = CellSpec {
+            row: ROW_COLMAT.to_owned(),
+            family: "gemm".to_owned(),
+            dtype: Dtype::F64,
+            order: Order::F,
+            case: Case {
+                m: 16,
+                n: 20,
+                k: Some(12),
+                batch: 1,
+            },
+            threads: 1,
+            prime_ms: 0,
+            reps: 2,
+            from: 0,
+            ld_pad: 8,
+        };
+        let encoded = spec.encode();
+        assert!(encoded.contains(";ld_pad=8"));
+        assert_eq!(CellSpec::decode(&encoded).unwrap().ld_pad, 8);
+
+        let unpadded_spec = encoded.replace(";ld_pad=8", "");
+        assert_eq!(CellSpec::decode(&unpadded_spec).unwrap().ld_pad, 0);
+
+        assert!(!detected_isa().is_empty());
+
+        for order in [Order::F, Order::C] {
+            let mut ops = ops_for_with_ld_pad(
+                ROW_COLMAT,
+                Dtype::F64,
+                "gemm",
+                Case {
+                    m: 13,
+                    n: 17,
+                    k: Some(11),
+                    batch: 1,
+                },
+                order,
+                8,
+            )
+            .unwrap();
+            assert_eq!(ops.len(), 1);
+            let (res, _, _) = verify_once(ROW_COLMAT, 1, &mut ops[0]);
+            assert!(res.is_ok(), "padded gemm failed for {order:?}: {res:?}");
+        }
+        assert!(
+            ops_for_with_ld_pad(
+                ROW_COLMAT,
+                Dtype::F64,
+                "lu",
+                Case {
+                    m: 8,
+                    n: 8,
+                    k: None,
+                    batch: 1,
+                },
+                Order::F,
+                8,
+            )
+            .is_err()
+        );
     }
 }
