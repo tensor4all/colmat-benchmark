@@ -350,14 +350,18 @@ class LandingPageTest(unittest.TestCase):
 
     def test_the_sections_come_in_the_issues_order(self):
         index = self.index
-        # #129: tabs, one section per vendor (MKL, OpenBLAS, AOCL), then the strictest view folded
-        marks = ['<nav class="tabs"', 'id="vs-mkl"', 'id="vs-openblas"', 'id="vs-aocl"', 'Not recorded yet:',
+        # #150 opens with the faer section, then #129's one section per vendor (MKL, OpenBLAS,
+        # AOCL), then the strictest view folded
+        marks = ['<nav class="tabs"', 'id="vs-faer"', 'id="vs-mkl"', 'id="vs-openblas"',
+                 'id="vs-aocl"', 'Not recorded yet:',
                  '<details class="strictest" id="vs-fastest">', '<h2 id="pins">', '<h2 id="method">',
                  '<h2 id="runs">', 'History of published records']
         positions = [index.index(m) for m in marks]
         self.assertEqual(positions, sorted(positions))
         tabs = index.split('<nav class="tabs"', 1)[1].split('</nav>', 1)[0]
-        self.assertEqual(re.findall(r'<a href="#([^"]+)">', tabs), ['vs-mkl', 'vs-openblas', 'vs-aocl', 'vs-fastest'])
+        self.assertEqual(re.findall(r'<a href="#([^"]+)">', tabs),
+                         ['vs-faer', 'vs-mkl', 'vs-openblas', 'vs-aocl', 'vs-fastest'])
+        self.assertEqual(tabs.split('<a href="#vs-faer">', 1)[1].split('</a>', 1)[0], 'vs upstream faer')
         # in the strictest view, one tile and one column per recorded machine, the os-shared run
         # folded into its machine
         self.assertEqual(list(self.machines),
@@ -857,6 +861,173 @@ class LandingPageTest(unittest.TestCase):
             fm.main()
         cli = out.getvalue().split('ohtaka-fat ', 1)[1]
         self.assertIn('vs OpenBLAS  not measured against OpenBLAS', cli)
+
+    def test_the_page_opens_with_the_faer_section(self):
+        # #150: the comparison the campaign is named for is the first thing on the page, and it is
+        # built the way the vendor sections are (`family_matrix.by_faer` = `tally` with the faer row
+        # as the opponent), so a machine that recorded the row has a tile and a matrix column there.
+        fm = gen_site.family_matrix
+        section = self.section('faer')
+        self.assertIn('<h2>vs upstream faer</h2>', section)
+        recorded = [p for p, m in self.machines.items() if m['faer']['arms']]
+        self.assertEqual(re.findall(r'<div class="tile" id="faer-([^"]+)">', section), recorded)
+        head = section.split('<table class="share">', 1)[1].split('</thead>', 1)[0]
+        self.assertEqual(re.findall(r'<a href="#faer-([^"]+)">', head), recorded)
+        # the rule the section counts under is stated on the page
+        self.assertIn('counted once per machine', section)
+        self.assertIn('the arm in MKL, OpenBLAS, AOCL order stands for it', section)
+        # the counts, the headline and the CLI are the section's own numbers
+        for m in self.machines.values():
+            faer = m['faer']
+            if not faer['arms']:
+                continue
+            s = fm.percentages(faer['total'])
+            t = faer['total']
+            tile = section.split(f'<div class="tile" id="faer-{m["profile"]}">', 1)[1] \
+                .split('<div class="tile"', 1)[0]
+            self.assertIn(f'{s[0]}% <span class="unit">win</span>', tile)
+            self.assertIn(f'{t["win"]} / {t["tie"]} / {t["lose"]} (win / tie / lose of '
+                          f'{t["win"] + t["tie"] + t["lose"]} cells) &middot; vs faer', tile)
+            self.assertIn(f'<b>{s[0]}%</b>', section)
+        # a machine none of whose arms recorded the faer row has no tile and is named instead
+        absent = [p for p, m in self.machines.items() if not m['faer']['arms']]
+        self.assertTrue(absent)
+        note = section.split('<p class="absent sm">', 1)[1].split('</p>', 1)[0]
+        for profile in absent:
+            self.assertNotIn(f'id="faer-{profile}"', section)
+            self.assertIn(f'<code>{profile}</code>', note)
+        self.assertIn('recorded a <code>faer</code> row beside a colmat row', note)
+        # the CLI says the same, on the faer line under each machine
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            fm.main()
+        cli = out.getvalue()
+        for m in self.machines.values():
+            faer = m['faer']
+            if not faer['arms']:
+                self.assertIn('vs faer      no faer row recorded', cli)
+                continue
+            s = fm.percentages(faer['total'])
+            t = faer['total']
+            self.assertIn(f'vs faer      win {s[0]}% / tie {s[1]}% / lose {s[2]}% · '
+                          f'{t["win"]}/{t["tie"]}/{t["lose"]} cells', cli)
+        # and the per-family table gives the faer column first
+        self.assertIn('family             vs faer', cli)
+
+    def test_the_faer_section_counts_one_cell_per_machine(self):
+        # #150 item 3: each vendor arm is its own process with its own faer and colmat rows, so the
+        # same cell can appear in up to three arms. The faer view counts it once, under the arm in
+        # vendor_rank order that recorded it. The arms below are the recorded evo2 MKL arms under
+        # each vendor's name: same rows, so every arm carries every cell.
+        fm = gen_site.family_matrix
+        mkl = [a for a in self.machines['evo2-zen5-16c']['arms'] if a.vendor == 'mkl']
+        self.assertGreater(len(mkl), 1)  # two suites, each its own process and its own cells
+
+        class Copy:
+            def __init__(self, arm, vendor):
+                self.arm = arm
+                self.vendor = vendor
+
+            def __getattr__(self, name):
+                return getattr(self.arm, name)
+
+        alone, _ = fm.tally(mkl, opponent=fm.FAER)
+        for order in (('mkl', 'openblas', 'aocl'), ('aocl', 'openblas', 'mkl')):
+            arms = [Copy(arm, vendor) for vendor in order for arm in mkl]
+            families, compared = fm.tally(arms, opponent=fm.FAER)
+            self.assertEqual(families, alone, order)
+            cells = [c for counts in families.values() for c in counts['cells']]
+            self.assertEqual(len(cells), len({c['at'] for c in cells}))
+            self.assertEqual({c['vendor'] for c in cells}, {'mkl'})
+            self.assertEqual(sum(c['win'] + c['tie'] + c['lose'] for c in families.values()),
+                             len(cells))
+            self.assertEqual(compared, ['mkl'])
+        # and the recording itself: only the MKL arm carries the faer row there, so the machine's
+        # faer cells are exactly that arm's
+        self.assertEqual(self.machines['evo2-zen5-16c']['faer']['arms'], ['mkl'])
+        self.assertEqual(self.machines['evo2-zen5-16c']['faer']['families'], alone)
+
+    def test_a_family_with_no_vendor_route_is_still_compared_with_faer(self):
+        # #150 item 4: `full_piv_lu` and `triangular_solve` have no vendor row on the machines whose
+        # arms never measured that route (the strictest matrix dashes them), but every recorded page
+        # carries the faer row, so the faer section compares them there.
+        fm = gen_site.family_matrix
+        rows = dict(re.findall(r'<th scope="row">([^<]+)</th>(.*?)</tr>',
+                               self.section('faer').split('<table class="share">', 1)[1]
+                               .split('</table>', 1)[0]))
+        strictest = dict(re.findall(r'<th scope="row">([^<]+)</th>(.*?)</tr>',
+                                    self.strictest().split('<table class="share">', 1)[1]
+                                    .split('</table>', 1)[0]))
+        columns = [p for p, m in self.machines.items() if m['faer']['arms']]
+        for family in ('triangular_solve', 'full_piv_lu'):
+            with self.subTest(family=family):
+                # zen5-cpu's column: dashed "no vendor cell" in the strictest view (its arms never
+                # measured the family against a vendor), counted against faer
+                strictest_cell = re.findall(r'<td class="([^"]+)"[^>]*>(?:<a [^>]*>)?([^<]*)<',
+                                            strictest[family])[0]
+                self.assertEqual(strictest_cell, ('na', 'no vendor cell'))
+                faer_cells = re.findall(r'<td class="([^"]+)"[^>]*>(?:<a [^>]*>)?([^<]*)<',
+                                        rows[family])
+                self.assertEqual(len(faer_cells), len(columns))
+                for (cls, text), profile in zip(faer_cells, columns):
+                    counts = self.machines[profile]['faer']['families'][family]
+                    self.assertIn(cls, ('w', 't', 'l'), (profile, text))
+                    self.assertTrue(text.startswith(f'{fm.percentages(counts)[0]}%'), (profile, text))
+        # every family is a row of the matrix, so the section covers 12 of 12
+        self.assertEqual(list(rows), list(fm.FAMILY_ORDER))
+        # householder_apply is recorded but has no row inside the cell rule: the cell says so with
+        # the faer wording, and the family is not hidden
+        self.assertIn('<td class="na" title="no faer cell (recorded; no row inside the cell rule',
+                      rows['householder_apply'])
+        self.assertNotIn('no vendor cell', rows['householder_apply'])
+        self.assertEqual(fm.absence(self.machines['zen5-cpu'], 'householder_apply', 'faer'),
+                         'no faer cell (recorded; no row inside the cell rule: F order, f64/c64, every '
+                         'dimension >= 256, batch 1, kernel route)')
+        # the loss list is the tally's own losing cells, not a second code path
+        self.assertEqual(fm.regressions(self.machines['zen5-cpu']['arms'], opponent=fm.FAER),
+                         self.machines['zen5-cpu']['regressions'])
+        self.assertTrue(any(c['at'][0] == 'triangular_solve'
+                            for c in self.machines['zen5-cpu']['regressions']))
+
+    def test_the_faer_section_lists_the_regressions_against_upstream(self):
+        # #150 item 5: the cells colmat loses to its own baseline are on the landing page, largest
+        # ratio first, each linked to the recorded page that states it -- not only in a 5,000-line
+        # per-run page.
+        fm = gen_site.family_matrix
+        section = self.section('faer')
+        body = section.split('<table class="regressions">', 1)[1].split('</table>', 1)[0]
+        rows = re.findall(r'<tr>(.*?)</tr>', body)[1:]
+        expected = sorted(((m['profile'], c) for m in self.machines.values()
+                           for c in m['regressions']),
+                          key=lambda r: (-r[1]['ratio'], str(r[1]['at'])))
+        self.assertTrue(expected)
+        self.assertEqual(len(rows), len(expected))
+        self.assertEqual([r[1]['ratio'] for r in expected],
+                         sorted((c['ratio'] for _, c in expected), reverse=True))
+        pages = {}
+        for row, (profile, cell) in zip(rows, expected):
+            family, shape, dtype, threads = cell['at']
+            self.assertEqual(cell['result'], 'lose')
+            self.assertGreater(cell['ratio'], 1)
+            self.assertIn(f'<code>{profile}</code>', row)
+            self.assertIn(f'<td>{family}</td>', row)
+            self.assertIn(f'{threads}T', row)
+            self.assertIn(str(shape[0]), row)
+            self.assertIn(f'{cell["colmat_ms"]:.3g}', row)
+            self.assertIn(f'{cell["opponent_ms"]:.3g}', row)
+            self.assertIn(f'{cell["ratio"]:.2f}&times;', row)
+            self.assertIn(gen_site._page_href(cell['page']), row)
+            pages.setdefault(cell['page'], (ROOT / cell['page']).read_text())
+        # the linked pages state the loss themselves, under the faer row's name
+        for text in pages.values():
+            self.assertRegex(text, r'slower than `faer(-upstream)?`')
+        # every loss the tally counts against faer is listed, and nothing else is
+        counted = sum(c['lose'] for m in self.machines.values() for c in m['faer']['families'].values())
+        self.assertEqual(len(expected), counted)
+        for m in self.machines.values():
+            if not m['faer']['arms']:
+                continue
+            self.assertEqual(m['faer']['total']['lose'], len(m['regressions']))
 
     def test_how_the_numbers_are_made(self):
         method = self.index.split('<h2 id="method">', 1)[1].split('<h2', 1)[0]
