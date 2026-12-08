@@ -51,8 +51,10 @@ rather than being implied by the other arm's page.
 | `colmat-kernels` | `zen2-64-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | full | current | [result/ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-openblas-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-openblas-timing-v2.md) |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-c64` | `ohtaka-fat` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-factor` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-gemm` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-qr` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |

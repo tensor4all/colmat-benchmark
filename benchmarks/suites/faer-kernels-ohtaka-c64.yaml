@@ -124,6 +124,19 @@ engines_doc:
       OpenBLAS build cannot run there (#143). The other OpenBLAS arms of the
       campaign are 0.3.32, so these vendor ratios are against a 2021 library and
       are not comparable with them.
+  lapack-aocl:
+    provider: aocl
+    summary: >-
+      The same calls against AMD's AOCL, linked from a tree this profile resolves itself
+      (`scripts/resolve_aocl_root.sh`). One binary links one vendor library, so this row is
+      measured by its own build of the harness and recorded as its own run.
+    identity: the AOCL build recorded in this run's manifest (`providers[aocl]`)
+    caveat: >-
+      The site's AOCL modules ship BLIS and libflame but not the `utils` component, which the
+      resolver requires, so this row uses AOCL 4.2.0 (GCC build) installed under the account's
+      home with `install.sh -t <prefix> -l blis libflame utils -i lp64` (#207). That is a
+      4.2.0 tree from 2024, not the version another host's AOCL arm may have used, so these
+      vendor ratios are quotable only against AOCL builds of the same tree.
   lapack-mkl:
     provider: mkl
     summary: >-
@@ -162,7 +175,7 @@ runs:
     # F (column-major) only: the issue fixes the order for this profile.
     order: [f]
     # One vendor arm per run (AGENTS.md), chosen by --vendor: OpenBLAS on ohtaka-cpu, MKL on ohtaka-fat (#156).
-    engines: [faer-fork, lapack-openblas, lapack-mkl]
+    engines: [faer-fork, lapack-openblas, lapack-mkl, lapack-aocl]
     populations:
       - regime: gemm-ohtaka
         groups: [gemm]
