@@ -43,7 +43,7 @@
 //! info`. `?trsm` is bound for all four dtypes; `?getc2`, `?larfb`/`?larft` and
 //! `?ormqr`/`?unmqr` for `f64`/`c64`, the dtypes the LAPACK drivers have here.
 //!
-//! Families with no LAPACK route the harness measures (`upgrade_factor`, `eig`)
+//! Families with no LAPACK route the harness measures (`upgrade_factor`, and `eig`/`schur` for f32/c32)
 //! return an error and are recorded as `skipped`, never as a number.
 
 #[cfg(any(feature = "link-mkl", feature = "link-openblas", feature = "link-openblas-system", feature = "link-aocl"))]

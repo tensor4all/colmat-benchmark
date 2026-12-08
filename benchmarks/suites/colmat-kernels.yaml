@@ -319,27 +319,33 @@ runs:
   # #286 #275 #69 #44 #280 #272). Two runs, because the LAPACK drivers are column-major only
   # (`order: [f]`, a C cell of a driver family is `skipped` and costs a row for nothing) while the
   # `gemm` K==1 route and the triangular product are layout-dependent (`order: [c, f]`).
-  # Engines are colmat, upstream faer and OpenBLAS: the issues compare colmat with OpenBLAS (the
-  # reference PureBLAS.jl is a different repository's row and is not declared here). MKL and AOCL
-  # are not added: the family set the existing runs give them is unchanged, and these rows are
-  # selected for the OpenBLAS comparison. `vendor_families` lists every family a row below needs
-  # from OpenBLAS, since the existing run's four-family list would drop them.
+  # Engines are the same five as the first run, so an MKL or AOCL recording of this suite stays
+  # `full` (the recorder runs every population per arm and the coverage check reads `vendor_families`
+  # per provider): each vendor arm lists every family a row below needs from it, since an arm with
+  # no entry here would measure none of them. The issues compare colmat with OpenBLAS (the
+  # reference PureBLAS.jl is a different repository's row and is not declared here). A
+  # `skipped` C-order cell is still a row in the CSV and in `verify`, which is why the LAPACK
+  # drivers are declared column-major only.
   - threads: [1, 4, 8]
     profile_threads: {evo2-zen5-16c: [1, 4, 8, 16], evo2-zen5-16c-smt-off: [1, 4, 8, 16]}
     cpu_sets: {evo2-zen5-16c: ["0", "0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0", "0-3", "0-7", "0-15"]}
     dtypes: [f64, c64]
     order: [f]
-    engines: [colmat, faer, lapack-openblas]
+    engines: [colmat, faer, lapack-openblas, lapack-mkl, lapack-aocl]
     vendor_families:
       openblas: [svd_full, svd_thin, svd_values, qr_factor, qr, eig, schur, eig_diag, eig_triu, schur_diag, schur_triu, lu, cholesky, cholesky_upper, solve, eigh]
+      mkl: [svd_full, svd_thin, svd_values, qr_factor, qr, eig, schur, eig_diag, eig_triu, schur_diag, schur_triu, lu, cholesky, cholesky_upper, solve, eigh]
+      aocl: [svd_full, svd_thin, svd_values, qr_factor, qr, eig, schur, eig_diag, eig_triu, schur_diag, schur_triu, lu, cholesky, cholesky_upper, solve, eigh]
     populations:
       # #288: the full U/V call at the sizes the issue measures (64..256, 32 and 512 for the ends).
       - regime: svd-full
         groups: [svd_full]
         n: ["32", "64", "128", "256", "512"]
         batch: [1]
-      # #271: svd_thin at n = 32/64/96/128 against OpenBLAS. (The existing linalg-small/-mid
-      # populations carry the same shapes without the OpenBLAS arm.)
+      # #271: svd_thin at n = 32/64/96/128 against the vendor arms. The existing linalg-small/-mid
+      # populations declare some of the same shapes, and the page keys a cell on (family, shape,
+      # batch, dtype, order, threads, row, note), not on the regime: the published value of a
+      # cell declared twice is the one of the run that carries the OpenBLAS arm, i.e. this one.
       - regime: svd-thin-small
         groups: [svd_thin_only]
         n: ["32", "64", "96", "128"]
@@ -355,7 +361,8 @@ runs:
         groups: [eig_structured]
         n: ["16", "32", "64", "128"]
         batch: [1]
-      # #286, #275: compact qr_in_place and the explicit Q at n = 32..256.
+      # #286, #275: compact qr_in_place and the explicit Q at n = 32..256. Cells that
+      # linalg-small/-mid also declare are published from this run (see svd-thin-small above).
       - regime: qr-factor-small
         groups: [qr_pair]
         n: ["32", "64", "96", "128", "192", "256"]
@@ -382,9 +389,11 @@ runs:
     cpu_sets: {evo2-zen5-16c: ["0", "0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0", "0-3", "0-7", "0-15"]}
     dtypes: [f64, c64]
     order: [c, f]
-    engines: [colmat, faer, lapack-openblas]
+    engines: [colmat, faer, lapack-openblas, lapack-mkl, lapack-aocl]
     vendor_families:
       openblas: [gemm]
+      mkl: [gemm]
+      aocl: [gemm]
     populations:
       # #44: the K == 1 product, which `matmul` routes to `rank_update` (m = n = 64 up to 1024,
       # 1T against the widest budget).

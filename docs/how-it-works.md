@@ -97,10 +97,14 @@ loader (`vendor_arm`); they are not asserted by any test.
 
 The two runs added at the end of `colmat-kernels` (the regime/family rows for the colmat perf issues:
 `svd-full`, `svd-thin-small`, `eig-schur`, `eig-structured`, `qr-factor-small`, `tiny`, `width-regime`,
-`cholesky-upper`, `gemm-rank1` and `triangular-product`) run colmat, faer and OpenBLAS only, and give
-the OpenBLAS arm the families they need in their own `vendor_families`: the four-family list above is
-the first run's, and a run states its own. Those rows exist to record the colmat against OpenBLAS cell
-of each issue; MKL and AOCL are not asked for them.
+`cholesky-upper`, `gemm-rank1` and `triangular-product`) run colmat, faer and all three vendor arms, and give
+each vendor arm the families they need in their own `vendor_families`: the four-family list above is
+the first run's, and a run states its own. The recorder runs every population of a suite per arm, so
+an arm with no entry would measure none of these rows and its recording of `colmat-kernels` would be
+`partial`; MKL and AOCL therefore list the same families as OpenBLAS (`gemm` only in the last run, since
+`triangular_matmul` has no vendor route).
+A cell that `linalg-small`/`linalg-mid` and `svd-thin-small`/`qr-factor-small` both declare is
+published from the second (the run that carries the vendor arms for those families).
 
 ## The OpenBLAS arm on `ohtaka-cpu` (system library)
 
