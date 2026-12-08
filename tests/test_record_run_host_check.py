@@ -41,7 +41,7 @@ def profile(name):
     for entry in yaml.safe_load((ROOT / 'benchmarks/profiles.yaml').read_text())['profiles']:
         if not isinstance(entry, str) and entry['name'] == name:
             return entry
-    if name == 'zen2-cpu':
+    if name in ('zen2-cpu', 'evo2-zen5-16c'):
         from campaign_toolkit import descriptor
         return descriptor.shared_profile(name)
     raise AssertionError(f'no profile {name}')
@@ -52,6 +52,18 @@ class RecordRunHostCheckTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             host = sysfs(tmp, '0-63', '0', {0: '0', 63: '63'})
             record_run.require_host(profile('zen2-64-smt-off'), host)  # no SystemExit
+
+    def test_evo2_smt_off_profile_accepts_16_logical_smt_off_and_refuses_smt_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            smt_off = sysfs(pathlib.Path(tmp) / 'off', '0-15', '0', {n: str(n) for n in range(16)})
+            smt_on = sysfs(pathlib.Path(tmp) / 'on', '0-31', '1', {n: f'{n % 16},{n % 16 + 16}' for n in range(32)})
+            record_run.require_host(profile('evo2-zen5-16c-smt-off'), smt_off)
+            with self.assertRaises(SystemExit) as raised:
+                record_run.require_host(profile('evo2-zen5-16c'), smt_off)
+            self.assertIn('declared 32 logical / smt on, measured 16 logical / smt off', str(raised.exception))
+            with self.assertRaises(SystemExit) as raised:
+                record_run.require_host(profile('evo2-zen5-16c-smt-off'), smt_on)
+            self.assertIn('declared 16 logical / smt off, measured 32 logical / smt on', str(raised.exception))
 
     def test_the_development_host_is_still_accepted(self):
         """`zen5-cpu` declares SMT on with a sibling offset of 12: its own host must pass."""
