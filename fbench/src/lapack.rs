@@ -57,8 +57,10 @@ mod imp {
     const ROW_MAJOR: i32 = 101;
     const JOB_N: c_char = b'N' as c_char;
     const JOB_S: c_char = b'S' as c_char;
+    const JOB_A: c_char = b'A' as c_char;
     const JOB_V: c_char = b'V' as c_char;
     const UPLO_L: c_char = b'L' as c_char;
+    const UPLO_U: c_char = b'U' as c_char;
     const SIDE_L: c_char = b'L' as c_char;
     const TRANS_N: c_char = b'N' as c_char;
     const CBLAS_NO_TRANS: i32 = 111;
@@ -292,6 +294,73 @@ mod imp {
             n: i32,
             a: *mut Complex64,
             lda: i32,
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn LAPACKE_dgeev_work(
+            layout: i32,
+            jobvl: c_char,
+            jobvr: c_char,
+            n: i32,
+            a: *mut f64,
+            lda: i32,
+            wr: *mut f64,
+            wi: *mut f64,
+            vl: *mut f64,
+            ldvl: i32,
+            vr: *mut f64,
+            ldvr: i32,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn LAPACKE_zgeev_work(
+            layout: i32,
+            jobvl: c_char,
+            jobvr: c_char,
+            n: i32,
+            a: *mut Complex64,
+            lda: i32,
+            w: *mut Complex64,
+            vl: *mut Complex64,
+            ldvl: i32,
+            vr: *mut Complex64,
+            ldvr: i32,
+            work: *mut Complex64,
+            lwork: i32,
+            rwork: *mut f64,
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn LAPACKE_dhseqr_work(
+            layout: i32,
+            job: c_char,
+            compz: c_char,
+            n: i32,
+            ilo: i32,
+            ihi: i32,
+            h: *mut f64,
+            ldh: i32,
+            wr: *mut f64,
+            wi: *mut f64,
+            z: *mut f64,
+            ldz: i32,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn LAPACKE_zhseqr_work(
+            layout: i32,
+            job: c_char,
+            compz: c_char,
+            n: i32,
+            ilo: i32,
+            ihi: i32,
+            h: *mut Complex64,
+            ldh: i32,
+            w: *mut Complex64,
+            z: *mut Complex64,
+            ldz: i32,
+            work: *mut Complex64,
+            lwork: i32,
         ) -> i32;
         #[allow(clippy::too_many_arguments)]
         fn LAPACKE_dgesdd_work(
@@ -540,7 +609,7 @@ mod imp {
             lda: i32,
             ipiv: &mut [i32],
         ) -> i32;
-        fn potrf(layout: i32, n: usize, a: &mut [Self], lda: i32) -> i32;
+        fn potrf(layout: i32, uplo: c_char, n: usize, a: &mut [Self], lda: i32) -> i32;
         fn gesv(
             layout: i32,
             n: usize,
@@ -624,9 +693,41 @@ mod imp {
         fn orgqr_scratch(m: usize, n: usize, k: usize) -> usize;
         fn ormqr_scratch(m: usize, ncols: usize, k: usize) -> usize;
         /// `(work, rwork, iwork)` for `gesdd`.
-        fn gesdd_scratch(m: usize, n: usize, thin: bool) -> (usize, usize, usize);
+        fn gesdd_scratch(m: usize, n: usize, kind: SvdKind) -> (usize, usize, usize);
         /// `(work, rwork, iwork)` for `syevd`/`heevd`.
         fn evd_scratch(n: usize) -> (usize, usize, usize);
+        /// `?geev` with `JOBVL='N'`, `JOBVR='V'`: right eigenvectors into `vr`, eigenvalues into
+        /// `w` (`2n` elements: for `f64` the real parts then the imaginary parts, for `c64` the
+        /// first `n` are the eigenvalues). `work` is the caller's; `rwork` is the complex
+        /// driver's.
+        #[allow(clippy::too_many_arguments)]
+        fn geev(
+            layout: i32,
+            n: usize,
+            a: &mut [Self],
+            lda: i32,
+            w: &mut [Self],
+            vr: &mut [Self],
+            ldvr: i32,
+            work: &mut [Self],
+            rwork: &mut [f64],
+        ) -> i32;
+        /// `(work, rwork)` for `geev`.
+        fn geev_scratch(n: usize) -> (usize, usize);
+        /// `?hseqr` with `JOB='S'`, `COMPZ='N'` on an upper Hessenberg `h`: the Schur form and
+        /// the eigenvalues (layout of `w` as for `geev`).
+        fn hseqr(
+            layout: i32,
+            n: usize,
+            h: &mut [Self],
+            ldh: i32,
+            w: &mut [Self],
+            work: &mut [Self],
+        ) -> i32;
+        /// The `lwork` for `hseqr`.
+        fn hseqr_scratch(n: usize) -> usize;
+        /// Eigenvalue `i` of an `n`-eigenvalue `w` buffer, as `(re, im)`.
+        fn eigenvalue(w: &[Self], n: usize, i: usize) -> (f64, f64);
     }
 
     impl LapackBlas for f64 {
@@ -876,8 +977,8 @@ mod imp {
                 )
             }
         }
-        fn potrf(layout: i32, n: usize, a: &mut [f64], lda: i32) -> i32 {
-            unsafe { LAPACKE_dpotrf_work(layout, UPLO_L, n as i32, a.as_mut_ptr(), lda) }
+        fn potrf(layout: i32, uplo: c_char, n: usize, a: &mut [f64], lda: i32) -> i32 {
+            unsafe { LAPACKE_dpotrf_work(layout, uplo, n as i32, a.as_mut_ptr(), lda) }
         }
         fn gesv(
             layout: i32,
@@ -936,6 +1037,125 @@ mod imp {
                     iwork.as_mut_ptr(),
                 )
             }
+        }
+        fn geev(
+            layout: i32,
+            n: usize,
+            a: &mut [f64],
+            lda: i32,
+            w: &mut [f64],
+            vr: &mut [f64],
+            ldvr: i32,
+            work: &mut [f64],
+            _rwork: &mut [f64],
+        ) -> i32 {
+            let (wr, wi) = w.split_at_mut(n);
+            let mut vl = [0.0f64];
+            // SAFETY: every buffer is the caller's, sized by `geev_scratch` and the case; `vl` is
+            // not referenced with `JOBVL='N'`.
+            unsafe {
+                LAPACKE_dgeev_work(
+                    layout,
+                    b'N' as c_char,
+                    b'V' as c_char,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    wr.as_mut_ptr(),
+                    wi.as_mut_ptr(),
+                    vl.as_mut_ptr(),
+                    1,
+                    vr.as_mut_ptr(),
+                    ldvr,
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn geev_scratch(n: usize) -> (usize, usize) {
+            let mut a = vec![0.0f64; n * n];
+            let mut w = vec![0.0f64; 2 * n];
+            let mut vr = vec![0.0f64; n * n];
+            let mut vl = [0.0f64];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dgeev_work(
+                    COL_MAJOR,
+                    b'N' as c_char,
+                    b'V' as c_char,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    n.max(1) as i32,
+                    w.as_mut_ptr(),
+                    w.as_mut_ptr().wrapping_add(n),
+                    vl.as_mut_ptr(),
+                    1,
+                    vr.as_mut_ptr(),
+                    n.max(1) as i32,
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "geev size query failed");
+            (work[0].as_len(), 0)
+        }
+        fn hseqr(
+            layout: i32,
+            n: usize,
+            h: &mut [f64],
+            ldh: i32,
+            w: &mut [f64],
+            work: &mut [f64],
+        ) -> i32 {
+            let (wr, wi) = w.split_at_mut(n);
+            let mut z = [0.0f64];
+            unsafe {
+                LAPACKE_dhseqr_work(
+                    layout,
+                    b'S' as c_char,
+                    b'N' as c_char,
+                    n as i32,
+                    1,
+                    n as i32,
+                    h.as_mut_ptr(),
+                    ldh,
+                    wr.as_mut_ptr(),
+                    wi.as_mut_ptr(),
+                    z.as_mut_ptr(),
+                    n.max(1) as i32,
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn hseqr_scratch(n: usize) -> usize {
+            let mut h = vec![0.0f64; n * n];
+            let mut w = vec![0.0f64; 2 * n];
+            let mut z = [0.0f64];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dhseqr_work(
+                    COL_MAJOR,
+                    b'S' as c_char,
+                    b'N' as c_char,
+                    n as i32,
+                    1,
+                    n as i32,
+                    h.as_mut_ptr(),
+                    n.max(1) as i32,
+                    w.as_mut_ptr(),
+                    w.as_mut_ptr().wrapping_add(n),
+                    z.as_mut_ptr(),
+                    n.max(1) as i32,
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "hseqr size query failed");
+            work[0].as_len()
+        }
+        fn eigenvalue(w: &[f64], n: usize, i: usize) -> (f64, f64) {
+            (w[i], w[n + i])
         }
         fn evd(
             layout: i32,
@@ -1031,12 +1251,14 @@ mod imp {
             debug_assert_eq!(info, 0, "ormqr size query failed");
             work[0].as_len()
         }
-        fn gesdd_scratch(m: usize, n: usize, thin: bool) -> (usize, usize, usize) {
+        fn gesdd_scratch(m: usize, n: usize, kind: SvdKind) -> (usize, usize, usize) {
             let r = m.min(n);
+            let thin = kind.has_vectors();
+            let (uc, vr) = svd_factor_dims(m, n, kind);
             let mut a = vec![0.0f64; m * n];
             let mut s = vec![0.0f64; r];
             let (mut u, mut vt) = if thin {
-                (vec![0.0f64; m * r], vec![0.0f64; r * n])
+                (vec![0.0f64; m * uc], vec![0.0f64; vr * n])
             } else {
                 (vec![0.0f64; 1], vec![0.0f64; 1])
             };
@@ -1044,7 +1266,7 @@ mod imp {
             // by formula and has no `rwork` at all for the real dtype.
             let mut iwork = vec![0i32; 8 * r.max(1)];
             let mut work = [0.0f64; 1];
-            let jobz = if thin { JOB_S } else { JOB_N };
+            let jobz = svd_jobz(kind);
             let info = unsafe {
                 LAPACKE_dgesdd_work(
                     COL_MAJOR,
@@ -1055,9 +1277,9 @@ mod imp {
                     leading(m, n, Order::F),
                     s.as_mut_ptr(),
                     u.as_mut_ptr(),
-                    ld_u(m, r, Order::F),
+                    ld_u(m, uc, Order::F),
                     vt.as_mut_ptr(),
-                    ld_vt(r, n, Order::F),
+                    ld_vt(vr, n, Order::F),
                     work.as_mut_ptr(),
                     -1,
                     iwork.as_mut_ptr(),
@@ -1403,8 +1625,8 @@ mod imp {
                 )
             }
         }
-        fn potrf(layout: i32, n: usize, a: &mut [Complex64], lda: i32) -> i32 {
-            unsafe { LAPACKE_zpotrf_work(layout, UPLO_L, n as i32, a.as_mut_ptr(), lda) }
+        fn potrf(layout: i32, uplo: c_char, n: usize, a: &mut [Complex64], lda: i32) -> i32 {
+            unsafe { LAPACKE_zpotrf_work(layout, uplo, n as i32, a.as_mut_ptr(), lda) }
         }
         fn gesv(
             layout: i32,
@@ -1464,6 +1686,121 @@ mod imp {
                     iwork.as_mut_ptr(),
                 )
             }
+        }
+        fn geev(
+            layout: i32,
+            n: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            w: &mut [Complex64],
+            vr: &mut [Complex64],
+            ldvr: i32,
+            work: &mut [Complex64],
+            rwork: &mut [f64],
+        ) -> i32 {
+            let mut vl = [Complex64::zero()];
+            // SAFETY: as the real `geev`; `rwork` holds `2n` reals.
+            unsafe {
+                LAPACKE_zgeev_work(
+                    layout,
+                    b'N' as c_char,
+                    b'V' as c_char,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    w.as_mut_ptr(),
+                    vl.as_mut_ptr(),
+                    1,
+                    vr.as_mut_ptr(),
+                    ldvr,
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                    rwork.as_mut_ptr(),
+                )
+            }
+        }
+        fn geev_scratch(n: usize) -> (usize, usize) {
+            let mut a = vec![Complex64::zero(); n * n];
+            let mut w = vec![Complex64::zero(); 2 * n];
+            let mut vr = vec![Complex64::zero(); n * n];
+            let mut vl = [Complex64::zero()];
+            let mut work = [Complex64::zero(); 1];
+            let mut rwork = vec![0.0f64; (2 * n).max(1)];
+            let info = unsafe {
+                LAPACKE_zgeev_work(
+                    COL_MAJOR,
+                    b'N' as c_char,
+                    b'V' as c_char,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    n.max(1) as i32,
+                    w.as_mut_ptr(),
+                    vl.as_mut_ptr(),
+                    1,
+                    vr.as_mut_ptr(),
+                    n.max(1) as i32,
+                    work.as_mut_ptr(),
+                    -1,
+                    rwork.as_mut_ptr(),
+                )
+            };
+            debug_assert_eq!(info, 0, "geev size query failed");
+            (work[0].as_len(), (2 * n).max(1))
+        }
+        fn hseqr(
+            layout: i32,
+            n: usize,
+            h: &mut [Complex64],
+            ldh: i32,
+            w: &mut [Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            let mut z = [Complex64::zero()];
+            unsafe {
+                LAPACKE_zhseqr_work(
+                    layout,
+                    b'S' as c_char,
+                    b'N' as c_char,
+                    n as i32,
+                    1,
+                    n as i32,
+                    h.as_mut_ptr(),
+                    ldh,
+                    w.as_mut_ptr(),
+                    z.as_mut_ptr(),
+                    n.max(1) as i32,
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn hseqr_scratch(n: usize) -> usize {
+            let mut h = vec![Complex64::zero(); n * n];
+            let mut w = vec![Complex64::zero(); n];
+            let mut z = [Complex64::zero()];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zhseqr_work(
+                    COL_MAJOR,
+                    b'S' as c_char,
+                    b'N' as c_char,
+                    n as i32,
+                    1,
+                    n as i32,
+                    h.as_mut_ptr(),
+                    n.max(1) as i32,
+                    w.as_mut_ptr(),
+                    z.as_mut_ptr(),
+                    n.max(1) as i32,
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "hseqr size query failed");
+            work[0].as_len()
+        }
+        fn eigenvalue(w: &[Complex64], _n: usize, i: usize) -> (f64, f64) {
+            (w[i].re, w[i].im)
         }
         fn evd(
             layout: i32,
@@ -1559,14 +1896,16 @@ mod imp {
             debug_assert_eq!(info, 0, "unmqr size query failed");
             work[0].as_len()
         }
-        fn gesdd_scratch(m: usize, n: usize, thin: bool) -> (usize, usize, usize) {
+        fn gesdd_scratch(m: usize, n: usize, kind: SvdKind) -> (usize, usize, usize) {
             let r = m.min(n);
+            let thin = kind.has_vectors();
+            let (uc, vr) = svd_factor_dims(m, n, kind);
             let mut a = vec![Complex64::zero(); m * n];
             let mut s = vec![0.0f64; r];
             let (mut u, mut vt) = if thin {
                 (
-                    vec![Complex64::zero(); m * r],
-                    vec![Complex64::zero(); r * n],
+                    vec![Complex64::zero(); m * uc],
+                    vec![Complex64::zero(); vr * n],
                 )
             } else {
                 (vec![Complex64::zero(); 1], vec![Complex64::zero(); 1])
@@ -1582,7 +1921,7 @@ mod imp {
             };
             let mut rwork = vec![0.0f64; lrwork];
             let mut work = [Complex64::zero(); 1];
-            let jobz = if thin { JOB_S } else { JOB_N };
+            let jobz = svd_jobz(kind);
             let info = unsafe {
                 LAPACKE_zgesdd_work(
                     COL_MAJOR,
@@ -1593,9 +1932,9 @@ mod imp {
                     leading(m, n, Order::F),
                     s.as_mut_ptr(),
                     u.as_mut_ptr(),
-                    ld_u(m, r, Order::F),
+                    ld_u(m, uc, Order::F),
                     vt.as_mut_ptr(),
-                    ld_vt(r, n, Order::F),
+                    ld_vt(vr, n, Order::F),
                     work.as_mut_ptr(),
                     -1,
                     rwork.as_mut_ptr(),
@@ -1750,10 +2089,18 @@ mod imp {
         "lu",
         "full_piv_lu",
         "cholesky",
+        "cholesky_upper",
         "solve",
         "svd_values",
         "svd_thin",
+        "svd_full",
         "eigh",
+        "eig",
+        "eig_diag",
+        "eig_triu",
+        "schur",
+        "schur_diag",
+        "schur_triu",
         "householder_apply",
     ];
 
@@ -1875,14 +2222,26 @@ mod imp {
             "lu" => Ok(vec![lu_op::<T>(m, n, batch, order)?]),
             "cholesky" => {
                 square(case, family)?;
-                Ok(vec![cholesky_op::<T>(m, batch, order)?])
+                Ok(vec![cholesky_op::<T>(m, batch, order, false)?])
+            }
+            // The UPLO='U' call on a column-major matrix; the fork's counterpart is the lower
+            // factor of the row-major view of the same buffer.
+            "cholesky_upper" => {
+                square(case, family)?;
+                Ok(vec![cholesky_op::<T>(m, batch, order, true)?])
             }
             "solve" => {
                 square(case, family)?;
                 Ok(vec![solve_op::<T>(m, batch, order)?])
             }
-            "svd_values" => Ok(vec![svd_op::<T>(m, n, batch, order, false)?]),
-            "svd_thin" => Ok(vec![svd_op::<T>(m, n, batch, order, true)?]),
+            "eig" | "eig_diag" | "eig_triu" | "schur" | "schur_diag" | "schur_triu" => {
+                square(case, family)?;
+                let (schur, input) = spectral_family(family).expect("a spectral family");
+                Ok(vec![spectral_op::<T>(m, batch, order, schur, input)?])
+            }
+            "svd_values" => Ok(vec![svd_op::<T>(m, n, batch, order, SvdKind::Values)?]),
+            "svd_thin" => Ok(vec![svd_op::<T>(m, n, batch, order, SvdKind::Thin)?]),
+            "svd_full" => Ok(vec![svd_op::<T>(m, n, batch, order, SvdKind::Full)?]),
             "eigh" => {
                 square(case, family)?;
                 Ok(vec![eigh_op::<T>(m, batch, order)?])
@@ -2339,7 +2698,14 @@ mod imp {
         ))
     }
 
-    fn cholesky_op<T: LapackScalar>(n: usize, batch: usize, order: Order) -> Result<Op, String> {
+    /// `potrf` with `uplo='L'`, or with `uplo='U'` (`upper`, colmat-rs#272: the call Colmat.jl's
+    /// `cholesky(Hermitian(A))` makes for `UPLO='U'` on a column-major matrix).
+    fn cholesky_op<T: LapackScalar>(
+        n: usize,
+        batch: usize,
+        order: Order,
+        upper: bool,
+    ) -> Result<Op, String> {
         let a0 = spd::<T>(n, batch, order, seed(n, n, 11));
         struct S<T> {
             a0: Vec<T>,
@@ -2347,6 +2713,7 @@ mod imp {
             n: usize,
             batch: usize,
             order: Order,
+            upper: bool,
         }
         let state = S {
             outputs: vec![vec![T::zero(); n * n]; batch],
@@ -2354,6 +2721,7 @@ mod imp {
             n,
             batch,
             order,
+            upper,
         };
         Ok(op_from(
             state,
@@ -2369,7 +2737,8 @@ mod imp {
             |s, _tk| {
                 for bi in 0..s.batch {
                     let a = &mut s.outputs[bi];
-                    let info = T::potrf(driver_layout(s.order), s.n, a, leading(s.n, s.n, s.order));
+                    let uplo = if s.upper { UPLO_U } else { UPLO_L };
+                    let info = T::potrf(driver_layout(s.order), uplo, s.n, a, leading(s.n, s.n, s.order));
                     if info != 0 {
                         return Err(format!("potrf returned {info}"));
                     }
@@ -2380,11 +2749,16 @@ mod imp {
                 for bi in 0..s.batch {
                     let a0 = &s.a0[bi * s.n * s.n..(bi + 1) * s.n * s.n];
                     let a = &s.outputs[bi];
-                    // L is the lower triangle potrf left behind.
+                    // L is the lower triangle potrf left behind, or, for `upper`, the adjoint of the
+                    // upper triangle `U` it left (A = U^H U = L L^H).
                     let mut l = vec![T::zero(); s.n * s.n];
                     for j in 0..s.n {
                         for i in j..s.n {
-                            l[idx(i, j, s.n, s.n, s.order)] = a[idx(i, j, s.n, s.n, s.order)];
+                            l[idx(i, j, s.n, s.n, s.order)] = if s.upper {
+                                a[idx(j, i, s.n, s.n, s.order)].conj()
+                            } else {
+                                a[idx(i, j, s.n, s.n, s.order)]
+                            };
                         }
                     }
                     let mut recon = vec![T::zero(); s.n * s.n];
@@ -2465,16 +2839,36 @@ mod imp {
         ))
     }
 
-    /// `svd_values` times `gesdd_work` with `jobz='N'`; `svd_thin` with `jobz='S'`.
+    /// The `(columns of U, rows of VT)` a `gesdd` call of this kind writes: `r = min(m, n)` for the
+    /// thin factors, the whole `m` and `n` for JOBZ='A'.
+    fn svd_factor_dims(m: usize, n: usize, kind: SvdKind) -> (usize, usize) {
+        match kind {
+            SvdKind::Full => (m, n),
+            _ => (m.min(n), m.min(n)),
+        }
+    }
+
+    fn svd_jobz(kind: SvdKind) -> c_char {
+        match kind {
+            SvdKind::Values => JOB_N,
+            SvdKind::Thin => JOB_S,
+            SvdKind::Full => JOB_A,
+        }
+    }
+
+    /// `svd_values` times `gesdd_work` with `jobz='N'`; `svd_thin` with `jobz='S'`; `svd_full`
+    /// with `jobz='A'` (colmat-rs#288).
     fn svd_op<T: LapackScalar>(
         m: usize,
         n: usize,
         batch: usize,
         order: Order,
-        thin: bool,
+        kind: SvdKind,
     ) -> Result<Op, String> {
+        let thin = kind.has_vectors();
+        let (uc, vr) = svd_factor_dims(m, n, kind);
         let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, if thin { 31 } else { 29 }));
-        let (lwork, lrwork, liwork) = T::gesdd_scratch(m, n, thin);
+        let (lwork, lrwork, liwork) = T::gesdd_scratch(m, n, kind);
         struct S<T> {
             a0: Vec<T>,
             work: Vec<Vec<T>>,
@@ -2487,13 +2881,14 @@ mod imp {
             batch: usize,
             order: Order,
             thin: bool,
+            kind: SvdKind,
         }
         let r = m.min(n);
         let state = S {
             work: vec![vec![T::zero(); m * n]; batch],
             outputs: (0..batch)
                 .map(|_| {
-                    let (u, vt) = if thin { (m * r, r * n) } else { (0, 0) };
+                    let (u, vt) = if thin { (m * uc, vr * n) } else { (0, 0) };
                     (vec![0.0f64; r], vec![T::zero(); u], vec![T::zero(); vt])
                 })
                 .collect(),
@@ -2506,6 +2901,7 @@ mod imp {
             batch,
             order,
             thin,
+            kind,
         };
         Ok(op_from(
             state,
@@ -2536,7 +2932,7 @@ mod imp {
                     let (sigma, u, vt) = &mut s.outputs[bi];
                     let mut dummy_u = [T::zero()];
                     let mut dummy_vt = [T::zero()];
-                    let jobz = if s.thin { JOB_S } else { JOB_N };
+                    let jobz = svd_jobz(s.kind);
                     let info = T::gesdd(
                         driver_layout(s.order),
                         jobz,
@@ -2552,13 +2948,13 @@ mod imp {
                         },
                         // LAPACKE validates leading dimensions even for JOB_N,
                         // although U and VT are not referenced in that mode.
-                        ld_u(s.m, r, s.order),
+                        ld_u(s.m, svd_factor_dims(s.m, s.n, s.kind).0, s.order),
                         if s.thin {
                             vt.as_mut_slice()
                         } else {
                             &mut dummy_vt
                         },
-                        ld_vt(r, s.n, s.order),
+                        ld_vt(svd_factor_dims(s.m, s.n, s.kind).1, s.n, s.order),
                         &mut s.ws,
                         &mut s.rwork,
                         &mut s.iwork,
@@ -2592,20 +2988,153 @@ mod imp {
                         "svd_values norm identity",
                     )?;
                     if s.thin {
-                        let uu = &u[..s.m * r];
-                        let vv = &vt[..r * s.n];
-                        within::<T>(gram_residual(uu, s.m, r, s.order), 1.0, s.m, "svd_thin U")?;
-                        within::<T>(gram_adj_residual(vv, r, s.n, s.order), 1.0, r, "svd_thin V")?;
+                        let (uc, vr) = svd_factor_dims(s.m, s.n, s.kind);
+                        let what = if s.kind == SvdKind::Full { "svd_full" } else { "svd_thin" };
+                        within::<T>(gram_residual(&u[..s.m * uc], s.m, uc, s.order), 1.0, s.m, what)?;
+                        within::<T>(gram_adj_residual(&vt[..vr * s.n], vr, s.n, s.order), 1.0, vr, what)?;
+                        // the reconstruction uses the leading r columns of U and rows of VT
+                        let uu = leading_cols(&u[..s.m * uc], s.m, uc, r, s.order);
+                        let vv = leading_rows(&vt[..vr * s.n], vr, s.n, r, s.order);
                         let s_scale = scale_cols(
-                            uu,
+                            &uu,
                             s.m,
                             r,
                             &sigma.iter().map(|x| T::from_f64(*x)).collect::<Vec<_>>(),
                             s.order,
                         );
                         let mut recon = vec![T::zero(); s.m * s.n];
-                        mul(s.m, r, s.n, s.order, &s_scale, vv, &mut recon);
-                        within::<T>(max_diff(a0, &recon), scale, s.n.max(s.m), "svd_thin")?;
+                        mul(s.m, r, s.n, s.order, &s_scale, &vv, &mut recon);
+                        within::<T>(max_diff(a0, &recon), scale, s.n.max(s.m), what)?;
+                    }
+                }
+                Ok(())
+            },
+        ))
+    }
+
+    /// The leading `r` columns of an `m x c` matrix stored in `order`, as an `m x r` matrix.
+    fn leading_cols<T: LapackScalar>(x: &[T], m: usize, c: usize, r: usize, order: Order) -> Vec<T> {
+        let mut out = vec![T::zero(); m * r];
+        for j in 0..r {
+            for i in 0..m {
+                out[idx(i, j, m, r, order)] = x[idx(i, j, m, c, order)];
+            }
+        }
+        out
+    }
+
+    /// The leading `r` rows of an `rows x n` matrix stored in `order`, as an `r x n` matrix.
+    fn leading_rows<T: LapackScalar>(x: &[T], rows: usize, n: usize, r: usize, order: Order) -> Vec<T> {
+        let mut out = vec![T::zero(); r * n];
+        for j in 0..n {
+            for i in 0..r {
+                out[idx(i, j, r, n, order)] = x[idx(i, j, rows, n, order)];
+            }
+        }
+        out
+    }
+
+    /// Offset of element `(i, j)` of an `m x n` matrix stored in `order`.
+    fn idx(i: usize, j: usize, m: usize, n: usize, order: Order) -> usize {
+        match order {
+            Order::C => i * n + j,
+            Order::F => j * m + i,
+        }
+    }
+
+    /// The eigensolver (`?geev`, right eigenvectors) or the Schur iteration alone (`?hseqr`,
+    /// `JOB='S'`, `COMPZ='N'`, on the upper Hessenberg input) on a dense, diagonal or upper
+    /// triangular matrix (colmat-rs#285, #345). `Dtype` f64 and c64 only: the vendor routes
+    /// this harness binds.
+    fn spectral_op<T: LapackScalar>(
+        n: usize,
+        batch: usize,
+        order: Order,
+        schur: bool,
+        input: SpectralInput,
+    ) -> Result<Op, String> {
+        let a0 = spectral_matrix::<T>(n, batch, order, input, schur, seed(n, n, if schur { 53 } else { 47 }));
+        let (lwork, lrwork) = if schur { (T::hseqr_scratch(n), 0) } else { T::geev_scratch(n) };
+        struct S<T> {
+            a0: Vec<T>,
+            work: Vec<T>,
+            w: Vec<Vec<T>>,
+            v: Vec<Vec<T>>,
+            ws: Vec<T>,
+            rwork: Vec<f64>,
+            n: usize,
+            batch: usize,
+            order: Order,
+            schur: bool,
+        }
+        let state = S {
+            work: a0.clone(),
+            w: vec![vec![T::zero(); 2 * n.max(1)]; batch],
+            v: vec![vec![T::zero(); if schur { 0 } else { n * n }]; batch],
+            ws: vec![T::zero(); lwork.max(1)],
+            rwork: vec![0.0f64; lrwork.max(1)],
+            a0,
+            n,
+            batch,
+            order,
+            schur,
+        };
+        Ok(op_from(
+            state,
+            String::new(),
+            // the routines overwrite their input: prepare restores it outside the clock
+            |s| {
+                s.work.copy_from_slice(&s.a0);
+                for v in &mut s.v {
+                    v.fill(T::zero());
+                }
+                // a stale spectrum must not pass for this run's
+                for w in &mut s.w {
+                    w.fill(T::from_parts(f64::NAN, f64::NAN));
+                }
+                Ok(())
+            },
+            |s, _tk| {
+                let len = s.n * s.n;
+                let ld = leading(s.n, s.n, s.order);
+                for bi in 0..s.batch {
+                    let a = &mut s.work[bi * len..(bi + 1) * len];
+                    let info = if s.schur {
+                        T::hseqr(driver_layout(s.order), s.n, a, ld, &mut s.w[bi], &mut s.ws)
+                    } else {
+                        T::geev(
+                            driver_layout(s.order),
+                            s.n,
+                            a,
+                            ld,
+                            &mut s.w[bi],
+                            &mut s.v[bi],
+                            ld,
+                            &mut s.ws,
+                            &mut s.rwork,
+                        )
+                    };
+                    if info != 0 {
+                        return Err(format!("geev/hseqr returned {info}"));
+                    }
+                }
+                Ok(())
+            },
+            |s| {
+                let len = s.n * s.n;
+                for bi in 0..s.batch {
+                    let a0 = &s.a0[bi * len..(bi + 1) * len];
+                    let ev: Vec<(f64, f64)> = (0..s.n).map(|i| T::eigenvalue(&s.w[bi], s.n, i)).collect();
+                    if s.schur {
+                        let t = &s.work[bi * len..(bi + 1) * len];
+                        within::<T>(schur_residual::<T>(a0, t, &ev, s.n, s.order), frob(a0), s.n, "schur")?;
+                    } else {
+                        within::<T>(
+                            eig_residual::<T>(a0, &ev, &s.v[bi], s.n, s.order),
+                            frob(a0),
+                            s.n,
+                            "eig",
+                        )?;
                     }
                 }
                 Ok(())

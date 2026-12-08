@@ -95,6 +95,13 @@ decision, and removing a family from the exclusion is an edit to `vendor_familie
 The 276 / 27 figures are recomputed from the two run directories above with `scripts/gen_comparison.py`'s
 loader (`vendor_arm`); they are not asserted by any test.
 
+The two runs added at the end of `colmat-kernels` (the regime/family rows for the colmat perf issues:
+`svd-full`, `svd-thin-small`, `eig-schur`, `eig-structured`, `qr-factor-small`, `tiny`, `width-regime`,
+`cholesky-upper`, `gemm-rank1` and `triangular-product`) run colmat, faer and OpenBLAS only, and give
+the OpenBLAS arm the families they need in their own `vendor_families`: the four-family list above is
+the first run's, and a run states its own. Those rows exist to record the colmat against OpenBLAS cell
+of each issue; MKL and AOCL are not asked for them.
+
 ## The OpenBLAS arm on `ohtaka-cpu` (system library)
 
 The `ohtaka-cpu` compute nodes have no DNS, and the default OpenBLAS arm (`fbench/link-openblas`) builds
