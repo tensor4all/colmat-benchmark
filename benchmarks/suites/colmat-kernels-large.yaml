@@ -42,6 +42,7 @@ stale_after: 20
 required_profiles: []
 optional_profiles:
   - evo2-zen5-16c
+  - evo2-zen5-16c-smt-off
   - minisforum-p-core
   - zen2-cpu
   - zen2-64-smt-off
@@ -201,8 +202,8 @@ runs:
     # (colmat-benchmark#137). `profile_threads` scopes that row to evo2, so the other profiles' grid
     # is unchanged. The one cpu_sets entry (the schema wants one) is evo2's own `thread_rows`,
     # 0 / 0-3 / 0-7 / 0-15, unchanged; zen5-cpu is retired (docs/zen5-cpu-retired.md). The toolkit admits the 16T row only with SMT off.
-    profile_threads: {evo2-zen5-16c: [4, 8, 16]}
-    cpu_sets: {evo2-zen5-16c: ["0-3", "0-7", "0-15"]}
+    profile_threads: {evo2-zen5-16c: [4, 8, 16], evo2-zen5-16c-smt-off: [4, 8, 16]}
+    cpu_sets: {evo2-zen5-16c: ["0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0-3", "0-7", "0-15"]}
     dtypes: [f64, c64]
     # C (row-major) and F (column-major) for every case, as a declared axis: faer's
     # gemm and its Householder paths dispatch differently on layout, and the fork's

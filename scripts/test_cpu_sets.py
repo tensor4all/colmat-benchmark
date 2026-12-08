@@ -42,6 +42,16 @@ class CpuSetsTest(unittest.TestCase):
             fake_sysfs(t, 4)
             self.assertEqual(cpu_sets.main(['check', 'ohtaka-cpu', '--sysfs-root', t]), 0)
 
+    def test_declared_evo2_smt_off_sets_match_the_derived_ones(self):
+        with tempfile.TemporaryDirectory() as t:
+            fake_sysfs(t, 8, cpus=16)
+            self.assertEqual(cpu_sets.main(['check', 'evo2-zen5-16c-smt-off', '--sysfs-root', t]), 0)
+        rows, suites = cpu_sets.declared('evo2-zen5-16c-smt-off')
+        self.assertEqual({t: (r['measured'], r['observer']) for t, r in rows.items()},
+                         {1: ('0', '8-15'), 4: ('0-3', '8-15'), 8: ('0-7', '8-15'), 16: ('0-15', '')})
+        self.assertEqual(suites['colmat-kernels'], [([1, 4, 8, 16], ['0', '0-3', '0-7', '0-15'])])
+        self.assertEqual(suites['colmat-kernels-large'], [([4, 8, 16], ['0-3', '0-7', '0-15'])])
+
     def test_a_suite_that_lost_a_row_is_a_mismatch(self):
         import yaml
         real = cpu_sets.declared
