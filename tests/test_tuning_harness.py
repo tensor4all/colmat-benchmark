@@ -59,7 +59,11 @@ def _make_sample(
         "order": order,
         "stride_name": stride_name,
         "ld_pad": ld_pad,
-        "strides": {"a": [1, m + ld_pad], "b": [1, k + ld_pad], "c": [1, m + ld_pad]},
+        "strides": {
+            "a": tune_grid.matrix_strides_padded(m, k, order, ld_pad),
+            "b": tune_grid.matrix_strides_padded(k, n, order, ld_pad),
+            "c": tune_grid.matrix_strides_padded(m, n, order, ld_pad),
+        },
         "flags": {"accum": "replace", "trans_a": False, "trans_b": False},
         "candidate": candidate,
         "requested_width": threads,
@@ -108,6 +112,7 @@ class GridValidationTest(unittest.TestCase):
             ("threads", [0, 4]),
             ("strides", [{"name": "neg", "ld_pad": -1}]),
             ("candidates", [base["candidates"][0], base["candidates"][0]]),
+            ("timing", {**base["timing"], "aa": 1}),
         ]
         with tempfile.TemporaryDirectory() as td:
             for field, val in bad_cases:
@@ -137,6 +142,28 @@ class GridValidationTest(unittest.TestCase):
             "zen2-64-smt-off", [1, 2], grid_cpu_sets={2: "4-5"}
         )
         self.assertEqual(override, {1: "0", 2: "4-5"})
+
+    def test_strides_dict_matches_backend_strides_padded_for_skinny_and_square_cells(self):
+        # Cross-check against fbench/src/backend.rs::strides_padded(nrows, ncols, order, ld_pad):
+        # A is m x k, B is k x n, C is m x n.
+        for m, k, n in [(8, 512, 512), (512, 512, 8), (8, 13, 21), (16, 1024, 1024), (64, 64, 64)]:
+            for pad in (0, 8):
+                cell_f = tune_grid.TuningCell(
+                    primitive="gemm", dtype="f64", group="skinny", axis="skinny",
+                    m=m, k=k, n=n, order="f", stride_name=f"pad{pad}", ld_pad=pad, threads=1,
+                )
+                self.assertEqual(
+                    cell_f.strides_dict(),
+                    {"a": [1, m + pad], "b": [1, k + pad], "c": [1, m + pad]},
+                )
+                cell_c = tune_grid.TuningCell(
+                    primitive="gemm", dtype="f64", group="skinny", axis="skinny",
+                    m=m, k=k, n=n, order="c", stride_name=f"pad{pad}", ld_pad=pad, threads=1,
+                )
+                self.assertEqual(
+                    cell_c.strides_dict(),
+                    {"a": [k + pad, 1], "b": [n + pad, 1], "c": [n + pad, 1]},
+                )
 
 
 class AnalysisTest(unittest.TestCase):
@@ -309,6 +336,17 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(p1.stdout, p2.stdout)
             self.assertEqual(j1.read_text(), j2.read_text())
 
+    def test_single_aa_refused_unless_explicitly_allowed(self):
+        single_aa_recs = [
+            _make_sample(aa=0, rep=0, m=64, k=64, n=64, order="f", stride_name="contiguous", ld_pad=0, threads=4, candidate="a", time_ms=0.10),
+            _make_sample(aa=0, rep=1, m=64, k=64, n=64, order="f", stride_name="contiguous", ld_pad=0, threads=4, candidate="a", time_ms=0.11),
+        ]
+        with self.assertRaises(ValueError):
+            tune_analyze.aggregate_series(single_aa_recs)
+        vals, basis = tune_analyze.aggregate_series(single_aa_recs, allow_single_aa=True)
+        self.assertEqual(vals, [0.10, 0.11])
+        self.assertEqual(basis, "within_process_reps")
+
 
 class RunnerEndToEndTest(unittest.TestCase):
     def _write_executable(self, path: Path, content: str) -> Path:
@@ -346,6 +384,7 @@ class RunnerEndToEndTest(unittest.TestCase):
                         if shape == {fail_verify_shape!r}:
                             print("FAIL gemm residual 1.2e-1 exceeds 1e-8")
                             sys.exit(1)
+                        print(f"ok colmat gemm f64 {{order}} {{shape}}")
                         print("all comparisons within tolerance")
                         sys.exit(0)
                     if cmd == "run":
@@ -487,6 +526,217 @@ class RunnerEndToEndTest(unittest.TestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("undeclared candidate", proc.stderr)
+
+    def test_runner_refuses_single_aa_on_cli(self):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "tune_run.py"),
+                str(STAGE1_GRID),
+                "--aa",
+                "1",
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--aa must be >= 2", proc.stderr)
+
+    def test_run_verify_passes_ld_pad_and_rejects_skipped_cells(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cell = tune_grid.TuningCell(
+                primitive="gemm", dtype="f64", group="skinny", axis="skinny",
+                m=8, k=13, n=21, order="c", stride_name="padded8", ld_pad=8, threads=1,
+            )
+            ok_bin = self._write_executable(
+                tmp / "ok-fbench.py",
+                textwrap.dedent("""\
+                    #!/usr/bin/env python3
+                    import sys
+                    assert "--ld-pad" in sys.argv and sys.argv[sys.argv.index("--ld-pad") + 1] == "8"
+                    print("ok colmat gemm f64 c 8x13x21")
+                    print("all comparisons within tolerance")
+                """),
+            )
+            ok, err = tune_run.run_verify(ok_bin, cell, env=dict(os.environ), timeout_s=30)
+            self.assertTrue(ok, msg=err)
+            self.assertEqual(err, "")
+
+            skip_bin = self._write_executable(
+                tmp / "skip-fbench.py",
+                textwrap.dedent("""\
+                    #!/usr/bin/env python3
+                    print("skip colmat gemm f64 c 8x13x21 --ld-pad not supported")
+                    print("all comparisons within tolerance")
+                """),
+            )
+            ok_skip, err_skip = tune_run.run_verify(skip_bin, cell, env=dict(os.environ), timeout_s=30)
+            self.assertFalse(ok_skip)
+            self.assertIn("verify skipped cell", err_skip)
+
+    def test_manifest_records_structured_selection_prebuilt_unknown_revs_and_failed_run_verified_null(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Create a dummy git repo to prove --bin never silently copies extern/checkout HEAD.
+            fake_repo = tmp / "fake-checkout"
+            fake_repo.mkdir()
+            subprocess.run(["git", "-C", str(fake_repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(fake_repo), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(fake_repo), "config", "user.name", "Test"], check=True)
+            (fake_repo / "README").write_text("dummy\n")
+            subprocess.run(["git", "-C", str(fake_repo), "add", "README"], check=True)
+            subprocess.run(["git", "-C", str(fake_repo), "commit", "-q", "-m", "init"], check=True)
+
+            # Fake binary: passes verify, succeeds on 8x512x512, fails run on 512x512x8.
+            fake_bin = self._write_executable(
+                tmp / "prebuilt-fbench.py",
+                textwrap.dedent("""\
+                    #!/usr/bin/env python3
+                    import os, pathlib, sys
+                    args = sys.argv[1:]
+                    cmd = args[0]
+                    if cmd == "info":
+                        print("vendor.name=none")
+                        print("harness.name=fbench")
+                        print("host.isa=avx512f")
+                        sys.exit(0)
+                    def flag(k, default=""):
+                        return args[args.index(k) + 1] if k in args else default
+                    shape = flag("--n")
+                    threads = int(flag("--threads", "1"))
+                    reps = int(flag("--reps", "2"))
+                    order = os.environ.get("FBENCH_ORDER", "c")
+                    if cmd == "verify":
+                        print(f"ok colmat gemm f64 {order} {shape}")
+                        print("all comparisons within tolerance")
+                        sys.exit(0)
+                    if cmd == "run":
+                        if shape == "512x512x8":
+                            print("simulated runtime failure", file=sys.stderr)
+                            sys.exit(1)
+                        csv_path = pathlib.Path(flag("--csv"))
+                        m, k, n = (int(x) for x in shape.split("x"))
+                        samples = [0.25 + 0.001 * i for i in range(reps)]
+                        header = "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,status,note,samples_ms,rayon_threads,vendor_threads,profile"
+                        row = f'unspecified,gemm,f64,{order},{m},{n},{k},1,colmat,{threads},{min(samples):.6f},{min(samples)*1000:.6f},ok,,"{samples}",{threads},,{os.environ.get("FBENCH_PROFILE","")}'
+                        csv_path.write_text(header + "\\n" + row + "\\n")
+                        sys.exit(0)
+                    sys.exit(2)
+                """),
+            )
+
+            grid_path = tmp / "subset-grid.yaml"
+            grid_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "schema_version": 1,
+                        "id": "subset-gemm-f64",
+                        "primitive": "gemm",
+                        "dtype": "f64",
+                        "host_profile": "zen2-64-smt-off",
+                        "orders": ["f", "c"],
+                        "strides": [
+                            {"name": "contiguous", "ld_pad": 0},
+                            {"name": "padded8", "ld_pad": 8},
+                        ],
+                        "threads": [1, 2],
+                        "shapes": {
+                            "small_square": {"axis": "square_n", "cases": ["32x32x32"]},
+                            "skinny": {"axis": "skinny", "cases": ["8x512x512", "512x512x8"]},
+                        },
+                        "candidates": [
+                            {
+                                "name": "cand-a",
+                                "kind": "colmat",
+                                "source": "checkout",
+                                "checkout": str(fake_repo),
+                                "baseline": True,
+                            },
+                            {"name": "cand-b", "kind": "colmat", "source": "binary"},
+                        ],
+                        "timing": {
+                            "reps": 2,
+                            "aa": 2,
+                            "prime_ms": 0,
+                            "cell_timeout_s": 30,
+                            "rotate_candidates": True,
+                        },
+                        "noise_rule": {"method": "pair_feature_arms", "min_ratio": 1.0, "cliff_drop_ratio": 1.15},
+                        "correctness": {"reference": "fbench-shared-mul", "drop_failing_candidate": True},
+                    }
+                )
+            )
+
+            out_dir = tmp / "subset-out"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "tune_run.py"),
+                    str(grid_path),
+                    "--out-dir", str(out_dir),
+                    "--bin", f"cand-a={fake_bin}",
+                    "--upstream", str(fake_repo),
+                    "--only-groups", "skinny",
+                    "--only-threads", "1",
+                    "--only-orders", "c",
+                    "--only-strides", "padded8",
+                    "--only-candidates", "cand-a",
+                    "--unpinned",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+            manifest = yaml.safe_load((out_dir / "manifest.yaml").read_text())
+            self.assertEqual(
+                manifest["selection"],
+                {
+                    "groups": ["skinny"],
+                    "threads": [1],
+                    "orders": ["c"],
+                    "strides": ["padded8"],
+                    "candidates": ["cand-a"],
+                },
+            )
+            cand_meta = manifest["candidates"]["cand-a"]
+            self.assertEqual(cand_meta["commit"], "unknown")
+            self.assertEqual(cand_meta["upstream_commit"], "unknown")
+            self.assertIsNone(cand_meta["checkout"])
+            self.assertIsNone(cand_meta["dirty"])
+
+            records = [json.loads(line) for line in (out_dir / "samples.jsonl").read_text().splitlines() if line]
+            ok_recs = [r for r in records if r["status"] == "ok"]
+            failed_run_recs = [r for r in records if r["status"] == "failed_run"]
+            self.assertEqual(len(ok_recs), 4)  # 1 cell (8x512x512) * 2 aa * 2 reps
+            self.assertEqual(len(failed_run_recs), 2)  # 1 cell (512x512x8) * 2 aa
+            for rec in ok_recs:
+                self.assertEqual(rec["source_revisions"]["colmat"], "unknown")
+                self.assertEqual(rec["source_revisions"]["upstream_faer"], "unknown")
+                self.assertEqual(rec["strides"], {"a": [520, 1], "b": [520, 1], "c": [520, 1]})
+            for rec in failed_run_recs:
+                self.assertIsNone(rec["verified"])
+                self.assertEqual(rec["strides"], {"a": [520, 1], "b": [16, 1], "c": [16, 1]})
+
+            # Conflicting --bin and --candidate for the same candidate must be refused.
+            conflict = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "tune_run.py"),
+                    str(grid_path),
+                    "--out-dir", str(tmp / "conflict-out"),
+                    "--bin", f"cand-a={fake_bin}",
+                    "--candidate", f"cand-a={fake_repo}",
+                    "--only-candidates", "cand-a",
+                    "--unpinned",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("cannot specify both --candidate and --bin", conflict.stderr)
 
 
 if __name__ == "__main__":

@@ -60,6 +60,19 @@ class CandidateSpec:
     features: tuple[str, ...] = ()
 
 
+def matrix_strides_padded(nrows: int, ncols: int, order: str, ld_pad: int) -> list[int]:
+    """Return `[row_stride, col_stride]` matching `fbench/src/backend.rs::strides_padded`.
+
+    - `order == 'f'` (column-major): `[1, nrows + ld_pad]`
+    - `order == 'c'` (row-major): `[ncols + ld_pad, 1]`
+    """
+    if order == "f":
+        return [1, nrows + ld_pad]
+    if order == "c":
+        return [ncols + ld_pad, 1]
+    raise ValueError(f"invalid order {order!r}; expected one of {VALID_ORDERS}")
+
+
 @dataclasses.dataclass(frozen=True)
 class TuningCell:
     primitive: str
@@ -79,16 +92,10 @@ class TuningCell:
         return f"{self.m}x{self.k}x{self.n}"
 
     def strides_dict(self) -> dict[str, list[int]]:
-        if self.order == "f":
-            return {
-                "a": [1, self.m + self.ld_pad],
-                "b": [1, self.k + self.ld_pad],
-                "c": [1, self.m + self.ld_pad],
-            }
         return {
-            "a": [self.k + self.ld_pad, 1],
-            "b": [self.n + self.ld_pad, 1],
-            "c": [self.n + self.ld_pad, 1],
+            "a": matrix_strides_padded(self.m, self.k, self.order, self.ld_pad),
+            "b": matrix_strides_padded(self.k, self.n, self.order, self.ld_pad),
+            "c": matrix_strides_padded(self.m, self.n, self.order, self.ld_pad),
         }
 
 
@@ -335,9 +342,12 @@ def load_grid(path: Path | str) -> TuningGrid:
     timing_raw = doc.get("timing")
     if not isinstance(timing_raw, dict):
         raise ValueError(f"{grid_path}: 'timing' mapping is required")
+    aa_val = _require_pos_int(timing_raw.get("aa", 3), "timing.aa")
+    if aa_val < 2:
+        raise ValueError(f"{grid_path}: timing.aa must be >= 2 for between-process spread, got {aa_val}")
     timing = {
         "reps": _require_pos_int(timing_raw.get("reps", 5), "timing.reps"),
-        "aa": _require_pos_int(timing_raw.get("aa", 3), "timing.aa"),
+        "aa": aa_val,
         "prime_ms": _require_nonneg_int(timing_raw.get("prime_ms", 250), "timing.prime_ms"),
         "cell_timeout_s": _require_nonneg_int(timing_raw.get("cell_timeout_s", 300), "timing.cell_timeout_s"),
         "rotate_candidates": bool(timing_raw.get("rotate_candidates", True)),

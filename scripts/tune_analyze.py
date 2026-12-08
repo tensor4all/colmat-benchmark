@@ -100,14 +100,26 @@ def pair_compare(
     }
 
 
-def aggregate_series(records: list[dict[str, Any]]) -> tuple[list[float], str]:
-    """Aggregate raw samples into process-set medians when >=2 `aa_index` sets exist,
-    otherwise fall back to individual `rep_index` samples."""
+def aggregate_series(
+    records: list[dict[str, Any]],
+    *,
+    allow_single_aa: bool = False,
+) -> tuple[list[float], str]:
+    """Aggregate raw samples into process-set medians (`aa_index`).
+
+    Between-process spread requires at least 2 distinct `aa_index` process sets; a single
+    process set is refused unless `allow_single_aa=True` is explicitly requested.
+    """
     by_aa: dict[int, list[float]] = collections.defaultdict(list)
     for rec in records:
         by_aa[int(rec.get("aa_index", 0))].append(float(rec["time_ms"]))
     if len(by_aa) >= 2:
         return [statistics.median(by_aa[k]) for k in sorted(by_aa)], "between_process_sets"
+    if not allow_single_aa:
+        raise ValueError(
+            "between-process spread requires at least 2 process sets (aa_index); "
+            "got 1 (pass --allow-within-process-spread to fall back to individual reps)"
+        )
     only = next(iter(by_aa.values()))
     return list(only), "within_process_reps"
 
@@ -249,6 +261,7 @@ def analyze_run(
     baseline: str | None = None,
     min_ratio: float | None = None,
     cliff_drop_ratio: float | None = None,
+    allow_single_aa: bool = False,
 ) -> dict[str, Any]:
     grid = manifest.get("grid") or {}
     noise_cfg = grid.get("noise_rule") or {}
@@ -308,7 +321,7 @@ def analyze_run(
         for cand, recs in sorted(cell_ok.get(key, {}).items()):
             if cand in dropped:
                 continue
-            vals, basis = aggregate_series(recs)
+            vals, basis = aggregate_series(recs, allow_single_aa=allow_single_aa)
             spread_bases.add(basis)
             valid_vals[cand] = vals
             agg_values[(key, cand)] = vals
@@ -758,6 +771,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compare", type=Path, default=None, help="Second saved run directory for reproducibility check")
     ap.add_argument("--strict-compare", action="store_true", help="Exit 1 if --compare finds shifted/missing crossovers")
     ap.add_argument("--json", type=Path, default=None, help="Write structured JSON report to this path")
+    ap.add_argument(
+        "--allow-within-process-spread",
+        action="store_true",
+        help="Allow falling back to individual reps when only 1 aa_index process set exists",
+    )
     args = ap.parse_args(argv)
 
     try:
@@ -768,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
             baseline=args.baseline,
             min_ratio=args.min_ratio,
             cliff_drop_ratio=args.cliff_ratio,
+            allow_single_aa=args.allow_within_process_spread,
         )
         comparison = None
         if args.compare is not None:
@@ -778,6 +797,7 @@ def main(argv: list[str] | None = None) -> int:
                 baseline=args.baseline,
                 min_ratio=args.min_ratio,
                 cliff_drop_ratio=args.cliff_ratio,
+                allow_single_aa=args.allow_within_process_spread,
             )
             comparison = compare_reproducibility(report, report2)
             report["reproducibility"] = comparison

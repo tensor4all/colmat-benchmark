@@ -39,7 +39,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: fbench info [--threads N] | verify --threads N --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--ld-pad N] [--csv PATH] | run --threads N [--cell-timeout SECS] --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--ld-pad N] [--reps M] [--prime-ms MS] [--rotate-rows K] [--statistic best|median] --csv PATH";
+const USAGE: &str = "usage: fbench info [--threads N] | verify --threads N [--cell-timeout SECS] --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--ld-pad N] [--csv PATH] | run --threads N [--cell-timeout SECS] --n LIST [--batch LIST] [--dtype LIST] [--family LIST] [--regime R] [--rows LIST] [--ld-pad N] [--reps M] [--prime-ms MS] [--rotate-rows K] [--statistic best|median] --csv PATH";
 
 /// Every family name the suite declares, in the harness's priority order.
 const ALL_FAMILIES: &[&str] = &[

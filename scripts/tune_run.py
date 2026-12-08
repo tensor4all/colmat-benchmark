@@ -254,12 +254,16 @@ def resolve_candidates(
 ) -> dict[str, dict[str, Any]]:
     pin_path = ROOT / "pins" / "colmat.rev"
     pinned_rev = pin_path.read_text().strip().splitlines()[0].strip() if pin_path.is_file() else None
-    upstream_pin_rev, _ = git_rev_and_dirty(upstream) if upstream.is_dir() else (None, None)
 
     by_name = {c.name: c for c in grid.candidates}
     unknown_ov = (set(checkout_overrides) | set(bin_overrides)) - set(by_name)
     if unknown_ov:
         raise ValueError(f"override names undeclared candidate(s): {', '.join(sorted(unknown_ov))}")
+    both_ov = set(checkout_overrides) & set(bin_overrides)
+    if both_ov:
+        raise ValueError(
+            f"candidate(s) cannot specify both --candidate and --bin: {', '.join(sorted(both_ov))}"
+        )
 
     resolved: dict[str, dict[str, Any]] = {}
     for name in selected_names:
@@ -269,21 +273,19 @@ def resolve_candidates(
             if not bin_path.is_file():
                 raise FileNotFoundError(f"candidate {name!r} binary not found: {bin_path}")
             info = probe_fbench_info(bin_path)
-            co_path = Path(checkout_overrides[name]).resolve() if name in checkout_overrides else (
-                Path(cand.checkout).resolve() if cand.checkout else None
-            )
-            rev, dirty = git_rev_and_dirty(co_path) if co_path else (None, None)
+            # A prebuilt binary was not compiled by this runner from local checkouts; never
+            # copy an extern checkout's HEAD onto it.
             resolved[name] = {
                 "name": cand.name,
                 "kind": cand.kind,
                 "source": "binary",
                 "description": cand.description,
-                "checkout": str(co_path) if co_path else None,
-                "commit": rev,
-                "dirty": dirty,
+                "checkout": None,
+                "commit": "unknown",
+                "dirty": None,
                 "version": None,
                 "features": ",".join(cand.features),
-                "upstream_commit": upstream_pin_rev,
+                "upstream_commit": "unknown",
                 "upstream_ref": None,
                 "binary_path": str(bin_path),
                 "binary_sha256": sha256_file(bin_path),
@@ -345,8 +347,11 @@ def run_verify(
     if timeout_s > 0:
         cmd.extend(["--cell-timeout", str(timeout_s)])
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-    if proc.returncode == 0 and "all comparisons within tolerance" in proc.stdout:
+    skipped_lines = [line for line in proc.stdout.splitlines() if line.startswith("skip ")]
+    if proc.returncode == 0 and "all comparisons within tolerance" in proc.stdout and not skipped_lines:
         return True, ""
+    if skipped_lines:
+        return False, f"verify skipped cell: {skipped_lines[0]}"
     detail = (proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}").splitlines()[-1]
     return False, f"verify failed (rc={proc.returncode}): {detail}"
 
@@ -451,10 +456,22 @@ def run_sweep(args: argparse.Namespace) -> int:
     grid = tune_grid.load_grid(args.grid)
     profile = args.profile or grid.host_profile
 
-    only_groups = set(args.only_groups.split(",")) if args.only_groups else None
-    only_threads = {int(t) for t in args.only_threads.split(",")} if args.only_threads else None
-    only_orders = set(args.only_orders.split(",")) if args.only_orders else None
-    only_strides = set(args.only_strides.split(",")) if args.only_strides else None
+    only_groups = (
+        {g.strip() for g in args.only_groups.split(",") if g.strip()} if args.only_groups else None
+    )
+    only_threads = (
+        {int(t.strip()) for t in args.only_threads.split(",") if t.strip()}
+        if args.only_threads
+        else None
+    )
+    only_orders = (
+        {o.strip().lower() for o in args.only_orders.split(",") if o.strip()}
+        if args.only_orders
+        else None
+    )
+    only_strides = (
+        {s.strip() for s in args.only_strides.split(",") if s.strip()} if args.only_strides else None
+    )
 
     cells = grid.expand_cells(
         only_groups=only_groups,
@@ -474,6 +491,19 @@ def run_sweep(args: argparse.Namespace) -> int:
     else:
         selected_cands = declared_cand_names
 
+    declared_groups = list(dict.fromkeys(s.group for s in grid.shapes))
+    selected_groups = [g for g in declared_groups if only_groups is None or g in only_groups]
+    selected_threads = [t for t in grid.threads if only_threads is None or t in only_threads]
+    selected_orders = [o for o in grid.orders if only_orders is None or o in only_orders]
+    selected_strides = [s.name for s in grid.strides if only_strides is None or s.name in only_strides]
+    selection_record = {
+        "groups": selected_groups,
+        "threads": selected_threads,
+        "orders": selected_orders,
+        "strides": selected_strides,
+        "candidates": list(selected_cands),
+    }
+
     active_threads = sorted({c.threads for c in cells})
     pinned = not args.unpinned
     cpu_sets_map: dict[int, str] = {}
@@ -485,8 +515,16 @@ def run_sweep(args: argparse.Namespace) -> int:
         )
 
     aa = args.aa if args.aa is not None else int(grid.timing["aa"])
+    if aa < 2:
+        raise ValueError(
+            f"--aa must be >= 2 (between-process spread requires at least 2 process sets, got {aa})"
+        )
     reps = args.reps if args.reps is not None else int(grid.timing["reps"])
+    if reps < 1:
+        raise ValueError(f"--reps must be >= 1, got {reps}")
     prime_ms = args.prime_ms if args.prime_ms is not None else int(grid.timing["prime_ms"])
+    if prime_ms < 0:
+        raise ValueError(f"--prime-ms must be >= 0, got {prime_ms}")
     timeout_s = int(grid.timing["cell_timeout_s"])
     rotate = bool(grid.timing.get("rotate_candidates", True))
 
@@ -544,9 +582,9 @@ def run_sweep(args: argparse.Namespace) -> int:
                     cinfo = candidates[cand_name]
                     binary = Path(cinfo["binary_path"])
                     source_revs = {
-                        "colmat": cinfo.get("commit"),
+                        "colmat": cinfo.get("commit") or "unknown",
                         "colmat_dirty": cinfo.get("dirty"),
-                        "upstream_faer": cinfo.get("upstream_commit"),
+                        "upstream_faer": cinfo.get("upstream_commit") or "unknown",
                         "harness": harness_rev,
                         "harness_dirty": harness_dirty,
                     }
@@ -655,7 +693,7 @@ def run_sweep(args: argparse.Namespace) -> int:
                             time_ms=None,
                             gflops=None,
                             status="failed_run",
-                            verified=True,
+                            verified=None,
                             note=err_m,
                         )
                         jsonl_fh.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -691,6 +729,7 @@ def run_sweep(args: argparse.Namespace) -> int:
         "grid_path": str(grid.path),
         "grid_sha256": grid.sha256,
         "grid": grid.raw,
+        "selection": selection_record,
         "profile": profile,
         "pinned": pinned,
         "cpu_sets": {str(k): v for k, v in sorted(cpu_sets_map.items())},

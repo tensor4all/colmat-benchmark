@@ -419,3 +419,73 @@ fn an_omission_with_a_row_axis_skips_only_that_row() {
     assert!(rows.contains(&("colmat".into(), "ok".into())), "{rows:?}");
     assert!(rows.contains(&("faer".into(), "skipped".into())), "{rows:?}");
 }
+
+/// End-to-end verification of `fbench verify --ld-pad 8` through the real binary CLI:
+/// padded GEMM cells in both orders (square and rectangular/skinny) exit 0 and print the
+/// `all comparisons within tolerance` sentinel that `scripts/tune_run.py::run_verify` gates on.
+#[test]
+fn verify_with_ld_pad_exits_zero_with_tolerance_sentinel() {
+    for order in ["f", "c"] {
+        for shape in ["16x16x16", "8x13x21", "21x13x8"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_fbench"))
+                .args([
+                    "verify",
+                    "--rows",
+                    "colmat",
+                    "--family",
+                    "gemm",
+                    "--dtype",
+                    "f64",
+                    "--n",
+                    shape,
+                    "--threads",
+                    "1",
+                    "--ld-pad",
+                    "8",
+                    "--cell-timeout",
+                    "30",
+                ])
+                .env("FBENCH_ORDER", order)
+                .env_remove("FBENCH_CELL_CAPS")
+                .env_remove("FBENCH_CELL_OMIT")
+                .output()
+                .expect("spawn fbench verify --ld-pad 8");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "verify --ld-pad 8 failed for order={order} shape={shape}: stdout={stdout} stderr={stderr}"
+            );
+            assert!(
+                stdout.contains(&format!("ok colmat gemm f64 {order} {shape}")),
+                "missing ok line for order={order} shape={shape}: {stdout}"
+            );
+            assert!(
+                stdout.contains("all comparisons within tolerance"),
+                "missing tolerance sentinel for order={order} shape={shape}: {stdout}"
+            );
+            assert!(
+                !stdout.lines().any(|l| l.starts_with("skip ")),
+                "unexpected skip line for order={order} shape={shape}: {stdout}"
+            );
+        }
+    }
+}
+
+/// End-to-end `fbench run --ld-pad 8` through the parent/child `--cell-spec` protocol on a
+/// rectangular/skinny GEMM shape writes `ok` rows for both C and F orders.
+#[test]
+fn run_with_ld_pad_writes_ok_rows_for_skinny_gemm() {
+    let run = run(
+        "ld-pad-skinny",
+        None,
+        &["--n", "8x13x21", "--ld-pad", "8", "--cell-timeout", "60"],
+    );
+    assert_eq!(run.code, Some(0), "stderr={} csv={:?}", run.stderr, run.csv);
+    assert_eq!(statuses(&run), ["ok", "ok"], "{:?}", run.csv);
+    assert!(
+        run.survivors.is_empty(),
+        "the harness left processes behind: {:?}",
+        run.survivors
+    );
+}

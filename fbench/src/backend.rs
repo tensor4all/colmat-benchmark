@@ -161,6 +161,40 @@ pub mod upstream_par {
 }
 
 
+/// Element strides `(row_stride, col_stride)` of an `nrows x ncols` matrix in `order` with
+/// `ld_pad` elements of leading-dimension padding.
+///
+/// Mirrors `scripts/tune_grid.py::matrix_strides_padded`:
+/// - `Order::F` (column-major): `(1, nrows + ld_pad)`
+/// - `Order::C` (row-major): `(ncols + ld_pad, 1)`
+pub fn strides_padded(
+    nrows: usize,
+    ncols: usize,
+    order: crate::shared::Order,
+    ld_pad: usize,
+) -> (isize, isize) {
+    match order {
+        crate::shared::Order::C => ((ncols + ld_pad) as isize, 1),
+        crate::shared::Order::F => (1, (nrows + ld_pad) as isize),
+    }
+}
+
+/// Element strides `(a, b, c)` for GEMM `C(m x n) = A(m x k) * B(k x n)` in `order` with `ld_pad`.
+#[cfg(test)]
+pub fn gemm_strides_padded(
+    m: usize,
+    k: usize,
+    n: usize,
+    order: crate::shared::Order,
+    ld_pad: usize,
+) -> ((isize, isize), (isize, isize), (isize, isize)) {
+    (
+        strides_padded(m, k, order, ld_pad),
+        strides_padded(k, n, order, ld_pad),
+        strides_padded(m, n, order, ld_pad),
+    )
+}
+
 macro_rules! define_backend {
     ($modname:ident, $krate:ident, $parmod:ident, $ops:ident) => {
         pub mod $modname {
@@ -191,63 +225,69 @@ macro_rules! define_backend {
                 }
             }
 
-            fn strides(m: usize, n: usize, order: Order) -> (isize, isize) {
+            fn strides(nrows: usize, ncols: usize, order: Order) -> (isize, isize) {
+                super::strides_padded(nrows, ncols, order, 0)
+            }
+
+            fn strides_padded(
+                nrows: usize,
+                ncols: usize,
+                order: Order,
+                ld_pad: usize,
+            ) -> (isize, isize) {
+                super::strides_padded(nrows, ncols, order, ld_pad)
+            }
+
+            fn padded_len(nrows: usize, ncols: usize, order: Order, ld_pad: usize) -> usize {
                 match order {
-                    Order::C => (n as isize, 1),
-                    Order::F => (1, m as isize),
+                    Order::C => nrows * (ncols + ld_pad),
+                    Order::F => (nrows + ld_pad) * ncols,
                 }
             }
 
-            fn strides_padded(m: usize, n: usize, order: Order, ld_pad: usize) -> (isize, isize) {
+            fn padded_idx(
+                i: usize,
+                j: usize,
+                nrows: usize,
+                ncols: usize,
+                order: Order,
+                ld_pad: usize,
+            ) -> usize {
                 match order {
-                    Order::C => ((n + ld_pad) as isize, 1),
-                    Order::F => (1, (m + ld_pad) as isize),
-                }
-            }
-
-            fn padded_len(m: usize, n: usize, order: Order, ld_pad: usize) -> usize {
-                match order {
-                    Order::C => m * (n + ld_pad),
-                    Order::F => (m + ld_pad) * n,
-                }
-            }
-
-            fn padded_idx(i: usize, j: usize, m: usize, n: usize, order: Order, ld_pad: usize) -> usize {
-                match order {
-                    Order::C => i * (n + ld_pad) + j,
-                    Order::F => j * (m + ld_pad) + i,
+                    Order::C => i * (ncols + ld_pad) + j,
+                    Order::F => j * (nrows + ld_pad) + i,
                 }
             }
 
             fn mref_padded<'a, T: ComplexField>(
                 d: &'a [T],
-                m: usize,
-                n: usize,
+                nrows: usize,
+                ncols: usize,
                 order: Order,
                 ld_pad: usize,
             ) -> MatRef<'a, T> {
-                let (rs, cs) = strides_padded(m, n, order, ld_pad);
-                // SAFETY: the caller owns `d` with at least `padded_len(m, n, order, ld_pad)`
+                let (rs, cs) = strides_padded(nrows, ncols, order, ld_pad);
+                // SAFETY: the caller owns `d` with at least `padded_len(nrows, ncols, order, ld_pad)`
                 // elements for the view's lifetime.
-                unsafe { MatRef::from_raw_parts(d.as_ptr(), m, n, rs, cs) }
+                unsafe { MatRef::from_raw_parts(d.as_ptr(), nrows, ncols, rs, cs) }
             }
 
             fn mmut_padded<'a, T: ComplexField>(
                 d: &'a mut [T],
-                m: usize,
-                n: usize,
+                nrows: usize,
+                ncols: usize,
                 order: Order,
                 ld_pad: usize,
             ) -> MatMut<'a, T> {
-                let (rs, cs) = strides_padded(m, n, order, ld_pad);
+                let (rs, cs) = strides_padded(nrows, ncols, order, ld_pad);
                 // SAFETY: as `mref_padded`, with an exclusive borrow of the buffer.
-                unsafe { MatMut::from_raw_parts_mut(d.as_mut_ptr(), m, n, rs, cs) }
+                unsafe { MatMut::from_raw_parts_mut(d.as_mut_ptr(), nrows, ncols, rs, cs) }
             }
 
             fn pack_padded<T: Scalar>(
                 logical: &[T],
-                m: usize,
-                n: usize,
+                nrows: usize,
+                ncols: usize,
                 order: Order,
                 ld_pad: usize,
                 pad_value: T,
@@ -255,11 +295,11 @@ macro_rules! define_backend {
                 if ld_pad == 0 {
                     return logical.to_vec();
                 }
-                let mut out = vec![pad_value; padded_len(m, n, order, ld_pad)];
-                for j in 0..n {
-                    for i in 0..m {
-                        out[padded_idx(i, j, m, n, order, ld_pad)] =
-                            logical[idx(i, j, m, n, order)];
+                let mut out = vec![pad_value; padded_len(nrows, ncols, order, ld_pad)];
+                for j in 0..ncols {
+                    for i in 0..nrows {
+                        out[padded_idx(i, j, nrows, ncols, order, ld_pad)] =
+                            logical[idx(i, j, nrows, ncols, order)];
                     }
                 }
                 out
@@ -267,19 +307,19 @@ macro_rules! define_backend {
 
             fn unpack_padded<T: Scalar>(
                 padded: &[T],
-                m: usize,
-                n: usize,
+                nrows: usize,
+                ncols: usize,
                 order: Order,
                 ld_pad: usize,
             ) -> Vec<T> {
                 if ld_pad == 0 {
                     return padded.to_vec();
                 }
-                let mut out = vec![T::zero(); m * n];
-                for j in 0..n {
-                    for i in 0..m {
-                        out[idx(i, j, m, n, order)] =
-                            padded[padded_idx(i, j, m, n, order, ld_pad)];
+                let mut out = vec![T::zero(); nrows * ncols];
+                for j in 0..ncols {
+                    for i in 0..nrows {
+                        out[idx(i, j, nrows, ncols, order)] =
+                            padded[padded_idx(i, j, nrows, ncols, order, ld_pad)];
                     }
                 }
                 out
@@ -3088,3 +3128,42 @@ macro_rules! explicit_ops {
 
 define_backend!(fork, colmat, fork_par, explicit_ops);
 define_backend!(upstream, faer_upstream, upstream_par, highlevel_ops);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::Order;
+
+    #[test]
+    fn gemm_strides_padded_matches_mat_views_for_skinny_and_square_shapes() {
+        for &(m, k, n) in &[(8, 512, 512), (512, 512, 8), (8, 13, 21), (64, 64, 64)] {
+            for pad in [0usize, 8] {
+                let (sa_f, sb_f, sc_f) = gemm_strides_padded(m, k, n, Order::F, pad);
+                assert_eq!(sa_f, (1, (m + pad) as isize));
+                assert_eq!(sb_f, (1, (k + pad) as isize));
+                assert_eq!(sc_f, (1, (m + pad) as isize));
+
+                let (sa_c, sb_c, sc_c) = gemm_strides_padded(m, k, n, Order::C, pad);
+                assert_eq!(sa_c, ((k + pad) as isize, 1));
+                assert_eq!(sb_c, ((n + pad) as isize, 1));
+                assert_eq!(sc_c, ((n + pad) as isize, 1));
+            }
+        }
+
+        // Verify the actual `MatRef`/`MatMut` views built with `strides_padded` carry those exact
+        // `(row_stride, col_stride)` values for a 3-distinct-dimension skinny shape.
+        let (m, k, n, pad) = (8, 13, 21, 8);
+        for order in [Order::F, Order::C] {
+            let (sa, sb, sc) = gemm_strides_padded(m, k, n, order, pad);
+            let a_buf = vec![0.0_f64; (m + pad) * (k + pad)];
+            let b_buf = vec![0.0_f64; (k + pad) * (n + pad)];
+            let mut c_buf = vec![0.0_f64; (m + pad) * (n + pad)];
+            let a = unsafe { colmat::MatRef::from_raw_parts(a_buf.as_ptr(), m, k, sa.0, sa.1) };
+            let b = unsafe { colmat::MatRef::from_raw_parts(b_buf.as_ptr(), k, n, sb.0, sb.1) };
+            let c = unsafe { colmat::MatMut::from_raw_parts_mut(c_buf.as_mut_ptr(), m, n, sc.0, sc.1) };
+            assert_eq!((a.row_stride(), a.col_stride()), sa);
+            assert_eq!((b.row_stride(), b.col_stride()), sb);
+            assert_eq!((c.row_stride(), c.col_stride()), sc);
+        }
+    }
+}
