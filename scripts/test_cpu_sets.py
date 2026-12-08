@@ -49,7 +49,9 @@ class CpuSetsTest(unittest.TestCase):
         rows, suites = cpu_sets.declared('evo2-zen5-16c-smt-off')
         self.assertEqual({t: (r['measured'], r['observer']) for t, r in rows.items()},
                          {1: ('0', '8-15'), 4: ('0-3', '8-15'), 8: ('0-7', '8-15'), 16: ('0-15', '')})
-        self.assertEqual(suites['colmat-kernels'], [([1, 4, 8, 16], ['0', '0-3', '0-7', '0-15'])])
+        # One entry per declared run, each compared with the profile on its own: the suite declares the
+        # first run and the two regime/family runs (#219), all at the same four thread rows.
+        self.assertEqual(suites['colmat-kernels'], [([1, 4, 8, 16], ['0', '0-3', '0-7', '0-15'])] * 3)
         self.assertEqual(suites['colmat-kernels-large'], [([4, 8, 16], ['0-3', '0-7', '0-15'])])
 
     def test_a_suite_that_lost_a_row_is_a_mismatch(self):
