@@ -1636,7 +1636,21 @@ macro_rules! define_backend {
 macro_rules! highlevel_ops {
     () => {
         /// No standalone Schur iteration upstream; `eig` and `schur` are colmat-row families.
-        fn special_ops(_dtype: Dtype, _family: &str, _case: Case, _order: Order) -> Option<Result<Vec<Op>, String>> {
+        ///
+        /// `triangular_matmul` in c64 is a skip on this row: upstream faer 0.24.4's
+        /// `linalg::matmul::triangular::matmul` returns a wrong c64 lower triangle on a host without
+        /// AVX-512 (an O(1) residual from n = 3/4 up, both orders, every n probed to 256; an AVX2-only
+        /// i9-13900HX and one GitHub runner), while colmat's, and upstream's f64/f32/c32, pass the same
+        /// check on the same host (colmat-benchmark#219). The result depends on the host's ISA, so the
+        /// cell is skipped everywhere rather than measured on the hosts where it happens to pass.
+        fn special_ops(dtype: Dtype, family: &str, _case: Case, _order: Order) -> Option<Result<Vec<Op>, String>> {
+            if family == "triangular_matmul" && dtype == Dtype::C64 {
+                return Some(Err(
+                    "upstream faer 0.24.4's c64 triangular product is wrong on hosts without AVX-512 \
+                     (colmat-benchmark#219), so the faer row skips it on every host"
+                        .to_owned(),
+                ));
+            }
             None
         }
         use fk::linalg::solvers::{

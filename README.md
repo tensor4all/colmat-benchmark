@@ -34,7 +34,9 @@ not upstream's website bench page. No API change to `colmat` follows from it.
 One row of the table is one `fbench --family` name. The suite that declares a family's shapes, thread
 budgets and arms is `benchmarks/suites/colmat-kernels.yaml` (and `colmat-kernels-large.yaml` for the large
 tiers); a family a provider cannot take is recorded `skipped`, never dropped. **New** marks the rows added
-for the colmat perf issues (`tensor4all/colmat-rs`), which are declared and not yet measured.
+for the colmat perf issues (`tensor4all/colmat-rs`), which are declared and not yet measured; they are the
+suites `colmat-kernels-regimes.yaml` (LAPACK-driver families, column-major) and
+`colmat-kernels-products.yaml` (`gemm` K = 1 and `triangular_matmul`, both orders), not part of the per-PR gate.
 
 | Family | Call | colmat / faer / vendor | Issue |
 | --- | --- | --- | --- |
@@ -47,7 +49,7 @@ for the colmat perf issues (`tensor4all/colmat-rs`), which are declared and not 
 | `eig`, `eig_diag`, `eig_triu` | non-symmetric EVD, right vectors; dense, diagonal, upper triangular input; f64, c64 | colmat and vendor; faer is `skipped` | colmat-rs#285, #345 (#345 partial; **new**) |
 | `schur`, `schur_diag`, `schur_triu` | Schur iteration alone on an upper Hessenberg input (`hseqr` JOB='S') | colmat and vendor; faer is `skipped` | colmat-rs#285, #345 (#345 partial; **new**) |
 | `cholesky_upper` | UPLO='U' on a column-major matrix (colmat: LLT of the transposed view) | all three, column-major only | colmat-rs#272 (**new**) |
-| `triangular_matmul` | product into the lower triangle of the destination | colmat and faer; no vendor route | colmat-rs#44 (**new**) |
+| `triangular_matmul` | product into the lower triangle of the destination | colmat and faer (faer c64 is `skipped`: wrong on hosts without AVX-512); no vendor route | colmat-rs#44 (**new**) |
 | `upgrade_factor`, `householder_apply` | Householder factor upgrade / block apply | colmat and faer | |
 
 The regimes `tiny` (n = 4/8/16, colmat-rs#69) and `width-regime` (colmat-rs#280, partial) reuse the families above

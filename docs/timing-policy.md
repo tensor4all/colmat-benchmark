@@ -158,11 +158,11 @@ The two suites answer different questions, so they run on different triggers.
 | working set | 2 MB at 512, resident in L2/L3 | 8 MB at 1024, which fills the Zen5c 8 MiB L3 domain, so bandwidth and reuse dominate |
 | cost, both arms | 5h17 (measured 2026-10-19) | 5h37 (measured 2026-10-19) |
 
-The cost row is the figure measured before the regime/family rows for the colmat perf issues were
-added. Those rows (the last two runs of `colmat-kernels`, about +13% engine cells by declaration, now
-on all three vendor arms, and including `svd_full` and `cholesky_upper` up to n = 512) are in the gated
-grid; the cost is **not re-measured** here and is expected to be higher than the figure above until the
-next full run records it.
+The regime/family rows for the colmat perf issues are not part of this grid: they are their own
+suites, `colmat-kernels-regimes` (f64/c64, order f, 728 family x shape x dtype x order x thread
+cells at evo2's four thread rows) and `colmat-kernels-products` (f64/c64, orders c and f, 112), so
+the small suite's grid and the measured cost above are unchanged by them, and neither is gated.
+Their own cost is not measured yet.
 
 **A candidate pair is gated on the small suite only.** That is where the control rule and the
 per-cell tails live, and it is what a merge decision is made on.

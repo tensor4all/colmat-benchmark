@@ -815,7 +815,9 @@ mod tests {
     }
     /// `triangular_matmul` has no vendor route (no BLAS call forms a triangular part of a general
     /// product), so it is not in `FAMILIES`; the colmat and faer rows time it, and the vendor row
-    /// is a skip with a reason. The check rejects a result nothing wrote.
+    /// is a skip with a reason. The upstream faer row skips c64 too: its result is wrong on hosts
+    /// without AVX-512 (colmat-benchmark#219). The check rejects a result nothing wrote, and every
+    /// failure names its case.
     #[test]
     fn triangular_matmul_is_a_colmat_and_faer_family() {
         let _budget = hold_budget();
@@ -824,21 +826,25 @@ mod tests {
         for row in crate::engine_rows() {
             for dtype in [Dtype::F64, Dtype::C64] {
                 for order in [Order::C, Order::F] {
-                    let case = Case { m: 16, n: 16, k: None, batch: 2 };
-                    let result = crate::ops_for(&row, dtype, "triangular_matmul", case, order);
-                    if row == crate::ROW_COLMAT || row == crate::ROW_FAER {
-                        let mut ops = result.unwrap();
-                        assert_eq!(ops.len(), 1);
-                        let mut op = ops.remove(0);
-                        op.prepare().unwrap();
-                        op.run(crate::op::Token::none()).unwrap();
-                        op.check().unwrap();
-                        let mut op = op.without_run();
-                        op.prepare().unwrap();
-                        op.run(crate::op::Token::none()).unwrap();
-                        assert!(op.check().is_err(), "{row}: a missing execution passed");
-                    } else {
-                        assert!(result.is_err(), "{row}: a vendor row must skip triangular_matmul");
+                    for n in [3, 16] {
+                        let case = Case { m: n, n, k: None, batch: 2 };
+                        let at = format!("{row} {dtype:?} {order:?} n={n} batch=2");
+                        let result = crate::ops_for(&row, dtype, "triangular_matmul", case, order);
+                        let measured = row == crate::ROW_COLMAT || (row == crate::ROW_FAER && dtype != Dtype::C64);
+                        if measured {
+                            let mut ops = result.unwrap_or_else(|e| panic!("{at}: no route: {e}"));
+                            assert_eq!(ops.len(), 1, "{at}");
+                            let mut op = ops.remove(0);
+                            op.prepare().unwrap();
+                            op.run(crate::op::Token::none()).unwrap();
+                            op.check().unwrap_or_else(|e| panic!("{at}: {e}"));
+                            let mut op = op.without_run();
+                            op.prepare().unwrap();
+                            op.run(crate::op::Token::none()).unwrap();
+                            assert!(op.check().is_err(), "{at}: a missing execution passed");
+                        } else {
+                            assert!(result.is_err(), "{at}: this row must skip triangular_matmul");
+                        }
                     }
                 }
             }
