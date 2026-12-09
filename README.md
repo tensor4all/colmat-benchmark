@@ -25,6 +25,7 @@ measured at colmat's own API, with upstream `faer` as the baseline row. It has t
 | Design record | [`docs/worklog.md`](docs/worklog.md), [`docs/reviews/`](docs/reviews/) |
 | Reference revisions | [`pins/colmat.rev`](pins/colmat.rev), [`pins/upstream-faer.rev`](pins/upstream-faer.rev) |
 | Provenance | [`docs/provenance.md`](docs/provenance.md) |
+| colmat-next's LLT and LU drivers against colmat-rs, one thread (standalone, not a suite) | [`driver-bench/README.md`](driver-bench/README.md) (tensor4all/colmat-next-rs#83) |
 
 It is not colmat's per-PR gate, not tlinalg/tenferro marshalling (their own benchmarks' rows), and
 not upstream's website bench page. No API change to `colmat` follows from it.
