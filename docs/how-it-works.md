@@ -47,10 +47,13 @@ three are recorded in `run.yaml`:
 
 ```bash
 # one vendor arm, build + verify + measure + validate + publish + reindex.
-# One binary links one vendor library, so an arm is a run of its own.
-python3 scripts/record_run.py zen5-cpu colmat-kernels --vendor openblas \
+# One binary links one vendor library, so an arm is a run of its own: `colmat-kernels` declares
+# ['openblas', 'mkl', 'aocl'], and `record_run.py` refuses a call without `--vendor`.
+python3 scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels --vendor openblas \
     --checkout /path/to/colmat-rs --upstream /path/to/upstream-faer
-python3 scripts/record_run.py zen5-cpu colmat-kernels --vendor mkl \
+python3 scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels --vendor mkl \
+    --checkout /path/to/colmat-rs --upstream /path/to/upstream-faer
+python3 scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels --vendor aocl \
     --checkout /path/to/colmat-rs --upstream /path/to/upstream-faer
 ```
 
@@ -148,10 +151,12 @@ reproduce a number from it:
   `/opt/AMD/aocl/6.0.0/gcc/MT` (AOCL 6.x installs `ST` and `MT` trees side by
   side) or `/opt/AMD/aocl/5.2.0/gcc` (5.x). Install with
   `./install.sh -t <prefix> -l blis libflame utils -i lp64`; without `utils`
-  libflame cannot load. `scripts/build_for_faer_rev.sh --vendor aocl` resolves
-  the newest complete tree under `/opt/AMD/aocl`, then under the per-user
-  `$HOME/opt/AMD/aocl` (an install without root), and records the resolved path
-  in `BUILD_ENV`; set `AOCL_ROOT` to choose one explicitly.
+  libflame cannot load. Both `benchmarks/link-preflight.yaml` (before the build)
+  and `scripts/build_for_faer_rev.sh --vendor aocl` (via
+  `scripts/resolve_aocl_root.sh`) accept either layout: the newest complete tree
+  under `/opt/AMD/aocl` (and for `resolve_aocl_root.sh`, then under the per-user
+  `$HOME/opt/AMD/aocl`) is chosen and recorded in `BUILD_ENV`; set `AOCL_ROOT` to
+  choose one explicitly.
 - **No loader path is needed at run time.** The recorder executes the harness
   directly, so the binary carries the tree's `lib_LP64` as an inherited
   `DT_RPATH` (`--disable-new-dtags`): a `DT_RUNPATH` would not cover libflame's
