@@ -18,7 +18,11 @@ harness with no layout argument, so without it the harness measures both layouts
 the run is refused against the declared axis after the allocation (#109). The
 descriptor's `measured.recorded_env` writes both values into the manifest.
 
-Both live here, not in the shared package: the package is pinned by revision in
+It also judges boost from per-CPU evidence rather than the global `cpufreq/boost`
+switch alone (`require_boost_disabled`): on evo2 with BIOS CPB disabled the global
+switch reads 1 and cannot be written while every CPU's own switch reads 0.
+
+All of these live here, not in the shared package: the package is pinned by revision in
 `requirements.txt`, so a package fix could not be pinned without merging it
 first. The entry point is this script; `python -m campaign_toolkit.record_run`
 still bypasses the check, and inherits any exported `FBENCH_CELL_CAPS`/`FBENCH_CELL_OMIT`; the
@@ -233,6 +237,87 @@ def apply_placement(profile, environ=None, which=None):
     return wanted
 
 
+_TOOLKIT_REQUIRE_BOOST_DISABLED = _toolkit_record_run.require_boost_disabled
+
+
+def boost_evidence(root="/"):
+    """What this host says about boost beyond the global switch, read-only from sysfs.
+
+    `{cpu: (per-policy boost, highest above-nominal ratio or None)}` for every online CPU. The
+    per-policy `cpuN/cpufreq/boost` is the switch the kernel applies to that CPU (None when the
+    policy exposes none). The ratio is delivered over nominal performance since boot, from the
+    CPU's ACPI CPPC feedback counters (`delivered/reference * reference_perf / nominal_perf`);
+    None when the CPU exposes no counters or no nominal level.
+    """
+    online = hostinfo.read(root, f"{CPU}/online")
+    cpus = hostinfo.parse_cpu_list(online) if online else hostinfo.logical_cpu_ids(root)
+    evidence = {}
+    for cpu in cpus:
+        policy = hostinfo.read(root, f"{CPU}/cpu{cpu}/cpufreq/boost")
+        ratio = None
+        try:
+            counters = dict(part.split(":", 1) for part in
+                            (hostinfo.read(root, f"{CPU}/cpu{cpu}/acpi_cppc/feedback_ctrs") or "").split())
+            reference = int(hostinfo.read(root, f"{CPU}/cpu{cpu}/acpi_cppc/reference_perf"))
+            nominal = int(hostinfo.read(root, f"{CPU}/cpu{cpu}/acpi_cppc/nominal_perf"))
+            if int(counters["ref"]) > 0 and nominal > 0:
+                ratio = int(counters["del"]) / int(counters["ref"]) * reference / nominal
+        except (KeyError, TypeError, ValueError):
+            pass
+        evidence[cpu] = (policy, ratio)
+    return evidence
+
+
+def require_boost_disabled(root="/", state=None):
+    """The toolkit's boost gate, with boost judged from the per-CPU evidence, not the global switch.
+
+    The toolkit refuses when the global `cpufreq/boost` reads 1. On evo2 with BIOS CPB disabled
+    that switch reads 1 and cannot be written (the kernel logs `Cannot disable BOOST`), while every
+    online CPU's own `cpufreq/boost` reads 0. The global switch is then a request the kernel does
+    not apply to any CPU, so it alone is no evidence of boost. It is set aside only when both of
+    these hold: every online CPU's per-policy switch exists and reads 0, and no CPU whose CPPC
+    feedback counters are readable has delivered more than its nominal performance since boot.
+    Anything else - a missing per-policy switch, one that reads 1, a CPU that has run above
+    nominal - leaves the toolkit's judgement (and its `FBENCH_ALLOW_BOOST=1` deviation) as it
+    is. `intel_pstate/no_turbo` is always judged by the toolkit. The manifest's `host.power`
+    still records the raw global switch: its schema has no field for the evidence.
+    """
+    if state is None:
+        state = {name: value for name, value in
+                 (("cpufreq_boost", hostinfo.read(root, f"{CPU}/cpufreq/boost")),
+                  ("intel_pstate_no_turbo", hostinfo.read(root, f"{CPU}/intel_pstate/no_turbo")))
+                 if value is not None}
+    if state.get("cpufreq_boost") != "1":
+        return _TOOLKIT_REQUIRE_BOOST_DISABLED(state)
+    evidence = boost_evidence(root)
+    on = sorted(cpu for cpu, (policy, _) in evidence.items() if policy != "0")
+    above = sorted(cpu for cpu, (_, ratio) in evidence.items() if ratio is not None and ratio > 1.0)
+    if not evidence or on or above:
+        if evidence and on:
+            print(f"boost gate: per-policy boost is not 0 (or absent) on CPU(s) "
+                  f"{hostinfo.format_cpu_list(on)}", file=sys.stderr)
+        if above:
+            print(f"boost gate: CPU(s) {hostinfo.format_cpu_list(above)} have delivered more than "
+                  f"nominal performance since boot (CPPC feedback counters, highest "
+                  f"{max(evidence[cpu][1] for cpu in above):.3f}x)", file=sys.stderr)
+        return _TOOLKIT_REQUIRE_BOOST_DISABLED(state)
+    ratios = [ratio for _, ratio in evidence.values() if ratio is not None]
+    counted = (f"the CPPC feedback counters of {len(ratios)} of them show at most "
+               f"{max(ratios):.3f}x nominal delivered since boot" if ratios
+               else "no CPU exposes CPPC feedback counters, so the per-policy switches are the only evidence")
+    print(f"boost gate: the global cpufreq/boost reads 1, but the per-policy boost of every online "
+          f"CPU ({hostinfo.format_cpu_list(evidence)}) reads 0 and {counted}; boost is judged off. "
+          f"The manifest's host.power still records the global switch (cpufreq_boost '1').",
+          file=sys.stderr)
+    return _TOOLKIT_REQUIRE_BOOST_DISABLED({k: v for k, v in state.items() if k != "cpufreq_boost"})
+
+
+def apply_boost_judgement(host_root="/"):
+    """Replace the toolkit's switch-only boost gate with the evidence-based one above."""
+    _toolkit_record_run.require_boost_disabled = (
+        lambda state=None: require_boost_disabled(host_root, state))
+
+
 def main(argv=None, root=None, host_root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(root or pathlib.Path(__file__).resolve().parent.parent)
@@ -276,6 +361,7 @@ def main(argv=None, root=None, host_root="/"):
         apply_placement(profile)
         if profile.get("os_shared"):
             allow_os_shared(profile)
+    apply_boost_judgement(host_root)
     return record_run_main(argv, root=root)
 
 

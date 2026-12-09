@@ -258,5 +258,120 @@ def campaign_root(tmp, suites=False):
     return campaign
 
 
+def boost_host(root, global_boost='1', policy=None, feedback=None, online='0-15'):
+    """A sysfs tree with the global boost switch, per-policy switches and CPPC feedback counters.
+
+    `policy` maps cpu -> per-policy boost (absent CPUs expose none); `feedback` maps
+    cpu -> (delivered, reference) counters with reference_perf = nominal_perf = 96.
+    """
+    cpu = pathlib.Path(root) / CPU
+    (cpu / 'cpufreq').mkdir(parents=True, exist_ok=True)
+    (cpu / 'online').write_text(online + '\n')
+    if global_boost is not None:
+        (cpu / 'cpufreq/boost').write_text(global_boost + '\n')
+    for n, value in (policy or {}).items():
+        (cpu / f'cpu{n}/cpufreq').mkdir(parents=True, exist_ok=True)
+        (cpu / f'cpu{n}/cpufreq/boost').write_text(value + '\n')
+    for n, (delivered, reference) in (feedback or {}).items():
+        cppc = cpu / f'cpu{n}/acpi_cppc'
+        cppc.mkdir(parents=True, exist_ok=True)
+        (cppc / 'feedback_ctrs').write_text(f'ref:{reference} del:{delivered}\n')
+        (cppc / 'reference_perf').write_text('96\n')
+        (cppc / 'nominal_perf').write_text('96\n')
+    return str(root)
+
+
+# The evo2 host on 2026-12-09 (BIOS CPB disabled, SMT off): global switch 1, every per-policy
+# switch 0, and cpu0's feedback counters at 0.797 of nominal since boot.
+EVO2_CPB_OFF = dict(policy={n: '0' for n in range(16)},
+                    feedback={n: (7452063103800, 9356091601230) for n in range(16)})
+
+
+class BoostJudgementTest(unittest.TestCase):
+    """The boost gate judges the per-CPU evidence, not only the global `cpufreq/boost` switch."""
+
+    def setUp(self):
+        self.toolkit = mock.patch.object(record_run, '_TOOLKIT_REQUIRE_BOOST_DISABLED')
+        self.judged = self.toolkit.start()
+        self.addCleanup(self.toolkit.stop)
+
+    def judge(self, host):
+        with mock.patch('sys.stderr'):
+            record_run.require_boost_disabled(host)
+        self.judged.assert_called_once()
+        return self.judged.call_args.args[0]
+
+    def test_a_global_switch_no_cpu_applies_is_set_aside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.judge(boost_host(tmp, **EVO2_CPB_OFF)), {})
+
+    def test_without_counters_the_per_policy_switches_still_decide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.judge(boost_host(tmp, policy=EVO2_CPB_OFF['policy'])), {})
+
+    def test_one_cpu_with_boost_on_leaves_the_toolkit_judgement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host = boost_host(tmp, policy={**EVO2_CPB_OFF['policy'], 7: '1'},
+                              feedback=EVO2_CPB_OFF['feedback'])
+            self.assertEqual(self.judge(host), {'cpufreq_boost': '1'})
+
+    def test_a_cpu_without_a_per_policy_switch_leaves_the_toolkit_judgement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = {n: '0' for n in range(15)}  # cpu15 exposes none
+            self.assertEqual(self.judge(boost_host(tmp, policy=policy)), {'cpufreq_boost': '1'})
+
+    def test_a_cpu_that_ran_above_nominal_leaves_the_toolkit_judgement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            feedback = {**EVO2_CPB_OFF['feedback'], 3: (12000, 10000)}  # 1.2x nominal
+            host = boost_host(tmp, policy=EVO2_CPB_OFF['policy'], feedback=feedback)
+            self.assertEqual(self.judge(host), {'cpufreq_boost': '1'})
+
+    def test_a_global_switch_at_0_is_the_toolkits_as_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host = boost_host(tmp, global_boost='0', policy={n: '1' for n in range(16)})
+            self.assertEqual(self.judge(host), {'cpufreq_boost': '0'})
+
+    def test_a_host_without_per_policy_switches_is_judged_as_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.judge(boost_host(tmp)), {'cpufreq_boost': '1'})
+
+
+class BoostGateEndToEndTest(unittest.TestCase):
+    """With the real toolkit gate: refused on the switch alone before, admitted on the evidence now."""
+
+    def setUp(self):
+        self.ambient = os.environ.pop('FBENCH_ALLOW_BOOST', None)
+        self.addCleanup(lambda: self.ambient is None or os.environ.__setitem__('FBENCH_ALLOW_BOOST', self.ambient))
+
+    def test_the_evo2_host_passes_and_a_boosting_host_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch('sys.stderr'):
+            evo2 = boost_host(pathlib.Path(tmp) / 'evo2', **EVO2_CPB_OFF)
+            with self.assertRaises(SystemExit):
+                record_run._TOOLKIT_REQUIRE_BOOST_DISABLED({'cpufreq_boost': '1'})
+            record_run.require_boost_disabled(evo2)  # no SystemExit
+            boosting = boost_host(pathlib.Path(tmp) / 'on', policy={n: '1' for n in range(16)})
+            with self.assertRaises(SystemExit) as raised:
+                record_run.require_boost_disabled(boosting)
+            self.assertIn('cpufreq_boost=1', str(raised.exception))
+
+    def test_main_installs_the_judgement_for_the_recorder(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch('sys.stderr'):
+            campaign = campaign_root(tmp)
+            host = sysfs(pathlib.Path(tmp) / 'host', '0-63', '0')
+            boost_host(host, online='0-63', policy={n: '0' for n in range(64)})
+            seen = {}
+
+            def recorder(argv, root):
+                from campaign_toolkit import record_run as toolkit
+                toolkit.require_boost_disabled()  # what the recorder calls, with no argument
+                seen['called'] = True
+                return 0
+
+            with mock.patch.object(record_run, 'record_run_main', side_effect=recorder):
+                self.assertEqual(record_run.main(['zen2-64-smt-off', 'faer-kernels'], root=campaign,
+                                                 host_root=host), 0)
+            self.assertTrue(seen['called'])
+
+
 if __name__ == '__main__':
     unittest.main()
