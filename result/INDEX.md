@@ -61,8 +61,10 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-fat-xlarge` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | partial | current; **not comparable with the timing baseline** (2 reps < 5) | [result/ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-03 | full | current | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-openblas-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-openblas-timing-v2.md) |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-05 | full | current | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-08 | partial | current | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-aocl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-aocl-timing-v2.md) |
