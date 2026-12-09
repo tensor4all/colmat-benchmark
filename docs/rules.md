@@ -32,7 +32,10 @@ then stops. Both are in the command below; the 32 row is the guard, not an optio
 (affected families at every declared shape, collateral controls, the comparator).
 
 ```sh
-python3 scripts/record_run.py zen5-cpu colmat-kernels ... \
+# `colmat-kernels` declares three vendor arms (`openblas`, `mkl`, `aocl`): pass `--vendor <arm>`
+# explicitly on every run (omitting it is refused immediately by `record_run.py`).
+python3 scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels \
+    --checkout <fork> --upstream extern/upstream-faer --vendor <openblas|mkl|aocl> \
     --shapes 64,64x64x64,32,32x32x32 --dtypes f64,c64,f32,c32 --threads 4,8 --label loop-<rev>
 ```
 
@@ -79,22 +82,29 @@ Gates that must also pass: `cargo test -p colmat --lib` in the checkout, the cha
 test, and the harness's `fbench verify` over the affected populations and budgets (the recorder runs it
 before timing; a mismatch or an undeclared skip fails acceptance).
 
-## Public dataset (the future clean host)
+## Public dataset (evo2 / `colmat-kernels`)
 
-> Which hosts, arms and suites the campaign publishes is defined in [`benchmark-set.md`](benchmark-set.md); where this
-> block disagrees (the retired `zen5-cpu` host, two arms only, `--dtypes f64,c64`, narrower `--engines` than the suite
-> declares, and the suites no longer list that host, so the recorder refuses it), that file wins and this block is the recipe, not the set.
+> Which hosts, arms and suites the campaign publishes is defined in [`benchmark-set.md`](benchmark-set.md); that file is the source of truth for the set.
+
+`colmat-kernels` declares all three vendor arms (`openblas`, `mkl`, `aocl`), and one binary links
+one vendor library, so **every `record_run.py` invocation must pass `--vendor <openblas|mkl|aocl>`
+explicitly** (a bare command without `--vendor` is refused immediately before the build). Run the
+three arms serially on `evo2` (profile `evo2-zen5-16c-smt-off` with BIOS SMT off, or
+`evo2-zen5-16c` with SMT on), pinning the observing side off the measured L3 domain (`8-15` for
+1/4/8T on `evo2-zen5-16c-smt-off`), and commit between arms so publication does not dirty the next
+run:
 
 ```sh
-# both suites, both arms; run serially, commit after each so publication cannot dirty the next run
-for suite in colmat-kernels colmat-kernels-large; do
-  for arm in "mkl|colmat,faer,lapack-mkl|3" "openblas|colmat,lapack-openblas|2"; do
-    IFS='|' read -r vendor engines aa <<< "$arm"
-    PINNED_RETRIES=8 python3 scripts/record_run.py zen5-cpu "$suite" \
-      --checkout extern/colmat --upstream ./extern/upstream-faer --vendor "$vendor" \
-      --engines "$engines" --dtypes f64,c64 --reps 5 --aa "$aa" --prime-ms 250
-    git add -A && git commit -m "data: $suite $vendor"
-  done
+# One run per vendor arm (`--vendor` is required because `colmat-kernels` declares
+# ['openblas', 'mkl', 'aocl']). Omitting `--engines` uses the suite's declared engines for that arm
+# (`colmat,faer,lapack-<vendor>`). For `--vendor aocl`, `benchmarks/link-preflight.yaml` and
+# `scripts/resolve_aocl_root.sh` resolve both AOCL 5.x (`/opt/AMD/aocl/<ver>/gcc`) and 6.x
+# (`/opt/AMD/aocl/<ver>/gcc/MT`); set `AOCL_ROOT` only to override.
+for vendor in mkl openblas aocl; do
+  PINNED_RETRIES=8 taskset -c 8-15 python3 scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels \
+    --checkout extern/colmat --upstream ./extern/upstream-faer --vendor "$vendor" \
+    --reps 5 --aa 3 --prime-ms 250
+  git add -A && git commit -m "data: colmat-kernels $vendor"
 done
 ```
 
