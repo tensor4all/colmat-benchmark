@@ -221,13 +221,13 @@ mod tests {
         "svd_full",
         "eigh",
         "householder_apply",
-            "eig",
+        "eig",
         "eig_diag",
         "eig_triu",
         "schur",
         "schur_diag",
         "schur_triu",
-];
+    ];
 
     /// The families whose vendor route is a LAPACK driver, and therefore column-major only
     /// (`lapack.rs`, `DRIVER_FAMILIES`).
@@ -244,13 +244,13 @@ mod tests {
         "svd_full",
         "eigh",
         "householder_apply",
-            "eig",
+        "eig",
         "eig_diag",
         "eig_triu",
         "schur",
         "schur_diag",
         "schur_triu",
-];
+    ];
 
     /// The families whose vendor route is a CBLAS level-3 call, measured in both orders: the
     /// row-major entry point moves no data (`lapack.rs`).
@@ -608,7 +608,7 @@ mod tests {
                     // column-major buffer, where the fork stages the factor through a
                     // column-major copy it allocates inside its own call (colmat-rs#272 names that
                     // staging copy): the library's cost, charged to it, and a declared blind spot
-                    // in benchmarks/suites/colmat-kernels.yaml, not a harness allocation.
+                    // in benchmarks/suites/colmat-kernels-regimes.yaml, not a harness allocation.
                     if *family == "cholesky_upper" {
                         continue;
                     }
