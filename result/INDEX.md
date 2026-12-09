@@ -34,6 +34,36 @@ rather than being implied by the other arm's page.
 | `colmat-kernels-large` | `zen2-64-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `zen2-64-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `zen2-64-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `evo2-zen5-16c-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `evo2-zen5-16c-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `minisforum-p-core` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `minisforum-p-core` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `zen2-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `zen2-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `zen2-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `zen2-64-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `zen2-64-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-products` | `zen2-64-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `evo2-zen5-16c-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `evo2-zen5-16c-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `minisforum-p-core` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `minisforum-p-core` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `zen2-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `zen2-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `zen2-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `zen2-64-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `zen2-64-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
+| `colmat-kernels-regimes` | `zen2-64-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
 | `colmat-kernels` | `evo2-zen5-16c` (optional) | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-25 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-openblas-timing-v2.md) |
 | `colmat-kernels` | `evo2-zen5-16c` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-25 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-mkl-timing-v2.md) |
 | `colmat-kernels` | `evo2-zen5-16c` (optional) | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-11-26 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c/colmat-kernels/81560db94498-0539947ffb75-aocl-timing-v2.md) |
