@@ -213,12 +213,20 @@ mod tests {
         "lu",
         "full_piv_lu",
         "cholesky",
+        "cholesky_upper",
         "solve",
         "triangular_solve",
         "svd_values",
         "svd_thin",
+        "svd_full",
         "eigh",
         "householder_apply",
+        "eig",
+        "eig_diag",
+        "eig_triu",
+        "schur",
+        "schur_diag",
+        "schur_triu",
     ];
 
     /// The families whose vendor route is a LAPACK driver, and therefore column-major only
@@ -228,12 +236,20 @@ mod tests {
         "full_piv_lu",
         "solve",
         "cholesky",
+        "cholesky_upper",
         "qr_factor",
         "qr",
         "svd_values",
         "svd_thin",
+        "svd_full",
         "eigh",
         "householder_apply",
+        "eig",
+        "eig_diag",
+        "eig_triu",
+        "schur",
+        "schur_diag",
+        "schur_triu",
     ];
 
     /// The families whose vendor route is a CBLAS level-3 call, measured in both orders: the
@@ -286,6 +302,7 @@ mod tests {
             "triangular_solve",
             "svd_values",
             "svd_thin",
+            "svd_full",
             "eigh",
             "householder_apply",
         ] {
@@ -587,6 +604,14 @@ mod tests {
         for (order, families) in [(Order::F, FAMILIES), (Order::C, BLAS_FAMILIES)] {
             for row in crate::engine_rows() {
                 for family in families {
+                    // `cholesky_upper` times the colmat LLT on the row-major view of a
+                    // column-major buffer, where the fork stages the factor through a
+                    // column-major copy it allocates inside its own call (colmat-rs#272 names that
+                    // staging copy): the library's cost, charged to it, and a declared blind spot
+                    // in benchmarks/suites/colmat-kernels-regimes.yaml, not a harness allocation.
+                    if *family == "cholesky_upper" {
+                        continue;
+                    }
                     for dtype in [Dtype::F64, Dtype::C64] {
                         let case = Case {
                             m: 8,
@@ -786,6 +811,43 @@ mod tests {
                 vendor, colmat,
                 "{family}: a vendor route pairs with the colmat row's allocation-free ops"
             );
+        }
+    }
+    /// `triangular_matmul` has no vendor route (no BLAS call forms a triangular part of a general
+    /// product), so it is not in `FAMILIES`; the colmat and faer rows time it, and the vendor row
+    /// is a skip with a reason. The upstream faer row skips c64 too: its result is wrong on hosts
+    /// without AVX-512 (colmat-benchmark#219). The check rejects a result nothing wrote, and every
+    /// failure names its case.
+    #[test]
+    fn triangular_matmul_is_a_colmat_and_faer_family() {
+        let _budget = hold_budget();
+        backend::fork::set_threads(1);
+        backend::upstream::set_threads(1);
+        for row in crate::engine_rows() {
+            for dtype in [Dtype::F64, Dtype::C64] {
+                for order in [Order::C, Order::F] {
+                    for n in [3, 16] {
+                        let case = Case { m: n, n, k: None, batch: 2 };
+                        let at = format!("{row} {dtype:?} {order:?} n={n} batch=2");
+                        let result = crate::ops_for(&row, dtype, "triangular_matmul", case, order);
+                        let measured = row == crate::ROW_COLMAT || (row == crate::ROW_FAER && dtype != Dtype::C64);
+                        if measured {
+                            let mut ops = result.unwrap_or_else(|e| panic!("{at}: no route: {e}"));
+                            assert_eq!(ops.len(), 1, "{at}");
+                            let mut op = ops.remove(0);
+                            op.prepare().unwrap();
+                            op.run(crate::op::Token::none()).unwrap();
+                            op.check().unwrap_or_else(|e| panic!("{at}: {e}"));
+                            let mut op = op.without_run();
+                            op.prepare().unwrap();
+                            op.run(crate::op::Token::none()).unwrap();
+                            assert!(op.check().is_err(), "{at}: a missing execution passed");
+                        } else {
+                            assert!(result.is_err(), "{at}: this row must skip triangular_matmul");
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -698,3 +698,175 @@ mod tests {
         }
     }
 }
+
+/// Which `svd` call a row makes: singular values only, the thin factors (`gesdd` JOBZ='S'), or
+/// the whole square `U` and `V` (JOBZ='A', colmat-rs#288).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SvdKind {
+    Values,
+    Thin,
+    Full,
+}
+
+impl SvdKind {
+    pub fn has_vectors(self) -> bool {
+        self != SvdKind::Values
+    }
+}
+
+/// The matrix a `schur` or `eig` row factors.
+///
+/// `Dense` is the seeded dense matrix (for `schur`, its upper Hessenberg part, the matrix
+/// `?hseqr` takes after `?gehrd`); `Diagonal` and `UpperTriangular` are the structured inputs on
+/// which `zgeev`/`zgees` isolate every eigenvalue in `?gebal` and do no O(n^3) work
+/// (colmat-rs#345).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpectralInput {
+    Dense,
+    Diagonal,
+    UpperTriangular,
+}
+
+/// `(is_schur, input)` for the family names `eig`, `eig_diag`, `eig_triu`, `schur`,
+/// `schur_diag`, `schur_triu`; `None` for any other family.
+pub fn spectral_family(family: &str) -> Option<(bool, SpectralInput)> {
+    Some(match family {
+        "eig" => (false, SpectralInput::Dense),
+        "eig_diag" => (false, SpectralInput::Diagonal),
+        "eig_triu" => (false, SpectralInput::UpperTriangular),
+        "schur" => (true, SpectralInput::Dense),
+        "schur_diag" => (true, SpectralInput::Diagonal),
+        "schur_triu" => (true, SpectralInput::UpperTriangular),
+        _ => return None,
+    })
+}
+
+/// A seeded `n x n` matrix of the given structure, `batch` copies of it laid out one after the
+/// other. For `hessenberg` the dense matrix keeps only its upper Hessenberg part.
+pub fn spectral_matrix<T: Scalar>(
+    n: usize,
+    batch: usize,
+    order: Order,
+    input: SpectralInput,
+    hessenberg: bool,
+    seed: u64,
+) -> Vec<T> {
+    let mut a = fill_seeded::<T>(n * n, seed);
+    for j in 0..n {
+        for i in 0..n {
+            let keep = match input {
+                SpectralInput::Dense => !hessenberg || i <= j + 1,
+                SpectralInput::Diagonal => i == j,
+                SpectralInput::UpperTriangular => i <= j,
+            };
+            if !keep {
+                a[idx(i, j, n, n, order)] = T::zero();
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(n * n * batch);
+    for _ in 0..batch {
+        out.extend_from_slice(&a);
+    }
+    out
+}
+
+/// `max |A V - V diag(w)|` (infinite when an eigenvector is not unit-norm, which also rejects a
+/// buffer nothing wrote) for the right eigenvectors `v` of `a0` and the eigenvalues
+/// `ev = (re, im)`. A complex scalar stores one eigenvector per column. A real one follows the
+/// LAPACK convention: a real eigenvalue's vector is its column; a pair `re +- i im` (`im > 0`
+/// first) stores the real part of the `+` vector in column `j` and its imaginary part in
+/// column `j + 1`.
+pub fn eig_residual<T: Scalar>(
+    a0: &[T],
+    ev: &[(f64, f64)],
+    v: &[T],
+    n: usize,
+    order: Order,
+) -> f64 {
+    let mut av = vec![T::zero(); n * n];
+    mul(n, n, n, order, a0, v, &mut av);
+    let mut w = vec![T::zero(); n * n];
+    let mut j = 0;
+    while j < n {
+        let (a, b) = ev[j];
+        // LAPACK and colmat scale every eigenvector (a real pair's two columns together) to unit
+        // 2-norm
+        let span = if !T::IS_COMPLEX && b != 0.0 && j + 1 < n { 2 } else { 1 };
+        let mut sq = 0.0;
+        for c in j..j + span {
+            for i in 0..n {
+                let x = v[idx(i, c, n, n, order)].abs();
+                sq += x * x;
+            }
+        }
+        if !(sq.sqrt() - 1.0).abs().le(&1e-6) {
+            return f64::INFINITY;
+        }
+        if T::IS_COMPLEX {
+            for i in 0..n {
+                w[idx(i, j, n, n, order)] = v[idx(i, j, n, n, order)].mul(T::from_parts(a, b));
+            }
+            j += 1;
+        } else if b == 0.0 || j + 1 == n {
+            for i in 0..n {
+                w[idx(i, j, n, n, order)] = v[idx(i, j, n, n, order)].mul(T::from_f64(a));
+            }
+            j += 1;
+        } else {
+            for i in 0..n {
+                let vr = v[idx(i, j, n, n, order)];
+                let vi = v[idx(i, j + 1, n, n, order)];
+                w[idx(i, j, n, n, order)] = vr.mul(T::from_f64(a)).sub(vi.mul(T::from_f64(b)));
+                w[idx(i, j + 1, n, n, order)] = vr.mul(T::from_f64(b)).add(vi.mul(T::from_f64(a)));
+            }
+            j += 2;
+        }
+    }
+    max_diff(&av, &w)
+}
+
+/// How far a Schur form `t` of the Hessenberg matrix `h0` is from one: the orthogonal (unitary)
+/// similarity `t = Q^H h0 Q` preserves the Frobenius norm and the trace, and `ev` must sum to
+/// that trace. Entries of `t` below the first subdiagonal are not read (LAPACK leaves them
+/// unspecified when `Z` is not formed).
+pub fn schur_residual<T: Scalar>(
+    h0: &[T],
+    t: &[T],
+    ev: &[(f64, f64)],
+    n: usize,
+    order: Order,
+) -> f64 {
+    let mut kept = vec![T::zero(); n * n];
+    for j in 0..n {
+        for i in 0..n.min(j + 2) {
+            kept[idx(i, j, n, n, order)] = t[idx(i, j, n, n, order)];
+        }
+    }
+    let norm = (frob(&kept) - frob(h0)).abs();
+    let mut trace = T::zero();
+    let (mut sr, mut si) = (0.0, 0.0);
+    for i in 0..n {
+        trace.add_assign(h0[idx(i, i, n, n, order)]);
+        sr += ev[i].0;
+        si += ev[i].1;
+    }
+    let tr = trace.sub(T::from_parts(sr, si)).abs();
+    // quasi-triangular: a complex Schur form is upper triangular, a real one has no two
+    // consecutive nonzero subdiagonal entries (2x2 blocks only)
+    let sub = |i: usize| t[idx(i + 1, i, n, n, order)].abs();
+    for i in 0..n.saturating_sub(1) {
+        let bad = if T::IS_COMPLEX {
+            sub(i) != 0.0
+        } else {
+            i + 2 < n && sub(i) != 0.0 && sub(i + 1) != 0.0
+        };
+        if bad {
+            return f64::INFINITY;
+        }
+    }
+    if !(norm.is_finite() && tr.is_finite()) {
+        return f64::INFINITY;
+    }
+    norm.max(tr)
+}

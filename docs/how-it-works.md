@@ -95,6 +95,19 @@ decision, and removing a family from the exclusion is an edit to `vendor_familie
 The 276 / 27 figures are recomputed from the two run directories above with `scripts/gen_comparison.py`'s
 loader (`vendor_arm`); they are not asserted by any test.
 
+The regime/family rows for the colmat perf issues are two suites of their own, not runs of
+`colmat-kernels` (the toolkit reads one run spec per suite, `runs[0]`, so a second `runs:` entry
+would never be recorded): `colmat-kernels-regimes` (`svd-full`, `svd-thin-small`, `eig-schur`,
+`eig-structured`, `qr-factor-small`, `tiny`, `width-regime`, `cholesky-upper`; order f) and
+`colmat-kernels-products` (`gemm-rank1`, `triangular-product`; orders c and f). Neither declares
+`vendor_families`, so OpenBLAS, MKL and AOCL each measure the whole grid of both and a recording is
+`full` on every arm; the vendor row of `triangular_matmul` is `skipped` (no BLAS route). The four-family
+OpenBLAS list above is `colmat-kernels`' alone. Cells `colmat-kernels-regimes` shares with
+`colmat-kernels` (`svd_thin` 32..128, `qr`/`qr_factor` 32..256 but 192, `eig` 32..256; f64/c64,
+order f) are the colmat vs OpenBLAS comparison the issues make, which `colmat-kernels` does not record:
+the colmat/OpenBLAS ratio at those shapes is published from `colmat-kernels-regimes`, the gate cell and
+the MKL/AOCL ratios from `colmat-kernels`, and the two suites' pages are never merged or averaged.
+
 ## The OpenBLAS arm on `ohtaka-cpu` (system library)
 
 The `ohtaka-cpu` compute nodes have no DNS, and the default OpenBLAS arm (`fbench/link-openblas`) builds

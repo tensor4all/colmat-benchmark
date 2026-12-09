@@ -48,10 +48,13 @@ const ALL_FAMILIES: &[&str] = &[
     "qr",
     "lu",
     "cholesky",
+    "cholesky_upper",
     "solve",
     "triangular_solve",
+    "triangular_matmul",
     "svd_values",
     "svd_thin",
+    "svd_full",
     "eigh",
     "full_piv_lu",
     "upgrade_factor",
@@ -60,6 +63,11 @@ const ALL_FAMILIES: &[&str] = &[
     // for it rather than omitting it, which is the contract the recorder reads. It has
     // to be *known* here for that to happen -- an unrecognised name is a usage error.
     "eig",
+    "eig_diag",
+    "eig_triu",
+    "schur",
+    "schur_diag",
+    "schur_triu",
 ];
 
 #[derive(Clone, Copy)]
