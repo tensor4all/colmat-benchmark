@@ -20,7 +20,9 @@ descriptor's `measured.recorded_env` writes both values into the manifest.
 
 It also judges boost from per-CPU evidence rather than the global `cpufreq/boost`
 switch alone (`require_boost_disabled`): on evo2 with BIOS CPB disabled the global
-switch reads 1 and cannot be written while every CPU's own switch reads 0.
+switch reads 1 and cannot be written while every CPU's own switch reads 0 and its CPPC
+feedback counters show no delivery above nominal. Every online CPU must have both, or the
+global switch stands.
 
 All of these live here, not in the shared package: the package is pinned by revision in
 `requirements.txt`, so a package fix could not be pinned without merging it
@@ -240,32 +242,43 @@ def apply_placement(profile, environ=None, which=None):
 _TOOLKIT_REQUIRE_BOOST_DISABLED = _toolkit_record_run.require_boost_disabled
 
 
+def cppc_ratio(root, cpu):
+    """CPU `cpu`'s delivered performance over nominal since boot, or why there is none.
+
+    `(ratio, None)` when the ACPI CPPC feedback counters read cleanly
+    (`delivered/reference * reference_perf / nominal_perf`); `(None, reason)` otherwise, with
+    `reason` "absent" when the CPU has no `acpi_cppc/feedback_ctrs` and "unreadable" when it has
+    one that yields no ratio (a changed format, a missing or zero `reference_perf`/`nominal_perf`,
+    a zero reference count).
+    """
+    cppc = f"{CPU}/cpu{cpu}/acpi_cppc"
+    feedback = hostinfo.read(root, f"{cppc}/feedback_ctrs")
+    if feedback is None:
+        return None, "absent"
+    try:
+        counters = dict(part.split(":", 1) for part in feedback.split())
+        delivered, reference_count = int(counters["del"]), int(counters["ref"])
+        reference = int(hostinfo.read(root, f"{cppc}/reference_perf"))
+        nominal = int(hostinfo.read(root, f"{cppc}/nominal_perf"))
+    except (KeyError, TypeError, ValueError):
+        return None, "unreadable"
+    if delivered < 0 or reference_count <= 0 or reference <= 0 or nominal <= 0:
+        return None, "unreadable"
+    return delivered / reference_count * reference / nominal, None
+
+
 def boost_evidence(root="/"):
     """What this host says about boost beyond the global switch, read-only from sysfs.
 
-    `{cpu: (per-policy boost, highest above-nominal ratio or None)}` for every online CPU. The
-    per-policy `cpuN/cpufreq/boost` is the switch the kernel applies to that CPU (None when the
-    policy exposes none). The ratio is delivered over nominal performance since boot, from the
-    CPU's ACPI CPPC feedback counters (`delivered/reference * reference_perf / nominal_perf`);
-    None when the CPU exposes no counters or no nominal level.
+    `{cpu: (per-policy boost, ratio, reason)}` for every online CPU. The per-policy
+    `cpuN/cpufreq/boost` is the switch the kernel applies to that CPU (None when the policy
+    exposes none). `ratio, reason` are `cppc_ratio`'s: the delivered-over-nominal performance
+    since boot, or None and why the counters gave none.
     """
     online = hostinfo.read(root, f"{CPU}/online")
     cpus = hostinfo.parse_cpu_list(online) if online else hostinfo.logical_cpu_ids(root)
-    evidence = {}
-    for cpu in cpus:
-        policy = hostinfo.read(root, f"{CPU}/cpu{cpu}/cpufreq/boost")
-        ratio = None
-        try:
-            counters = dict(part.split(":", 1) for part in
-                            (hostinfo.read(root, f"{CPU}/cpu{cpu}/acpi_cppc/feedback_ctrs") or "").split())
-            reference = int(hostinfo.read(root, f"{CPU}/cpu{cpu}/acpi_cppc/reference_perf"))
-            nominal = int(hostinfo.read(root, f"{CPU}/cpu{cpu}/acpi_cppc/nominal_perf"))
-            if int(counters["ref"]) > 0 and nominal > 0:
-                ratio = int(counters["del"]) / int(counters["ref"]) * reference / nominal
-        except (KeyError, TypeError, ValueError):
-            pass
-        evidence[cpu] = (policy, ratio)
-    return evidence
+    return {cpu: (hostinfo.read(root, f"{CPU}/cpu{cpu}/cpufreq/boost"), *cppc_ratio(root, cpu))
+            for cpu in cpus}
 
 
 def require_boost_disabled(root="/", state=None):
@@ -275,12 +288,15 @@ def require_boost_disabled(root="/", state=None):
     that switch reads 1 and cannot be written (the kernel logs `Cannot disable BOOST`), while every
     online CPU's own `cpufreq/boost` reads 0. The global switch is then a request the kernel does
     not apply to any CPU, so it alone is no evidence of boost. It is set aside only when both of
-    these hold: every online CPU's per-policy switch exists and reads 0, and no CPU whose CPPC
-    feedback counters are readable has delivered more than its nominal performance since boot.
-    Anything else - a missing per-policy switch, one that reads 1, a CPU that has run above
-    nominal - leaves the toolkit's judgement (and its `FBENCH_ALLOW_BOOST=1` deviation) as it
-    is. `intel_pstate/no_turbo` is always judged by the toolkit. The manifest's `host.power`
-    still records the raw global switch: its schema has no field for the evidence.
+    these hold for **every** online CPU: its per-policy switch exists and reads 0, and its CPPC
+    feedback counters are readable and show it has not delivered more than its nominal
+    performance since boot. The switches are software state, the state this gate does not trust
+    on its own, so the counters must corroborate them on every CPU: a CPU whose counters are
+    absent or yield no ratio is not evidence, and leaves the global switch standing. Anything
+    else - a missing per-policy switch, one that reads 1, a CPU without readable counters, a CPU
+    that has run above nominal - leaves the toolkit's judgement (and its `FBENCH_ALLOW_BOOST=1`
+    deviation) as it is. `intel_pstate/no_turbo` is always judged by the toolkit. The manifest's
+    `host.power` still records the raw global switch: its schema has no field for the evidence.
     """
     if state is None:
         state = {name: value for name, value in
@@ -290,25 +306,37 @@ def require_boost_disabled(root="/", state=None):
     if state.get("cpufreq_boost") != "1":
         return _TOOLKIT_REQUIRE_BOOST_DISABLED(state)
     evidence = boost_evidence(root)
-    on = sorted(cpu for cpu, (policy, _) in evidence.items() if policy != "0")
-    above = sorted(cpu for cpu, (_, ratio) in evidence.items() if ratio is not None and ratio > 1.0)
-    if not evidence or on or above:
-        if evidence and on:
+    on = sorted(cpu for cpu, (policy, _, _) in evidence.items() if policy != "0")
+    uncounted = {reason: sorted(cpu for cpu, (_, _, why) in evidence.items() if why == reason)
+                 for reason in ("absent", "unreadable")}
+    above = sorted(cpu for cpu, (_, ratio, _) in evidence.items() if ratio is not None and ratio > 1.0)
+    if not evidence:
+        print("boost gate: no online CPU could be listed, so there is no per-CPU evidence",
+              file=sys.stderr)
+        return _TOOLKIT_REQUIRE_BOOST_DISABLED(state)
+    if on or above or any(uncounted.values()):
+        if on:
             print(f"boost gate: per-policy boost is not 0 (or absent) on CPU(s) "
                   f"{hostinfo.format_cpu_list(on)}", file=sys.stderr)
+        if uncounted["absent"]:
+            print(f"boost gate: CPU(s) {hostinfo.format_cpu_list(uncounted['absent'])} expose no "
+                  f"CPPC feedback counters (acpi_cppc/feedback_ctrs), so nothing corroborates "
+                  f"their per-policy switch", file=sys.stderr)
+        if uncounted["unreadable"]:
+            print(f"boost gate: the CPPC feedback counters of CPU(s) "
+                  f"{hostinfo.format_cpu_list(uncounted['unreadable'])} exist but yield no "
+                  f"delivered/nominal ratio (format, reference_perf or nominal_perf not as "
+                  f"expected), so nothing corroborates their per-policy switch", file=sys.stderr)
         if above:
             print(f"boost gate: CPU(s) {hostinfo.format_cpu_list(above)} have delivered more than "
                   f"nominal performance since boot (CPPC feedback counters, highest "
                   f"{max(evidence[cpu][1] for cpu in above):.3f}x)", file=sys.stderr)
         return _TOOLKIT_REQUIRE_BOOST_DISABLED(state)
-    ratios = [ratio for _, ratio in evidence.values() if ratio is not None]
-    counted = (f"the CPPC feedback counters of {len(ratios)} of them show at most "
-               f"{max(ratios):.3f}x nominal delivered since boot" if ratios
-               else "no CPU exposes CPPC feedback counters, so the per-policy switches are the only evidence")
-    print(f"boost gate: the global cpufreq/boost reads 1, but the per-policy boost of every online "
-          f"CPU ({hostinfo.format_cpu_list(evidence)}) reads 0 and {counted}; boost is judged off. "
-          f"The manifest's host.power still records the global switch (cpufreq_boost '1').",
-          file=sys.stderr)
+    print(f"boost gate: the global cpufreq/boost reads 1, but on every online CPU "
+          f"({hostinfo.format_cpu_list(evidence)}) the per-policy boost reads 0 and the CPPC "
+          f"feedback counters show at most {max(r for _, r, _ in evidence.values()):.3f}x nominal "
+          f"delivered since boot; boost is judged off. The manifest's host.power still records "
+          f"the global switch (cpufreq_boost '1').", file=sys.stderr)
     return _TOOLKIT_REQUIRE_BOOST_DISABLED({k: v for k, v in state.items() if k != "cpufreq_boost"})
 
 
