@@ -11,12 +11,15 @@ toolkit's (`campaign_toolkit.site`). The throughput charts are one page per reco
 `variants:`), linked from the landing page instead of carried on it.
 
 The landing page is this campaign's own (#116), in the toolkit's frame (`site.write_page`). It
-leads with one section per vendor (#129), MKL, OpenBLAS, AOCL, reached by tabs at the top: each has
-a one-line headline, one win-share tile per machine that measured that arm (a machine without it
-gets no tile and the section names it "not measured against X") and the family x machine matrix for
-that arm alone. "vs the fastest of all", the per-cell minimum over every arm (#116's view), follows
-folded as the strictest view, with its own tiles, a per-family table that sets it beside each
-vendor, and its matrix. Then the win share across pins, one line per (machine, vendor), how the
+leads with the comparison the campaign is named for (#150): colmat against the upstream `faer` row,
+with a one-line headline, one win-share tile per machine that recorded the faer row, the family x
+machine matrix and the list of cells where colmat is slower than its own baseline. Then one section
+per vendor (#129), MKL, OpenBLAS, AOCL, reached by tabs at the top: each has a one-line headline,
+one win-share tile per machine that measured that arm (a machine without it gets no tile and the
+section names it "not measured against X") and the family x machine matrix for that arm alone. "vs
+the fastest of all", the per-cell minimum over every arm (#116's view), follows folded as the
+strictest view, with its own tiles, a per-family table that sets it beside each vendor, and its
+matrix. Then the win share across pins, one line per (machine, vendor), how the
 numbers are made, and each machine's provenance and run pages, folded. Every number on it comes
 from `family_matrix.py` (`by_vendor` and `tally`); the machines are whatever the data recorded, not
 a list kept here. What is also this campaign's own is the four-way view: the MKL and
@@ -533,6 +536,23 @@ def _vendor_anchor(vendor):
     return f'vs-{vendor}'
 
 
+# The upstream baseline's section (#150): the opponent row and the words the section prints for it.
+FAER_ANCHOR = 'vs-faer'
+FAER_LABEL = 'upstream faer'
+
+
+def faer_view(m):
+    """`m` seen against the upstream baseline (#150): the machine, with `family_matrix.by_faer`'s
+    families, counts, rule and recording in place of the fastest-of-all ones. Every field the tile
+    prints about the recording is the machine's own arms' (`by_faer`), and the family rule is the
+    faer one, so a family nobody recorded the faer row at is dashed on this matrix alone."""
+    f = m['faer']
+    fields = ('families', 'total', 'threads', 'os_shared', 'date', 'commit', 'behind', 'provisional',
+              'below_baseline', 'min_ratio', 'in_rule')
+    return dict(m, **{k: f[k] for k in fields}, compared=[family_matrix.FAER], missing=[],
+                uncounted=[], excluded=[])
+
+
 def vendor_view(m, vendor):
     """`m` seen against one vendor arm (#129): the same machine, with the families, the counts and
     the thread rows of `family_matrix.by_vendor` in place of the fastest-of-all ones. None when the
@@ -551,7 +571,11 @@ def vendor_view(m, vendor):
 def vendor_headline_html(vendor, views, families):
     """`colmat beats MKL in 77% on Zen 5 · 12 cores, ... of the cells compared.`: one claim per
     machine that measured the arm, each carrying its coverage when it compared fewer families."""
-    label = family_matrix.VENDOR_LABELS.get(vendor, vendor)
+    return opponent_headline_html(family_matrix.VENDOR_LABELS.get(vendor, vendor), views, families)
+
+
+def opponent_headline_html(label, views, families):
+    """The same one-line headline for any opponent: `label` names it ("MKL", "upstream faer")."""
     parts, undecided = [], []
     for m in views:
         s = family_matrix.percentages(m['total'])
@@ -603,10 +627,88 @@ def vendor_section_html(vendor, machines, families, chart_href):
     return out + '</section>\n'
 
 
+def faer_section_html(machines, families, chart_href):
+    """The section the page opens with (#150): colmat against the upstream `faer` row.
+
+    Same shape as a vendor's section -- headline, one tile per machine that recorded the row, the
+    family x machine matrix -- with the `faer` row as the opponent and one cell per machine
+    (`family_matrix.by_faer`), followed by the cells where colmat is slower than that row. A machine
+    whose arms recorded no `faer` row gets no tile and is named here, like a vendor section names
+    the machines that never ran its arm.
+    """
+    opponent = 'the upstream faer row'
+    views = [faer_view(m) for m in machines if m['faer']['arms']]
+    absent = [m for m in machines if not m['faer']['arms']]
+    prefix = 'faer-'
+    out = (f'<section class="vendor" id="{FAER_ANCHOR}">\n<h2>vs {html.escape(FAER_LABEL)}</h2>\n'
+           + opponent_headline_html(FAER_LABEL, views, families)
+           + '<p class="sm">The opponent is the <code>faer</code> row the recorded pages carry beside '
+             'colmat -- upstream at <code>pins/upstream-faer.rev</code>, measured in the same binary '
+             'as the colmat row -- judged by the same cell rule and the same verdict as the vendor '
+             'sections. Each vendor arm is its own process with its own rows, so a cell is counted '
+             'once per machine: where more than one arm recorded it, the arm in MKL, OpenBLAS, AOCL '
+             'order stands for it.</p>\n')
+    if views:
+        out += ('<div class="tiles">\n'
+                + ''.join(tile_html(v, families, chart_href, anchor=prefix + v['profile'],
+                                    opponent=opponent) for v in views)
+                + '</div>\n')
+    if absent:
+        names = ' &middot; '.join(
+            f'{html.escape(_short(m))} <code>{html.escape(m["profile"])}</code>' for m in absent)
+        out += (f'<p class="absent sm">Not compared with {html.escape(FAER_LABEL)}: {names}. No arm of '
+                'that machine recorded a <code>faer</code> row beside a colmat row, so there is no '
+                'tile and no column: its cells say nothing about colmat against upstream.</p>\n')
+    if views:
+        out += matrix_html(views, families, chart_href, anchor='families-faer', prefix=prefix,
+                           opponent=opponent, row='faer',
+                           heading=f'Win share by family vs {FAER_LABEL}')
+    return out + regressions_html(machines) + '</section>\n'
+
+
+def regressions_html(machines):
+    """The cells colmat loses to the upstream baseline, largest ratio first (#150 item 5).
+
+    The cell rule hides the small-n, C-order, multi-threaded regime where colmat is slower than
+    upstream (tensor4all/colmat-rs#315), so the losses it does contain are the ones this page can
+    state; each row links to the recorded page that carries its numbers.
+    """
+    cells = sorted(((m['profile'], c) for m in machines for c in m['regressions']),
+                   key=lambda r: (-r[1]['ratio'], str(r[1]['at'])))
+    head = ('<h3 id="faer-regressions">Where colmat is slower than upstream faer</h3>\n'
+            '<p class="sm">Every cell above the verdict calls a loss against the <code>faer</code> '
+            'row, largest first: the ratio is colmat\'s median over the faer median, so 1.20 means '
+            'colmat took 20% longer on that cell. The cell rule hides the small-n, C-order, '
+            'multi-threaded regime where colmat currently loses to upstream '
+            '(tensor4all/colmat-rs#315); this is what the published cells show, and each row links '
+            'to the recorded page it comes from.</p>\n')
+    if not cells:
+        return head + ('<div class="placeholder sm">No published cell inside the rule was recorded '
+                       'as slower than upstream faer.</div>\n')
+    rows = []
+    for profile, cell in cells:
+        family, shape, dtype, threads = cell['at']
+        dims = ' &times; '.join(str(d) for d in shape if d)
+        link = _page_href(cell['page'])
+        suite = pathlib.PurePosixPath(cell['page']).parent.name
+        rows.append(f'<tr><td><code>{html.escape(profile)}</code></td>'
+                    f'<td>{html.escape(family)}</td>'
+                    f'<td>{dims} &middot; {html.escape(dtype)} &middot; {threads}T</td>'
+                    f'<td>{cell["colmat_ms"]:.3g}</td><td>{cell["opponent_ms"]:.3g}</td>'
+                    f'<td><b>{cell["ratio"]:.2f}&times;</b></td>'
+                    f'<td><a href="{html.escape(link)}">{html.escape(suite)}</a></td></tr>')
+    return (head + '<div class="matrix-wrap"><table class="regressions">\n'
+            '<thead><tr><th>machine</th><th>family</th><th>cell</th><th>colmat ms</th>'
+            '<th>faer ms</th><th>colmat / faer</th><th>page</th></tr></thead>\n<tbody>\n'
+            + '\n'.join(rows) + '\n</tbody></table></div>\n')
+
+
 def tabs_html(vendors):
-    """The tabs at the top: one anchor per vendor section, then the strictest view."""
-    links = [f'<a href="#{_vendor_anchor(v)}">vs {html.escape(family_matrix.VENDOR_LABELS.get(v, v))}</a>'
-             for v in vendors]
+    """The tabs at the top: the faer section (#150), one anchor per vendor section, then the
+    strictest view."""
+    links = [f'<a href="#{FAER_ANCHOR}">vs {html.escape(FAER_LABEL)}</a>']
+    links += [f'<a href="#{_vendor_anchor(v)}">vs {html.escape(family_matrix.VENDOR_LABELS.get(v, v))}</a>'
+              for v in vendors]
     links.append('<a href="#vs-fastest">vs the fastest of all</a>')
     return f'<nav class="tabs" aria-label="opponent">{"".join(links)}</nav>\n'
 
@@ -683,10 +785,12 @@ def _cell_href(m, family, chart_href):
 
 
 def matrix_html(machines, families, chart_href, *, anchor='families', prefix='',
-                opponent='the fastest vendor arm', heading='Win share by family'):
+                opponent='the fastest vendor arm', heading='Win share by family', row='vendor'):
     """Win share by family: one row per family, one column per machine. The machines are either
-    the machines (`opponent` the fastest arm) or their views against one vendor (`vendor_view`),
-    whose tiles carry `prefix` before the profile in their ids."""
+    the machines (`opponent` the fastest arm) or their views against one opponent (`vendor_view`,
+    `faer_view`), whose tiles carry `prefix` before the profile in their ids. `row` names the
+    opponent's row in the dashed cells (`no vendor cell`, `no faer cell`); the view's own `in_rule`
+    decides which families the section has a cell for."""
     head = ''.join(f'<th scope="col"><a href="#{html.escape(prefix + m["profile"])}">{html.escape(_short(m))}</a></th>'
                    for m in machines)
     words = {'win': ('w', 'mostly win'), 'lose': ('l', 'mostly lose'), 'tie': ('t', 'mostly tie'),
@@ -698,7 +802,7 @@ def matrix_html(machines, families, chart_href, *, anchor='families', prefix='',
             counts = m['families'].get(family)
             s = counts and family_matrix.percentages(counts)
             if counts is None:
-                why = family_matrix.absence(m, family)
+                why = family_matrix.absence(m, family, row)
                 word = why.split(' (', 1)[0]
                 tds.append(f'<td class="na" title="{html.escape(why)}">{html.escape(word)}</td>')
                 continue
@@ -719,8 +823,8 @@ def matrix_html(machines, families, chart_href, *, anchor='families', prefix='',
             f'colmat wins against {html.escape(opponent)}, and links to that machine\'s throughput charts '
             '(or, where it has none yet, the recorded page). Cell colour: mostly win / mixed or tie / '
             'mostly lose, where "mostly" is more than half of the cells; the word says the same. '
-            '"Not measured" (the machine recorded no row of the family), "no vendor cell" (rows '
-            'recorded, none with a vendor row inside the cell rule) and "no decided cell" are white '
+            f'"Not measured" (the machine recorded no row of the family), "no {html.escape(row)} cell" (rows '
+            'recorded, none with a row of that opponent inside the cell rule) and "no decided cell" are white '
             'cells with a dashed border and are never coloured as a tie. Hover '
             'for the counts.</p>\n')
 
@@ -852,10 +956,13 @@ def method_html(machines):
         '(<code>result/INDEX.md</code>, the index\'s own rule), under <code>data/results/</code>.</li>\n'
         f'<li>A cell: one family, shape, dtype and thread count, F order, {"/".join(family_matrix.DTYPES)}, '
         f'every dimension &ge; {family_matrix.MIN_N}, batch 1, the kernel route (the '
-        '<code>api-inclusive</code> rows are not counted). In a vendor\'s section colmat is compared '
-        'with that vendor\'s row, inside that arm\'s own process; in the folded strictest view, with '
-        'the vendor row of the fastest vendor arm for that cell. The grouping is the only difference '
-        '(<code>family_matrix.by_vendor</code> calls <code>tally</code> with one vendor\'s arms).</li>\n'
+        '<code>api-inclusive</code> rows are not counted). In the faer section colmat is compared with '
+        'the upstream <code>faer</code> row of the same run, one cell per machine (where several vendor '
+        'arms recorded a cell, the arm in MKL, OpenBLAS, AOCL order stands for it); in a vendor\'s '
+        'section, with that vendor\'s row, inside that arm\'s own process; in the folded strictest '
+        'view, with the vendor row of the fastest vendor arm for that cell. The grouping is the only '
+        'difference (<code>family_matrix.by_vendor</code> and <code>by_faer</code> call '
+        '<code>tally</code> with one vendor\'s arms, or with the faer row as the opponent).</li>\n'
         '<li>Win / tie / lose: each recorded value is the median of the process medians, and '
         '<code>&plusmn;</code> the sample SD of those medians across process starts. A win or a loss '
         'is a difference larger than the two rows\' combined relative SD, floored at 5%, and larger '
@@ -1011,6 +1118,7 @@ def main(argv=None):
         + '<section id="overview">\n'
         + subline_html(revision, version)
         + tabs_html(vendors)
+        + faer_section_html(machines, families, chart_href)
         + ''.join(vendor_section_html(v, machines, families, chart_href) for v in vendors)
         + legend_html(unrecorded)
         + strictest_html(machines, families, chart_href)
