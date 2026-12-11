@@ -61,19 +61,23 @@ profiles:
       cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`, every CPU's
       `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15). L3 is 64 MiB in two
       32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for CPUs 0-7 and 8-15 for CPUs
-      8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off: boost off (BIOS CPB=Disabled;
-      sysfs cpufreq/boost still reads 1), SMT off (nproc=16), governor performance. Rows
-      recorded under this profile are NOT directly comparable with the already-published
-      `evo2-zen5-16c` rows (which were recorded with SMT on and boost on).
+      8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off: BIOS CPB=ON with boost disabled
+      on the OS side (`/sys/devices/system/cpu/cpufreq/boost` = 0, 3.0 GHz cap with
+      `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT off (16 physical / 16 logical
+      CPUs, nproc=16), `amd_pstate` active, governor performance, EPP performance. Rows recorded
+      under this profile are NOT directly comparable with the already-published `evo2-zen5-16c`
+      rows (which were recorded with SMT on and boost on).
     cpu: AMD Ryzen AI MAX+ 395
     logical_cpus: 16
     l3: "0-7: 32 MiB shared; 8-15: 32 MiB shared"
     # One hardware thread per core: CPU n's sibling is n itself (`online` 0-15).
     smt: {threads_per_core: 1, sibling_offset: 16}
-    # `cpufreq/boost` still reads `1` on this host (and `scaling_cur_freq` moved 2.00-2.41 GHz
-    # over two samples 37 s apart) even though BIOS CPB is Disabled, so `cpufreq_boost: "0"` is
-    # deliberately omitted here rather than contradicting the recorded `host.power`.
+    # BIOS CPB is ON and boost is disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    # = 0, capping frequency at 3.0 GHz with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000,
+    # `amd_pstate` active, governor performance, EPP performance), so `cpufreq_boost: "0"` is
+    # declared here to match the host's recorded `host.power`.
     power:
+      cpufreq_boost: "0"
       governor: performance
     # Derived from the two 8-CPU L3 domains (`scripts/cpu_sets.py derive --threads 1,4,8,16`):
     # 1/4/8T sit inside the 0-7 L3 domain with 8-15 as observer; 16T spans both domains and
