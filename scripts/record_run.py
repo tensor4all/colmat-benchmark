@@ -359,9 +359,12 @@ def failed_cell_summary(data_dir, since):
     out = []
     for path in sorted(pathlib.Path(data_dir).rglob("run.yaml")):
         try:
-            # A manifest written by this recording is written after `since` was taken. A slack
-            # here would claim a run that wrote its manifest just before this one started.
-            if path.stat().st_mtime < since:
+            # A manifest written by this recording is written after `since` was taken. Compare
+            # whole seconds (`< int(since)`) rather than the exact float: a manifest written in
+            # `since`'s own second can carry a whole-second mtime just below it, and the exact
+            # comparison would drop the run's own failed cell and report success (#163). An
+            # immediately preceding run is still a whole second earlier and stays out.
+            if path.stat().st_mtime < int(since):
                 continue
             doc = yaml.safe_load(path.read_text())
         except (OSError, ValueError):

@@ -84,8 +84,8 @@ def evidence_dirs(extra=(), environ=None):
     """The directories `pinned.sh` may have archived a failure in (#185 item 2).
 
     `pinned.sh` picks exactly one evidence directory, in this order: `$PINNED_EVIDENCE_DIR`, else
-    (inside a Slurm job) `$SLURM_SUBMIT_DIR/failed-evidence/$SLURM_JOB_ID`, else `$TMPDIR`. The
-    same order is used here, and `$TMPDIR` - the last resort, and the one that can hold another
+    (inside a Slurm job) `${SLURM_SUBMIT_DIR:-$PWD}/failed-evidence/$SLURM_JOB_ID`, else
+    `${TMPDIR:-/tmp}`. The same order is used here, and the last resort - which can hold another
     run's archive on a shared host - is only added when the caller named no directory of its own.
     """
     out = [Path(p) for p in extra]
@@ -253,8 +253,10 @@ def section(run_dir: Path, evidence=()) -> str:
     lines = ["## Failed cells", "",
              f"{len(bad)} cell(s) exited non-zero: measured and broke, not 'n/a'. Not retried; archived:", ""]
     for r in bad:
+        archive = r.get("archive")
+        evidence_text = f"`{archive}`" if archive else "no evidence named"
         lines.append(f"- `{r['cell']}`: status {r.get('status')} ({r.get('kind', '?')}"
-                     f"{', ' + r['signal_name'] if r.get('signal_name') else ''}); evidence `{r['archive']}`"
+                     f"{', ' + r['signal_name'] if r.get('signal_name') else ''}); evidence {evidence_text}"
                      + (f"; re-run cleared at {r['cleared_at']}" if r.get("cleared_at") else ""))
     return "\n".join(lines) + "\n"
 
@@ -404,8 +406,8 @@ def main(argv=None) -> int:
             print(f"ERROR: {a.run_dir} has {len(bad)} failed cell(s); refusing to publish it:",
                   file=sys.stderr)
             for r in bad:
-                print(f"  {r['cell']}: status {r.get('status')}, evidence {r['archive']}",
-                      file=sys.stderr)
+                print(f"  {r['cell']}: status {r.get('status')}, evidence "
+                      f"{r.get('archive') or 'no evidence named'}", file=sys.stderr)
             return 1
         return 0
     if all_failed(a.run_dir, a.evidence):

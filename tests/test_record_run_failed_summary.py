@@ -61,14 +61,28 @@ class FailedCellSummaryTest(unittest.TestCase):
 
     def test_a_manifest_written_just_before_the_recording_is_not_this_runs(self):
         # The old `- 2` s slack claimed an immediately preceding run and exited 1 for a clean run.
-        started = time.time()
+        # Flooring `since` keeps that discrimination: a whole second earlier is still earlier.
+        started = 1000.5
         run = self.run_dir()
         os.utime(run / 'run.yaml', (started - 1, started - 1))
         self.assertEqual(record_run.failed_cell_summary(self.data, started), [])
 
+    def test_a_manifest_written_in_the_recordings_own_second_is_found(self):
+        # A file's mtime can have whole-second granularity, so a manifest written just after
+        # `started` can read below it. Comparing whole seconds still claims the run's own failed
+        # cell; the exact comparison dropped it and returned 0 (#163).
+        started = 1000.5
+        run = self.run_dir()
+        os.utime(run / 'run.yaml', (int(started), int(started)))
+        [found] = record_run.failed_cell_summary(self.data, started)
+        self.assertEqual(found[0], run)
+        self.assertEqual(found[1][0]['cell'], 'run0-gemm-square-4t')
+
 
 class MainTest(unittest.TestCase):
     """`record_run.main`'s own non-zero return, and that it reads `descriptor.current().data_dir`."""
+
+    BOUNDARY = 1000.5
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix='record main ')
@@ -90,11 +104,16 @@ class MainTest(unittest.TestCase):
 
     def main(self, failed):
         def record(*args, **kwargs):
-            self.run_dir(failed)          # written after `main` took its `started` boundary
+            run = self.run_dir(failed)    # written after `main` took its `started` boundary
+            # Its whole-second mtime reads just below that boundary; `main` must still see the
+            # run's own failed cell (#163).
+            os.utime(run / 'run.yaml', (int(self.BOUNDARY), int(self.BOUNDARY)))
             return 0
         with mock.patch.object(record_run.descriptor, 'set_root', return_value=self.fake), \
                 mock.patch.object(record_run.descriptor, 'current', return_value=self.fake), \
                 mock.patch.object(record_run, 'record_run_main', side_effect=record), \
+                mock.patch.object(record_run, 'time',
+                                  types.SimpleNamespace(time=lambda: self.BOUNDARY)), \
                 mock.patch.object(record_run, 'apply_boost_judgement') as boost:
             code = record_run.main([], root=self.data)
         boost.assert_called_once()
