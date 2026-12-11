@@ -330,6 +330,20 @@ class RecorderExportsTheTargetTest(unittest.TestCase):
             self.assertEqual(environ['RUSTFLAGS'], '-C target-cpu=znver5')
         self.assertIn('RUSTFLAGS asks for', str(caught.exception.code))
 
+    def test_record_run_help_lists_shim_options(self):
+        done = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/record_run.py'), '--help'],
+            capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for flag in ('--allow-sub-frozen', '--target-cpu', '--target-features'):
+            self.assertIn(flag, done.stdout)
+        # `--help` is honoured even alongside flags that would otherwise be refused.
+        done_with_sub = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/record_run.py'), '--reps', '1', '-h'],
+            capture_output=True, text=True)
+        self.assertEqual(done_with_sub.returncode, 0, done_with_sub.stderr)
+        self.assertIn('--allow-sub-frozen', done_with_sub.stdout)
+
 
 class IndexShowsATargetChangeTest(unittest.TestCase):
     """A cell whose pages disagree about the target says so, row by row (#153)."""

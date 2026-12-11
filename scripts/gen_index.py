@@ -52,12 +52,13 @@ def read_target(run_dir):
 
 
 def target_note(page, others):
-    """The mark a row carries when its cell's pages disagree about the compiler target, else ''.
+    """The mark `page` carries when it disagrees with `others` about the compiler target, else ''.
 
-    `others` are the cell's other pages. One target in a cell is not worth a mark -- every page in
-    the table would carry one -- and a cell that disagrees carries it on every row, including the
-    older pages whose build record says nothing: those are exactly the rows a reader would
-    otherwise assume were built like their neighbour.
+    `annotate` passes a page's chronological neighbours in its cell (the immediately preceding and
+    following pages in `sort_key` order), so only the two pages across a target transition carry
+    the mark -- later pages that stay on the same target stay quiet. When one side of a transition
+    predates the target record, it is marked `unrecorded` rather than assumed to share its
+    neighbour's target.
     """
     keys = {(p.get("target_cpu"), p.get("target_features")) for p in others}
     if keys <= {(page.get("target_cpu"), page.get("target_features"))}:
@@ -97,12 +98,17 @@ def sub_frozen(text, pages):
     below = [p for p in pages if p and p.get("below_baseline")]
     if not below:
         return text
-    if text.count(TOOLKIT_MARK) < len(below):
+    # Count only table rows (lines starting with `|`), not the legend sentence below the table,
+    # which carries the same mark and would otherwise mask one missing row mark.
+    row_marks = sum(1 for line in text.splitlines()
+                    if line.startswith("|") and TOOLKIT_MARK in line)
+    if row_marks < len(below):
         raise SystemExit(
             f"ERROR: {len(below)} rendered page(s) were recorded below the campaign's frozen timing "
-            f"settings, but the generated document carries too few `{TOOLKIT_MARK}` marks to rename "
-            f"to `{MARK}`: campaign_toolkit.gen_index changed its wording, so scripts/gen_index.py "
-            f"has to follow (colmat-benchmark#151). Nothing was written.")
+            f"settings, but the generated document's table rows carry only {row_marks} "
+            f"`{TOOLKIT_MARK}` mark(s) to rename to `{MARK}`: campaign_toolkit.gen_index changed "
+            f"its wording, so scripts/gen_index.py has to follow (colmat-benchmark#151). Nothing "
+            f"was written.")
     return text.replace(TOOLKIT_MARK, MARK)
 
 
