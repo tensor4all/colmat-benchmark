@@ -90,7 +90,7 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-fat-qr` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-xlarge` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | partial | current; **not comparable with the timing baseline** (2 reps < 5) | [result/ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | partial | current; **sub-frozen** (2 reps < 5) | [result/ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
@@ -113,7 +113,7 @@ measured revision.
 the whole spec and the declaration has not moved since, `partial` when it covered a
 subset, and `declaration-changed` when the declaration itself changed after the
 measurement. A partial or declaration-changed page never displaces a full-coverage one.
-A `status` marked **not comparable with the timing baseline** is a page recorded with less
+A `status` marked **sub-frozen** is a page recorded with less
 priming or fewer repetitions than the campaign's frozen 250 ms /
 5 reps (docs/protocol-v2-baseline.md): too little priming reads a few percent fast, so its
 cells are compared only with runs recorded the same way, never with the other pages here.
