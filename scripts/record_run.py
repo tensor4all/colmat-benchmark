@@ -45,6 +45,8 @@ Two more refusals live here, both of them "the recorder would have published a c
   the build (and recorded in `build.toolchain`), or the run is refused with the flag to pass:
   `scripts/build_target.py` holds that rule, and the build script refuses it a second time.
 """
+import argparse
+import contextlib
 import os
 import pathlib
 import shutil
@@ -63,6 +65,60 @@ CPU = "sys/devices/system/cpu"
 
 #: The recorder's own flag: record a budget below the frozen settings anyway (#151).
 SUB_FROZEN = "--allow-sub-frozen"
+
+#: Options handled by this shim before `campaign_toolkit.record_run` parses argv (#151, #153).
+SHIM_FLAGS = (
+    ((SUB_FROZEN,), dict(
+        action="store_true",
+        help="record a timing budget below the campaign's frozen v2 settings anyway "
+             "(marks the run `sub-frozen` in result/INDEX.md; #151)",
+    )),
+    (("--target-cpu",), dict(
+        metavar="CPU",
+        help="override the compiler `-C target-cpu` for this build (e.g. `default`, `znver5`); "
+             "otherwise taken from `targets:` in benchmarks/profiles.yaml (#153)",
+    )),
+    (("--target-features",), dict(
+        metavar="LIST",
+        help="override the compiler `-C target-feature` list for this build (e.g. `+avx512f`, "
+             "`default`); otherwise taken from `targets:` in benchmarks/profiles.yaml (#153)",
+    )),
+)
+
+
+class _ShimArgumentParser(argparse.ArgumentParser):
+    """`ArgumentParser` that adds the shim's own flags so `--help` lists them (#151, #153)."""
+
+    def parse_args(self, args=None, namespace=None):
+        if not getattr(self, "_shim_flags_added", False):
+            missing = [(flags, kwargs) for flags, kwargs in SHIM_FLAGS
+                       if not any(f in self._option_string_actions for f in flags)]
+            if missing:
+                group = self.add_argument_group("campaign shim options")
+                for flags, kwargs in missing:
+                    group.add_argument(*flags, default=argparse.SUPPRESS, **kwargs)
+            self._shim_flags_added = True
+        return super().parse_args(args, namespace)
+
+
+class _ShimArgparse:
+    """Module proxy over `argparse` substituting `_ShimArgumentParser` for `ArgumentParser`."""
+
+    ArgumentParser = _ShimArgumentParser
+
+    def __getattr__(self, name):
+        return getattr(argparse, name)
+
+
+@contextlib.contextmanager
+def _shim_help():
+    """Let `campaign_toolkit.record_run` show the shim's flags in `--help` and usage lines."""
+    original = _toolkit_record_run.argparse
+    _toolkit_record_run.argparse = _ShimArgparse()
+    try:
+        yield
+    finally:
+        _toolkit_record_run.argparse = original
 
 
 def declared(profile):
@@ -181,7 +237,7 @@ def frozen_gate(argv, baseline=None, defaults=None):
     for name, default, key in (("--reps", defaults[0], "reps"),
                                ("--prime-ms", defaults[1], "prime_ms")):
         if not frozen.get(key):
-            return argv                       # nothing frozen to be below
+            continue                          # this knob is not frozen
         text = flag_value(argv, name)
         try:
             value = default if text is None else int(text)
@@ -545,6 +601,10 @@ def failed_cell_summary(data_dir, since):
 def main(argv=None, root=None, host_root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(root or pathlib.Path(__file__).resolve().parent.parent)
+    before_dd = argv[:argv.index("--")] if "--" in argv else argv
+    if "-h" in before_dd or "--help" in before_dd:
+        with _shim_help():
+            return record_run_main(["--help"], root=root)
     profiles = descriptor.set_root(root).profiles()
     # A sub-frozen timing budget is the operator's command line, so it is judged first (#151).
     argv = frozen_gate(argv)
@@ -593,7 +653,8 @@ def main(argv=None, root=None, host_root="/"):
             allow_os_shared(profile)
     apply_boost_judgement(host_root)
     started = time.time()
-    code = record_run_main(argv, root=root)
+    with _shim_help():
+        code = record_run_main(argv, root=root)
     if code == 0:
         lost = failed_cell_summary(descriptor.current().data_dir, started)
         for run_dir, cells in lost:

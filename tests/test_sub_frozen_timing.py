@@ -99,6 +99,18 @@ class SubFrozenRefusalTest(unittest.TestCase):
         self.assertIn('--reps 3 < 5', message)
         self.assertIn('--prime-ms 100 < 250', message)
 
+    def test_partial_baseline_still_checks_other_frozen_knobs(self):
+        # A descriptor freezing only prime_ms (not reps) must not return early on reps and skip
+        # checking --prime-ms.
+        with self.assertRaises(SystemExit) as caught:
+            record_run.frozen_gate(['--prime-ms', '100'], baseline={'prime_ms': 250})
+        self.assertIn('--prime-ms 100 < 250', str(caught.exception.code))
+        with self.assertRaises(SystemExit) as caught:
+            record_run.frozen_gate(['--reps', '2'], baseline={'reps': 5})
+        self.assertIn('--reps 2 < 5', str(caught.exception.code))
+        self.assertEqual(record_run.frozen_gate(['--prime-ms', '250'], baseline={'prime_ms': 250}),
+                         ['--prime-ms', '250'])
+
 
 class SubFrozenIndexStatusTest(unittest.TestCase):
     """The index's half: a sub-frozen page's row says `sub-frozen` (#151)."""
@@ -126,6 +138,24 @@ class SubFrozenIndexStatusTest(unittest.TestCase):
                                                   'slow'),
                                  [{'below_baseline': ['2 reps < 5']}])
         self.assertIn('scripts/gen_index.py', str(caught.exception.code))
+
+    def test_legend_mark_does_not_mask_a_missing_table_row_mark(self):
+        # The legend sentence carries TOOLKIT_MARK too, so counting across the whole document would
+        # let one unmarked table row slip past the guard.
+        unmarked_row = self.ROW.replace(gen_index.TOOLKIT_MARK, 'slow')
+        with self.assertRaises(SystemExit):
+            gen_index.sub_frozen(unmarked_row + '\n' + self.NOTE,
+                                 [{'below_baseline': ['2 reps < 5']}])
+        with self.assertRaises(SystemExit):
+            gen_index.sub_frozen('\n'.join([self.ROW, unmarked_row, self.NOTE]),
+                                 [{'below_baseline': ['2 reps < 5']},
+                                  {'below_baseline': ['100 ms < 250']}])
+        # When every below-baseline row is marked, both rows and the legend are renamed.
+        renamed = gen_index.sub_frozen('\n'.join([self.ROW, self.ROW, self.NOTE]),
+                                       [{'below_baseline': ['2 reps < 5']},
+                                        {'below_baseline': ['100 ms < 250']}])
+        self.assertEqual(renamed.count('**sub-frozen**'), 3)
+        self.assertNotIn(gen_index.TOOLKIT_MARK, renamed)
 
     def _page(self, name, commit, upstream, below_baseline, timestamp):
         return {
