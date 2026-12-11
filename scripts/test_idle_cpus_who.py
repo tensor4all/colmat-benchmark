@@ -58,8 +58,7 @@ class WhoTest(unittest.TestCase):
             (root / 'proc').mkdir()
             thread(root, 200, 200, 'pinned.sh', 'S', 1, 40)
             thread(root, 300, 300, 'fbench', 'R', 200, 3)
-            with mock.patch.object(idle_cpus, 'threads', wraps=idle_cpus.threads) as scan, \
-                 mock.patch.object(idle_cpus, 'lineage', side_effect=AssertionError('separate scan')):
+            with mock.patch.object(idle_cpus, 'threads', wraps=idle_cpus.threads) as scan:
                 idle_cpus.busy_threads_line(root, '0-15', [200])
         self.assertEqual(scan.call_count, 1)
 

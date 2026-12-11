@@ -121,8 +121,8 @@ def records_in(directory, recursive=True):
         except (OSError, ValueError):
             rec = {"status": "unreadable"}
         rec["archive"] = str(archive)
-        rec["cell"] = archive.name.split(".failed.")[0]
         rec["stem"] = stem_of(archive.name)
+        rec["cell"] = rec["stem"]   # one spelling: the manifest's `cell` is a stem too
         out.append(rec)
     return out
 
@@ -136,6 +136,19 @@ def cleared(run_dir: Path) -> dict:
     entries = doc.get("cleared") if isinstance(doc, dict) else None
     return {e["cell"]: e for e in entries or []
             if isinstance(e, dict) and isinstance(e.get("cell"), str) and e["cell"]}
+
+
+def _manifest_archive(run_dir: Path, archive) -> str:
+    """A manifest `archive` joined to `run_dir` once, or `""` when the manifest names none.
+
+    The recorder stores `failed_cells[].archive` relative to the run directory
+    (`record_run.py`'s `relative_to(run_dir)`), unlike a scan, which yields a path relative to the
+    CWD (or absolute). Joining a scan path here is what doubled it (#163 review).
+    """
+    if not archive:
+        return ""
+    path = Path(str(archive))
+    return str(path if path.is_absolute() else Path(run_dir) / path)
 
 
 def failed(run_dir: Path, evidence=()) -> list[dict]:
@@ -161,7 +174,10 @@ def failed(run_dir: Path, evidence=()) -> list[dict]:
         if not stem or stem in seen or stem in done:
             continue
         rec = dict(cell)
-        rec.setdefault("archive", "")
+        # The recorder writes this archive relative to the run directory (#163), while a scan's
+        # path is already CWD-relative. Compose the manifest one exactly once, here, so no caller
+        # has to know which kind of record it holds.
+        rec["archive"] = _manifest_archive(run_dir, rec.get("archive"))
         rec["cell"] = stem
         rec["stem"] = stem
         seen.add(stem)
@@ -234,6 +250,8 @@ def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None) -> list[d
     A cell is only clearable when its CSV is in the run directory, so a clear cannot hide a
     failure that was never re-measured. The archive is renamed `.cleared.` (still there to read)
     and an entry naming the cell, the reason and the archive is added to `cleared-cells.json`.
+    An archive that is not where the record says it is refuses the whole clear, before anything is
+    renamed or written, rather than recording a path that does not exist.
     """
     run_dir = Path(run_dir)
     reason = (reason or "").strip()
@@ -255,22 +273,28 @@ def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None) -> list[d
                 f"ERROR: refusing to clear {rec['stem']}: {run_dir / (rec['stem'] + '.csv')} "
                 f"does not exist, so the cell has not been re-run. Re-run it first; a clear must "
                 f"not hide a failure that produced no numbers.")
+    # The record's path is used as it comes from `failed()` - a scan's path is CWD-relative and a
+    # manifest's was joined to `run_dir` there - so it is never composed a second time (#163 review).
+    sources = []
+    for rec in records:
+        source = Path(rec["archive"]) if rec.get("archive") else None
+        if source is None or not source.is_dir():
+            raise SystemExit(
+                f"ERROR: refusing to clear {rec['stem']}: its archive "
+                f"{rec['archive'] or 'is not named by the manifest'} is not a directory, so the "
+                f"evidence cannot be renamed and kept. Nothing was cleared.")
+        sources.append(source)
     entries = [e for e in cleared(run_dir).values()
                if e["cell"] not in {rec["stem"] for rec in records}]
     stamped = (now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-    for rec in records:
-        source = Path(rec["archive"])
-        if not source.is_absolute():
-            source = run_dir / source
-        kept = source
-        if source.exists():
-            name = source.name.replace(".failed.", ".cleared.")
-            if name == source.name and name.endswith(".failed"):
-                name = name[:-len(".failed")] + ".cleared"
-            kept = source.with_name(name)
-            if kept.exists():
-                raise SystemExit(f"ERROR: {kept} already exists; refusing to overwrite evidence")
-            source.rename(kept)
+    for rec, source in zip(records, sources):
+        name = source.name.replace(".failed.", ".cleared.")
+        if name == source.name and name.endswith(".failed"):
+            name = name[:-len(".failed")] + ".cleared"
+        kept = source.with_name(name)
+        if kept.exists():
+            raise SystemExit(f"ERROR: {kept} already exists; refusing to overwrite evidence")
+        source.rename(kept)
         entries.append({"cell": rec["stem"], "archive": str(kept), "cleared_at": stamped,
                         "reason": reason})
     (run_dir / CLEARED).write_text(

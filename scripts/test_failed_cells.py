@@ -65,6 +65,12 @@ class RunDir(unittest.TestCase):
             code = fn(*args)
         return code, err.getvalue()
 
+    def capture(self, fn, *args):
+        """(exit code, stdout) of a subcommand driven through `main()`, as a shell would."""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = fn(*args)
+        return code, out.getvalue()
+
 
 class GuardTest(RunDir):
     def test_every_spelling_of_the_run_dir_is_guarded(self):
@@ -177,6 +183,85 @@ class ClearTest(RunDir):
         with self.assertRaises(SystemExit) as raised:
             failed_cells.clear(self.run, 're-ran', cells=['run0-other-8t'])
         self.assertIn('no failed cell', str(raised.exception))
+
+    def test_clear_fails_loudly_when_the_archive_is_not_there(self):
+        # The docs promise the archive is renamed and kept, so a record whose archive is gone is an
+        # error, not a silent no-op that writes a path nobody can follow (#163 review).
+        manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.csv.failed.gone'}])
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 're-ran')
+        self.assertIn('archive', str(raised.exception))
+        self.assertIn(str(self.run / f'{STEM}.csv.failed.gone'), str(raised.exception),
+                      'the manifest path is joined to the run directory exactly once')
+        self.assertFalse((self.run / 'cleared-cells.json').exists(), 'nothing may be recorded')
+
+
+class SubcommandTest(RunDir):
+    """`list` and `clear` through `main()`, which is how the shell and the shims call them."""
+
+    def test_list_names_the_cell_and_its_archive(self):
+        kept = archive(self.run)
+        code, out = self.capture(failed_cells.main, ['list', str(self.run)])
+        self.assertEqual(code, 0)
+        self.assertIn(f'- `{STEM}`:', out, 'the cell is spelled as the manifest spells it')
+        self.assertIn(str(kept), out)
+
+    def test_clear_renames_the_archive_and_keeps_it(self):
+        archive(self.run)
+        manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.csv.failed.abc123'}])
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')
+        code, out = self.capture(failed_cells.main,
+                                 ['clear', str(self.run), '--reason', 'node had a foreign job'])
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'cleared {STEM}: archive kept at', out)
+        self.assertTrue((self.run / f'{STEM}.csv.cleared.abc123').is_dir())
+        self.assertFalse(any(self.run.glob('*.failed.*')))
+        self.assertEqual(failed_cells.main(['guard', str(self.run)]), 0)
+
+
+class RelativeRunDirTest(RunDir):
+    """The run directory spelled as a shell spells it, relative to the CWD (#163 review)."""
+
+    def setUp(self):
+        super().setUp()
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        self.run = self.root / 'rel-run'
+        self.run.mkdir()
+        os.chdir(self.root)
+        self.rel = Path('rel-run')
+
+    def test_list_names_a_relative_run_dirs_cell(self):
+        kept = archive(self.rel)
+        code, out = self.capture(failed_cells.main, ['list', str(self.rel)])
+        self.assertEqual(code, 0)
+        self.assertIn(f'- `{STEM}`:', out)
+        self.assertIn(str(kept), out)
+
+    def test_clear_renames_the_archive_once_and_records_a_path_that_is_there(self):
+        # The scan's path is already CWD-relative; joining it to the run directory again produced
+        # `rel-run/rel-run/...`, so nothing was renamed and the record named a path that was not
+        # there - silently, while the docs promised the archive is kept.
+        archive(self.rel)
+        manifest(self.rel, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.csv.failed.abc123'}])
+        (self.rel / f'{STEM}.csv').write_text('fake,1\n')
+        code, out = self.capture(failed_cells.main,
+                                 ['clear', str(self.rel), '--reason', 'node had a foreign job'])
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.rel / f'{STEM}.csv.cleared.abc123').is_dir(), 'renamed, once')
+        self.assertFalse(any(self.rel.glob('*.failed.*')))
+        self.assertIn(f'archive kept at rel-run/{STEM}.csv.cleared.abc123', out)
+        doc = json.loads((self.rel / 'cleared-cells.json').read_text())
+        self.assertEqual([e['cell'] for e in doc['cleared']], [STEM])
+        recorded = Path(doc['cleared'][0]['archive'])
+        self.assertTrue(recorded.exists(), f'{recorded} is a path that is not there (doubled join?)')
+        self.assertEqual(recorded.resolve(),
+                         (self.run / f'{STEM}.csv.cleared.abc123').resolve())
+        self.assertEqual(failed_cells.main(['guard', str(self.rel)]), 0)
 
 
 class ReportSectionTest(RunDir):

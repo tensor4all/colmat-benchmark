@@ -144,18 +144,6 @@ def parse_stat(text: str) -> tuple[str, str, int, int, int]:
     return head.partition("(")[2], f[0], int(f[1]), int(f[36]), int(f[11]) + int(f[12])
 
 
-def lineage(root: Path) -> dict[int, int]:
-    """pid -> parent pid, for every process under `proc` that can be read."""
-    out: dict[int, int] = {}
-    for pdir in (root / "proc").iterdir():
-        if pdir.name.isdigit():
-            try:
-                out[int(pdir.name)] = parse_stat((pdir / "stat").read_text())[2]
-            except (OSError, IndexError, ValueError):
-                pass
-    return out
-
-
 def is_own(pid: int, own: list[int] | tuple[int, ...], ppids: dict[int, int]) -> bool:
     """Is `pid` one of `own`, or a process below one of them (its subtree)?"""
     seen = 0
@@ -200,12 +188,6 @@ def threads(root: Path) -> list[tuple[int, int, str, str, int, int, int]]:
 def parent_map(rows) -> dict[int, int]:
     """pid -> parent pid from one `threads()` scan (the map and the thread list share an instant)."""
     return {pid: ppid for pid, _, _, _, ppid, _, _ in rows if ppid is not None}
-
-
-def running_threads(root: Path, cpus: set[int]) -> list[tuple[int, int, str]]:
-    """(pid, tid, comm) of threads in state R whose last CPU is in `cpus`."""
-    return [(pid, tid, comm) for pid, tid, comm, state, _, cpu, _ in threads(root)
-            if state == "R" and cpu in cpus]
 
 
 def own_threads(root: Path, own: list[int]) -> dict[int, tuple[int, int]]:
