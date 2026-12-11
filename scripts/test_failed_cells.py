@@ -1,0 +1,199 @@
+"""The failed-cell guard and bounds, on fixed run directories (#163, #185).
+
+`pinned.sh` archives a failed cell beside its CSV (or in an evidence directory when no CSV was
+declared), the recorder carries that archive into the run directory and lists the cell in
+`run.yaml`, and publication refuses such a run. These tests pin the four openings the review of
+#184 left: the `--run-dir=DIR` spelling, an archive outside the run directory, `all-failed`
+counting a verification CSV as a surviving cell, and the clear path that a re-run needs.
+"""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
+import failed_cells          # noqa: E402
+import publish_report        # noqa: E402
+import report_run            # noqa: E402
+
+STEM = 'run0-gemm-square-4t'
+
+
+def archive(directory: Path, stem=STEM, status=137, name=None):
+    """A pinned.sh failure archive for `stem` under `directory`."""
+    path = Path(directory) / (name or f'{stem}.csv.failed.abc123')
+    path.mkdir(parents=True)
+    (path / 'failure.json').write_text(json.dumps(
+        {'status': status, 'kind': 'signal' if status > 128 else 'exit', 'signal': status - 128,
+         'signal_name': 'KILL' if status == 137 else '', 'cpus': '0-3', 'command': 'fbench'}))
+    (path / 'command.stdout').write_text('')
+    (path / 'command.stderr').write_text('panicked at ...\n')
+    return path
+
+
+def manifest(run: Path, failed=(), regimes=('gemm-square',)):
+    """A minimal manifest: one process set, the given populations, one thread count."""
+    import yaml
+    doc = {'run_spec': {'aa': 1, 'populations': [{'regime': r, 'n': ['32']} for r in regimes]},
+           'threads': {'counts': [4]}}
+    if failed:
+        doc['failed_cells'] = list(failed)
+    (Path(run) / 'run.yaml').write_text(yaml.safe_dump(doc))
+
+
+class RunDir(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='failed cells ')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.run = self.root / 'run'
+        self.run.mkdir()
+        # Neither the environment's evidence directory nor a shared TMPDIR may decide these tests.
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('PINNED_EVIDENCE_DIR', 'SLURM_JOB_ID', 'SLURM_SUBMIT_DIR', 'TMPDIR')}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def quiet(self, fn, *args):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = fn(*args)
+        return code, err.getvalue()
+
+
+class GuardTest(RunDir):
+    def test_every_spelling_of_the_run_dir_is_guarded(self):
+        archive(self.run)
+        for argv in ([str(self.run)], ['--run-dir', str(self.run)],
+                     [f'--run-dir={self.run}']):
+            with self.subTest(argv=argv):
+                self.assertEqual(publish_report.guarded(argv), 1)
+
+    def test_a_clean_run_is_not_refused(self):
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')
+        for argv in ([str(self.run)], [f'--run-dir={self.run}']):
+            self.assertIsNone(publish_report.guarded(argv))
+
+    def test_the_toolkit_is_given_the_positional_spelling(self):
+        self.assertEqual(publish_report.toolkit_argv([f'--run-dir={self.run}']), [str(self.run)])
+        self.assertEqual(publish_report.toolkit_argv([str(self.run)]), [str(self.run)])
+        # `--evidence` belongs to the shim's guard, not to either toolkit entry point.
+        self.assertEqual(publish_report.toolkit_argv(['--evidence', '/tmp/e', str(self.run)]),
+                         [str(self.run)])
+        self.assertEqual(report_run.toolkit_argv(['--run-dir', str(self.run), '--evidence=/tmp/e']),
+                         ['--run-dir', str(self.run)])
+
+    def test_an_archive_outside_the_run_dir_is_found(self):
+        # #185 item 2: no CSV was declared, so pinned.sh wrote into its own evidence directory.
+        evidence = self.root / 'evidence'
+        archive(evidence, name='pinned.failed.abc123')
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')
+        self.assertIsNone(publish_report.guarded([str(self.run)]),
+                          'an unrelated evidence directory is not this run\'s')
+        with mock.patch.dict(os.environ, {'PINNED_EVIDENCE_DIR': str(evidence)}):
+            self.assertEqual(publish_report.guarded([str(self.run)]), 1)
+            # An explicit --evidence is the caller's whole answer; the environment is not mixed in.
+            self.assertIsNone(publish_report.guarded(
+                ['--evidence', str(self.root / 'other'), str(self.run)]))
+        self.assertEqual(publish_report.guarded(['--evidence', str(evidence), str(self.run)]), 1)
+
+    def test_a_manifest_cell_blocks_even_when_its_archive_is_gone(self):
+        manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.csv.failed.gone'}])
+        self.assertEqual(failed_cells.main(['guard', str(self.run)]), 1)
+
+
+class AllFailedTest(RunDir):
+    def test_a_verification_csv_is_not_a_surviving_cell(self):
+        # #185 item 3: the run's only CSV is the verification grid, its one timing cell failed.
+        manifest(self.run)
+        (self.run / 'verify-gemm-square-4t.csv').write_text('fake,1\n')
+        archive(self.run)
+        code, err = self.quiet(failed_cells.main, ['all-failed', str(self.run)])
+        self.assertEqual(code, 1, err)
+        self.assertIn('no cell of', err)
+
+    def test_one_surviving_cell_keeps_the_suite_going(self):
+        manifest(self.run, regimes=('gemm-square', 'gemm-tall'))
+        (self.run / 'run0-gemm-tall-4t.csv').write_text('fake,1\n')
+        archive(self.run)
+        self.assertEqual(failed_cells.main(['all-failed', str(self.run)]), 0)
+
+    def test_no_csv_at_all_after_the_guard_gave_up_is_the_all_failed_bound(self):
+        # A run stopped at exit 75 before any timing cell has no manifest and no archive, only guards.
+        (self.run / 'run0-gemm-square-4t.guard').write_text('cpu3 busy=0.90\n')
+        code, err = self.quiet(failed_cells.main, ['all-failed', str(self.run)])
+        self.assertEqual(code, 1, err)
+
+
+class ClearTest(RunDir):
+    def test_clear_refuses_a_cell_that_was_not_rerun(self):
+        # A clear must not hide a failure: without the re-run's CSV there is nothing to publish.
+        archive(self.run)
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 'flaky node')
+        self.assertIn('has not been re-run', str(raised.exception))
+        self.assertTrue(any(self.run.glob('*.failed.*')), 'the archive must stay')
+
+    def test_clear_keeps_the_archive_and_unblocks_publication(self):
+        archive(self.run)
+        manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.csv.failed.abc123'}])
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')          # the re-run's numbers
+        entries = failed_cells.clear(self.run, 'node had a foreign job', now='2026-12-11T00:00:00Z')
+        self.assertEqual([e['cell'] for e in entries], [STEM])
+        self.assertTrue((self.run / f'{STEM}.csv.cleared.abc123').is_dir(), 'kept as evidence')
+        self.assertFalse(any(self.run.glob('*.failed.*')))
+        doc = json.loads((self.run / 'cleared-cells.json').read_text())
+        self.assertEqual(doc['cleared'][0]['reason'], 'node had a foreign job')
+        self.assertEqual(doc['cleared'][0]['cleared_at'], '2026-12-11T00:00:00Z')
+        self.assertEqual(failed_cells.main(['guard', str(self.run)]), 0)
+        self.assertEqual(failed_cells.main(['all-failed', str(self.run)]), 0)
+        # A second clear has nothing left to clear.
+        with self.assertRaises(SystemExit):
+            failed_cells.clear(self.run, 'again')
+
+    def test_clear_handles_the_recorders_own_failed_fallback(self):
+        # A protocol script that predates the marker leaves `<stem>.failed`, not `.failed.XXXXXX`.
+        archive(self.run, name=f'{STEM}.failed')
+        manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.failed'}])
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')
+        failed_cells.clear(self.run, 're-ran after the node was cleared', now='2026-12-11T00:00:00Z')
+        self.assertTrue((self.run / f'{STEM}.cleared').is_dir())
+        self.assertFalse((self.run / f'{STEM}.failed').exists())
+        self.assertEqual(failed_cells.main(['guard', str(self.run)]), 0)
+
+    def test_clear_needs_a_reason_and_names_the_cell_it_does_not_know(self):
+        archive(self.run)
+        (self.run / f'{STEM}.csv').write_text('fake,1\n')
+        with self.assertRaises(SystemExit):
+            failed_cells.clear(self.run, '   ')
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 're-ran', cells=['run0-other-8t'])
+        self.assertIn('no failed cell', str(raised.exception))
+
+
+class ReportSectionTest(RunDir):
+    def test_the_shim_names_failed_cells_for_both_run_dir_spellings(self):
+        archive(self.run)
+        for argv in (['--run-dir', str(self.run)], [f'--run-dir={self.run}']):
+            with self.subTest(argv=argv):
+                text = report_run.failed_sections(argv)
+                self.assertIn('## Failed cells', text)
+                self.assertIn(STEM, text)
+
+    def test_the_section_carries_the_archive_and_how_it_ended(self):
+        kept = archive(self.run)
+        text = failed_cells.section(self.run)
+        self.assertIn('status 137 (signal, KILL)', text)
+        self.assertIn(str(kept), text)
+
+
+if __name__ == '__main__':
+    unittest.main()

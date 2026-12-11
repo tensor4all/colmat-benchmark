@@ -34,6 +34,7 @@ import os
 import pathlib
 import shutil
 import sys
+import time
 
 from campaign_toolkit import allocation, descriptor, hostinfo
 from campaign_toolkit.campaign import load, run_spec
@@ -346,6 +347,29 @@ def apply_boost_judgement(host_root="/"):
         lambda state=None: require_boost_disabled(host_root, state))
 
 
+def failed_cell_summary(data_dir, since):
+    """The runs written since `since` that lost a timing cell (#163): [(run_dir, failed_cells)].
+
+    The recorder itself continues past a failed cell, records it and carries it on the page. It
+    still has to end non-zero when one is there - a probe (`--no-publish`) would otherwise report
+    success for a run that measured something and broke. The manifests are read back rather than
+    the recorder's return value: publication refuses a failed run, but a probe never gets that far.
+    """
+    import yaml
+    out = []
+    for path in sorted(pathlib.Path(data_dir).rglob("run.yaml")):
+        try:
+            if path.stat().st_mtime < since - 2:
+                continue
+            doc = yaml.safe_load(path.read_text())
+        except (OSError, ValueError):
+            continue
+        cells = doc.get("failed_cells") if isinstance(doc, dict) else None
+        if cells:
+            out.append((path.parent, cells))
+    return out
+
+
 def main(argv=None, root=None, host_root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(root or pathlib.Path(__file__).resolve().parent.parent)
@@ -390,7 +414,19 @@ def main(argv=None, root=None, host_root="/"):
         if profile.get("os_shared"):
             allow_os_shared(profile)
     apply_boost_judgement(host_root)
-    return record_run_main(argv, root=root)
+    started = time.time()
+    code = record_run_main(argv, root=root)
+    if code == 0:
+        lost = failed_cell_summary(descriptor.current().data_dir, started)
+        for run_dir, cells in lost:
+            print(f"ERROR: {run_dir} recorded {len(cells)} failed timing cell(s); the run is kept "
+                  f"and is not published:", file=sys.stderr)
+            for cell in cells:
+                print(f"  {cell.get('cell')}: status {cell.get('status')} "
+                      f"({cell.get('kind', '?')}); evidence {cell.get('archive')}", file=sys.stderr)
+        if lost:
+            return 1
+    return code
 
 
 if __name__ == "__main__":

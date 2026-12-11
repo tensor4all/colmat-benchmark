@@ -38,6 +38,7 @@ still busy and still rejects it.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -165,37 +166,54 @@ def is_own(pid: int, own: list[int] | tuple[int, ...], ppids: dict[int, int]) ->
     return False
 
 
-def threads(root: Path) -> list[tuple[int, int, str, str, int, int]]:
-    """(pid, tid, comm, state, last cpu, utime+stime) of every thread readable under `proc`.
+def threads(root: Path) -> list[tuple[int, int, str, str, int, int, int]]:
+    """(pid, tid, comm, state, ppid, last cpu, utime+stime) of every thread readable under `proc`.
 
-    Reads `proc/<pid>/task/<tid>/stat` only (no new dependency); a thread that exits mid-scan is skipped.
+    Reads `proc/<pid>/stat` (for the process's parent), `proc/<pid>/task/<tid>/stat` (for the
+    thread); a thread or process that exits mid-scan is skipped. The parent is read in the *same*
+    pass as the thread list, so the own-tree walk below cannot use a parent map from a different
+    instant and misattribute a recycled pid (#185).
     """
     out = []
     for pdir in (root / "proc").iterdir():
         if not pdir.name.isdigit():
             continue
+        pid = int(pdir.name)
+        try:
+            ppid = parse_stat((pdir / "stat").read_text())[2]
+        except (OSError, IndexError, ValueError):
+            ppid = None
         try:
             tasks = list((pdir / "task").iterdir())
         except OSError:
             continue
         for t in tasks:
             try:
-                comm, state, _, cpu, ticks = parse_stat((t / "stat").read_text())
+                comm, state, parent, cpu, ticks = parse_stat((t / "stat").read_text())
             except (OSError, IndexError, ValueError):
                 continue
-            out.append((int(pdir.name), int(t.name), comm, state, cpu, ticks))
+            out.append((pid, int(t.name), comm, state, ppid if ppid is not None else parent,
+                        cpu, ticks))
     return out
+
+
+def parent_map(rows) -> dict[int, int]:
+    """pid -> parent pid from one `threads()` scan (the map and the thread list share an instant)."""
+    return {pid: ppid for pid, _, _, _, ppid, _, _ in rows if ppid is not None}
 
 
 def running_threads(root: Path, cpus: set[int]) -> list[tuple[int, int, str]]:
     """(pid, tid, comm) of threads in state R whose last CPU is in `cpus`."""
-    return [(pid, tid, comm) for pid, tid, comm, state, cpu, _ in threads(root)
+    return [(pid, tid, comm) for pid, tid, comm, state, _, cpu, _ in threads(root)
             if state == "R" and cpu in cpus]
 
 
-def own_threads(root: Path, own: list[int], ppids: dict[int, int]) -> dict[int, tuple[int, int]]:
+def own_threads(root: Path, own: list[int]) -> dict[int, tuple[int, int]]:
     """tid -> (last cpu, utime+stime) for every thread of this run's own process tree."""
-    return {tid: (cpu, ticks) for pid, tid, _, _, cpu, ticks in threads(root) if is_own(pid, own, ppids)}
+    rows = threads(root)
+    ppids = parent_map(rows)
+    return {tid: (cpu, ticks) for pid, tid, _, _, _, cpu, ticks in rows
+            if is_own(pid, own, ppids)}
 
 
 def own_cpu_ticks(before: dict[int, tuple[int, int]], after: dict[int, tuple[int, int]]) -> dict[int, int]:
@@ -212,11 +230,19 @@ def own_cpu_ticks(before: dict[int, tuple[int, int]], after: dict[int, tuple[int
     return out
 
 
-def busy_threads_line(root: Path, cpu_list: str, own: list[int]) -> str:
-    """One line naming who ran on the measured CPUs: `pid/tid: comm`, own tree first, then foreign."""
+def busy_threads_line(root: Path, cpu_list: str, own: list[int], exclude=()) -> str:
+    """One line naming who ran on the measured CPUs: `pid/tid: comm`, own tree first, then foreign.
+
+    `exclude` names pids that are the observer itself (the `who` process lists /proc; naming its
+    own thread under "own tree" is noise, not evidence, #185). One `threads()` scan supplies both
+    the running threads and the parent map, so they describe the same instant.
+    """
     cpus = set(with_cache_peers(root, parse_cpu_list(cpu_list)))
-    running = running_threads(root, cpus)
-    ppids = lineage(root)
+    rows = threads(root)
+    ppids = parent_map(rows)
+    skip = set(exclude)
+    running = [(pid, tid, comm) for pid, tid, comm, state, _, cpu, _ in rows
+               if state == "R" and cpu in cpus and pid not in skip]
     mine = sorted(f"{p}/{t}: {c}" for p, t, c in running if is_own(p, own, ppids))
     foreign = sorted(f"{p}/{t}: {c}" for p, t, c in running if not is_own(p, own, ppids))
     return (f"idle_cpus: running on cpus {cpu_list}: own tree ({len(mine)}) [{'; '.join(mine)}]; "
@@ -235,11 +261,11 @@ def check_cpus(root: Path, cpu_list: str, seconds: float, max_busy: float,
     out = sys.stderr if out is None else out
     requested = parse_cpu_list(cpu_list)
     cpus = with_cache_peers(root, requested)
-    before = own_threads(root, list(own), lineage(root))
+    before = own_threads(root, list(own))
     t0 = read_times(root)
     sleep(seconds)
     t1 = read_times(root)
-    mine = own_cpu_ticks(before, own_threads(root, list(own), lineage(root)))
+    mine = own_cpu_ticks(before, own_threads(root, list(own)))
     frac: dict[int, float] = {}
     excused: dict[int, float] = {}
     for c in cpus:
@@ -287,7 +313,7 @@ def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep
         print("idle_cpus: not Linux; CPU pinning is unavailable on this host", file=sys.stderr)
         return 3
     if a.cmd == "who":
-        print(busy_threads_line(root, a.arg, a.own), file=sys.stderr)
+        print(busy_threads_line(root, a.arg, a.own, exclude=(os.getpid(),)), file=sys.stderr)
         return 0
     if a.cmd == "check":
         return check_cpus(root, a.arg, a.seconds, a.max_busy, a.own, sleep)
