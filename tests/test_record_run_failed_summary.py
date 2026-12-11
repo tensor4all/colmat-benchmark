@@ -79,6 +79,20 @@ class FailedCellSummaryTest(unittest.TestCase):
         self.assertEqual(found[1][0]['cell'], 'run0-gemm-square-4t')
 
 
+class _FakeDescriptor(dict):
+    """A toolkit descriptor: mapping access for `timing`, attributes for the rest."""
+
+    def __init__(self, root):
+        super().__init__()
+        self.timing_baseline = {}
+        self.profiles = lambda: []
+        self.suites_dir = root
+        self.data_dir = root
+
+    def canonical_suite(self, suite):
+        return suite
+
+
 class MainTest(unittest.TestCase):
     """`record_run.main`'s own non-zero return, and that it reads `descriptor.current().data_dir`."""
 
@@ -88,9 +102,9 @@ class MainTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix='record main ')
         self.addCleanup(tmp.cleanup)
         self.data = pathlib.Path(tmp.name)
-        fake = types.SimpleNamespace(profiles=lambda: [], suites_dir=self.data,
-                                     data_dir=self.data,
-                                     canonical_suite=lambda suite: suite)
+        # A dict so `timing_defaults()` can call `desc.get("timing")`, with the attributes the
+        # toolkit descriptor exposes; no timing is frozen, so the default budget is used.
+        fake = _FakeDescriptor(self.data)
         self.fake = fake
 
     def run_dir(self, failed=True):

@@ -22,6 +22,7 @@ import publish_report        # noqa: E402
 import report_run            # noqa: E402
 
 STEM = 'run0-gemm-square-4t'
+OTHER = 'run0-gemm-tall-4t'
 
 
 def archive(directory: Path, stem=STEM, status=137, name=None):
@@ -70,6 +71,18 @@ class RunDir(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = fn(*args)
         return code, out.getvalue()
+
+    def shell(self, argv):
+        """(exit code, stderr) of `main()` as a shell sees it, SystemExit message included."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = failed_cells.main(argv)
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+                if not isinstance(exc.code, int):
+                    print(exc.code, file=sys.stderr)
+        return code, err.getvalue()
 
 
 class GuardTest(RunDir):
@@ -264,6 +277,7 @@ class ClearTest(RunDir):
         self.assertIn('no failed cell', str(raised.exception))
 
     def test_clear_fails_loudly_when_the_archive_is_not_there(self):
+        # The default stays the refusal; --archive-missing is the explicit route past it (#237).
         # The docs promise the archive is renamed and kept, so a record whose archive is gone is an
         # error, not a silent no-op that writes a path nobody can follow (#163 review).
         manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
@@ -333,6 +347,75 @@ class ClearTest(RunDir):
         self.assertTrue((self.run / 'cell2.csv.failed.abc123').is_dir())
         self.assertFalse((self.run / 'cleared-cells.json').exists())
 
+    def _present_and_gone(self):
+        """One archive that is there and one manifest cell whose archive is gone, both re-run."""
+        kept = archive(self.run)
+        manifest(self.run, failed=[
+            {'cell': STEM, 'status': 137, 'kind': 'signal',
+             'archive': f'{STEM}.csv.failed.abc123'},
+            {'cell': OTHER, 'status': 137, 'kind': 'signal',
+             'archive': f'{OTHER}.csv.failed.gone'}])
+        for stem in (STEM, OTHER):
+            (self.run / f'{stem}.csv').write_text('fake,1\n')
+        return kept
+
+    def test_the_refusal_is_what_a_shell_gets_and_renames_nothing(self):
+        # The review of #236 asked for the refusal driven through main(): exit status and stderr.
+        kept = self._present_and_gone()
+        code, err = self.shell(['clear', str(self.run), '--reason', 'node had a foreign job'])
+        self.assertNotEqual(code, 0, err)
+        self.assertIn('nothing was cleared', err)
+        self.assertIn('--archive-missing', err)
+        self.assertTrue(kept.is_dir(), 'the present archive is not renamed when the clear refuses')
+        self.assertFalse(any(self.run.glob('*.cleared.*')))
+        self.assertFalse((self.run / 'cleared-cells.json').exists(), 'no record is written')
+
+    def test_archive_missing_records_the_loss_and_unblocks_publication(self):
+        kept = self._present_and_gone()
+        code, out = self.capture(
+            failed_cells.main,
+            ['clear', str(self.run), '--reason', 'node had a foreign job', '--archive-missing'])
+        self.assertEqual(code, 0, out)
+        cleared = self.run / f'{STEM}.csv.cleared.abc123'
+        self.assertTrue(cleared.is_dir(), 'the present archive')
+        self.assertFalse(kept.exists())
+        self.assertIn(f'cleared {OTHER}: evidence missing', out)
+        doc = json.loads((self.run / 'cleared-cells.json').read_text())
+        by_cell = {e['cell']: e for e in doc['cleared']}
+        self.assertEqual(by_cell[STEM]['archive'], str(cleared))
+        self.assertNotIn('archive_missing', by_cell[STEM])
+        self.assertIsNone(by_cell[OTHER]['archive'])
+        self.assertIs(by_cell[OTHER]['archive_missing'], True)
+        self.assertEqual(by_cell[OTHER]['reason'], 'node had a foreign job')
+        self.assertTrue(by_cell[OTHER]['cleared_at'])
+        # The section names the lost evidence instead of a path that is not there (#237).
+        text = failed_cells.section(self.run)
+        self.assertIn('evidence missing (cleared with --archive-missing)', text)
+        self.assertIn('re-run cleared at', text)
+        self.assertNotIn(f'{OTHER}.csv.failed.gone', text)
+        self.assertEqual(failed_cells.main(['guard', str(self.run)]), 0)
+
+    def test_a_collision_on_the_second_record_renames_nothing(self):
+        first = archive(self.run)
+        second = archive(self.run, stem=OTHER)
+        manifest(self.run, failed=[
+            {'cell': STEM, 'status': 137, 'kind': 'signal',
+             'archive': f'{STEM}.csv.failed.abc123'},
+            {'cell': OTHER, 'status': 137, 'kind': 'signal',
+             'archive': f'{OTHER}.csv.failed.abc123'}])
+        for stem in (STEM, OTHER):
+            (self.run / f'{stem}.csv').write_text('fake,1\n')
+        collision = self.run / f'{OTHER}.csv.cleared.abc123'
+        collision.mkdir()
+        code, err = self.shell(['clear', str(self.run), '--reason', 'node had a foreign job'])
+        self.assertNotEqual(code, 0)
+        self.assertIn('already exists', err)
+        self.assertTrue(first.is_dir())
+        self.assertTrue(second.is_dir())
+        self.assertFalse((self.run / f'{STEM}.csv.cleared.abc123').exists(),
+                         'the first record is not renamed before the second refusal')
+        self.assertFalse((self.run / 'cleared-cells.json').exists())
+
 
 class SubcommandTest(RunDir):
     """`list` and `clear` through `main()`, which is how the shell and the shims call them."""
@@ -379,6 +462,14 @@ class RelativeRunDirTest(RunDir):
         self.assertIn(f'- `{STEM}`:', out)
         self.assertIn(str(kept), out)
 
+    def test_a_manifest_only_cell_is_joined_to_the_relative_run_dir_once(self):
+        # No archive on disk, so the record comes from the manifest: `rel-run/x`, not `x` and not
+        # `rel-run/rel-run/x` (#237, #236 review).
+        manifest(self.rel, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
+                                    'archive': f'{STEM}.csv.failed.gone'}])
+        recs = failed_cells.failed(Path('rel-run'))
+        self.assertEqual([r['archive'] for r in recs], [f'rel-run/{STEM}.csv.failed.gone'])
+
     def test_clear_renames_the_archive_once_and_records_a_path_that_is_there(self):
         # The scan's path is already CWD-relative; joining it to the run directory again produced
         # `rel-run/rel-run/...`, so nothing was renamed and the record named a path that was not
@@ -401,6 +492,21 @@ class RelativeRunDirTest(RunDir):
         self.assertEqual(recorded.resolve(),
                          (self.run / f'{STEM}.csv.cleared.abc123').resolve())
         self.assertEqual(failed_cells.main(['guard', str(self.rel)]), 0)
+
+
+class ManifestArchiveTest(unittest.TestCase):
+    """The one join of a manifest's archive to the run directory (#237, #236 review)."""
+
+    def test_relative_absolute_and_unnamed(self):
+        self.assertEqual(failed_cells._manifest_archive(Path('rel-run'), 'x.csv.failed.abc'),
+                         'rel-run/x.csv.failed.abc')
+        self.assertEqual(failed_cells._manifest_archive(Path('/tmp/run'), 'x.csv.failed.abc'),
+                         '/tmp/run/x.csv.failed.abc')
+        self.assertEqual(failed_cells._manifest_archive(Path('/tmp/run'), '/abs/x.failed'),
+                         '/abs/x.failed')
+        for empty in ('', None):
+            with self.subTest(archive=empty):
+                self.assertEqual(failed_cells._manifest_archive(Path('/tmp/run'), empty), '')
 
 
 class ReportSectionTest(RunDir):

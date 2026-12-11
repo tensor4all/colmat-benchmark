@@ -166,13 +166,19 @@ problem and stops; one failed cell is recorded and carried on the page, and the 
 `scripts/failed_cells.py` reads the archives: `list RUN_DIR` renders the section the report adds,
 `guard RUN_DIR` refuses a published page, `all-failed RUN_DIR` is the "nothing succeeded" bound.
 It looks beside the CSVs *and* in the directory `pinned.sh` used when no CSV was declared
-(`--evidence`, `$PINNED_EVIDENCE_DIR`, the Slurm job's `failed-evidence`, else `$TMPDIR`). A cell
-that failed and was then re-run into the same run directory is unblocked only explicitly, with
+(`--evidence`, `$PINNED_EVIDENCE_DIR`, the Slurm job's
+`${SLURM_SUBMIT_DIR:-$PWD}/failed-evidence/$SLURM_JOB_ID`, else `${TMPDIR:-/tmp}`). A cell that
+failed and was then re-run into the same run directory is unblocked only explicitly, with
 `failed_cells.py clear RUN_DIR --reason TEXT`: that refuses a cell whose CSV is absent (so it
 cannot hide a failure that produced no numbers) - the one exception is an evidence archive outside
-the run directory, cleared only when `--cell` names it and `--evidence` points at it - renames the
-archive `.cleared.` and keeps it, and records the reason in `cleared-cells.json`. The manifest is
-not edited; re-record for the page to match.
+the run directory (`pinned.failed.*`, no CSV was ever declared), cleared only when `--cell` names
+it and `--evidence` points at the directory holding it - and refuses a manifest cell whose
+archive is gone; `--archive-missing` is the explicit route past the latter, recording the loss
+(`archive: null`, `archive_missing: true`) with the reason instead of refusing. A present archive
+is renamed `.cleared.` and kept, and the reason is recorded in `cleared-cells.json`. An archive
+found nowhere means the evidence is gone and the run must be re-recorded; `--evidence` and
+re-recording are the remedies, and a refusal renames and writes nothing. The manifest is not
+edited.
 
 ## Coverage is data, not an apology
 
