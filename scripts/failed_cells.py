@@ -236,8 +236,8 @@ def all_failed(run_dir: Path, evidence=()) -> bool:
 
 def section(run_dir: Path, evidence=()) -> str:
     bad = failed(run_dir, evidence)
-    # A cell cleared with --archive-missing has no archive to name; keep it in the section so the
-    # lost evidence is visible instead of rendering a path that does not exist (#237).
+    # `failed()` already drops a cleared cell, so a cell cleared with --archive-missing is named
+    # here: the lost evidence stays visible instead of as a path that does not exist (#237).
     lost = [e for e in cleared(run_dir).values() if e.get("archive_missing")]
     if not bad and not lost:
         return ""
@@ -245,15 +245,11 @@ def section(run_dir: Path, evidence=()) -> str:
              f"{len(bad) + len(lost)} cell(s) exited non-zero: measured and broke, not 'n/a'. "
              "Not retried; archived:", ""]
     for r in bad:
-        evidence_text = ("evidence missing (cleared with --archive-missing)"
-                         if r.get("archive_missing") else f"`{r['archive']}`")
         lines.append(f"- `{r['cell']}`: status {r.get('status')} ({r.get('kind', '?')}"
                      f"{', ' + r['signal_name'] if r.get('signal_name') else ''}); "
-                     f"evidence {evidence_text}"
+                     f"evidence `{r['archive']}`"
                      + (f"; re-run cleared at {r['cleared_at']}" if r.get("cleared_at") else ""))
     for entry in sorted(lost, key=lambda e: e["cell"]):
-        if any(r["cell"] == entry["cell"] for r in bad):
-            continue
         lines.append(f"- `{entry['cell']}`: evidence missing (cleared with --archive-missing)"
                      + (f"; re-run cleared at {entry['cleared_at']}"
                         if entry.get("cleared_at") else ""))
