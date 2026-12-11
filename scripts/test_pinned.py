@@ -204,9 +204,9 @@ class PinnedTest(unittest.TestCase):
         self.assertEqual(good.returncode, 0)
         (run/'cell2.csv').write_text('fake,1\n')
         [rec] = fc.failed(run)
-        self.assertEqual((rec['cell'], rec['status']), ('cell1.csv', 1))
+        self.assertEqual((rec['cell'], rec['status']), ('cell1', 1))
         self.assertTrue((Path(rec['archive'])/'command.stderr').exists())
-        self.assertIn('`cell1.csv`: status 1', fc.section(run))
+        self.assertIn('`cell1`: status 1', fc.section(run))
         self.assertEqual(fc.main(['guard', str(run)]), 1)       # publication refuses
         self.assertEqual(fc.main(['all-failed', str(run)]), 0)  # one good cell: keep going
         (run/'cell2.csv').unlink()
