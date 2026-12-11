@@ -101,6 +101,7 @@ before timing; a mismatch or an undeclared skip fails acceptance).
 ## Public dataset (evo2 / `colmat-kernels`)
 
 > Which hosts, arms and suites the campaign publishes is defined in [`benchmark-set.md`](benchmark-set.md); that file is the source of truth for the set.
+> For Slurm submission on `evo2` (`bench` / `perf` partitions, 1 cell = 1 job, remote submit from `evo`), see [`evo2-slurm.md`](evo2-slurm.md).
 
 `colmat-kernels` declares all three vendor arms (`openblas`, `mkl`, `aocl`), and one binary links
 one vendor library, so **every `record_run.py` invocation must pass `--vendor <openblas|mkl|aocl>`
