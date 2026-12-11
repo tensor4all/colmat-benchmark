@@ -23,11 +23,21 @@ dataset, and only profiles the charts were drawn from link charts. The dead zen5
 provenance paragraphs are gone: zen5-cpu is history at `93da6217` (the profile is retired,
 `docs/zen5-retired.md`), and those paragraphs described the publication that pin had.
 
+**A chart page names its machine.** The per-profile pages opened with the profile id
+(`machine: evo2-zen5-16c`), which is a directory name, not a description -- the landing page's
+tile names the box, the chart page did not (#114, #116's naming rule). `machine_names()` reads the
+label from the data (`family_matrix.machines`: architecture, CPU model, core count), so a new
+machine is named without a list to maintain, and `write_throughput_pages`/`write_legacy_chart_pages`
+print it in the page title and the machine nav with the profile id beside it (`AMD Zen 5 · Ryzen AI
+MAX+ 395 · 16 cores (evo2-zen5-16c)`). A profile the data does not describe falls back to the id,
+which is what the two-profile test fixture does.
+
 **Not in this change.** #114 also asks for series selected by `{engine, tier, vendor}` instead of
 positions (`run: [0, 3]` in `benchmarks/throughput.yaml`) and thread panels from the data instead of
 the config's `budgets`. Both are in the pinned toolkit's `campaign_toolkit/throughput.py`, not in
 this repository, so they stay open; so does #115's per-run page reorder, which is
-`campaign_toolkit/report_run.py::render`.
+`campaign_toolkit/report_run.py::render` (`check_generated.check_pages` keeps every published page
+byte-for-byte the copy of its run's `report.md`, so a reorder here would break CI).
 
 ## 2026-11-29 — the ohtaka campaign, and four ways a long run fails
 

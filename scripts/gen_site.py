@@ -301,6 +301,37 @@ def variant_label(variant):
     return f'{variant[0]} / {variant[1].upper()} order'
 
 
+def machine_names(machines, unrecorded=()):
+    """{profile: 'AMD Zen 5 · Ryzen AI MAX+ 395 · 16 cores'} from the data's own machines (#114).
+
+    A chart page names the hardware it charts by what it is, not by the profile id alone: the id is
+    a directory name, not a description (#116). The label is read from the recording (its host's
+    CPU string, the architecture and core count `family_matrix` derives from it), so a new machine
+    is named without a list to maintain here; a profile the data does not describe gets no label and
+    the page falls back to the id.
+    """
+    names = {}
+    for m in list(machines) + list(unrecorded):
+        parts = [m['arch']] + ([m['model']] if m['model'] else []) \
+            + ([f'{m["cores"]} cores'] if m['cores'] else [])
+        names[m['profile']] = ' · '.join(p for p in parts if p)
+    return names
+
+
+def machine_text(profile, labels):
+    """`AMD Zen 5 · … · 16 cores <code>evo2-zen5-16c</code>`, or the bare id when unknown."""
+    name = labels.get(profile)
+    if not name:
+        return html.escape(profile)
+    return f'{html.escape(name)} <code>{html.escape(profile)}</code>'
+
+
+def machine_on(profile, labels):
+    """`AMD Zen 5 · … · 16 cores (evo2-zen5-16c)`, or the bare id when unknown."""
+    name = labels.get(profile)
+    return f'{name} ({profile})' if name else profile
+
+
 def chart_page_name(profile, variant):
     """`throughput-<profile>-<dtype>-<order>.html`: one page per profile and dataset (#114).
 
@@ -322,7 +353,7 @@ def entry_profile(entry, site_root):
     return pathlib.Path(entry['svg']).relative_to(base).parts[0]
 
 
-def write_throughput_pages(generated, arms_by_profile, site_root=None):
+def write_throughput_pages(generated, arms_by_profile, site_root=None, labels=None):
     """One HTML page per recorded profile and declared (dtype, order) dataset of the charts (#114).
 
     The landing page links these instead of carrying every dataset's charts inline: a chart on
@@ -335,9 +366,11 @@ def write_throughput_pages(generated, arms_by_profile, site_root=None):
     revisions line follow below them (#106). The charts are the toolkit's
     (`figures.site_figures` wrote one set per profile and variant, from that variant's own
     cells), and so are the frame and the chart block (`site.write_page`, `figures.grid_html`),
-    so no result page is duplicated here.
+    so no result page is duplicated here. The page and its machine nav name the hardware the
+    charts describe (`machine_names`, from the data), with the profile id beside it (#114, #116).
     """
     site_root = pathlib.Path(site_root) if site_root else ROOT / 'result'
+    labels = labels or {}
     config = yaml.safe_load((ROOT / 'benchmarks' / 'throughput.yaml').read_text())
     variants = [(v['dtype'], v['order']) for v in config['variants']]
     notes = markdown.markdown('\n'.join(f'- {line}' for line in config['page']['notes']))
@@ -353,8 +386,8 @@ def write_throughput_pages(generated, arms_by_profile, site_root=None):
     pages = {}
     for profile in profiles:
         machine_nav = ' &middot; '.join(
-            f'<strong>{html.escape(other)}</strong>' if other == profile else
-            f'<a href="{chart_page_name(other, available[other][0][0])}">{html.escape(other)}</a>'
+            f'<strong>{machine_text(other, labels)}</strong>' if other == profile else
+            f'<a href="{chart_page_name(other, available[other][0][0])}">{machine_text(other, labels)}</a>'
             for other in profiles)
         provenance = provenance_html(arms_by_profile.get(profile) or {})
         provenance += f'<p><strong>Known limitation:</strong> {html.escape(limitation_text())}</p>\n'
@@ -373,11 +406,11 @@ def write_throughput_pages(generated, arms_by_profile, site_root=None):
                     + f'\n{provenance}\n{notes}\n{revisions}\n')
             pages[(profile, variant)] = site.write_page(
                 site_root, chart_page_name(profile, variant),
-                f'Throughput charts: {variant_label(variant)} on {profile}', body)
+                f'Throughput charts: {variant_label(variant)} on {machine_on(profile, labels)}', body)
     return pages
 
 
-def write_legacy_chart_pages(pages, publication=None, site_root=None):
+def write_legacy_chart_pages(pages, publication=None, site_root=None, labels=None):
     """The pre-#114 flat URLs still resolve, to the profile's page of the same dataset.
 
     `result/throughput-<dtype>-<order>.html` was the page of that dataset for the one profile the
@@ -386,6 +419,7 @@ def write_legacy_chart_pages(pages, publication=None, site_root=None):
     reader who bookmarked it lands on the same charts with the machine named.
     """
     site_root = pathlib.Path(site_root) if site_root else ROOT / 'result'
+    labels = labels or {}
     targets = {}
     for (profile, variant), page in pages.items():
         if variant not in targets or profile == publication:
@@ -396,7 +430,7 @@ def write_legacy_chart_pages(pages, publication=None, site_root=None):
         body = ('<p class="muted">These charts are one page per hardware profile now, and this '
                 'dataset\'s page for the publication profile is:</p>\n'
                 f'<p><a href="{html.escape(href)}">{html.escape(variant_label(variant))} on '
-                f'{html.escape(profile)} &rarr;</a></p>\n'
+                f'{machine_text(profile, labels)} &rarr;</a></p>\n'
                 f'<meta http-equiv="refresh" content="0; url={html.escape(href)}">\n')
         written[variant] = site.write_page(
             site_root, legacy_chart_page(variant),
@@ -1172,17 +1206,18 @@ def main(argv=None):
     chart_arms = {}
     for (profile, suite), arms in sorted(groups.items(), key=lambda kv: kv[0][1] == SUITE):
         chart_arms[profile] = dict(chart_arms.get(profile) or {}, **arms)
-    chart_pages = write_throughput_pages(generated, chart_arms)
-    write_legacy_chart_pages(chart_pages, published)
+    order, pages, history = family_matrix.collect()
+    machines = family_matrix.machines(order, pages)
+    unrecorded = family_matrix.unrecorded(order, pages)
+    labels = machine_names(machines, unrecorded)
+    chart_pages = write_throughput_pages(generated, chart_arms, labels=labels)
+    write_legacy_chart_pages(chart_pages, published, labels=labels)
     trend = [f for f in generated if f['kind'] != 'throughput']
     # The toolkit writes the history and the HTML copy of every recorded page; the landing page
     # it writes is then replaced by the summary below, in the same frame (`site.write_page`).
     site.write_site(index.parent, pins=[PIN], repo_ref=args.repo_ref, title='colmat benchmark',
                     root=ROOT, charts=trend)
 
-    order, pages, history = family_matrix.collect()
-    machines = family_matrix.machines(order, pages)
-    unrecorded = family_matrix.unrecorded(order, pages)
     families = family_matrix.universe(machines)
     # One section per vendor arm the campaign declares, in MKL, OpenBLAS, AOCL order (#129).
     features = descriptor.current().measured.get('features') or list(family_matrix.VENDOR_ROWS)

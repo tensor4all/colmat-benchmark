@@ -36,6 +36,18 @@ def unrecorded_throughput_runs():
     return [f'run {i}' for i, r in enumerate(runs) if (r['suite'], r['vendor']) not in RECORDED]
 
 
+def machine_labels():
+    """{profile: hardware label} from the data, as the chart pages read it."""
+    order, pages, _ = gen_site.family_matrix.collect()
+    return gen_site.machine_names(gen_site.family_matrix.machines(order, pages),
+                                 gen_site.family_matrix.unrecorded(order, pages))
+
+
+def machine_on(profile=PUBLISHED):
+    """What a chart page's title prints for the machine: the hardware, the profile id second."""
+    return gen_site.machine_on(profile, machine_labels())
+
+
 def collect():
     gen_site.descriptor.set_root(ROOT)
     return gen_site.gen_index.collect()
@@ -277,9 +289,14 @@ class ThroughputPagesTest(unittest.TestCase):
         for dtype, order in self.PAGES:
             name = self.page_name((dtype, order))
             page = (ROOT / 'result' / name).read_text()
-            title = f'Throughput charts: {dtype} / {order.upper()} order on {PUBLISHED}'
+            # The title names the hardware the charts describe, not the profile id alone (#114,
+            # #116); the id stays in the URL and beside the name.
+            title = f'Throughput charts: {dtype} / {order.upper()} order on {machine_on()}'
+            self.assertNotEqual(machine_on(), PUBLISHED)
+            self.assertIn(PUBLISHED, title)
             self.assertIn(f'<title>{title}</title>', page)
             self.assertIn(f'<h1>{title}</h1>', page)
+            self.assertIn(f'<strong>{gen_site.machine_text(PUBLISHED, machine_labels())}</strong>', page)
             self.assertEqual(len(re.findall(r'href="throughput-[^"]+\.html"', page)), 3)
             self.assertIn('<strong>%s / %s order</strong>' % (dtype, order.upper()), page)
             self.assertIn(f'<h2>Current {PUBLISHED} recordings: scope and provenance</h2>', page)
