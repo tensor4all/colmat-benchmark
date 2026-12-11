@@ -8,7 +8,7 @@ once Slurm is enabled on that host.
 | partition | script | default walltime | purpose |
 | --- | --- | --- | --- |
 | `bench` | [`scripts/evo2/run.sbatch`](../scripts/evo2/run.sbatch) | `12:00:00` | Periodic long measurements. Strictly **1 cell = 1 job** (`-N 1 -n 1 -c 32 --exclusive`). Never bundle multiple cells (e.g. all 6 cells) into one job. |
-| `perf` | [`scripts/evo2/perf.sbatch`](../scripts/evo2/perf.sbatch) | `00:30:00` | Short performance-iteration jobs. Hard ceiling **30 minutes** (any request above 30 min is refused with exit 2); higher priority than `bench` so short iterations can interleave between `bench` cells. Runs the exact same host/power/idle/placement gates as `bench`. |
+| `perf` | [`scripts/evo2/perf.sbatch`](../scripts/evo2/perf.sbatch) | `00:30:00` | Short performance-iteration jobs. Hard ceiling **30 minutes** (any request above 30 min is refused with exit 2). Intended for higher `PriorityTier` than `bench` in site `slurm.conf` so short iterations can interleave between `bench` cells (site configuration; the script itself does not set Slurm priority). Runs the exact same host/power/idle/placement gates as `bench`. |
 
 You may also submit `scripts/evo2/run.sbatch` with `--partition=perf --time=00:30:00`; when
 `SLURM_JOB_PARTITION=perf` is seen, the same 30-minute ceiling is enforced (exit 2 above 30 min).
@@ -27,48 +27,65 @@ Every `(cell, vendor)` pair is submitted as its own Slurm job with its own check
 | 5 | `large openblas` | `colmat-kernels-large` | OpenBLAS | `$HOME/work/colmat-evo2/large-openblas` |
 | 6 | `large aocl` | `colmat-kernels-large` | AOCL | `$HOME/work/colmat-evo2/large-aocl` |
 
-Passing more than one cell or vendor (for example `small large mkl`, `small,large mkl`, or `all`) is
-refused immediately with exit 2. For the `aocl` cells (cells 3 and 6), `AOCL_ROOT` is resolved via
+Passing more than one cell or vendor (for example `small large mkl`, `small,large mkl`, or `all`), or
+attempting to override `--vendor`, `--checkout`, `--upstream`, or the suite after `--`, is refused
+immediately with exit 2. For the `aocl` cells (cells 3 and 6), `AOCL_ROOT` is resolved via
 `scripts/resolve_aocl_root.sh` (supporting AOCL 5.x and 6.x layouts and explicit `AOCL_ROOT`
 overrides) and exported before the in-allocation build.
 
 ## No worker or resident processes on `evo2`
 
 Do **not** run agent workers or persistent resident daemons on `evo2`. Measurements are submitted and
-monitored remotely over SSH from a worker on `evo`:
+monitored remotely over SSH from a worker on `evo`.
+
+Because `sbatch` resolves the script path against the SSH shell's working directory (`$HOME`) rather
+than `--chdir`, `cd` into the cell checkout first (or pass `$HOME/work/colmat-evo2/<cell>-<vendor>/scripts/evo2/run.sbatch`
+explicitly) so the submitted `#SBATCH` header and the sourced `scripts/evo2/common.sh` always come
+from the same checkout:
 
 ```sh
-jid=$(ssh evo2 "sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/run.sbatch small mkl")
+jid=$(ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/run.sbatch small mkl")
 ssh evo2 "sacct -j $jid --format=JobID,Partition,State,Elapsed,ExitCode -P"
 ```
 
 Short performance iteration on `perf` (max 30 min):
 
 ```sh
-jid=$(ssh evo2 "sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/perf.sbatch small mkl -- --no-publish --shapes 64,64x64x64,32,32x32x32 --threads 4,8 --label perf-exp")
+jid=$(ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/perf.sbatch small mkl -- --no-publish --shapes 64,64x64x64,32,32x32x32 --threads 4,8 --label perf-exp")
 ssh evo2 "sacct -j $jid --format=JobID,Partition,State,Elapsed,ExitCode -P"
 ```
 
 ## Fail-closed in-job gates
 
 Both `scripts/evo2/run.sbatch` and `scripts/evo2/perf.sbatch` share
-[`scripts/evo2/common.sh`](../scripts/evo2/common.sh) and exit `2` (fail closed) on any violation:
+[`scripts/evo2/common.sh`](../scripts/evo2/common.sh), print the sourced `common.sh` path and all
+effective override/test-hook variables on the first log line, and exit `2` (fail closed) on any
+violation:
 
 - **Slurm required**: `SLURM_JOB_ID` must be set (runs outside Slurm exit `2`).
 - **Host identity**: `/proc/cpuinfo` must identify `Ryzen AI MAX+ 395`.
-- **Boost off (`boost=0`)**: judged with the same rule as pinned `campaign_toolkit`'s
+- **Boost off (`boost=0`)**: judged with the same rule as pinned `campaign_toolkit` (`@0a2ff1b`)
   `hostinfo.boost_decision` — if every online CPU exposes `cpuN/cpufreq/boost`, all per-CPU switches
   must be `0` (covering `evo2`'s `amd-pstate-epp`, where whole-host `cpufreq/boost` reads `1` while
   per-CPU reads `0`); otherwise whole-host `cpufreq/boost` must be `0`. `FBENCH_ALLOW_BOOST=1` is
-  refused.
-- **Frequency and governor (pre and post)**: `scaling_max_freq=3000000` and
-  `scaling_governor=performance` on every online CPU are verified **before** and **after**
-  measurement (drift during the run exits `2`).
+  refused. Note that under global `cpufreq/boost=1`, `scripts/record_run.py`'s own boost gate
+  additionally requires every online CPU's ACPI CPPC feedback counters (`acpi_cppc/feedback_ctrs`)
+  to show `<= 1.0x` nominal delivered performance, so the wrapper's boost gate is a strict subset of
+  `record_run.py`'s full gate (it never bypasses `record_run.py`).
+- **Frequency and governor (`pre`, `pre-record`, and `post`)**: `scaling_max_freq=3000000` (from the
+  `evo2-zen5-16c-smt-off` 3.0 GHz cap recorded in `benchmarks/profiles.yaml`, #229) and
+  `scaling_governor=performance` on every online CPU are verified at job start (`pre`), again
+  immediately before `record_run.py` (`pre-record`, catching drift during the build before anything
+  is written), and again after `record_run.py` finishes (`post`). **Manual discard on post-run
+  drift**: because `post` runs after `record_run.py` has already written CSVs and `run.yaml` under
+  `data/results/`, a `post` failure exits `2` and prints a warning; any run directory written by
+  that job is tainted and **must be discarded manually** (never committed or published).
 - **Placement (`PINNED_PLACEMENT=allocated`)**: exported unconditionally, with no outer `taskset`;
   placement is delegated to Slurm cgroups (`srun --ntasks=1 --cpus-per-task=<N> --exact` via
   `benchmarks/scripts/pinned.sh`, recorded in `<csv>.affinity` as `placement: allocated`).
 - **Idle gate on allocated CPUs**: `benchmarks/scripts/idle_cpus.py check` runs against
-  `Cpus_allowed_list` from `/proc/self/status`; a busy host exits `75`, and
+  `Cpus_allowed_list` from `/proc/self/status`; a busy host exits `75`, unexpected `idle_cpus.py`
+  errors (exit status other than `0`/`1`) fail closed with exit `2`, and
   `BENCHMARK_ALLOW_BUSY_HOST=1` is refused (exit `2`).
 - **In-allocation build and evidence**: `fbench` is built inside the allocation with
   `CARGO_BUILD_JOBS=$(nproc)`, and `PINNED_EVIDENCE_DIR` is created per `SLURM_JOB_ID` (retaining
@@ -84,6 +101,9 @@ Both `scripts/evo2/run.sbatch` and `scripts/evo2/perf.sbatch` share
   will fail closed (`PINNED_PLACEMENT=allocated contradicts profile ...`) until an `allocated`
   evo2 profile declaration is enabled once Slurm is live on `evo2`. Nothing silently records
   `declared` / `pinned`.
-- **Not yet verified on live `evo2`**: actual `slurm.conf` (`MaxTime`, `--cpus-per-task=32` vs
-  SMT-off 16 CPUs, `--exclusive`), live sysfs paths under Slurm cgroups, and host-side paths for
-  MKL, AOCL, and the Python venv.
+- **Not yet verified on live `evo2`**:
+  - actual `slurm.conf` (`MaxTime`, `PriorityTier` for `perf` vs `bench`, `--cpus-per-task=32` vs
+    SMT-off 16 CPUs, `--exclusive`),
+  - live sysfs paths under Slurm cgroups and whether `scaling_max_freq=3000000` (from
+    `benchmarks/profiles.yaml` #229) still holds under the Slurm-managed `evo2` configuration,
+  - host-side paths for MKL, AOCL, and the Python venv.

@@ -6,17 +6,18 @@
 #SBATCH --exclusive
 #SBATCH -t 12:00:00
 # evo2 bench job: one cell (small|large) x one vendor (mkl|openblas|aocl) per Slurm job.
-# Never submit more than one cell in a single job. Example (from an evo worker):
-#   ssh evo2 "sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/run.sbatch small mkl"
+# Never submit more than one cell in a single job. Example (from an evo worker; cd into the cell
+# checkout first because sbatch resolves the script path against the submit cwd, not --chdir):
+#   ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/run.sbatch small mkl"
 set -euo pipefail
 
 evo2_locate_common() {
     local dir
     for dir in \
         "${EVO2_SCRIPTS_DIR:-}" \
+        "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" \
         "$PWD/scripts/evo2" \
-        "${SLURM_SUBMIT_DIR:-}/scripts/evo2" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; do
+        "${SLURM_SUBMIT_DIR:+$SLURM_SUBMIT_DIR/scripts/evo2}"; do
         if [[ -n "$dir" && -r "$dir/common.sh" ]]; then
             printf '%s\n' "$dir/common.sh"
             return 0
@@ -26,6 +27,7 @@ evo2_locate_common() {
     exit 2
 }
 
+EVO2_COMMON_SH=$(evo2_locate_common)
 # shellcheck source=scripts/evo2/common.sh
-source "$(evo2_locate_common)"
+source "$EVO2_COMMON_SH"
 evo2_run_job bench "$@"

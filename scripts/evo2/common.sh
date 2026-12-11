@@ -7,9 +7,11 @@
 #   - Requires SLURM_JOB_ID; refuses runs outside Slurm (exit 2).
 #   - Enforces the 30-minute walltime ceiling for partition `perf` (exit 2).
 #   - Verifies host CPU (Ryzen AI MAX+ 395), boost=0 (same rule as pinned campaign_toolkit
-#     hostinfo.boost_decision: per-CPU decides when present on every online CPU, else whole-host),
-#     scaling_max_freq=3000000 and scaling_governor=performance on every online CPU, both BEFORE
-#     and AFTER measurement (exit 2 on any mismatch).
+#     hostinfo.boost_decision: per-CPU decides when present on every online CPU, else whole-host;
+#     under global boost=1, scripts/record_run.py adds an additional per-CPU CPPC feedback check
+#     on top, so passing this wrapper check is a strict subset of record_run.py's gate),
+#     scaling_max_freq=3000000 and scaling_governor=performance on every online CPU before build,
+#     before record_run.py, and after measurement (exit 2 on any mismatch).
 #   - Exports PINNED_PLACEMENT=allocated (Slurm cgroup placement, never outer taskset).
 #   - Runs an idle gate equivalent to pinned.sh against allocated CPUs (Cpus_allowed_list):
 #     exits 75 when busy, refuses BENCHMARK_ALLOW_BUSY_HOST=1 (exit 2).
@@ -29,6 +31,8 @@
 
 EVO2_PERF_MAX_WALLTIME_SEC=1800
 EVO2_EXPECTED_CPU_REGEX='^model name[[:space:]]*:.*Ryzen AI MAX\+ 395'
+# 3000000 kHz cap observed on evo2-zen5-16c-smt-off (benchmarks/profiles.yaml, #229);
+# re-verify on live evo2 once Slurm is configured (docs/evo2-slurm.md).
 EVO2_EXPECTED_MAX_FREQ="3000000"
 EVO2_EXPECTED_GOVERNOR="performance"
 
@@ -96,31 +100,34 @@ evo2_parse_slurm_time_sec() {
 }
 
 # Expand a Linux CPU list ("0-3,8,10-11") into sorted unique integers printed one per line.
+# Validates every token in the current shell before piping to sort, so malformed tokens (e.g.
+# "0-15,foo" or "5-3") return 1 immediately with no partial output.
 evo2_expand_cpu_list() {
     local spec part lo hi i
     local -a parts=()
+    local -a nums=()
     spec=$(evo2_trim "${1:-}")
     [[ -n "$spec" ]] || return 1
     IFS=',' read -r -a parts <<< "$spec"
     [[ ${#parts[@]} -gt 0 ]] || return 1
-    {
-        for part in "${parts[@]}"; do
-            part=$(evo2_trim "$part")
-            [[ -n "$part" ]] || return 1
-            if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
-                lo=$(( 10#${BASH_REMATCH[1]} ))
-                hi=$(( 10#${BASH_REMATCH[2]} ))
-                (( lo <= hi )) || return 1
-                for (( i = lo; i <= hi; i++ )); do
-                    printf '%d\n' "$i"
-                done
-            elif [[ "$part" =~ ^([0-9]+)$ ]]; then
-                printf '%d\n' "$(( 10#${BASH_REMATCH[1]} ))"
-            else
-                return 1
-            fi
-        done
-    } | sort -n -u
+    for part in "${parts[@]}"; do
+        part=$(evo2_trim "$part")
+        [[ -n "$part" ]] || return 1
+        if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            lo=$(( 10#${BASH_REMATCH[1]} ))
+            hi=$(( 10#${BASH_REMATCH[2]} ))
+            (( lo <= hi )) || return 1
+            for (( i = lo; i <= hi; i++ )); do
+                nums+=("$i")
+            done
+        elif [[ "$part" =~ ^([0-9]+)$ ]]; then
+            nums+=("$(( 10#${BASH_REMATCH[1]} ))")
+        else
+            return 1
+        fi
+    done
+    [[ ${#nums[@]} -gt 0 ]] || return 1
+    printf '%d\n' "${nums[@]}" | sort -n -u
 }
 
 evo2_parse_args() {
@@ -184,13 +191,16 @@ evo2_parse_args() {
         *) evo2_die "invalid vendor '$EVO2_VENDOR': must be exactly one of 'mkl', 'openblas', or 'aocl' (multi-vendor specifications are refused)" ;;
     esac
 
-    # Prevent smuggling a second cell, suite, or vendor after `--`.
+    # Prevent smuggling a second cell, suite, vendor, or checkout override after `--`.
     if [[ ${#EVO2_EXTRA_ARGS[@]} -gt 0 ]]; then
         prev_flag=0
         for tok in "${EVO2_EXTRA_ARGS[@]}"; do
             case "$tok" in
                 --vendor|--vendor=*)
                     evo2_die "cannot pass --vendor after '--': vendor is fixed to '$EVO2_VENDOR' (one cell per job)"
+                    ;;
+                --checkout|--checkout=*|--upstream|--upstream=*)
+                    evo2_die "cannot pass $tok after '--': checkout paths are managed per cell by the wrapper (campaign.lock isolation)"
                     ;;
                 colmat-kernels|colmat-kernels-large|faer-kernels*)
                     evo2_die "cannot pass suite token '$tok' after '--': suite is fixed to '$EVO2_SUITE' (one cell per job)"
@@ -242,10 +252,10 @@ evo2_check_perf_walltime() {
         checked=1
     fi
 
-    if [[ -n "${SLURM_JOB_START_TIME:-}" || -n "${SLURM_JOB_END_TIME:-}" ]]; then
-        start=${SLURM_JOB_START_TIME:-}
-        end=${SLURM_JOB_END_TIME:-}
-        [[ "$start" =~ ^[0-9]+$ && "$end" =~ ^[0-9]+$ ]] || evo2_die "perf partition requires integer SLURM_JOB_START_TIME/SLURM_JOB_END_TIME when set (got '$start' / '$end')"
+    if [[ $checked -eq 0 && -n "${SLURM_JOB_START_TIME:-}" && -n "${SLURM_JOB_END_TIME:-}" ]]; then
+        start=${SLURM_JOB_START_TIME}
+        end=${SLURM_JOB_END_TIME}
+        [[ "$start" =~ ^[0-9]+$ && "$end" =~ ^[0-9]+$ ]] || evo2_die "perf partition requires integer SLURM_JOB_START_TIME/SLURM_JOB_END_TIME (got '$start' / '$end')"
         duration=$(( 10#$end - 10#$start ))
         (( duration > 0 )) || evo2_die "perf partition got non-positive Slurm job duration (${duration}s)"
         (( duration <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is 30m (1800s), but job allocation is ${duration}s"
@@ -332,8 +342,10 @@ evo2_check_power_state() {
 
     [[ -r "$online_file" ]] || evo2_die "power check ($phase): cannot read $online_file"
     online_raw=$(evo2_trim "$(cat "$online_file")")
+    local expanded_online
+    expanded_online=$(evo2_expand_cpu_list "$online_raw") || evo2_die "power check ($phase): invalid online CPU list '$online_raw'"
     local -a online_cpus=()
-    mapfile -t online_cpus < <(evo2_expand_cpu_list "$online_raw") || evo2_die "power check ($phase): invalid online CPU list '$online_raw'"
+    mapfile -t online_cpus <<< "$expanded_online"
     [[ ${#online_cpus[@]} -gt 0 ]] || evo2_die "power check ($phase): empty online CPU list in $online_file"
 
     # 1. Boost decision (whole-host + per-CPU)
@@ -432,10 +444,11 @@ evo2_detect_profile() {
         return 0
     fi
     local cpu_dir="$root/sys/devices/system/cpu"
-    local online_raw smt_active
+    local online_raw smt_active expanded_online
     local -a online_cpus=()
     online_raw=$(evo2_trim "$(cat "$cpu_dir/online")")
-    mapfile -t online_cpus < <(evo2_expand_cpu_list "$online_raw") || evo2_die "cannot parse online CPUs '$online_raw'"
+    expanded_online=$(evo2_expand_cpu_list "$online_raw") || evo2_die "cannot parse online CPUs '$online_raw'"
+    mapfile -t online_cpus <<< "$expanded_online"
     smt_active=""
     if [[ -r "$cpu_dir/smt/active" ]]; then
         smt_active=$(evo2_trim "$(cat "$cpu_dir/smt/active")")
@@ -534,6 +547,10 @@ evo2_run_job() {
     local host_root=${EVO2_HOST_ROOT:-/}
     local python_bin=${EVO2_PYTHON:-python3}
 
+    # Log the sourced common.sh path and every effective override/test hook on line 1 so any
+    # non-default setting is always visible in the job log (pass or fail).
+    echo "evo2 job init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_HOST_ROOT=$host_root EVO2_IDLE_CPUS_SCRIPT=${EVO2_IDLE_CPUS_SCRIPT:-<default>} EVO2_PROFILE=${EVO2_PROFILE:-<auto>} EVO2_TIME_LIMIT=${EVO2_TIME_LIMIT:-<unset>} EVO2_DISABLE_SQUEUE=${EVO2_DISABLE_SQUEUE:-0}"
+
     # 1. Fail-closed preflight checks before touching build or recorder.
     evo2_parse_args "$mode" "$@"
     evo2_check_slurm_and_partition "$mode" "$EVO2_CLI_TIME"
@@ -588,17 +605,11 @@ evo2_run_job() {
     local profile
     profile=$(evo2_detect_profile "$host_root")
 
-    # 5. Vendor feature and environment setup.
-    local bench_features=""
+    # 5. Vendor environment setup (build_for_faer_rev.sh selects link features from --vendor).
     case "$EVO2_VENDOR" in
-        mkl)
-            bench_features="fbench/link-mkl"
-            ;;
-        openblas)
-            bench_features="fbench/link-openblas"
+        mkl|openblas)
             ;;
         aocl)
-            bench_features="fbench/link-aocl"
             local aocl_resolver="$checkout/scripts/resolve_aocl_root.sh"
             [[ -r "$aocl_resolver" ]] || evo2_die "missing AOCL resolver: $aocl_resolver"
             local resolved_aocl
@@ -620,7 +631,7 @@ evo2_run_job() {
     mkdir -p "$checkout/target"
     local tb brc=0
     tb=$(date +%s)
-    BENCH_VENDOR="$EVO2_VENDOR" BENCH_FEATURES="$bench_features" \
+    BENCH_VENDOR="$EVO2_VENDOR" \
         timeout "$build_timeout" "$checkout/scripts/build_for_faer_rev.sh" \
         --checkout "$fork_checkout" \
         --upstream "$upstream_checkout" \
@@ -630,6 +641,10 @@ evo2_run_job() {
         --target-profile "$profile" || brc=$?
     echo "build: rc=$brc wall=$(( $(date +%s) - tb ))s CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
     [[ $brc -eq 0 ]] || { echo "ERROR: in-job build failed or timed out (rc=$brc)" >&2; exit "$brc"; }
+
+    # Re-verify power state immediately before record_run.py so drift during the build stops
+    # before any run directory or CSV is written.
+    evo2_check_power_state "$host_root" "pre-record"
 
     # 7. Run recorder directly inside Slurm allocation (no outer taskset).
     local -a record_args=(
@@ -661,7 +676,12 @@ evo2_run_job() {
     echo "record_run: rc=$rc wall=$(( $(date +%s) - t0 ))s"
 
     # 8. Post-measurement verification of boost, scaling_max_freq, and scaling_governor.
-    evo2_check_power_state "$host_root" "post"
+    # If power drifted during record_run.py, any run directory already written under data/results/
+    # is tainted and must be discarded manually (never committed or published).
+    if ! (evo2_check_power_state "$host_root" "post"); then
+        echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); discard any run directory written under $checkout/data/results/ before committing or publishing" >&2
+        exit 2
+    fi
 
     exit "$rc"
 }

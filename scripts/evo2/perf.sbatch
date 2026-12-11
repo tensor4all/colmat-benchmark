@@ -5,19 +5,20 @@
 #SBATCH -c 32
 #SBATCH --exclusive
 #SBATCH -t 00:30:00
-# evo2 perf short job: max 30 minutes, higher priority than bench (interleaves between bench cells).
+# evo2 perf short job: max 30 minutes (intended for higher PriorityTier in site slurm.conf so short
+# iterations can interleave between bench cells; the script itself does not set Slurm priority).
 # Same fail-closed host/power/idle/single-cell verification as scripts/evo2/run.sbatch, plus strict
 # 30-minute walltime enforcement (exit 2 above 30m). Example (from an evo worker):
-#   ssh evo2 "sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/perf.sbatch small mkl -- --no-publish --shapes 64,64x64x64,32,32x32x32 --threads 4,8 --label perf-exp"
+#   ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/perf.sbatch small mkl -- --no-publish --shapes 64,64x64x64,32,32x32x32 --threads 4,8 --label perf-exp"
 set -euo pipefail
 
 evo2_locate_common() {
     local dir
     for dir in \
         "${EVO2_SCRIPTS_DIR:-}" \
+        "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" \
         "$PWD/scripts/evo2" \
-        "${SLURM_SUBMIT_DIR:-}/scripts/evo2" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; do
+        "${SLURM_SUBMIT_DIR:+$SLURM_SUBMIT_DIR/scripts/evo2}"; do
         if [[ -n "$dir" && -r "$dir/common.sh" ]]; then
             printf '%s\n' "$dir/common.sh"
             return 0
@@ -27,6 +28,7 @@ evo2_locate_common() {
     exit 2
 }
 
+EVO2_COMMON_SH=$(evo2_locate_common)
 # shellcheck source=scripts/evo2/common.sh
-source "$(evo2_locate_common)"
+source "$EVO2_COMMON_SH"
 evo2_run_job perf "$@"

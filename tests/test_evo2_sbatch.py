@@ -155,12 +155,16 @@ def make_fake_checkout(
         "    'cwd': os.getcwd(),\n"
         "    'CARGO_BUILD_JOBS': os.environ.get('CARGO_BUILD_JOBS'),\n"
         "    'BENCH_VENDOR': os.environ.get('BENCH_VENDOR'),\n"
-        "    'BENCH_FEATURES': os.environ.get('BENCH_FEATURES'),\n"
         "    'AOCL_ROOT': os.environ.get('AOCL_ROOT'),\n"
         "    'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT'),\n"
         "    'PINNED_EVIDENCE_DIR': os.environ.get('PINNED_EVIDENCE_DIR'),\n"
         "}\n"
         "(state / 'build.json').write_text(json.dumps(info))\n"
+        "mutate = os.environ.get('TEST_MUTATE_DURING_BUILD', '')\n"
+        "if mutate:\n"
+        "    rel, val = mutate.split('=', 1)\n"
+        "    target = pathlib.Path(os.environ['EVO2_HOST_ROOT']) / rel\n"
+        "    target.write_text(val + '\\n')\n"
         "sys.exit(int(os.environ.get('TEST_BUILD_RC', '0')))\n"
     )
     build_stub.chmod(0o755)
@@ -332,6 +336,38 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertFalse((state / "build.json").exists())
                 self.assertFalse((state / "record.json").exists())
 
+    def test_invalid_slurm_job_id_exits_2(self):
+        for bad_id in ("../escape", "123;id", "123 456", "a/b"):
+            with self.subTest(job_id=bad_id):
+                res, state, _ = self._run_sbatch(
+                    RUN_SBATCH, ["small", "mkl"], env_overrides={"SLURM_JOB_ID": bad_id}
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("invalid characters", res.stderr)
+                self.assertFalse((state / "build.json").exists())
+
+    def test_missing_common_sh_exits_2(self):
+        for script in (RUN_SBATCH, PERF_SBATCH):
+            with self.subTest(script=script.name), tempfile.TemporaryDirectory(prefix="evo2-missing-common-") as tmp:
+                root = Path(tmp)
+                spool = root / "spool"
+                empty_cwd = root / "empty"
+                spool.mkdir()
+                empty_cwd.mkdir()
+                target = spool / "slurm_script"
+                shutil.copy2(script, target)
+                clean = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "EVO2_"))}
+                clean["SLURM_JOB_ID"] = "4242"
+                res = subprocess.run(
+                    ["bash", str(target), "small", "mkl"],
+                    cwd=empty_cwd,
+                    env=clean,
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("cannot locate scripts/evo2/common.sh", res.stderr)
+
     # ---- Single-cell enforcement (2-cell / multi-vendor rejection -> exit 2) ----
 
     def test_multi_cell_and_invalid_args_exit_2(self):
@@ -349,6 +385,10 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             ["small", "blis"],
             ["small", "mkl", "--", "--vendor", "openblas"],
             ["small", "mkl", "--", "--vendor=aocl"],
+            ["small", "mkl", "--", "--checkout", "/tmp/other"],
+            ["small", "mkl", "--", "--checkout=/tmp/other"],
+            ["small", "mkl", "--", "--upstream", "/tmp/other"],
+            ["small", "mkl", "--", "--upstream=/tmp/other"],
             ["small", "mkl", "--", "colmat-kernels-large"],
             ["small", "mkl", "--", "--no-publish", "large"],
         ]
@@ -494,7 +534,99 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 2, res.stderr)
                 self.assertIn(expected_msg, res.stderr)
+                self.assertIn("discard any run directory", res.stderr)
                 self.assertTrue((state / "record.json").exists(), "post-check runs after record_run.py")
+
+    def test_pre_record_power_drift_during_build_stops_before_record_run(self):
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "mkl"],
+            env_overrides={
+                "TEST_MUTATE_DURING_BUILD": "sys/devices/system/cpu/cpu3/cpufreq/scaling_max_freq=5100000"
+            },
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("power check (pre-record)", res.stderr)
+        self.assertTrue((state / "build.json").exists())
+        self.assertFalse((state / "record.json").exists())
+
+    def test_malformed_cpu_lists_exit_2_never_75(self):
+        for label, host_kw in (
+            ("online-malformed", {"online": "0-15,foo", "per_cpu_boost": {}, "max_freq": {}, "governor": {}}),
+            ("online-reversed-range", {"online": "5-3", "per_cpu_boost": {}, "max_freq": {}, "governor": {}}),
+            ("allowed-malformed", {"allowed_cpus": "0-15,foo"}),
+            ("allowed-reversed-range", {"allowed_cpus": "7-2"}),
+        ):
+            with self.subTest(case=label):
+                # For online-malformed, write the malformed text directly after creating a valid base host.
+                if label.startswith("online-"):
+                    tmp = tempfile.TemporaryDirectory(prefix="evo2-bad-online-")
+                    self.addCleanup(tmp.cleanup)
+                    root = Path(tmp.name)
+                    host_root = make_synthetic_host(root / "host")
+                    (host_root / "sys/devices/system/cpu/online").write_text(host_kw["online"] + "\n")
+                    res, state, _ = self._run_sbatch(
+                        RUN_SBATCH, ["small", "mkl"], env_overrides={"EVO2_HOST_ROOT": str(host_root)}
+                    )
+                else:
+                    res, state, _ = self._run_sbatch(RUN_SBATCH, ["small", "mkl"], host_kw=host_kw)
+                self.assertEqual(res.returncode, 2, f"{label}: {res.stderr}")
+                self.assertFalse((state / "idle_calls.jsonl").exists())
+                self.assertFalse((state / "build.json").exists())
+
+    def test_idle_gate_unexpected_exit_code_exits_2_not_75(self):
+        for bad_rc in ("2", "3"):
+            with self.subTest(idle_rc=bad_rc):
+                res, state, _ = self._run_sbatch(
+                    RUN_SBATCH,
+                    ["small", "mkl"],
+                    env_overrides={"TEST_IDLE_RC": bad_rc, "PINNED_RETRIES": "1"},
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn(f"unexpected status {bad_rc}", res.stderr)
+                self.assertFalse((state / "build.json").exists())
+
+    def test_real_idle_cpus_cli_contract_exit_0_1_3(self):
+        """Verify the real benchmarks/scripts/idle_cpus.py exit contract (0=idle, 1=busy, 3=no /proc/stat)."""
+        import contextlib
+        import io
+
+        sys.path.insert(0, str(ROOT / "benchmarks" / "scripts"))
+        import idle_cpus  # noqa: E402
+
+        with tempfile.TemporaryDirectory(prefix="evo2-real-idle-") as tmp:
+            root = Path(tmp)
+            # Exit 3: missing /proc/stat (non-Linux / unreadable procfs)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc3 = idle_cpus.main(["check", "0-1", "--seconds", "0"], root=root, sleep=lambda _: None)
+            self.assertEqual(rc3, 3, err.getvalue())
+
+            # Exit 0: idle synthetic /proc/stat
+            (root / "proc").mkdir()
+            stat_idle = "cpu 0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 100 0 0 0 0 0 0\ncpu1 0 0 0 100 0 0 0 0 0 0\n"
+            stat_idle_after = "cpu 0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 200 0 0 0 0 0 0\ncpu1 0 0 0 200 0 0 0 0 0 0\n"
+            (root / "proc" / "stat").write_text(stat_idle)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc0 = idle_cpus.main(
+                    ["check", "0-1", "--seconds", "0", "--max-busy", "0.05"],
+                    root=root,
+                    sleep=lambda _: (root / "proc" / "stat").write_text(stat_idle_after),
+                )
+            self.assertEqual(rc0, 0, err.getvalue())
+
+            # Exit 1: busy synthetic /proc/stat (50% busy on cpu1)
+            stat_busy_after = "cpu 0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 200 0 0 0 0 0 0\ncpu1 50 0 0 150 0 0 0 0 0 0\n"
+            (root / "proc" / "stat").write_text(stat_idle)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc1 = idle_cpus.main(
+                    ["check", "0-1", "--seconds", "0", "--max-busy", "0.05"],
+                    root=root,
+                    sleep=lambda _: (root / "proc" / "stat").write_text(stat_busy_after),
+                )
+            self.assertEqual(rc1, 1, err.getvalue())
 
     # ---- Idle gate: busy -> exit 75, BENCHMARK_ALLOW_BUSY_HOST=1 -> exit 2 ----
 
@@ -535,6 +667,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             ("timelimit-1d", {"SLURM_TIMELIMIT": "1-00:00:00"}),
             ("timelimit-unlimited", {"SLURM_TIMELIMIT": "UNLIMITED"}),
             ("start-end-1801s", {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000", "SLURM_JOB_END_TIME": "2801"}),
+            ("start-only-no-timelimit", {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000"}),
             ("no-walltime-at-all", {"SLURM_TIMELIMIT": None}),
             ("wrong-partition-bench", {"SLURM_JOB_PARTITION": "bench"}),
         ]
@@ -563,6 +696,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         good_cases = [
             (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "00:30:00"}),
             (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "30"}),
+            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "00:30:00", "SLURM_JOB_START_TIME": "1000"}),
             (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000", "SLURM_JOB_END_TIME": "2800"}),
             (RUN_SBATCH, ["small", "mkl"], {"SLURM_JOB_PARTITION": "perf", "SLURM_TIMELIMIT": "00:25:00"}),
         ]
@@ -573,6 +707,39 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 rec = json.loads((state / "record.json").read_text())
                 self.assertEqual(rec["PINNED_PLACEMENT"], "allocated")
                 self.assertEqual(rec["PINNED_RETRIES"], "3")
+
+    def test_perf_enforces_host_power_and_idle_gates(self):
+        # Wrong host CPU -> exit 2
+        res, state, _ = self._run_sbatch(
+            PERF_SBATCH, ["small", "mkl"], host_kw={"cpuinfo": "model name\t: AMD EPYC 7702P\n"}
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+        # Boost on (whole-host=1, no per-CPU) -> exit 2
+        res, state, _ = self._run_sbatch(
+            PERF_SBATCH, ["small", "mkl"], host_kw={"whole_boost": "1", "per_cpu_boost": {}}
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+        # Busy host -> exit 75
+        res, state, _ = self._run_sbatch(
+            PERF_SBATCH, ["small", "mkl"], env_overrides={"TEST_IDLE_RC": "1", "PINNED_RETRIES": "1"}
+        )
+        self.assertEqual(res.returncode, 75, res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+    def test_uninferable_profile_exits_2(self):
+        for label, host_kw in (
+            ("8-cpus", {"online": "0-7", "smt_active": "0", "allowed_cpus": "0-7"}),
+            ("16-cpus-smt-on", {"online": "0-15", "smt_active": "1", "allowed_cpus": "0-15"}),
+        ):
+            with self.subTest(case=label):
+                res, state, _ = self._run_sbatch(RUN_SBATCH, ["small", "mkl"], host_kw=host_kw)
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("cannot infer evo2 profile", res.stderr)
+                self.assertFalse((state / "build.json").exists())
 
     # ---- Happy paths: placement, nproc, evidence dir, per-cell checkout, AOCL, spool ----
 
@@ -585,13 +752,18 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             from_spool=True,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
+        first_line = res.stdout.splitlines()[0]
+        self.assertIn("evo2 job init: common_sh=", first_line)
+        self.assertIn("scripts/evo2/common.sh", first_line)
+        self.assertIn("EVO2_HOST_ROOT=", first_line)
+        self.assertIn("EVO2_DISABLE_SQUEUE=1", first_line)
         self.assertIn("evo2 power check (pre): ok", res.stdout)
+        self.assertIn("evo2 power check (pre-record): ok", res.stdout)
         self.assertIn("evo2 power check (post): ok", res.stdout)
 
         build = json.loads((state / "build.json").read_text())
         self.assertEqual(build["CARGO_BUILD_JOBS"], "16")
         self.assertEqual(build["BENCH_VENDOR"], "mkl")
-        self.assertEqual(build["BENCH_FEATURES"], "fbench/link-mkl")
         self.assertEqual(build["PINNED_PLACEMENT"], "allocated")
         self.assertTrue(build["PINNED_EVIDENCE_DIR"].endswith("/4242"))
         self.assertTrue(Path(build["PINNED_EVIDENCE_DIR"]).is_dir())
@@ -618,7 +790,6 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         build = json.loads((state / "build.json").read_text())
         self.assertEqual(build["CARGO_BUILD_JOBS"], "32")
         self.assertEqual(build["BENCH_VENDOR"], "aocl")
-        self.assertEqual(build["BENCH_FEATURES"], "fbench/link-aocl")
         self.assertEqual(build["AOCL_ROOT"], "/opt/AMD/aocl/5.0.0/gcc")
 
         rec = json.loads((state / "record.json").read_text())
@@ -649,13 +820,13 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertIn("--no-publish", rec["argv"])
 
     def test_boost_rule_agrees_with_pinned_hostinfo_boost_decision(self):
-        """Cross-check our bash boost gate against campaign_toolkit.hostinfo.boost_decision."""
-        try:
-            from campaign_toolkit import hostinfo
-        except ImportError:
-            self.skipTest("campaign_toolkit not installed in this Python")
-        if not hasattr(hostinfo, "boost_decision"):
-            self.skipTest("installed campaign_toolkit predates hostinfo.boost_decision")
+        """Cross-check our bash boost gate against pinned campaign_toolkit.hostinfo.boost_decision."""
+        from campaign_toolkit import hostinfo
+
+        self.assertTrue(
+            hasattr(hostinfo, "boost_decision"),
+            "pinned campaign_toolkit.hostinfo must expose boost_decision (requirements.txt @0a2ff1b)",
+        )
 
         matrix = [
             ("evo2-epp", "1", {c: "0" for c in range(16)}),
@@ -668,7 +839,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         for label, whole, per_cpu in matrix:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 host = make_synthetic_host(Path(tmp), whole_boost=whole, per_cpu_boost=per_cpu)
-                toolkit_disabled = hostinfo.boost_disabled(str(host))["disabled"]
+                toolkit_disabled = hostinfo.boost_decision(hostinfo.power_state(str(host)))["disabled"]
                 res, _, _ = self._run_sbatch(
                     RUN_SBATCH,
                     ["small", "mkl"],
