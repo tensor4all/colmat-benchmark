@@ -269,6 +269,14 @@ def cpu_sets(manifest):
             for count, cpus in ((manifest.get('threads') or {}).get('cpu_sets') or {}).items()}
 
 
+def thread_count_key(kv):
+    """Sort `(thread count, row)` pairs by the count, keeping a malformed key last and reported."""
+    try:
+        return (0, int(kv[0]))
+    except (TypeError, ValueError):
+        return (1, str(kv[0]))
+
+
 def recorded_allocation(manifest):
     """The CPU set each row's measured process reported, or None when the run did not read it back (#172).
 
@@ -279,7 +287,11 @@ def recorded_allocation(manifest):
     affinity back has no record: that page still renders, and says the sets above are declared.
     """
     record = (manifest.get('threads') or {}).get('allocation')
-    if not isinstance(record, dict) or not record.get('rows'):
+    if not isinstance(record, dict):
+        return None
+    if not record.get('rows') and record.get('ok') is not False:
+        # A record with neither rows nor an `ok: false` verdict is the old shape: no read-back.
+        # An `ok: false` record without rows is a refusal and must reach `require_recorded_allocation`.
         return None
     return record
 
@@ -298,7 +310,7 @@ def require_recorded_allocation(arms):
             continue
         bad = [f"{count}T: {row.get('recorded') or '-'} recorded, {row.get('declared') or '-'} declared"
                + (f" ({'; '.join(row['problems'])})" if row.get('problems') else '')
-               for count, row in sorted(record['rows'].items(), key=lambda kv: int(kv[0]))
+               for count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key)
                if row.get('problems') or row.get('matches_declaration') is False]
         sys.exit(f"ERROR: the {arm['label']} arm measured something other than its labels "
                  f"({'; '.join(bad) or 'the recorder marked the allocation not ok'}); "
@@ -313,7 +325,7 @@ def allocation_line(arm):
                 '<strong>not recorded</strong> - the CPU sets above are declared, not read back '
                 'from the measured process</li>')
     rows = []
-    for count, row in sorted(record['rows'].items(), key=lambda kv: int(kv[0])):
+    for count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key):
         kind = row.get('placement') or 'unverified'
         rows.append(f"{count}T -&gt; <code>{html.escape(str(row.get('recorded') or '-'))}</code> "
                     f"({html.escape(str(kind))}"
@@ -322,6 +334,23 @@ def allocation_line(arm):
     return (f'<li>measured CPUs the process reported ({html.escape(arm["label"])} arm, read back '
             f"from <code>/proc/self/status</code> in the measured process): {'; '.join(rows)}; "
             f"source: {html.escape(str(record.get('source') or 'not stated'))}</li>")
+
+
+def allocation_lines(arms):
+    """The allocation line for every arm whose record differs from the first arm's, or is absent.
+
+    Two arms that predate the sidecar both have no record; naming only the first would under-state
+    which arms are unrecorded, so every unrecorded arm gets its own line.
+    """
+    if not arms:
+        return ''
+    first = recorded_allocation(arms[0]['manifest'])
+    lines = [allocation_line(arms[0])]
+    for arm in arms[1:]:
+        record = recorded_allocation(arm['manifest'])
+        if record is None or record != first:
+            lines.append(allocation_line(arm))
+    return '\n '.join(lines)
 
 
 def budgets(arm):
@@ -715,11 +744,9 @@ def main(argv=None):
         ao_recorded = f" and <code>{ao['manifest']['timestamp']}</code> (AOCL arm)"
     # #172: the CPU set each row's process was allowed to run on, beside the declared one. One line
     # per arm whose record differs from the first arm's (the same host and profile record the same
-    # sets), always at least one line - a page that cannot say what the rows ran on says so.
-    allocation_html = allocation_line(mkl)
-    for arm in arms[1:]:
-        if recorded_allocation(arm['manifest']) != recorded_allocation(mkl['manifest']):
-            allocation_html += '\n ' + allocation_line(arm)
+    # sets), plus one for every arm that has no record at all - a page that cannot say what the
+    # rows ran on says so for each arm.
+    allocation_html = allocation_lines(arms)
     parts = [f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>{html.escape(title)}</title>

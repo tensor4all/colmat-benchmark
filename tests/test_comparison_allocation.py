@@ -52,6 +52,11 @@ class RecordedAllocationTest(unittest.TestCase):
         self.assertIsNone(gen_comparison.recorded_allocation({'threads': {'allocation': {'ok': True}}}))
         self.assertIsNone(gen_comparison.recorded_allocation({}))
 
+    def test_an_ok_false_record_with_no_rows_is_a_record_not_a_missing_one(self):
+        # #234 review: `rows: {}` used to hide the refusal the recorder had already written.
+        block = record({}, ok=False)
+        self.assertIs(gen_comparison.recorded_allocation(manifest(block)), block)
+
 
 class AllocationLineTest(unittest.TestCase):
     def test_the_line_names_the_set_the_placement_and_the_source(self):
@@ -72,6 +77,32 @@ class AllocationLineTest(unittest.TestCase):
         line = gen_comparison.allocation_line(arm('openblas', None))
         self.assertIn('not recorded', line)
         self.assertIn('declared, not read back', line)
+
+    def test_a_non_numeric_thread_key_is_rendered_instead_of_raising(self):
+        # #234 review: `int(kv[0])` used to crash the page line on a malformed row key.
+        line = gen_comparison.allocation_line(
+            arm('mkl', record({'16': row('0-15', '0-15'), 'all': row('0-15', '0-15')})))
+        self.assertIn('allT -&gt; <code>0-15</code>', line)
+
+
+class AllocationLinesTest(unittest.TestCase):
+    def test_no_arms_has_no_allocation_line(self):
+        # #238 review: `arms[0]` raised IndexError on a page with no arms.
+        self.assertEqual(gen_comparison.allocation_lines([]), '')
+
+    def test_every_unrecorded_arm_is_named(self):
+        # #234 review: two arms that both predate the sidecar printed one line naming only MKL.
+        lines = gen_comparison.allocation_lines(
+            [arm('mkl', None), arm('openblas', None), arm('aocl', None)])
+        for label in ('mkl', 'openblas', 'aocl'):
+            self.assertIn(f'{label} arm', lines)
+
+    def test_only_the_arms_whose_record_differs_get_a_line(self):
+        same = record({'16': row('0-15', '0-15')})
+        lines = gen_comparison.allocation_lines(
+            [arm('mkl', same), arm('openblas', record({'16': row('0-15', '0-15')}))])
+        self.assertIn('mkl arm', lines)
+        self.assertNotIn('openblas arm', lines)
 
 
 class RequireRecordedAllocationTest(unittest.TestCase):
@@ -100,6 +131,17 @@ class RequireRecordedAllocationTest(unittest.TestCase):
         bad = row('6/5/5/0', '0-15', problems=['per-node counts 16/0/0/0 differ by more than one'])
         said = self.refused([arm('mkl', record({'16': bad}, ok=False))])
         self.assertIn('per-node counts 16/0/0/0 differ by more than one', said)
+
+    def test_an_ok_false_record_without_rows_is_refused(self):
+        # #234 review: the refusal must not be hidden just because the record carries no rows.
+        said = self.refused([arm('mkl', record({}, ok=False))])
+        self.assertIn('the recorder marked the allocation not ok', said)
+
+    def test_a_non_numeric_thread_key_is_reported_instead_of_crashing(self):
+        # #234 review: `int(kv[0])` in the refusal raised on a malformed row key.
+        bad = row('0-15', '0-7', problems=['per-node counts differ'])
+        said = self.refused([arm('mkl', record({'16': row('0-15', '0-15'), 'all': bad}, ok=False))])
+        self.assertIn('allT:', said)
 
 
 if __name__ == '__main__':

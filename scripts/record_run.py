@@ -587,7 +587,15 @@ def failed_cell_summary(data_dir, since):
     out = []
     for path in sorted(pathlib.Path(data_dir).rglob("run.yaml")):
         try:
-            if path.stat().st_mtime < since - 2:
+            # `since` is taken on the node that starts the recording and the mtime is stamped by
+            # the node that writes the manifest, so the `-2 s` skew slack is gone and a node whose
+            # clock is whole seconds behind can still hide this run's own failure here.
+            # A manifest written by this recording is written after `since` was taken. Compare
+            # whole seconds (`< int(since)`) rather than the exact float: a manifest written in
+            # `since`'s own second can carry a whole-second mtime just below it, and the exact
+            # comparison would drop the run's own failed cell and report success (#163). An
+            # immediately preceding run is still a whole second earlier and stays out.
+            if path.stat().st_mtime < int(since):
                 continue
             doc = yaml.safe_load(path.read_text())
         except (OSError, ValueError):
