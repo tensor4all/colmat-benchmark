@@ -23,17 +23,18 @@ in the same order and with the same defaults `pinned.sh` chooses them.
 The manifest (`run.yaml`) is the run's own record: a cell it lists in `failed_cells` is a failed
 cell even if its archive was moved away. `clear` is the only way past that. It refuses a cell whose
 CSV is not in the run directory - so it can only follow a re-run that produced numbers, never hide
-a failure - and it refuses a manifest cell whose archive is gone, unless `--archive-missing` is
+a failure. It also refuses a manifest cell whose archive is gone, unless `--archive-missing` is
 given: that records the loss (`archive: null`, `archive_missing: true`) with the reason instead of
-renaming evidence that is not there. An archive found nowhere means the evidence is gone and the
-run must be re-recorded for the page to match. An archive `pinned.sh` wrote to an evidence
-directory with no declared CSV (`pinned.failed.*`) is the one no-CSV exception: it is cleared only
-when `--cell` names it and `--evidence` points at the directory holding it, so the caller - not the
-environment fallback - asserts it is this run's evidence. A malformed manifest entry is named rather
-than dropped, and has no CSV to re-run, so it must be re-recorded. What it cleared, why, and where
-the archive went (an absolute path, independent of the CWD the clear ran in) is written to
-`cleared-cells.json` beside the manifest; a present archive is renamed `.cleared.` and kept, not
-deleted. A failed cell is still never retried silently (#163).
+renaming evidence that is not there, but it does not bypass the CSV check above. An archive found
+nowhere means the evidence is gone and the run must be re-recorded for the page to match. An
+archive `pinned.sh` wrote to an evidence directory with no declared CSV (`pinned.failed.*`) is the
+one no-CSV exception: it is cleared only when `--cell` names it and `--evidence` points at the
+directory holding it, so the caller - not the environment fallback - asserts it is this run's
+evidence. A malformed manifest entry is named rather than dropped, and has no CSV to re-run, so it
+must be re-recorded. What it cleared, why, and where the archive went (an absolute path,
+independent of the CWD the clear ran in) is written to `cleared-cells.json` beside the manifest; a
+present archive is renamed `.cleared.` and kept, not deleted. A failed cell is still never retried
+silently (#163).
 """
 import argparse
 import json
@@ -273,10 +274,10 @@ def section(run_dir: Path, evidence=()) -> str:
              "Not retried; archived:", ""]
     for r in bad:
         archive = r.get("archive")
-        evidence_text = f"`{archive}`" if archive else "no evidence named"
+        evidence_text = f"evidence `{archive}`" if archive else "no evidence named"
         lines.append(f"- `{r['cell']}`: status {r.get('status')} ({r.get('kind', '?')}"
                      f"{', ' + r['signal_name'] if r.get('signal_name') else ''}); "
-                     f"evidence {evidence_text}"
+                     f"{evidence_text}"
                      + (f"; re-run cleared at {r['cleared_at']}" if r.get("cleared_at") else ""))
     for entry in sorted(lost, key=lambda e: e["cell"]):
         lines.append(f"- `{entry['cell']}`: evidence missing (cleared with --archive-missing)"
@@ -296,10 +297,11 @@ def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None,
     reason instead of the CSV. A present archive is renamed `.cleared.` (still there to read) and
     an entry naming the cell, the reason and the archive is added to `cleared-cells.json`. An
     archive that is not where the record says it is refuses the whole clear, before anything is
-    renamed or written, rather than recording a path that does not exist; `--archive-missing` is
+    renamed or written, rather than recording a path that does not exist. `--archive-missing` is
     the explicit route past a manifest cell whose archive is gone: it renames nothing for that
     cell and records `archive: null`, `archive_missing: true` and the reason, because the evidence
-    is gone and the run must be re-recorded for the page to match.
+    is gone and the run must be re-recorded for the page to match. It does not bypass the CSV
+    check: a cell with no CSV still needs the `--cell`/`--evidence` exception above.
     """
     run_dir = Path(run_dir)
     reason = (reason or "").strip()
@@ -444,7 +446,7 @@ def main(argv=None) -> int:
     if a.cmd == "clear":
         for entry in clear(a.run_dir, a.reason, a.cell, a.evidence,
                            archive_missing=a.archive_missing):
-            if entry.get("archive_missing"):
+            if entry.get("archive_missing") or entry.get("archive") is None:
                 print(f"cleared {entry['cell']}: evidence missing, recorded as archive: null")
             else:
                 print(f"cleared {entry['cell']}: archive kept at {entry['archive']}")
@@ -457,8 +459,10 @@ def main(argv=None) -> int:
             print(f"ERROR: {a.run_dir} has {len(bad)} failed cell(s); refusing to publish it:",
                   file=sys.stderr)
             for r in bad:
-                print(f"  {r['cell']}: status {r.get('status')}, evidence "
-                      f"{r.get('archive') or 'no evidence named'}", file=sys.stderr)
+                evidence_text = (f"evidence {r['archive']}" if r.get("archive")
+                                 else "no evidence named")
+                print(f"  {r['cell']}: status {r.get('status')}, {evidence_text}",
+                      file=sys.stderr)
             return 1
         return 0
     if all_failed(a.run_dir, a.evidence):

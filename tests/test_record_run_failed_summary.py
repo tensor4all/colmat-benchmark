@@ -80,10 +80,11 @@ class FailedCellSummaryTest(unittest.TestCase):
 
 
 class _FakeDescriptor(dict):
-    """A toolkit descriptor: mapping access for `timing`, attributes for the rest."""
+    """A toolkit descriptor: `timing` via mapping, the rest as attributes."""
 
     def __init__(self, root):
-        super().__init__()
+        super().__init__(timing={'reps': 5, 'prime_ms': 500})
+        self.timing = self['timing']
         self.timing_baseline = {}
         self.profiles = lambda: []
         self.suites_dir = root
@@ -91,6 +92,9 @@ class _FakeDescriptor(dict):
 
     def canonical_suite(self, suite):
         return suite
+
+    def suite_path(self, suite):
+        return self.suites_dir / f'{self.canonical_suite(suite)}.yaml'
 
 
 class MainTest(unittest.TestCase):

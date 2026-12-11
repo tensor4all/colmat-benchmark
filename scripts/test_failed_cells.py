@@ -205,12 +205,12 @@ class MalformedManifestTest(RunDir):
             'failed_cells': [{'status': 137}, 'not-a-dict']}))
         code, err = self.quiet(failed_cells.main, ['guard', str(self.run)])
         self.assertEqual(code, 1, err)
-        self.assertIn('evidence no evidence named', err)
+        self.assertIn('no evidence named', err)
         text = failed_cells.section(self.run)
         self.assertIn('manifest-entry-1', text)
         self.assertIn('manifest-entry-2', text)
         self.assertIn('status malformed', text)
-        self.assertIn('evidence no evidence named', text)
+        self.assertIn('no evidence named', text)
 
     def test_clear_of_a_malformed_entry_says_re_record(self):
         # #238 review: a malformed entry has no CSV to re-run; the refusal must say so.

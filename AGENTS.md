@@ -167,18 +167,18 @@ problem and stops; one failed cell is recorded and carried on the page, and the 
 `guard RUN_DIR` refuses a published page, `all-failed RUN_DIR` is the "nothing succeeded" bound.
 It looks beside the CSVs *and* in the directory `pinned.sh` used when no CSV was declared
 (`--evidence`, `$PINNED_EVIDENCE_DIR`, the Slurm job's
-`${SLURM_SUBMIT_DIR:-$PWD}/failed-evidence/$SLURM_JOB_ID`, else `${TMPDIR:-/tmp}`). A cell that
-failed and was then re-run into the same run directory is unblocked only explicitly, with
-`failed_cells.py clear RUN_DIR --reason TEXT`: that refuses a cell whose CSV is absent (so it
-cannot hide a failure that produced no numbers) - the one exception is an evidence archive outside
-the run directory (`pinned.failed.*`, no CSV was ever declared), cleared only when `--cell` names
-it and `--evidence` points at the directory holding it - and refuses a manifest cell whose
-archive is gone; `--archive-missing` is the explicit route past the latter, recording the loss
-(`archive: null`, `archive_missing: true`) with the reason instead of refusing. A present archive
+`${SLURM_SUBMIT_DIR:-$PWD}/failed-evidence/$SLURM_JOB_ID`, else `${TMPDIR:-/tmp}`).
+`failed_cells.py clear RUN_DIR --reason TEXT` is the only way to unblock a cell that failed and
+was then re-run into the same run directory. It refuses a cell whose CSV is absent, so it cannot
+hide a failure that produced no numbers. The one exception is an evidence archive outside the run
+directory (`pinned.failed.*`, no CSV was ever declared): it is cleared only when `--cell` names it
+and `--evidence` points at the directory holding it. A manifest cell whose archive is gone is also
+refused; `--archive-missing` is the explicit route past it, recording the loss (`archive: null`,
+`archive_missing: true`) with the reason, but it does not bypass the CSV check. A present archive
 is renamed `.cleared.` and kept, and the reason is recorded in `cleared-cells.json`. An archive
-found nowhere means the evidence is gone and the run must be re-recorded; `--evidence` and
-re-recording are the remedies, and a refusal renames and writes nothing. The manifest is not
-edited.
+found nowhere means the evidence is gone and the run must be re-recorded; `--evidence` (when it was
+archived elsewhere) and re-recording are the remedies. A refusal renames and writes nothing. The
+manifest is not edited.
 
 ## Coverage is data, not an apology
 
