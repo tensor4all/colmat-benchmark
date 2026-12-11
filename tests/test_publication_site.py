@@ -673,8 +673,12 @@ class LandingPageTest(unittest.TestCase):
         [cell] = [c for c in lu if c['at'] == ('lu', (1024, 1024, ''), 'f64', 8)]
         self.assertEqual((cell['vendor'], cell['result']), ('mkl', 'lose'))
         page = (ROOT / cell['page']).read_text()
-        row = re.search(r'^## linalg-large, f64, f order, 8T.*?^\| `lu/n1024/b1` \|([^\n]*)', page,
-                        re.M | re.S).group(1)
+        # The page gives a family's rows once and puts each thread budget in its own columns
+        # (campaign-toolkit#138), so the 8T comparison sits in the same row as the 4T one: locate
+        # the f-order `lu` section, its large-tier table, and read that row.
+        section = page.split('<summary><code>lu</code>: f64, f order</summary>', 1)[1]
+        section = section.split('### lu, linalg-large', 1)[1].split('\n### ', 1)[0]
+        row = re.search(r'^\| `lu/n1024/b1` \|([^\n]*)', section, re.M).group(1)
         self.assertIn('slower than `lapack-mkl`', row)
 
     def test_no_share_outlives_its_evidence(self):
