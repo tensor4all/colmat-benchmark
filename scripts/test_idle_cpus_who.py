@@ -52,15 +52,21 @@ class WhoTest(unittest.TestCase):
             'idle_cpus: running on cpus 0-15: own tree (0) []; foreign (1) [900/900: stress-ng]')
 
     def test_the_parent_map_and_the_thread_list_are_one_scan(self):
-        # #185 item 5: a pid recycled between two scans must not make a foreign thread look ours.
+        # #185 item 5 / #236 review: the parent map must be built from the very rows of the one
+        # scan, not from a second read that a pid recycled in between could fool.
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
             (root / 'proc').mkdir()
             thread(root, 200, 200, 'pinned.sh', 'S', 1, 40)
             thread(root, 300, 300, 'fbench', 'R', 200, 3)
-            with mock.patch.object(idle_cpus, 'threads', wraps=idle_cpus.threads) as scan:
+            rows = idle_cpus.threads(root)
+            with mock.patch.object(idle_cpus, 'threads', return_value=rows) as scan, \
+                    mock.patch.object(idle_cpus, 'parent_map', wraps=idle_cpus.parent_map) as parents:
                 idle_cpus.busy_threads_line(root, '0-15', [200])
-        self.assertEqual(scan.call_count, 1)
+        scan.assert_called_once()
+        parents.assert_called_once()
+        self.assertIs(parents.call_args.args[0], rows,
+                      'the parent map comes from the same scan as the thread list')
 
 
 if __name__ == '__main__':

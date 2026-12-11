@@ -73,6 +73,26 @@ class RunDir(unittest.TestCase):
 
 
 class GuardTest(RunDir):
+    def test_the_environment_fallback_matches_pinned_sh(self):
+        # #234 review: `${SLURM_SUBMIT_DIR:-$PWD}` and `${TMPDIR:-/tmp}`, not only the branch
+        # where every variable happens to be set.
+        submit = self.root / 'submit'
+        self.assertEqual(
+            failed_cells.evidence_dirs(
+                (), {'SLURM_JOB_ID': '7', 'SLURM_SUBMIT_DIR': str(submit)}),
+            [submit / 'failed-evidence' / '7'])
+        self.assertEqual(
+            failed_cells.evidence_dirs((), {'SLURM_JOB_ID': '7'}),
+            [Path(os.getcwd()) / 'failed-evidence' / '7'])
+        self.assertEqual(
+            failed_cells.evidence_dirs((), {'TMPDIR': str(self.root / 'tmp')}),
+            [self.root / 'tmp'])
+        self.assertEqual(failed_cells.evidence_dirs((), {}), [Path('/tmp')])
+        self.assertEqual(
+            failed_cells.evidence_dirs((), {'PINNED_EVIDENCE_DIR': str(self.root / 'e'),
+                                            'SLURM_JOB_ID': '7'}),
+            [self.root / 'e'])
+
     def test_every_spelling_of_the_run_dir_is_guarded(self):
         archive(self.run)
         for argv in ([str(self.run)], ['--run-dir', str(self.run)],
@@ -130,11 +150,52 @@ class AllFailedTest(RunDir):
         archive(self.run)
         self.assertEqual(failed_cells.main(['all-failed', str(self.run)]), 0)
 
+    def test_a_manifest_that_declares_no_cells_falls_back_to_the_archive(self):
+        # #234 review: `cell_stems` None is not "nothing failed"; use the archive and .guard test.
+        (self.run / 'run.yaml').write_text('{"run_spec": {}, "threads": {}}\n')
+        archive(self.run)
+        code, err = self.quiet(failed_cells.main, ['all-failed', str(self.run)])
+        self.assertEqual(code, 1, err)
+
+    def test_a_cell_less_manifest_with_only_a_guard_is_all_failed(self):
+        (self.run / 'run.yaml').write_text('{"run_spec": {}, "threads": {}}\n')
+        (self.run / f'{STEM}.guard').write_text('cpu3 busy=0.90\n')
+        code, err = self.quiet(failed_cells.main, ['all-failed', str(self.run)])
+        self.assertEqual(code, 1, err)
+
     def test_no_csv_at_all_after_the_guard_gave_up_is_the_all_failed_bound(self):
         # A run stopped at exit 75 before any timing cell has no manifest and no archive, only guards.
         (self.run / 'run0-gemm-square-4t.guard').write_text('cpu3 busy=0.90\n')
         code, err = self.quiet(failed_cells.main, ['all-failed', str(self.run)])
         self.assertEqual(code, 1, err)
+
+
+class ManifestArchiveTest(RunDir):
+    """`_manifest_archive` is the single join; pin its three cases directly (#236 review)."""
+
+    def test_a_relative_archive_is_joined_once_and_an_absolute_one_is_left_alone(self):
+        self.assertEqual(failed_cells._manifest_archive(self.run, f'{STEM}.failed'),
+                         str(self.run / f'{STEM}.failed'))
+        absolute = self.root / 'elsewhere' / 'x.failed'
+        self.assertEqual(failed_cells._manifest_archive(self.run, str(absolute)), str(absolute))
+        for absent in ('', None):
+            self.assertEqual(failed_cells._manifest_archive(self.run, absent), '')
+
+
+class MalformedManifestTest(RunDir):
+    def test_a_malformed_manifest_cell_is_flagged_not_dropped(self):
+        # #234 review: a non-dict entry or one with no cell used to be skipped, un-flagging the
+        # cell it was about. It is now a failed entry of its own and the guard refuses the run.
+        (self.run / 'run.yaml').write_text(json.dumps({
+            'run_spec': {'aa': 1, 'populations': [{'regime': 'gemm-square'}]},
+            'threads': {'counts': [4]},
+            'failed_cells': [{'status': 137}, 'not-a-dict']}))
+        code, err = self.quiet(failed_cells.main, ['guard', str(self.run)])
+        self.assertEqual(code, 1, err)
+        text = failed_cells.section(self.run)
+        self.assertIn('manifest-entry-1', text)
+        self.assertIn('manifest-entry-2', text)
+        self.assertIn('status malformed', text)
 
 
 class ClearTest(RunDir):
@@ -195,7 +256,48 @@ class ClearTest(RunDir):
         self.assertIn('archive', str(raised.exception))
         self.assertIn(str(self.run / f'{STEM}.csv.failed.gone'), str(raised.exception),
                       'the manifest path is joined to the run directory exactly once')
+        self.assertIn('--evidence', str(raised.exception), 'name the remedy')
+        self.assertIn('re-record', str(raised.exception), 'name the remedy')
         self.assertFalse((self.run / 'cleared-cells.json').exists(), 'nothing may be recorded')
+
+    def test_clear_takes_an_evidence_archive_when_it_is_named(self):
+        # #234 review: pinned.sh's no-CSV archive is `<evidence>/pinned.failed.*`; it has no
+        # run-dir CSV, so an explicit --cell is the only way through. The archive is kept.
+        evidence = self.root / 'evidence'
+        archive(evidence, name='pinned.failed.abc123')
+        entries = failed_cells.clear(self.run, 'the probe failed on another node',
+                                     cells=['pinned'], evidence=[evidence],
+                                     now='2026-12-11T00:00:00Z')
+        self.assertEqual([e['cell'] for e in entries], ['pinned'])
+        self.assertTrue((evidence / 'pinned.cleared.abc123').is_dir())
+        self.assertFalse(any(evidence.glob('*.failed.*')))
+        recorded = Path(json.loads(
+            (self.run / 'cleared-cells.json').read_text())['cleared'][0]['archive'])
+        self.assertTrue(recorded.is_absolute(), 'the record is stable, not CWD-relative')
+        self.assertEqual(recorded.resolve(), (evidence / 'pinned.cleared.abc123').resolve())
+
+    def test_an_unnamed_evidence_archive_cannot_be_cleared(self):
+        evidence = self.root / 'evidence'
+        archive(evidence, name='pinned.failed.abc123')
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 'no cell named', evidence=[evidence])
+        self.assertIn('--cell pinned', str(raised.exception))
+        self.assertTrue((evidence / 'pinned.failed.abc123').is_dir())
+
+    def test_a_cleared_collision_on_the_second_cell_renames_nothing(self):
+        # #236 review: the `.cleared.` collision check moved into the pre-flight pass, so the
+        # whole clear is refused before the first archive is renamed.
+        archive(self.run, stem='cell1')
+        archive(self.run, stem='cell2')
+        (self.run / 'cell1.csv').write_text('fake,1\n')
+        (self.run / 'cell2.csv').write_text('fake,1\n')
+        (self.run / 'cell2.csv.cleared.abc123').mkdir()
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 're-ran both')
+        self.assertIn('already exists', str(raised.exception))
+        self.assertTrue((self.run / 'cell1.csv.failed.abc123').is_dir())
+        self.assertTrue((self.run / 'cell2.csv.failed.abc123').is_dir())
+        self.assertFalse((self.run / 'cleared-cells.json').exists())
 
 
 class SubcommandTest(RunDir):
@@ -209,6 +311,8 @@ class SubcommandTest(RunDir):
         self.assertIn(str(kept), out)
 
     def test_clear_renames_the_archive_and_keeps_it(self):
+        # Also passes pre-fix for an absolute run dir (`run_dir / abs == abs`): this is `main()`
+        # coverage, not the discriminating test - `RelativeRunDirTest` is.
         archive(self.run)
         manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'kind': 'signal',
                                     'archive': f'{STEM}.csv.failed.abc123'}])
@@ -254,10 +358,11 @@ class RelativeRunDirTest(RunDir):
         self.assertEqual(code, 0, out)
         self.assertTrue((self.rel / f'{STEM}.csv.cleared.abc123').is_dir(), 'renamed, once')
         self.assertFalse(any(self.rel.glob('*.failed.*')))
-        self.assertIn(f'archive kept at rel-run/{STEM}.csv.cleared.abc123', out)
+        self.assertIn(f'archive kept at {(self.rel / f"{STEM}.csv.cleared.abc123").resolve()}', out)
         doc = json.loads((self.rel / 'cleared-cells.json').read_text())
         self.assertEqual([e['cell'] for e in doc['cleared']], [STEM])
         recorded = Path(doc['cleared'][0]['archive'])
+        self.assertTrue(recorded.is_absolute(), 'the record does not depend on the CWD it was made in')
         self.assertTrue(recorded.exists(), f'{recorded} is a path that is not there (doubled join?)')
         self.assertEqual(recorded.resolve(),
                          (self.run / f'{STEM}.csv.cleared.abc123').resolve())

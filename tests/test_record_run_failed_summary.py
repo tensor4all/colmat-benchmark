@@ -9,7 +9,9 @@ import pathlib
 import sys
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -56,6 +58,53 @@ class FailedCellSummaryTest(unittest.TestCase):
         old = time.time() - 3600
         os.utime(run / 'run.yaml', (old, old))
         self.assertEqual(record_run.failed_cell_summary(self.data, started), [])
+
+    def test_a_manifest_written_just_before_the_recording_is_not_this_runs(self):
+        # The old `- 2` s slack claimed an immediately preceding run and exited 1 for a clean run.
+        started = time.time()
+        run = self.run_dir()
+        os.utime(run / 'run.yaml', (started - 1, started - 1))
+        self.assertEqual(record_run.failed_cell_summary(self.data, started), [])
+
+
+class MainTest(unittest.TestCase):
+    """`record_run.main`'s own non-zero return, and that it reads `descriptor.current().data_dir`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='record main ')
+        self.addCleanup(tmp.cleanup)
+        self.data = pathlib.Path(tmp.name)
+        fake = types.SimpleNamespace(profiles=lambda: [], suites_dir=self.data,
+                                     data_dir=self.data,
+                                     canonical_suite=lambda suite: suite)
+        self.fake = fake
+
+    def run_dir(self, failed=True):
+        run = self.data / 'zen2-cpu' / 'gemm' / '20260101T000000Z'
+        run.mkdir(parents=True, exist_ok=True)
+        doc = {'suite_id': 'gemm', 'target_profile': 'zen2-cpu'}
+        if failed:
+            doc['failed_cells'] = [{'cell': 'run0-gemm-square-4t', 'status': 137}]
+        (run / 'run.yaml').write_text(yaml.safe_dump(doc))
+        return run
+
+    def main(self, failed):
+        def record(*args, **kwargs):
+            self.run_dir(failed)          # written after `main` took its `started` boundary
+            return 0
+        with mock.patch.object(record_run.descriptor, 'set_root', return_value=self.fake), \
+                mock.patch.object(record_run.descriptor, 'current', return_value=self.fake), \
+                mock.patch.object(record_run, 'record_run_main', side_effect=record), \
+                mock.patch.object(record_run, 'apply_boost_judgement') as boost:
+            code = record_run.main([], root=self.data)
+        boost.assert_called_once()
+        return code
+
+    def test_main_returns_non_zero_when_the_run_lost_a_cell(self):
+        self.assertEqual(self.main(failed=True), 1)
+
+    def test_main_returns_the_toolkits_zero_for_a_clean_run(self):
+        self.assertEqual(self.main(failed=False), 0)
 
 
 if __name__ == '__main__':
