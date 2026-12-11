@@ -9,7 +9,7 @@ report can name them, and decides the two bounds the issue asks for:
     failed_cells.py list RUN_DIR       # markdown section naming each failed cell; empty if none
     failed_cells.py guard RUN_DIR      # exit 1 if the run has a failed cell (publication refuses)
     failed_cells.py all-failed RUN_DIR  # exit 1 if no cell of the run succeeded (stop the suite)
-    failed_cells.py clear RUN_DIR --reason TEXT [--cell STEM ...]
+    failed_cells.py clear RUN_DIR --reason TEXT [--cell STEM ...] [--archive-missing]
                                        # record an explicit re-run; the cell has its CSV again and
                                        # its archive no longer blocks publication (#185 item 4)
 
@@ -22,11 +22,14 @@ The environment's own fallback is used only when `--evidence` names none, in the
 run's) is used only as the last resort, exactly when `pinned.sh` had nothing better either.
 
 The manifest (`run.yaml`) is the run's own record: a cell it lists in `failed_cells` is a failed
-cell even if its archive was moved away. `clear` is the only way past that, and it refuses a cell
-whose CSV is not in the run directory - so it can only follow a re-run that produced numbers, never
-hide a failure. What it cleared, why, and where the archive went is written to
-`cleared-cells.json` beside the manifest; the archive itself is renamed `.cleared.` and kept, not
-deleted. A failed cell is still never retried silently (#163).
+cell even if its archive was moved away. `clear` is the only way past that. It refuses a cell whose
+CSV is not in the run directory - so it can only follow a re-run that produced numbers, never hide
+a failure - and it refuses a manifest cell whose archive is gone, unless `--archive-missing` is
+given: that records the loss (`archive: null`, `archive_missing: true`) with the reason instead of
+renaming evidence that is not there. An archive found nowhere means the evidence is gone and the
+run must be re-recorded for the page to match. What it cleared, why, and where the archive went is
+written to `cleared-cells.json` beside the manifest; a present archive is renamed `.cleared.` and
+kept, not deleted. A failed cell is still never retried silently (#163).
 """
 import argparse
 import json
@@ -233,25 +236,42 @@ def all_failed(run_dir: Path, evidence=()) -> bool:
 
 def section(run_dir: Path, evidence=()) -> str:
     bad = failed(run_dir, evidence)
-    if not bad:
+    # A cell cleared with --archive-missing has no archive to name; keep it in the section so the
+    # lost evidence is visible instead of rendering a path that does not exist (#237).
+    lost = [e for e in cleared(run_dir).values() if e.get("archive_missing")]
+    if not bad and not lost:
         return ""
     lines = ["## Failed cells", "",
-             f"{len(bad)} cell(s) exited non-zero: measured and broke, not 'n/a'. Not retried; archived:", ""]
+             f"{len(bad) + len(lost)} cell(s) exited non-zero: measured and broke, not 'n/a'. "
+             "Not retried; archived:", ""]
     for r in bad:
+        evidence_text = ("evidence missing (cleared with --archive-missing)"
+                         if r.get("archive_missing") else f"`{r['archive']}`")
         lines.append(f"- `{r['cell']}`: status {r.get('status')} ({r.get('kind', '?')}"
-                     f"{', ' + r['signal_name'] if r.get('signal_name') else ''}); evidence `{r['archive']}`"
+                     f"{', ' + r['signal_name'] if r.get('signal_name') else ''}); "
+                     f"evidence {evidence_text}"
                      + (f"; re-run cleared at {r['cleared_at']}" if r.get("cleared_at") else ""))
+    for entry in sorted(lost, key=lambda e: e["cell"]):
+        if any(r["cell"] == entry["cell"] for r in bad):
+            continue
+        lines.append(f"- `{entry['cell']}`: evidence missing (cleared with --archive-missing)"
+                     + (f"; re-run cleared at {entry['cleared_at']}"
+                        if entry.get("cleared_at") else ""))
     return "\n".join(lines) + "\n"
 
 
-def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None) -> list[dict]:
+def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None,
+          archive_missing=False) -> list[dict]:
     """Record an explicit re-run of failed cell(s): keep the archive, stop the guard blocking.
 
     A cell is only clearable when its CSV is in the run directory, so a clear cannot hide a
-    failure that was never re-measured. The archive is renamed `.cleared.` (still there to read)
-    and an entry naming the cell, the reason and the archive is added to `cleared-cells.json`.
-    An archive that is not where the record says it is refuses the whole clear, before anything is
-    renamed or written, rather than recording a path that does not exist.
+    failure that was never re-measured. A present archive is renamed `.cleared.` (still there to
+    read) and an entry naming the cell, the reason and the archive is added to
+    `cleared-cells.json`. An archive that is not where the record says it is refuses the whole
+    clear, before anything is renamed or written, rather than recording a path that does not exist;
+    `--archive-missing` is the explicit route past a manifest cell whose archive is gone: it
+    renames nothing for that cell and records `archive: null`, `archive_missing: true` and the
+    reason, because the evidence is gone and the run must be re-recorded for the page to match.
     """
     run_dir = Path(run_dir)
     reason = (reason or "").strip()
@@ -275,25 +295,39 @@ def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None) -> list[d
                 f"not hide a failure that produced no numbers.")
     # The record's path is used as it comes from `failed()` - a scan's path is CWD-relative and a
     # manifest's was joined to `run_dir` there - so it is never composed a second time (#163 review).
-    sources = []
+    # Every refusal is decided here, before the rename loop, so a collision on the second of
+    # several records renames nothing either (#237).
+    prepared, targets = [], set()
     for rec in records:
         source = Path(rec["archive"]) if rec.get("archive") else None
         if source is None or not source.is_dir():
-            raise SystemExit(
-                f"ERROR: refusing to clear {rec['stem']}: its archive "
-                f"{rec['archive'] or 'is not named by the manifest'} is not a directory, so the "
-                f"evidence cannot be renamed and kept. Nothing was cleared.")
-        sources.append(source)
-    entries = [e for e in cleared(run_dir).values()
-               if e["cell"] not in {rec["stem"] for rec in records}]
-    stamped = (now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-    for rec, source in zip(records, sources):
+            if not archive_missing:
+                if source is None:
+                    detail = "the manifest names no archive for it."
+                else:
+                    detail = f"its archive {source} is not a directory."
+                raise SystemExit(
+                    f"ERROR: refusing to clear {rec['stem']}: {detail} The evidence cannot be "
+                    f"renamed and kept, so nothing was cleared. Re-record the run for the page to "
+                    f"match, or pass --archive-missing to record the loss and clear it anyway.")
+            prepared.append((rec, None, None))
+            continue
         name = source.name.replace(".failed.", ".cleared.")
         if name == source.name and name.endswith(".failed"):
             name = name[:-len(".failed")] + ".cleared"
         kept = source.with_name(name)
-        if kept.exists():
+        if kept.exists() or kept in targets:
             raise SystemExit(f"ERROR: {kept} already exists; refusing to overwrite evidence")
+        targets.add(kept)
+        prepared.append((rec, source, kept))
+    entries = [e for e in cleared(run_dir).values()
+               if e["cell"] not in {rec["stem"] for rec in records}]
+    stamped = (now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    for rec, source, kept in prepared:
+        if source is None:
+            entries.append({"cell": rec["stem"], "archive": None, "archive_missing": True,
+                            "cleared_at": stamped, "reason": reason})
+            continue
         source.rename(kept)
         entries.append({"cell": rec["stem"], "archive": str(kept), "cleared_at": stamped,
                         "reason": reason})
@@ -355,13 +389,20 @@ def main(argv=None) -> int:
                            help="clear only this cell (default: every failed cell)")
             p.add_argument("--reason", required=True,
                            help="one line saying why the cell was re-run; kept with the archive")
+            p.add_argument("--archive-missing", action="store_true",
+                           help="clear a manifest cell whose archive is gone, recording the loss "
+                                "(archive: null, archive_missing: true) instead of refusing")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         sys.stdout.write(section(a.run_dir, a.evidence))
         return 0
     if a.cmd == "clear":
-        for entry in clear(a.run_dir, a.reason, a.cell, a.evidence):
-            print(f"cleared {entry['cell']}: archive kept at {entry['archive']}")
+        for entry in clear(a.run_dir, a.reason, a.cell, a.evidence,
+                           archive_missing=a.archive_missing):
+            if entry.get("archive_missing"):
+                print(f"cleared {entry['cell']}: evidence missing, recorded as archive: null")
+            else:
+                print(f"cleared {entry['cell']}: archive kept at {entry['archive']}")
         print("the manifest still records the cell in failed_cells; re-record the run for the "
               "page to match, or publish on the strength of this explicit clear.")
         return 0
