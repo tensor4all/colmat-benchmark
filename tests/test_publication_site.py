@@ -168,6 +168,37 @@ class PublicationSiteTest(unittest.TestCase):
             self.assertEqual(page.relative_to(ROOT / 'result').parts[:2], (profile, gen_site.SUITE))
             self.assertEqual(page.name, 'a' * 12 + '-comparison.html')
 
+    def test_the_control_arm_is_another_revision_of_the_same_machine(self):
+        # The control is the machine's own newest MKL arm of *another* revision. The index keeps a
+        # revision as `commit` (12 characters, for display) and `library_commit` (the manifest's
+        # full sha, gen_index._row), while the caller passes the full sha from run.yaml -- so
+        # comparing the two fields directly excluded nothing and a second page at the pin (a
+        # re-run, which the campaign rejects) would be joined as "the unchanged row".
+        pin = '81560db94498478e8dd65153739e208391e434b6'
+        older = '93da62172a96260ae3d5ed7481690f440f58d904'
+
+        def row(profile, suite, vendor, commit, run_dir):
+            return dict(profile=profile, suite=suite, vendor=vendor, commit=commit[:12],
+                        library_commit=commit, run_dir=run_dir)
+
+        history = [
+            row(PUBLISHED, gen_site.SUITE, 'mkl', pin, '/at/the/pin'),      # a re-run: not a control
+            row(PUBLISHED, gen_site.SUITE + '-large', 'mkl', older, '/other/suite'),
+            row('some-other-machine', gen_site.SUITE, 'mkl', older, '/other/machine'),
+            row(PUBLISHED, gen_site.SUITE, 'openblas', older, '/an/openblas/arm'),
+            row(PUBLISHED, gen_site.SUITE, 'mkl', older, '/the/control'),
+        ]
+        self.assertEqual(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin, history),
+                         '/the/control')
+        # Nothing but pages at the pin: no control rather than a re-run.
+        self.assertIsNone(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin, history[:1]))
+        # A row that records only the 12-character `commit` is excluded the same way.
+        truncated = [dict(history[0], library_commit=None)]
+        self.assertIsNone(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin, truncated))
+        # Either side may be the short form: a 12-character revision still matches its page.
+        self.assertEqual(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin[:12], history),
+                         '/the/control')
+
     def test_a_broken_run_still_fails_the_site(self):
         # Only the pairing guard's refusal is published around. A run whose files are missing publishes
         # a page with no numbers in it, so that exit has to abort the deploy instead of being framed as
@@ -258,6 +289,17 @@ class ThroughputPagesTest(unittest.TestCase):
 
     def page_name(self, variant, profile=PUBLISHED):
         return gen_site.chart_page_name(profile, variant)
+
+    def test_a_profile_without_a_declared_dataset_is_named_but_not_linked(self):
+        # A charted profile whose charts are all for a dataset that `benchmarks/throughput.yaml` no
+        # longer declares has no page to send a reader to; the machine nav must name it and the
+        # deploy must not fail on it.
+        self.assertEqual(gen_site.machine_link('a-stray-machine', {}, {}), 'a-stray-machine')
+        self.assertEqual(gen_site.machine_link('a-stray-machine', {}, {'a-stray-machine': []}),
+                         'a-stray-machine')
+        available = {PUBLISHED: [(('f64', 'f'), [{'svg': 'x'}])]}
+        self.assertIn('href="throughput-evo2-zen5-16c-f64-f.html"',
+                      gen_site.machine_link(PUBLISHED, {}, available))
 
     def test_four_dataset_pages_and_a_short_landing_index(self):
         with contextlib.redirect_stdout(io.StringIO()):

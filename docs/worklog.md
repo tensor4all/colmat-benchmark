@@ -21,7 +21,7 @@ would break those links. The pre-#114 URLs keep resolving: `write_legacy_chart_p
 `result/throughput-<dtype>-<order>.html` as a redirect to the publication profile's page of the same
 dataset, and only profiles the charts were drawn from link charts. The dead zen5-specific
 provenance paragraphs are gone: zen5-cpu is history at `93da6217` (the profile is retired,
-`docs/zen5-retired.md`), and those paragraphs described the publication that pin had.
+`docs/zen5-cpu-retired.md`), and those paragraphs described the publication that pin had.
 
 **A chart page names its machine.** The per-profile pages opened with the profile id
 (`machine: evo2-zen5-16c`), which is a directory name, not a description -- the landing page's

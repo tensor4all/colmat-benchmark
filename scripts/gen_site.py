@@ -99,17 +99,36 @@ def publication_arms(current=None):
     return groups
 
 
+def same_revision(row, revision, length=12):
+    """Whether a history row measured `revision`.
+
+    The index keeps a committed revision in two forms (`gen_index._row`): `commit`, truncated to 12
+    characters for display, and `library_commit`, the manifest's full sha. `control_arm` is handed
+    the full sha from the run's manifest, so comparing that with `row['commit']` directly matches
+    nothing and lets a page at the pin through as the "other revision" control -- a re-run, which
+    the campaign rejects. Compare the two the way `gen_index.pin_status` compares a pin: by prefix,
+    truncated to the index's display width, so either form of either side works.
+    """
+    measured = str(row.get('library_commit') or row.get('commit') or '').lower()
+    wanted = str(revision or '').lower()
+    width = min(length, len(measured), len(wanted))
+    return width > 0 and measured[:width] == wanted[:width]
+
+
 def control_arm(profile, suite, revision, history=None):
     """The newest MKL arm of another revision in one profile's suite: the unchanged row's control.
 
     `r['suite']` is the suite's current id (the index reads runs recorded under `faer-kernels` into
     this suite's cell), so the history includes them. The control must come from the same machine:
-    another profile's MKL arm is not this machine's baseline.
+    another profile's MKL arm is not this machine's baseline. It must also come from another
+    revision, which is what makes it a control at all -- a second page at the pin is a re-run, and
+    joining it would claim "the unchanged row between two recordings" where nothing changed
+    (`same_revision`).
     """
     if history is None:
         _current, history = current_cells()
     earlier = [r for r in history if r['profile'] == profile and r['suite'] == suite
-               and r['vendor'] == 'mkl' and r['commit'] != revision]
+               and r['vendor'] == 'mkl' and not same_revision(r, revision)]
     return earlier[0]['run_dir'] if earlier else None
 
 
@@ -187,6 +206,9 @@ def write_comparisons(groups=None, history=None):
     if groups is None:
         current, history = current_cells()
         groups = publication_arms(current)
+    elif history is None:
+        # `control_arm` needs history anyway; collect it once here rather than once per profile.
+        _, history = current_cells()
     out = {}
     for (profile, suite), arms in groups.items():
         if suite != SUITE or 'mkl' not in arms or 'openblas' not in arms:
@@ -332,6 +354,18 @@ def machine_on(profile, labels):
     return f'{name} ({profile})' if name else profile
 
 
+def machine_link(profile, labels, available):
+    """The other machine in a chart page's nav, linked to that profile's first dataset page.
+
+    A charted profile with no page for any declared dataset is named but not linked: the nav must
+    not raise for it, and it must not send a reader to another machine's charts.
+    """
+    name = machine_text(profile, labels)
+    if not available.get(profile):
+        return name
+    return f'<a href="{chart_page_name(profile, available[profile][0][0])}">{name}</a>'
+
+
 def chart_page_name(profile, variant):
     """`throughput-<profile>-<dtype>-<order>.html`: one page per profile and dataset (#114).
 
@@ -387,7 +421,7 @@ def write_throughput_pages(generated, arms_by_profile, site_root=None, labels=No
     for profile in profiles:
         machine_nav = ' &middot; '.join(
             f'<strong>{machine_text(other, labels)}</strong>' if other == profile else
-            f'<a href="{chart_page_name(other, available[other][0][0])}">{machine_text(other, labels)}</a>'
+            machine_link(other, labels, available)
             for other in profiles)
         provenance = provenance_html(arms_by_profile.get(profile) or {})
         provenance += f'<p><strong>Known limitation:</strong> {html.escape(limitation_text())}</p>\n'
@@ -427,8 +461,15 @@ def write_legacy_chart_pages(pages, publication=None, site_root=None, labels=Non
     written = {}
     for variant, (profile, page) in targets.items():
         href = page.name
-        body = ('<p class="muted">These charts are one page per hardware profile now, and this '
-                'dataset\'s page for the publication profile is:</p>\n'
+        # Without a publication profile (or without a page of that profile for this dataset) the
+        # target is the first charted profile's, so the sentence names the page that is actually
+        # linked instead of claiming it is the publication's.
+        lead = ('These charts are one page per hardware profile now, and this dataset\'s page for '
+                'the publication profile is:'
+                if publication is not None and profile == publication else
+                'These charts are one page per hardware profile now, and the page for this '
+                'dataset is:')
+        body = (f'<p class="muted">{lead}</p>\n'
                 f'<p><a href="{html.escape(href)}">{html.escape(variant_label(variant))} on '
                 f'{machine_text(profile, labels)} &rarr;</a></p>\n'
                 f'<meta http-equiv="refresh" content="0; url={html.escape(href)}">\n')
@@ -1188,12 +1229,15 @@ def main(argv=None):
         print('FAIL the site is not written while the pin has no current recording', file=sys.stderr)
         return 1
     index = ROOT / 'result' / 'index.html'
-    groups = publication_arms()
-    comparisons = write_comparisons(groups)
+    current, history = current_cells()
+    groups = publication_arms(current)
+    # The same collection's history is the control arms' source, so it is not collected again.
+    comparisons = write_comparisons(groups, history)
     # One joined view per profile, drawn from that profile's own runs (#114); the landing page
     # links each machine to its own.
     # The publication is the profile with the current `colmat-kernels` pages: its charts are what the
-    # pre-#114 dataset URLs showed, so those URLs keep resolving to them.
+    # pre-#114 dataset URLs showed, so those URLs keep resolving to them. With more than one such
+    # profile it is the first in the index's declaration order; that is the redirect target below.
     published = next((profile for (profile, suite) in groups if suite == SUITE), None)
     # The charts are generated once (from the runs behind the current pages, the same rule
     # `site.write_site` applies): the throughput ones onto one page per profile and (dtype, order)
@@ -1201,8 +1245,9 @@ def main(argv=None):
     view = site.campaign_view(ROOT, index.parent)
     current = [ROOT / c['page']['page'] for c in view['current'] if c['page']]
     generated = figures.site_figures(ROOT, index.parent, current)
-    # The provenance each chart page prints: the profile's own current arms, the daily suite first
-    # (a shared vendor on both suites is the daily run's, as it was before #114).
+    # The provenance each chart page prints: the profile's own current arms, merged with the daily
+    # suite last so a vendor recorded under both suites keeps the daily run's grid and threads (as
+    # it was before #114).
     chart_arms = {}
     for (profile, suite), arms in sorted(groups.items(), key=lambda kv: kv[0][1] == SUITE):
         chart_arms[profile] = dict(chart_arms.get(profile) or {}, **arms)
