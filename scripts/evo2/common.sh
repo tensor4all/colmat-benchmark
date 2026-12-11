@@ -31,7 +31,7 @@
 
 EVO2_PERF_MAX_WALLTIME_SEC=1800
 EVO2_EXPECTED_CPU_REGEX='^model name[[:space:]]*:.*Ryzen AI MAX\+ 395'
-# 3000000 kHz cap observed on evo2-zen5-16c-smt-off (benchmarks/profiles.yaml, #229);
+# 3000000 kHz cap observed on evo2-zen5-16c-smt-off (benchmarks/profiles.yaml:64-78);
 # re-verify on live evo2 once Slurm is configured (docs/evo2-slurm.md).
 EVO2_EXPECTED_MAX_FREQ="3000000"
 EVO2_EXPECTED_GOVERNOR="performance"
@@ -439,12 +439,8 @@ evo2_read_allocated_cpus() {
 
 evo2_detect_profile() {
     local root=${1%/}
-    if [[ -n "${EVO2_PROFILE:-}" ]]; then
-        printf '%s\n' "$EVO2_PROFILE"
-        return 0
-    fi
     local cpu_dir="$root/sys/devices/system/cpu"
-    local online_raw smt_active expanded_online
+    local online_raw smt_active expanded_online inferred=""
     local -a online_cpus=()
     online_raw=$(evo2_trim "$(cat "$cpu_dir/online")")
     expanded_online=$(evo2_expand_cpu_list "$online_raw") || evo2_die "cannot parse online CPUs '$online_raw'"
@@ -454,40 +450,54 @@ evo2_detect_profile() {
         smt_active=$(evo2_trim "$(cat "$cpu_dir/smt/active")")
     fi
     if [[ ${#online_cpus[@]} -eq 16 && ( -z "$smt_active" || "$smt_active" == "0" ) ]]; then
-        printf '%s\n' "evo2-zen5-16c-smt-off"
+        inferred="evo2-zen5-16c-smt-off"
+    elif [[ ${#online_cpus[@]} -eq 32 && ( -z "$smt_active" || "$smt_active" == "1" ) ]]; then
+        inferred="evo2-zen5-16c"
+    else
+        evo2_die "cannot infer evo2 profile from online=${online_raw} (${#online_cpus[@]} CPUs) smt/active=${smt_active:-n/a}"
+    fi
+
+    if [[ -n "${EVO2_PROFILE:-}" ]]; then
+        case "$EVO2_PROFILE" in
+            evo2-zen5-16c-smt-off|evo2-zen5-16c) ;;
+            *)
+                evo2_die "EVO2_PROFILE='$EVO2_PROFILE' is not a declared evo2 profile (allowed: evo2-zen5-16c-smt-off, evo2-zen5-16c)"
+                ;;
+        esac
+        if [[ "$EVO2_PROFILE" != "$inferred" ]]; then
+            evo2_die "EVO2_PROFILE='$EVO2_PROFILE' disagrees with host topology (inferred '$inferred' from online=${online_raw}, smt/active=${smt_active:-n/a})"
+        fi
+        printf '%s\n' "$EVO2_PROFILE"
         return 0
     fi
-    if [[ ${#online_cpus[@]} -eq 32 && ( -z "$smt_active" || "$smt_active" == "1" ) ]]; then
-        printf '%s\n' "evo2-zen5-16c"
-        return 0
-    fi
-    evo2_die "cannot infer evo2 profile from online=${online_raw} (${#online_cpus[@]} CPUs) smt/active=${smt_active:-n/a}; set EVO2_PROFILE explicitly"
+    printf '%s\n' "$inferred"
 }
 
 evo2_resolve_checkout() {
     local cell=$1
     local vendor=$2
     local cell_key="${cell}-${vendor}"
-    local candidate=""
+    local candidate="" pwd_base resolved=""
 
+    pwd_base=$(basename "$PWD")
     if [[ -n "${EVO2_CHECKOUT:-}" ]]; then
         candidate=$EVO2_CHECKOUT
     elif [[ -n "${EVO2_WORK_ROOT:-}" ]]; then
         candidate="${EVO2_WORK_ROOT%/}/${cell_key}"
-    elif [[ -f "$PWD/scripts/record_run.py" && -f "$PWD/scripts/build_for_faer_rev.sh" && "$(basename "$PWD")" == *"${cell_key}"* ]]; then
+    elif [[ -f "$PWD/scripts/record_run.py" && -f "$PWD/scripts/build_for_faer_rev.sh" ]] \
+            && [[ "$pwd_base" == "$cell_key" || "$pwd_base" == *"-${cell_key}" || "$pwd_base" == *"_${cell_key}" ]]; then
         candidate="$PWD"
     elif [[ -d "$HOME/work/colmat-evo2/${cell_key}" ]]; then
         candidate="$HOME/work/colmat-evo2/${cell_key}"
-    elif [[ -f "$PWD/scripts/record_run.py" && -f "$PWD/scripts/build_for_faer_rev.sh" ]]; then
-        candidate="$PWD"
     else
-        evo2_die "per-cell checkout not found: set EVO2_CHECKOUT or EVO2_WORK_ROOT, or submit with --chdir=<checkout> (expected e.g. \$HOME/work/colmat-evo2/${cell_key})"
+        evo2_die "per-cell checkout not found: set EVO2_CHECKOUT or EVO2_WORK_ROOT, or submit with --chdir=<checkout ending in ${cell_key}> (expected e.g. \$HOME/work/colmat-evo2/${cell_key})"
     fi
 
     [[ -d "$candidate" ]] || evo2_die "per-cell checkout directory does not exist: $candidate"
     [[ -f "$candidate/scripts/record_run.py" ]] || evo2_die "checkout $candidate is missing scripts/record_run.py"
     [[ -f "$candidate/scripts/build_for_faer_rev.sh" ]] || evo2_die "checkout $candidate is missing scripts/build_for_faer_rev.sh"
-    (cd "$candidate" && pwd -P)
+    resolved=$(cd "$candidate" 2>/dev/null && pwd -P) || evo2_die "cannot resolve physical path of checkout: $candidate"
+    printf '%s\n' "$resolved"
 }
 
 evo2_idle_gate() {
@@ -549,7 +559,7 @@ evo2_run_job() {
 
     # Log the sourced common.sh path and every effective override/test hook on line 1 so any
     # non-default setting is always visible in the job log (pass or fail).
-    echo "evo2 job init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_HOST_ROOT=$host_root EVO2_IDLE_CPUS_SCRIPT=${EVO2_IDLE_CPUS_SCRIPT:-<default>} EVO2_PROFILE=${EVO2_PROFILE:-<auto>} EVO2_TIME_LIMIT=${EVO2_TIME_LIMIT:-<unset>} EVO2_DISABLE_SQUEUE=${EVO2_DISABLE_SQUEUE:-0}"
+    echo "evo2 job init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_SCRIPTS_DIR=${EVO2_SCRIPTS_DIR:-<unset>} EVO2_HOST_ROOT=$host_root EVO2_IDLE_CPUS_SCRIPT=${EVO2_IDLE_CPUS_SCRIPT:-<default>} EVO2_IDLE_RETRIES=${EVO2_IDLE_RETRIES:-<default>} EVO2_PROFILE=${EVO2_PROFILE:-<auto>} EVO2_TIME_LIMIT=${EVO2_TIME_LIMIT:-<unset>} EVO2_DISABLE_SQUEUE=${EVO2_DISABLE_SQUEUE:-0} EVO2_PYTHON=$python_bin EVO2_BUILD_TIMEOUT=${EVO2_BUILD_TIMEOUT:-<default>} EVO2_CHECKOUT=${EVO2_CHECKOUT:-<auto>} EVO2_WORK_ROOT=${EVO2_WORK_ROOT:-<unset>} EVO2_EVIDENCE_ROOT=${EVO2_EVIDENCE_ROOT:-<default>} EVO2_FORK_CHECKOUT=${EVO2_FORK_CHECKOUT:-<default>} EVO2_UPSTREAM_CHECKOUT=${EVO2_UPSTREAM_CHECKOUT:-<default>}"
 
     # 1. Fail-closed preflight checks before touching build or recorder.
     evo2_parse_args "$mode" "$@"
@@ -557,6 +567,9 @@ evo2_run_job() {
     evo2_check_forbidden_overrides
     evo2_check_host_cpu "$host_root"
     evo2_check_power_state "$host_root" "pre"
+
+    local profile
+    profile=$(evo2_detect_profile "$host_root")
 
     local allocated_cpus
     allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
@@ -602,8 +615,20 @@ evo2_run_job() {
     [[ "$nproc_val" =~ ^[1-9][0-9]*$ ]] || evo2_die "invalid nproc output '$nproc_val'"
     export CARGO_BUILD_JOBS="$nproc_val"
 
-    local profile
-    profile=$(evo2_detect_profile "$host_root")
+    # Scrub ambient build-affecting variables so the warm-up build and record_run.py's own build
+    # resolve identical target/profile/feature settings from benchmarks/profiles.yaml.
+    local -a scrubbed_build_env=()
+    local bvar
+    for bvar in BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \
+                FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES RUSTFLAGS CARGO_ENCODED_RUSTFLAGS; do
+        if [[ -n "${!bvar+x}" ]]; then
+            scrubbed_build_env+=("$bvar")
+            unset "$bvar"
+        fi
+    done
+    if [[ ${#scrubbed_build_env[@]} -gt 0 ]]; then
+        echo "evo2 build env: cleared ambient variables: ${scrubbed_build_env[*]}"
+    fi
 
     # 5. Vendor environment setup (build_for_faer_rev.sh selects link features from --vendor).
     case "$EVO2_VENDOR" in

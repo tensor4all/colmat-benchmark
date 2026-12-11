@@ -155,6 +155,13 @@ def make_fake_checkout(
         "    'cwd': os.getcwd(),\n"
         "    'CARGO_BUILD_JOBS': os.environ.get('CARGO_BUILD_JOBS'),\n"
         "    'BENCH_VENDOR': os.environ.get('BENCH_VENDOR'),\n"
+        "    'BENCH_BUILD_PROFILE': os.environ.get('BENCH_BUILD_PROFILE'),\n"
+        "    'FBENCH_FORK_EXTRA_FEATURES': os.environ.get('FBENCH_FORK_EXTRA_FEATURES'),\n"
+        "    'FBENCH_OPENBLAS_SYSTEM': os.environ.get('FBENCH_OPENBLAS_SYSTEM'),\n"
+        "    'FBENCH_TARGET_CPU': os.environ.get('FBENCH_TARGET_CPU'),\n"
+        "    'FBENCH_TARGET_FEATURES': os.environ.get('FBENCH_TARGET_FEATURES'),\n"
+        "    'RUSTFLAGS': os.environ.get('RUSTFLAGS'),\n"
+        "    'CARGO_ENCODED_RUSTFLAGS': os.environ.get('CARGO_ENCODED_RUSTFLAGS'),\n"
         "    'AOCL_ROOT': os.environ.get('AOCL_ROOT'),\n"
         "    'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT'),\n"
         "    'PINNED_EVIDENCE_DIR': os.environ.get('PINNED_EVIDENCE_DIR'),\n"
@@ -182,6 +189,13 @@ def make_fake_checkout(
         "    'PINNED_RETRIES': os.environ.get('PINNED_RETRIES'),\n"
         "    'PINNED_WAIT': os.environ.get('PINNED_WAIT'),\n"
         "    'CARGO_BUILD_JOBS': os.environ.get('CARGO_BUILD_JOBS'),\n"
+        "    'BENCH_BUILD_PROFILE': os.environ.get('BENCH_BUILD_PROFILE'),\n"
+        "    'FBENCH_FORK_EXTRA_FEATURES': os.environ.get('FBENCH_FORK_EXTRA_FEATURES'),\n"
+        "    'FBENCH_OPENBLAS_SYSTEM': os.environ.get('FBENCH_OPENBLAS_SYSTEM'),\n"
+        "    'FBENCH_TARGET_CPU': os.environ.get('FBENCH_TARGET_CPU'),\n"
+        "    'FBENCH_TARGET_FEATURES': os.environ.get('FBENCH_TARGET_FEATURES'),\n"
+        "    'RUSTFLAGS': os.environ.get('RUSTFLAGS'),\n"
+        "    'CARGO_ENCODED_RUSTFLAGS': os.environ.get('CARGO_ENCODED_RUSTFLAGS'),\n"
         "    'AOCL_ROOT': os.environ.get('AOCL_ROOT'),\n"
         "}\n"
         "(state / 'record.json').write_text(json.dumps(info))\n"
@@ -305,7 +319,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 "#SBATCH -p bench",
                 "#SBATCH -N 1",
                 "#SBATCH -n 1",
-                "#SBATCH -c 32",
+                "#SBATCH -c 16",
                 "#SBATCH --exclusive",
                 "#SBATCH -t 12:00:00",
             ],
@@ -317,7 +331,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 "#SBATCH -p perf",
                 "#SBATCH -N 1",
                 "#SBATCH -n 1",
-                "#SBATCH -c 32",
+                "#SBATCH -c 16",
                 "#SBATCH --exclusive",
                 "#SBATCH -t 00:30:00",
             ],
@@ -741,6 +755,101 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertIn("cannot infer evo2 profile", res.stderr)
                 self.assertFalse((state / "build.json").exists())
 
+    def test_evo2_profile_override_validation(self):
+        # Unknown profile name -> exit 2 before build
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH, ["small", "mkl"], env_overrides={"EVO2_PROFILE": "bogus-profile"}
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("not a declared evo2 profile", res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+        # Declared profile that disagrees with host topology (32-CPU SMT-on on 16-CPU SMT-off host) -> exit 2
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH, ["small", "mkl"], env_overrides={"EVO2_PROFILE": "evo2-zen5-16c"}
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("disagrees with host topology", res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+        # Matching declared profile -> succeeds
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH, ["small", "mkl"], env_overrides={"EVO2_PROFILE": "evo2-zen5-16c-smt-off"}
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((state / "record.json").exists())
+
+    def test_ambient_pinned_placement_declared_is_refused(self):
+        for script in (RUN_SBATCH, PERF_SBATCH):
+            with self.subTest(script=script.name):
+                res, state, _ = self._run_sbatch(
+                    script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "declared"}
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("PINNED_PLACEMENT=declared is refused", res.stderr)
+                self.assertFalse((state / "build.json").exists())
+
+    def test_bench_cli_time_validation(self):
+        for bad_time in ("not-a-duration", "UNLIMITED", "0"):
+            with self.subTest(bad_time=bad_time):
+                res, state, _ = self._run_sbatch(
+                    RUN_SBATCH, ["--time", bad_time, "small", "mkl"]
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("invalid --time", res.stderr)
+                self.assertFalse((state / "build.json").exists())
+
+        res, _, _ = self._run_sbatch(RUN_SBATCH, ["--time", "06:00:00", "small", "mkl"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_ambient_build_env_vars_are_cleared_before_build_and_record(self):
+        dirty_env = {
+            "BENCH_BUILD_PROFILE": "debug",
+            "FBENCH_FORK_EXTRA_FEATURES": "x86-v4",
+            "FBENCH_OPENBLAS_SYSTEM": "/tmp/fake-openblas.so",
+            "FBENCH_TARGET_CPU": "znver5",
+            "FBENCH_TARGET_FEATURES": "+avx512f",
+            "RUSTFLAGS": "-C target-cpu=native",
+            "CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native",
+        }
+        res, state, _ = self._run_sbatch(RUN_SBATCH, ["small", "mkl"], env_overrides=dirty_env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("evo2 build env: cleared ambient variables:", res.stdout)
+        build = json.loads((state / "build.json").read_text())
+        rec = json.loads((state / "record.json").read_text())
+        for key in dirty_env:
+            self.assertIsNone(build[key], f"build saw leaked {key}={build[key]!r}")
+            self.assertIsNone(rec[key], f"record saw leaked {key}={rec[key]!r}")
+
+    def test_non_cell_named_pwd_fallback_is_refused_without_explicit_checkout(self):
+        # A shared checkout whose basename does not end in <cell>-<vendor> must be refused
+        # unless EVO2_CHECKOUT is explicitly set.
+        empty_home = tempfile.TemporaryDirectory(prefix="evo2-empty-home-")
+        self.addCleanup(empty_home.cleanup)
+        res, state, checkout = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "mkl"],
+            cell_key="shared-repo",
+            env_overrides={"EVO2_WORK_ROOT": None, "HOME": empty_home.name},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("per-cell checkout not found", res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+        # Explicit EVO2_CHECKOUT allows any valid checkout path.
+        res_ok, state_ok, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "mkl"],
+            cell_key="shared-repo",
+            env_overrides={
+                "EVO2_WORK_ROOT": None,
+                "HOME": empty_home.name,
+                "EVO2_CHECKOUT": str(checkout),
+            },
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertTrue((state_ok / "record.json").exists())
+
     # ---- Happy paths: placement, nproc, evidence dir, per-cell checkout, AOCL, spool ----
 
     def test_happy_path_small_mkl_from_slurm_spool(self):
@@ -753,10 +862,25 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         first_line = res.stdout.splitlines()[0]
-        self.assertIn("evo2 job init: common_sh=", first_line)
-        self.assertIn("scripts/evo2/common.sh", first_line)
-        self.assertIn("EVO2_HOST_ROOT=", first_line)
-        self.assertIn("EVO2_DISABLE_SQUEUE=1", first_line)
+        for token in (
+            "evo2 job init: common_sh=",
+            "scripts/evo2/common.sh",
+            "EVO2_SCRIPTS_DIR=",
+            "EVO2_HOST_ROOT=",
+            "EVO2_IDLE_CPUS_SCRIPT=",
+            "EVO2_IDLE_RETRIES=",
+            "EVO2_PROFILE=",
+            "EVO2_TIME_LIMIT=",
+            "EVO2_DISABLE_SQUEUE=1",
+            "EVO2_PYTHON=",
+            "EVO2_BUILD_TIMEOUT=",
+            "EVO2_CHECKOUT=",
+            "EVO2_WORK_ROOT=",
+            "EVO2_EVIDENCE_ROOT=",
+            "EVO2_FORK_CHECKOUT=",
+            "EVO2_UPSTREAM_CHECKOUT=",
+        ):
+            self.assertIn(token, first_line, f"missing {token!r} in init line: {first_line}")
         self.assertIn("evo2 power check (pre): ok", res.stdout)
         self.assertIn("evo2 power check (pre-record): ok", res.stdout)
         self.assertIn("evo2 power check (post): ok", res.stdout)

@@ -2,10 +2,12 @@
 #SBATCH -p bench
 #SBATCH -N 1
 #SBATCH -n 1
-#SBATCH -c 32
+#SBATCH -c 16
 #SBATCH --exclusive
 #SBATCH -t 12:00:00
 # evo2 bench job: one cell (small|large) x one vendor (mkl|openblas|aocl) per Slurm job.
+# -c 16 matches evo2's SMT-off measurement profile (evo2-zen5-16c-smt-off, benchmarks/profiles.yaml:53-89);
+# --exclusive reserves the whole node (override with --cpus-per-task=32 if slurm.conf exposes SMT-on 32 CPUs).
 # Never submit more than one cell in a single job. Example (from an evo worker; cd into the cell
 # checkout first because sbatch resolves the script path against the submit cwd, not --chdir):
 #   ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/run.sbatch small mkl"

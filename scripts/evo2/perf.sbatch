@@ -2,11 +2,13 @@
 #SBATCH -p perf
 #SBATCH -N 1
 #SBATCH -n 1
-#SBATCH -c 32
+#SBATCH -c 16
 #SBATCH --exclusive
 #SBATCH -t 00:30:00
 # evo2 perf short job: max 30 minutes (intended for higher PriorityTier in site slurm.conf so short
 # iterations can interleave between bench cells; the script itself does not set Slurm priority).
+# -c 16 matches evo2's SMT-off measurement profile (evo2-zen5-16c-smt-off, benchmarks/profiles.yaml:53-89);
+# --exclusive reserves the whole node (override with --cpus-per-task=32 if slurm.conf exposes SMT-on 32 CPUs).
 # Same fail-closed host/power/idle/single-cell verification as scripts/evo2/run.sbatch, plus strict
 # 30-minute walltime enforcement (exit 2 above 30m). Example (from an evo worker):
 #   ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/perf.sbatch small mkl -- --no-publish --shapes 64,64x64x64,32,32x32x32 --threads 4,8 --label perf-exp"

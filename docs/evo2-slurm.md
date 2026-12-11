@@ -7,8 +7,8 @@ once Slurm is enabled on that host.
 
 | partition | script | default walltime | purpose |
 | --- | --- | --- | --- |
-| `bench` | [`scripts/evo2/run.sbatch`](../scripts/evo2/run.sbatch) | `12:00:00` | Periodic long measurements. Strictly **1 cell = 1 job** (`-N 1 -n 1 -c 32 --exclusive`). Never bundle multiple cells (e.g. all 6 cells) into one job. |
-| `perf` | [`scripts/evo2/perf.sbatch`](../scripts/evo2/perf.sbatch) | `00:30:00` | Short performance-iteration jobs. Hard ceiling **30 minutes** (any request above 30 min is refused with exit 2). Intended for higher `PriorityTier` than `bench` in site `slurm.conf` so short iterations can interleave between `bench` cells (site configuration; the script itself does not set Slurm priority). Runs the exact same host/power/idle/placement gates as `bench`. |
+| `bench` | [`scripts/evo2/run.sbatch`](../scripts/evo2/run.sbatch) | `12:00:00` | Periodic long measurements. Strictly **1 cell = 1 job** (`-N 1 -n 1 -c 16 --exclusive`; `-c 16` matches the SMT-off measurement profile `evo2-zen5-16c-smt-off` in `benchmarks/profiles.yaml:53-89`, while `--exclusive` reserves the whole node — pass `--cpus-per-task=32` if `slurm.conf` exposes 32 SMT-on CPUs). Never bundle multiple cells (e.g. all 6 cells) into one job. |
+| `perf` | [`scripts/evo2/perf.sbatch`](../scripts/evo2/perf.sbatch) | `00:30:00` | Short performance-iteration jobs (`-N 1 -n 1 -c 16 --exclusive`). Hard ceiling **30 minutes** (any request above 30 min is refused with exit 2). Intended for higher `PriorityTier` than `bench` in site `slurm.conf` so short iterations can interleave between `bench` cells (site configuration; the script itself does not set Slurm priority). Runs the exact same host/power/idle/placement gates as `bench`. |
 
 You may also submit `scripts/evo2/run.sbatch` with `--partition=perf --time=00:30:00`; when
 `SLURM_JOB_PARTITION=perf` is seen, the same 30-minute ceiling is enforced (exit 2 above 30 min).
@@ -60,10 +60,15 @@ ssh evo2 "sacct -j $jid --format=JobID,Partition,State,Elapsed,ExitCode -P"
 Both `scripts/evo2/run.sbatch` and `scripts/evo2/perf.sbatch` share
 [`scripts/evo2/common.sh`](../scripts/evo2/common.sh), print the sourced `common.sh` path and all
 effective override/test-hook variables on the first log line, and exit `2` (fail closed) on any
-violation:
+configuration, host, profile, power, or single-cell violation — while a busy host exits `75` from
+the idle gate, and non-zero build or `record_run.py` exit codes are propagated (unless
+post-measurement power drift occurs, which exits `2`):
 
 - **Slurm required**: `SLURM_JOB_ID` must be set (runs outside Slurm exit `2`).
-- **Host identity**: `/proc/cpuinfo` must identify `Ryzen AI MAX+ 395`.
+- **Host identity and profile**: `/proc/cpuinfo` must identify `Ryzen AI MAX+ 395`; the hardware
+  profile is inferred from online CPU count and SMT state (`evo2-zen5-16c-smt-off` or
+  `evo2-zen5-16c`), and any explicit `EVO2_PROFILE` must match both the declared evo2 allowlist and
+  the inferred host topology.
 - **Boost off (`boost=0`)**: judged with the same rule as pinned `campaign_toolkit` (`@0a2ff1b`)
   `hostinfo.boost_decision` — if every online CPU exposes `cpuN/cpufreq/boost`, all per-CPU switches
   must be `0` (covering `evo2`'s `amd-pstate-epp`, where whole-host `cpufreq/boost` reads `1` while
@@ -73,7 +78,7 @@ violation:
   to show `<= 1.0x` nominal delivered performance, so the wrapper's boost gate is a strict subset of
   `record_run.py`'s full gate (it never bypasses `record_run.py`).
 - **Frequency and governor (`pre`, `pre-record`, and `post`)**: `scaling_max_freq=3000000` (from the
-  `evo2-zen5-16c-smt-off` 3.0 GHz cap recorded in `benchmarks/profiles.yaml`, #229) and
+  `evo2-zen5-16c-smt-off` 3.0 GHz cap recorded in `benchmarks/profiles.yaml:64-78`) and
   `scaling_governor=performance` on every online CPU are verified at job start (`pre`), again
   immediately before `record_run.py` (`pre-record`, catching drift during the build before anything
   is written), and again after `record_run.py` finishes (`post`). **Manual discard on post-run
@@ -87,9 +92,12 @@ violation:
   `Cpus_allowed_list` from `/proc/self/status`; a busy host exits `75`, unexpected `idle_cpus.py`
   errors (exit status other than `0`/`1`) fail closed with exit `2`, and
   `BENCHMARK_ALLOW_BUSY_HOST=1` is refused (exit `2`).
-- **In-allocation build and evidence**: `fbench` is built inside the allocation with
-  `CARGO_BUILD_JOBS=$(nproc)`, and `PINNED_EVIDENCE_DIR` is created per `SLURM_JOB_ID` (retaining
-  failure/rejection evidence on disk, #192).
+- **In-allocation build and evidence**: ambient build-affecting variables (`BENCH_BUILD_PROFILE`,
+  `FBENCH_FORK_EXTRA_FEATURES`, `FBENCH_OPENBLAS_SYSTEM`, `FBENCH_TARGET_CPU`,
+  `FBENCH_TARGET_FEATURES`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`) are cleared and logged so the
+  in-allocation build and `record_run.py` resolve identical target/profile/feature settings; `fbench`
+  is built with `CARGO_BUILD_JOBS=$(nproc)`, and `PINNED_EVIDENCE_DIR` is created per `SLURM_JOB_ID`
+  (retaining failure/rejection evidence on disk, #192).
 
 ## Profile placement status and unverified items
 
@@ -98,12 +106,12 @@ violation:
   `campaign_toolkit.allocation` already support `allocated` placement. However, both existing evo2
   profiles (`evo2-zen5-16c` in pinned `campaign-toolkit` and `evo2-zen5-16c-smt-off` in
   `benchmarks/profiles.yaml`) currently declare `placement: declared`, so `scripts/record_run.py`
-  will fail closed (`PINNED_PLACEMENT=allocated contradicts profile ...`) until an `allocated`
-  evo2 profile declaration is enabled once Slurm is live on `evo2`. Nothing silently records
-  `declared` / `pinned`.
+  will fail closed (`PINNED_PLACEMENT=allocated in the environment contradicts profile ...`) until an
+  `allocated` evo2 profile declaration is enabled once Slurm is live on `evo2`. Nothing silently
+  records `declared` / `pinned`.
 - **Not yet verified on live `evo2`**:
-  - actual `slurm.conf` (`MaxTime`, `PriorityTier` for `perf` vs `bench`, `--cpus-per-task=32` vs
-    SMT-off 16 CPUs, `--exclusive`),
+  - actual `slurm.conf` (`MaxTime`, `PriorityTier` for `perf` vs `bench`, `--cpus-per-task=16` vs
+    SMT-on 32 CPUs if `slurm.conf` exposes 32 logical CPUs, `--exclusive`),
   - live sysfs paths under Slurm cgroups and whether `scaling_max_freq=3000000` (from
-    `benchmarks/profiles.yaml` #229) still holds under the Slurm-managed `evo2` configuration,
+    `benchmarks/profiles.yaml:64-78`) still holds under the Slurm-managed `evo2` configuration,
   - host-side paths for MKL, AOCL, and the Python venv.
