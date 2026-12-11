@@ -29,6 +29,21 @@ All of these live here, not in the shared package: the package is pinned by revi
 first. The entry point is this script; `python -m campaign_toolkit.record_run`
 still bypasses the check, and inherits any exported `FBENCH_CELL_CAPS`/`FBENCH_CELL_OMIT`; the
 manifest's `harness_env` then records them, so the bypass is visible, not silent.
+
+Two more refusals live here, both of them "the recorder would have published a caveat instead":
+
+* A **sub-frozen timing budget** (#151). The campaign froze `--prime-ms 250 --reps 5` for v2
+  (docs/protocol-v2-baseline.md); a run below either still publishes, and its page and index row
+  say it is not comparable with the pages that met them. So the recorder refuses it unless the
+  operator says `--allow-sub-frozen`, and the refusal names both numbers -- the values the run
+  would use: the flag if given, else the toolkit's own default for it. The frozen values
+  themselves are the descriptor's (`timing.baseline`), never repeated here.
+* An **unstated compiler target** (#153). One `-C target-cpu` is one kernel -- the same `mul_add`
+  vectorises to `zmm` with six accumulators under `znver5` and to YMM with 129 stack accesses at
+  the toolchain's baseline -- and nothing recorded which one a page was built with. The target now
+  comes from the profile's `targets:` declaration in `benchmarks/profiles.yaml` and is exported to
+  the build (and recorded in `build.toolchain`), or the run is refused with the flag to pass:
+  `scripts/build_target.py` holds that rule, and the build script refuses it a second time.
 """
 import os
 import pathlib
@@ -41,7 +56,13 @@ from campaign_toolkit.campaign import load, run_spec
 from campaign_toolkit import record_run as _toolkit_record_run
 from campaign_toolkit.record_run import main as record_run_main
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import build_target  # noqa: E402
+
 CPU = "sys/devices/system/cpu"
+
+#: The recorder's own flag: record a budget below the frozen settings anyway (#151).
+SUB_FROZEN = "--allow-sub-frozen"
 
 
 def declared(profile):
@@ -110,6 +131,85 @@ def require_host(profile, root="/"):
                  f"{hostinfo.format_cpu_list(siblings[cpu])} here, the profile "
                  f"{hostinfo.format_cpu_list(profile_siblings(profile, cpu))} "
                  f"({len(bad)} of {len(siblings)} CPUs disagree). Nothing was written.")
+
+
+def flag_value(argv, name):
+    """The value of `--name <v>` or `--name=<v>` in `argv`, or None when argv gives no such flag."""
+    for index, token in enumerate(argv):
+        if token == name:
+            return argv[index + 1] if index + 1 < len(argv) else None
+        if token.startswith(f"{name}="):
+            return token.split("=", 1)[1]
+    return None
+
+
+def frozen_gate(argv, baseline=None, defaults=None):
+    """Refuse a sub-frozen timing budget unless `--allow-sub-frozen` says it is deliberate (#151).
+
+    Returns `argv` without the recorder's own flag, which the toolkit would refuse as unknown. The
+    budget judged is the one the run will be recorded with: the flag if given, else the toolkit's
+    own default for it (`--reps` 5, `--prime-ms` 500 in campaign_toolkit.record_run), so a run
+    cannot fall below the frozen settings by omitting the flag either. The numbers compared are the
+    descriptor's `timing.baseline`; this module holds none of them.
+    """
+    allowed = SUB_FROZEN in argv
+    argv = [token for token in argv if token != SUB_FROZEN]
+    frozen = baseline if baseline is not None else (descriptor.current().timing_baseline or {})
+    defaults = defaults or (5, 500)          # --reps, --prime-ms: the toolkit's own defaults
+    used = []
+    for name, default, key in (("--reps", defaults[0], "reps"),
+                               ("--prime-ms", defaults[1], "prime_ms")):
+        if not frozen.get(key):
+            return argv                       # nothing frozen to be below
+        text = flag_value(argv, name)
+        try:
+            value = default if text is None else int(text)
+        except ValueError:
+            return argv                       # the recorder's own argparse reports a bad value
+        if value < frozen[key]:
+            used.append((name, value, frozen[key]))
+    if not used:
+        return argv
+    numbers = "; ".join(f"{name} {value} < {frozen}" for name, value, frozen in used)
+    if allowed:
+        print(f"warning: sub-frozen timing budget recorded on purpose ({numbers}): the run is not "
+              f"comparable with the pages at the frozen v2 settings, and result/INDEX.md says so",
+              file=sys.stderr)
+        return argv
+    sys.exit(f"ERROR: the timing budget is below the campaign's frozen v2 settings: {numbers} "
+             f"(docs/protocol-v2-baseline.md). A run recorded that way reads a few percent fast, so "
+             f"its cells are not comparable with the pages that met the frozen settings -- which is "
+             f"how the 2026-11-22 ohtaka-fat pages were published (#151). Record with "
+             f"{' '.join(f'{name} {frozen}' for name, _, frozen in used)}, or pass {SUB_FROZEN} "
+             f"to record it anyway: the run then carries `sub-frozen` in result/INDEX.md and its "
+             f"timing line names the priming, the reps and the statistic. Nothing was written.")
+
+
+def apply_target(profile, root, environ=None):
+    """Give the build the compiler target the profile declares, or refuse an unstated one (#153).
+
+    The build inherits this process's environment, so the target is fixed here for a recorded run:
+    `RUSTFLAGS` (and `CARGO_ENCODED_RUSTFLAGS`, when one is set) carry the declared `-C target-cpu`
+    and `-C target-feature`, nothing for `default`, and the toolkit records them as
+    `build.toolchain` beside the manifest's binary hash. A `-C target-cpu` already in the
+    environment that contradicts the declaration is refused here rather than in the build, which is
+    after the allocation; `scripts/build_for_faer_rev.sh` refuses it a second time, for a build
+    started by hand.
+    """
+    environ = os.environ if environ is None else environ
+    try:
+        target = build_target.resolve(
+            profile["name"], path=pathlib.Path(root) / "benchmarks" / "profiles.yaml",
+            rustflags=environ.get("RUSTFLAGS", ""),
+            encoded_rustflags=environ.get("CARGO_ENCODED_RUSTFLAGS"))
+    except build_target.Refusal as refusal:
+        sys.exit(f"{refusal} Nothing was written.")
+    environ["RUSTFLAGS"] = target["rustflags"]
+    if target["encoded_rustflags"] is not None:
+        environ["CARGO_ENCODED_RUSTFLAGS"] = target["encoded_rustflags"]
+    print(f"compiler target: target-cpu {target['target_cpu']}, target-features "
+          f"{target['target_features']} (from {target['source']})", file=sys.stderr)
+    return target
 
 
 def harness_order(suite, ambient):
@@ -374,6 +474,8 @@ def main(argv=None, root=None, host_root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(root or pathlib.Path(__file__).resolve().parent.parent)
     profiles = descriptor.set_root(root).profiles()
+    # A sub-frozen timing budget is the operator's command line, so it is judged first (#151).
+    argv = frozen_gate(argv)
     # The profile is the recorder's first positional argument. Every declared profile named
     # anywhere in the arguments is a candidate, and two different ones are refused rather than
     # resolved: an option value (`--label`) that happens to name a profile would otherwise be
@@ -410,6 +512,7 @@ def main(argv=None, root=None, host_root="/"):
         # The recorder calls the harness with the static argv its descriptor declares, so the
         # profile reaches the harness through the environment it inherits.
         os.environ["FBENCH_PROFILE"] = profile["name"]
+        apply_target(profile, root)
         apply_placement(profile)
         if profile.get("os_shared"):
             allow_os_shared(profile)

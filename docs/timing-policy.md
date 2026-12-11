@@ -78,11 +78,14 @@ warm-up call; `fbench` measures the priming time instead, and the recorder recor
 the value it was asked for.
 
 A v2 run recorded with less than the frozen v2 settings (`--prime-ms 250 --reps 5`,
-[protocol-v2-baseline.md](protocol-v2-baseline.md) section 1) still publishes, but
-`benchmarks/campaign.yaml` `timing.baseline` marks it: its page header and its
-`result/INDEX.md` status say it is not comparable with the v2 pages that met them, and a
+[protocol-v2-baseline.md](protocol-v2-baseline.md) section 1) is refused by
+`scripts/record_run.py`, which names both numbers: such a run is recorded only when the operator
+passes `--allow-sub-frozen`, and then `benchmarks/campaign.yaml` `timing.baseline` marks it: its page
+header and its `result/INDEX.md` status say it is not comparable with the v2 pages that met them (the
+status reads `sub-frozen` and names the priming and the reps it used), and a
 verdict on its page also needs a ratio beyond 1.10x, because too little priming reads a few
-percent fast (the ohtaka-fat runs of #101 used 100 ms / 3 reps to fit a 30-minute queue; #109).
+percent fast (the ohtaka-fat runs of #101 used 100 ms / 3 reps to fit a 30-minute queue; #109,
+colmat-benchmark#151).
 The 1.10x is a judgement (about three times the ~3% measured at 150 ms; the bias at 100 ms
 was never measured), so the marking, not the margin, is what keeps such cells apart.
 
