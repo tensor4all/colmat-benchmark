@@ -86,6 +86,10 @@ class AllocationLineTest(unittest.TestCase):
 
 
 class AllocationLinesTest(unittest.TestCase):
+    def test_no_arms_has_no_allocation_line(self):
+        # #238 review: `arms[0]` raised IndexError on a page with no arms.
+        self.assertEqual(gen_comparison.allocation_lines([]), '')
+
     def test_every_unrecorded_arm_is_named(self):
         # #234 review: two arms that both predate the sidecar printed one line naming only MKL.
         lines = gen_comparison.allocation_lines(

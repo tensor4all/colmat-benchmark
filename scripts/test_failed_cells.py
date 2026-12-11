@@ -199,6 +199,14 @@ class MalformedManifestTest(RunDir):
         self.assertIn('status malformed', text)
         self.assertIn('evidence no evidence named', text)
 
+    def test_clear_of_a_malformed_entry_says_re_record(self):
+        # #238 review: a malformed entry has no CSV to re-run; the refusal must say so.
+        manifest(self.run, failed=[{'status': 137}])
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 'not a re-run')
+        self.assertIn('Re-record', str(raised.exception))
+        self.assertNotIn('Re-run it first', str(raised.exception))
+
 
 class ClearTest(RunDir):
     def test_clear_refuses_a_cell_that_was_not_rerun(self):
@@ -208,6 +216,14 @@ class ClearTest(RunDir):
             failed_cells.clear(self.run, 'flaky node')
         self.assertIn('has not been re-run', str(raised.exception))
         self.assertTrue(any(self.run.glob('*.failed.*')), 'the archive must stay')
+
+    def test_a_manifest_cannot_mark_itself_external_to_skip_the_csv_guard(self):
+        # #238 review: `external` is the scan's note about where an archive was found, not a
+        # manifest field. A manifest copy that writes it must still be refused for its missing CSV.
+        manifest(self.run, failed=[{'cell': STEM, 'status': 137, 'external': True}])
+        with self.assertRaises(SystemExit) as raised:
+            failed_cells.clear(self.run, 'not re-run')
+        self.assertIn('has not been re-run', str(raised.exception))
 
     def test_clear_keeps_the_archive_and_unblocks_publication(self):
         archive(self.run)
@@ -264,7 +280,8 @@ class ClearTest(RunDir):
 
     def test_clear_takes_an_evidence_archive_when_it_is_named(self):
         # #234 review: pinned.sh's no-CSV archive is `<evidence>/pinned.failed.*`; it has no
-        # run-dir CSV, so an explicit --cell is the only way through. The archive is kept.
+        # run-dir CSV, so explicit --cell and --evidence are the only way through. The archive is
+        # kept.
         evidence = self.root / 'evidence'
         archive(evidence, name='pinned.failed.abc123')
         entries = failed_cells.clear(self.run, 'the probe failed on another node',
@@ -285,6 +302,21 @@ class ClearTest(RunDir):
             failed_cells.clear(self.run, 'no cell named', evidence=[evidence])
         self.assertIn('--cell pinned', str(raised.exception))
         self.assertTrue((evidence / 'pinned.failed.abc123').is_dir())
+
+    def test_the_environment_fallback_alone_cannot_clear_an_evidence_archive(self):
+        # #238 review: `--cell` alone used to exempt any external archive found through the
+        # `${TMPDIR:-/tmp}` fallback, so an unrelated run's archive could be renamed and the guard
+        # pass. The explicit `--evidence` directory has to be named too.
+        evidence = self.root / 'evidence'
+        archive(evidence, name='pinned.failed.abc123')
+        manifest(self.run, failed=[{'cell': 'pinned', 'status': 137}])
+        with mock.patch.dict(os.environ, {'TMPDIR': str(evidence)}):
+            with self.assertRaises(SystemExit) as raised:
+                failed_cells.clear(self.run, 'not this run', cells=['pinned'])
+        self.assertIn('--evidence', str(raised.exception))
+        self.assertTrue((evidence / 'pinned.failed.abc123').is_dir())
+        self.assertFalse((self.run / 'cleared-cells.json').exists(),
+                         'nothing may be recorded')
 
     def test_a_cleared_collision_on_the_second_cell_renames_nothing(self):
         # #236 review: the `.cleared.` collision check moved into the pre-flight pass, so the

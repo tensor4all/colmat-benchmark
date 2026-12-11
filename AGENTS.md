@@ -169,9 +169,10 @@ It looks beside the CSVs *and* in the directory `pinned.sh` used when no CSV was
 (`--evidence`, `$PINNED_EVIDENCE_DIR`, the Slurm job's `failed-evidence`, else `$TMPDIR`). A cell
 that failed and was then re-run into the same run directory is unblocked only explicitly, with
 `failed_cells.py clear RUN_DIR --reason TEXT`: that refuses a cell whose CSV is absent (so it
-cannot hide a failure that produced no numbers), renames the archive `.cleared.` and keeps it, and
-records the reason in `cleared-cells.json`. The manifest is not edited; re-record for the page to
-match.
+cannot hide a failure that produced no numbers) - the one exception is an evidence archive outside
+the run directory, cleared only when `--cell` names it and `--evidence` points at it - renames the
+archive `.cleared.` and keeps it, and records the reason in `cleared-cells.json`. The manifest is
+not edited; re-record for the page to match.
 
 ## Coverage is data, not an apology
 

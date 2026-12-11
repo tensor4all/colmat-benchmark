@@ -178,6 +178,9 @@ def failed(run_dir: Path, evidence=()) -> list[dict]:
             out.append(rec)
     for index, cell in enumerate((manifest(run_dir) or {}).get("failed_cells") or [], 1):
         rec = dict(cell) if isinstance(cell, dict) else {}
+        # `external` is the scan's own note about where it found an archive; a manifest that
+        # writes it must not be able to claim the CSV exemption (#238 review).
+        rec.pop("external", None)
         stem = stem_of(rec.get("cell", "")) if isinstance(rec.get("cell"), str) else ""
         if not stem:
             # A malformed entry is still a failed cell: name it rather than dropping it and
@@ -266,8 +269,9 @@ def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None) -> list[d
 
     A cell is only clearable when its CSV is in the run directory, so a clear cannot hide a
     failure that was never re-measured. The one exception is an archive outside the run directory
-    that has no CSV at all (`pinned.failed.*`): it is cleared only when `--cell` names it, so the
-    operator asserts the re-run and the reason instead of the CSV. The archive is renamed
+    that has no CSV at all (`pinned.failed.*`): it is cleared only when `--cell` names it and
+    `--evidence` points at the directory holding it, so the operator asserts the re-run and the
+    reason instead of the CSV. The archive is renamed
     `.cleared.` (still there to read) and an entry naming the cell, the reason and the archive is
     added to `cleared-cells.json`. An archive that is not where the record says it is refuses the
     whole clear, before anything is renamed or written, rather than recording a path that does not
@@ -290,11 +294,16 @@ def clear(run_dir: Path, reason: str, cells=(), evidence=(), now=None) -> list[d
     for rec in records:
         if (run_dir / f"{rec['stem']}.csv").is_file():
             continue
+        if rec.get("malformed"):
+            raise SystemExit(
+                f"ERROR: refusing to clear {rec['stem']}: the manifest entry is malformed, so "
+                f"there is no CSV to re-run. Re-record the run. Nothing was cleared.")
         if rec.get("external"):
-            if cells:
+            if cells and evidence:
                 # An evidence-directory archive (#185 item 2) is named `pinned.failed.*` when no
                 # CSV was declared; there is no run-dir CSV to check, so the explicit `--cell`
-                # name and the reason are the operator's assertion.
+                # name, the explicit `--evidence` directory and the reason are the operator's
+                # assertion. The environment fallback alone is not enough (#238 review).
                 continue
             raise SystemExit(
                 f"ERROR: refusing to clear {rec['stem']}: it is an evidence archive outside "

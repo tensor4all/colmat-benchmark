@@ -342,6 +342,8 @@ def allocation_lines(arms):
     Two arms that predate the sidecar both have no record; naming only the first would under-state
     which arms are unrecorded, so every unrecorded arm gets its own line.
     """
+    if not arms:
+        return ''
     first = recorded_allocation(arms[0]['manifest'])
     lines = [allocation_line(arms[0])]
     for arm in arms[1:]:
