@@ -20,12 +20,20 @@ fraction over a few seconds. This script implements that observation on
 Linux with the standard library only.
 
     idle_cpus.py pick N [--seconds S] [--max-busy F]   # prints e.g. 8,9,10,11
-    idle_cpus.py check CPUS [--seconds S] [--max-busy F]
+    idle_cpus.py check CPUS [--seconds S] [--max-busy F] [--own PID ...]
     idle_cpus.py who CPUS --own PID [--own PID ...]   # running threads on CPUS: own tree vs foreign
 
 `pick` exits 2 when no L3 domain has N idle CPUs; `check` exits 1 when a CPU
 or one of its siblings is busy. Both exit 3 off Linux (CPU affinity is
 Linux-only): record that pinning was unavailable instead.
+
+`check --own` takes this run's own process tree - the pids given, and every process below them: the
+recorder, the wrapper, this checker - out of the time it judges (#231). A row whose measured set is
+every online CPU has no CPU left to put the observer on, so the observer's own CPU time would
+otherwise reject the very cell it is observing. The own tree's CPU time over the window is
+subtracted from the CPU each of its threads last ran on, never more than that CPU was busy;
+whatever is still above the threshold rejects the row, so a foreign process on a measured CPU is
+still busy and still rejects it.
 """
 from __future__ import annotations
 
@@ -124,15 +132,41 @@ def pick(root: Path, n: int, frac: dict[int, float], max_busy: float) -> list[in
     return None if best is None else best[:n]
 
 
-def parse_stat(text: str) -> tuple[str, str, int, int]:
-    """`/proc/.../stat` -> (comm, state, ppid, last cpu); comm may contain spaces and parentheses."""
+def parse_stat(text: str) -> tuple[str, str, int, int, int]:
+    """`/proc/.../stat` -> (comm, state, ppid, last cpu, utime+stime).
+
+    comm may contain spaces and parentheses; the ticks are the thread's own CPU time in USER_HZ
+    jiffies, the unit `proc/stat` reports in too, so the two can be subtracted.
+    """
     head, _, tail = text.rpartition(")")
-    f = tail.split()  # f[0] state (field 3), f[1] ppid (field 4), f[36] processor (field 39)
-    return head.partition("(")[2], f[0], int(f[1]), int(f[36])
+    f = tail.split()  # f[0] state (3), f[1] ppid (4), f[11] utime (14), f[12] stime (15), f[36] processor (39)
+    return head.partition("(")[2], f[0], int(f[1]), int(f[36]), int(f[11]) + int(f[12])
 
 
-def running_threads(root: Path, cpus: set[int]) -> list[tuple[int, int, str]]:
-    """(pid, tid, comm) of threads in state R whose last CPU is in `cpus`.
+def lineage(root: Path) -> dict[int, int]:
+    """pid -> parent pid, for every process under `proc` that can be read."""
+    out: dict[int, int] = {}
+    for pdir in (root / "proc").iterdir():
+        if pdir.name.isdigit():
+            try:
+                out[int(pdir.name)] = parse_stat((pdir / "stat").read_text())[2]
+            except (OSError, IndexError, ValueError):
+                pass
+    return out
+
+
+def is_own(pid: int, own: list[int] | tuple[int, ...], ppids: dict[int, int]) -> bool:
+    """Is `pid` one of `own`, or a process below one of them (its subtree)?"""
+    seen = 0
+    while pid > 1 and seen < 64:
+        if pid in own:
+            return True
+        pid, seen = ppids.get(pid, 0), seen + 1
+    return False
+
+
+def threads(root: Path) -> list[tuple[int, int, str, str, int, int]]:
+    """(pid, tid, comm, state, last cpu, utime+stime) of every thread readable under `proc`.
 
     Reads `proc/<pid>/task/<tid>/stat` only (no new dependency); a thread that exits mid-scan is skipped.
     """
@@ -146,38 +180,92 @@ def running_threads(root: Path, cpus: set[int]) -> list[tuple[int, int, str]]:
             continue
         for t in tasks:
             try:
-                comm, state, _, cpu = parse_stat((t / "stat").read_text())
+                comm, state, _, cpu, ticks = parse_stat((t / "stat").read_text())
             except (OSError, IndexError, ValueError):
                 continue
-            if state == "R" and cpu in cpus:
-                out.append((int(pdir.name), int(t.name), comm))
+            out.append((int(pdir.name), int(t.name), comm, state, cpu, ticks))
+    return out
+
+
+def running_threads(root: Path, cpus: set[int]) -> list[tuple[int, int, str]]:
+    """(pid, tid, comm) of threads in state R whose last CPU is in `cpus`."""
+    return [(pid, tid, comm) for pid, tid, comm, state, cpu, _ in threads(root)
+            if state == "R" and cpu in cpus]
+
+
+def own_threads(root: Path, own: list[int], ppids: dict[int, int]) -> dict[int, tuple[int, int]]:
+    """tid -> (last cpu, utime+stime) for every thread of this run's own process tree."""
+    return {tid: (cpu, ticks) for pid, tid, _, _, cpu, ticks in threads(root) if is_own(pid, own, ppids)}
+
+
+def own_cpu_ticks(before: dict[int, tuple[int, int]], after: dict[int, tuple[int, int]]) -> dict[int, int]:
+    """The own tree's CPU time (jiffies) per CPU: the CPU each thread last ran on when the window closed.
+
+    A thread that did not exist when the window opened contributes nothing; one that migrated within
+    the window is charged to where it ended, which `check_cpus` clamps to what that CPU was busy.
+    """
+    out: dict[int, int] = {}
+    for tid, (cpu, ticks) in after.items():
+        used = ticks - before.get(tid, (cpu, ticks))[1]
+        if used > 0:
+            out[cpu] = out.get(cpu, 0) + used
     return out
 
 
 def busy_threads_line(root: Path, cpu_list: str, own: list[int]) -> str:
     """One line naming who ran on the measured CPUs: `pid/tid: comm`, own tree first, then foreign."""
     cpus = set(with_cache_peers(root, parse_cpu_list(cpu_list)))
-    threads = running_threads(root, cpus)
-    ppids = {}
-    for pdir in (root / "proc").iterdir():
-        if pdir.name.isdigit():
-            try:
-                ppids[int(pdir.name)] = parse_stat((pdir / "stat").read_text())[2]
-            except (OSError, IndexError, ValueError):
-                pass
-
-    def is_own(pid: int) -> bool:
-        seen = 0
-        while pid > 1 and seen < 64:
-            if pid in own:
-                return True
-            pid, seen = ppids.get(pid, 0), seen + 1
-        return False
-
-    mine = sorted(f"{p}/{t}: {c}" for p, t, c in threads if is_own(p))
-    foreign = sorted(f"{p}/{t}: {c}" for p, t, c in threads if not is_own(p))
+    running = running_threads(root, cpus)
+    ppids = lineage(root)
+    mine = sorted(f"{p}/{t}: {c}" for p, t, c in running if is_own(p, own, ppids))
+    foreign = sorted(f"{p}/{t}: {c}" for p, t, c in running if not is_own(p, own, ppids))
     return (f"idle_cpus: running on cpus {cpu_list}: own tree ({len(mine)}) [{'; '.join(mine)}]; "
             f"foreign ({len(foreign)}) [{'; '.join(foreign)}]")
+
+
+def check_cpus(root: Path, cpu_list: str, seconds: float, max_busy: float,
+               own: list[int] | tuple[int, ...] = (), sleep=time.sleep, out=None) -> int:
+    """The idle verdict for `cpu_list`: 0 when quiet, 1 when a measured CPU or a cache peer is busy.
+
+    This run's own process tree (`own`) is not foreign load (#231): its CPU time over the window is
+    taken out of what the CPU it last ran on was busy, and never more than that CPU was busy.
+    Everything else stays: a foreign process's time is not ours to subtract, so a CPU still above
+    the threshold after the exclusion rejects the row.
+    """
+    out = sys.stderr if out is None else out
+    requested = parse_cpu_list(cpu_list)
+    cpus = with_cache_peers(root, requested)
+    before = own_threads(root, list(own), lineage(root))
+    t0 = read_times(root)
+    sleep(seconds)
+    t1 = read_times(root)
+    mine = own_cpu_ticks(before, own_threads(root, list(own), lineage(root)))
+    frac: dict[int, float] = {}
+    excused: dict[int, float] = {}
+    for c in cpus:
+        mark = "" if c in requested else " (cache peer)"
+        if c not in t1:
+            frac[c] = 1.0  # a CPU whose time cannot be read is not evidence that it was idle
+            print(f"cpu{c} busy=1.000 unreadable{mark}", file=out)
+            continue
+        busy1, tot1 = t1[c]
+        busy0, tot0 = t0.get(c, (busy1, tot1))
+        dt = tot1 - tot0
+        raw = (busy1 - busy0) / dt if dt > 0 else 0.0
+        own_frac = min(mine.get(c, 0), busy1 - busy0) / dt if dt > 0 else 0.0
+        frac[c] = raw - own_frac
+        if own_frac > 0:
+            excused[c] = own_frac
+        own_note = f" own={own_frac:.3f}" if own_frac > 0 else ""
+        print(f"cpu{c} busy={raw:.3f}{own_note}{mark}", file=out)
+    if excused:
+        print(f"idle_cpus: excluded this run's own tree from the verdict (#231): "
+              f"{sum(excused.values()):.3f} of a core on cpus {sorted(excused)}", file=out)
+    busy = sorted(c for c in cpus if frac.get(c, 1.0) > max_busy)
+    if busy:
+        print(f"idle_cpus: busy CPUs {busy}", file=out)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep) -> int:
@@ -191,6 +279,9 @@ def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep
         p.add_argument("arg", help="number of CPUs (pick) or a CPU list (check)")
         p.add_argument("--seconds", type=float, default=DEFAULT_SECONDS)
         p.add_argument("--max-busy", type=float, default=DEFAULT_MAX_BUSY)
+        if name == "check":
+            p.add_argument("--own", type=int, action="append", default=[],
+                           help="a pid whose subtree is this run's own, not foreign load (#231)")
     a = ap.parse_args(argv)
     if not (root / "proc/stat").exists() or (root == Path("/") and not sys.platform.startswith("linux")):
         print("idle_cpus: not Linux; CPU pinning is unavailable on this host", file=sys.stderr)
@@ -198,25 +289,15 @@ def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep
     if a.cmd == "who":
         print(busy_threads_line(root, a.arg, a.own), file=sys.stderr)
         return 0
+    if a.cmd == "check":
+        return check_cpus(root, a.arg, a.seconds, a.max_busy, a.own, sleep)
     frac = busy_fractions(root, a.seconds, sleep)
-    if a.cmd == "pick":
-        got = pick(root, int(a.arg), frac, a.max_busy)
-        if got is None:
-            print(f"idle_cpus: no L3 domain has {a.arg} idle CPUs (max busy {a.max_busy})", file=sys.stderr)
-            return 2
-        print(",".join(map(str, got)))
-        return 0
-    requested = parse_cpu_list(a.arg)
-    cpus = with_cache_peers(root, requested)
-    busy = {c: frac.get(c, 1.0) for c in cpus if frac.get(c, 1.0) > a.max_busy}
-    for c in cpus:
-        mark = "" if c in requested else " (cache peer)"
-        print(f"cpu{c} busy={frac.get(c, 1.0):.3f}{mark}", file=sys.stderr)
-    if busy:
-        print(f"idle_cpus: busy CPUs {sorted(busy)}", file=sys.stderr)
-        return 1
+    got = pick(root, int(a.arg), frac, a.max_busy)
+    if got is None:
+        print(f"idle_cpus: no L3 domain has {a.arg} idle CPUs (max busy {a.max_busy})", file=sys.stderr)
+        return 2
+    print(",".join(map(str, got)))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

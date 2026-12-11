@@ -87,6 +87,12 @@ jobs:
           python3 scripts/test_cpu_sets.py -v
           python3 scripts/test_placement.py -v
           python3 scripts/test_cell_policy.py -v
+      - name: The idle guard does not judge the run's own tree as foreign load (#231)
+        # The verdict on a row measured on every online CPU: accepted when only the run's own tree is
+        # on the measured CPUs, rejected when a foreign process is; the fake /proc keeps it hermetic.
+        run: |
+          python3 scripts/test_idle_cpus_check.py -v
+          python3 scripts/test_idle_cpus_who.py -v
       - name: Every recorded run manifest validates
         run: |
           # `zen5-cpu` is retired (docs/zen5-cpu-retired.md): no suite lists it, so the validator

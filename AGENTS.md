@@ -112,7 +112,10 @@ a per-revision target directory would let a second recorder build another revisi
 measurement. Every timing goes through this repository's protocol script
 (`benchmarks/scripts/pinned.sh`, which the harness owns because colmat has no `benchmarks/` directory
 of its own); it pins the cores and checks that those cores **and their SMT siblings** were idle
-before and after, and a run spoiled by other load is rejected, not published.
+before and after, and a run spoiled by other load is rejected, not published. The
+run's own tree (the wrapper, the recorder that launched it and the checker) is not
+that load: its CPU time is subtracted from the window, so a row measured on every
+online CPU cannot reject itself (#231).
 Rejected stdout/CSV and detailed guard output are retained in a unique archive;
 the recorder declares the effective CSV with `PINNED_CSV`. Direct callers writing
 a CSV must declare it too. Archives are evidence, not additional accepted samples.
