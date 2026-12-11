@@ -198,6 +198,12 @@ busy before and after, 3 attempts. A spoiled run is discarded, not
 published. The recorder holds one campaign-level lock across build, verify and
 timing, so no second recorder builds another revision while a measurement runs;
 unrelated workloads remain an operator precondition, and that includes the observing side itself.
+The guard does not count the run's **own tree** as that load (#231): `pinned.sh` tells the checker
+which pids are this run's own (itself and the recorder that launched it), and the checker subtracts
+that tree's CPU time from the busy time it judges, per CPU and never more than that CPU was busy.
+That is what lets a row whose measured set is every online CPU - where the observing side has nowhere
+else to go - pass its own idle gate; everything still above the threshold afterwards rejects the row,
+so a foreign process on a measured CPU is unaffected.
 Where the machine has an L3 group large enough, a cell's measured threads share one L3 domain; the
 agent, the recorder and the guard checker belong on the CPUs outside it. `record_run.py` derives both
 sets from the machine topology, refuses to start when its own affinity overlaps the measured set (SMT

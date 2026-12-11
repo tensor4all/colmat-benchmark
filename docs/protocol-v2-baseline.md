@@ -55,7 +55,14 @@ checkouts; those pages are not evidence about `bfe4041` and were not re-recorded
 - **The idle guard watches whole L3 domains**, SMT siblings and cache peers
   included, so a partially filled domain cannot hide unrelated work. 3 s window,
   `max_busy=0.05`, `PINNED_RETRIES=8`, `PINNED_WAIT=30`; a rejected attempt is
-  discarded and re-run on the same schedule, never selected by its numbers.
+  discarded and re-run on the same schedule, never selected by its numbers. The
+  guard subtracts the run's **own process tree** - `pinned.sh`, the recorder that
+  launched it and this checker, with everything below them - from the busy time it
+  judges, by that tree's CPU time per CPU over the window, so a row whose measured
+  set is every online CPU cannot reject itself for the observer it has nowhere to
+  park (#231). Nothing else is excused: whatever is still above the threshold after
+  the subtraction rejects the row, so a foreign process on a measured CPU is still
+  busy, and the guard log names the CPU time it excused.
 - One campaign lock, build-then-verify-then-time, no build while a measurement
   runs, abort on any failure with the artifacts preserved.
 
