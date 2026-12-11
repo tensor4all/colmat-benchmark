@@ -32,7 +32,10 @@ import pathlib
 import shlex
 import sys
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 DEFAULT = "default"
 # The two codegen keys a kernel is named by: `-C target-cpu=` and `-C target-feature=`.
@@ -60,6 +63,11 @@ def declared(profile, path=None):
     path = pathlib.Path(path or profiles_file())
     if not profile:
         return None, None
+    if yaml is None:
+        raise Refusal(
+            f"ERROR: {sys.executable} has no PyYAML (`yaml`), required to read {path} "
+            f"(colmat-benchmark#153); activate the campaign venv (requirements.txt) or set "
+            f"FBENCH_PYTHON to an interpreter with PyYAML")
     try:
         doc = yaml.safe_load(path.read_text()) or {}
     except OSError as error:
@@ -90,8 +98,9 @@ def declared(profile, path=None):
 def split_flags(tokens):
     """`(the tokens without a target key, {'cpu': value, 'features': value})`.
 
-    Reads `-C target-cpu=X`, `-Ctarget-cpu=X` and `--codegen target-cpu=X`, which are the three
-    spellings rustc takes; anything else is left in the token list untouched.
+    Reads `-C target-cpu=X`, `-C target-cpu X`, `-Ctarget-cpu=X`, `-Ctarget-cpu X`,
+    `--codegen target-cpu=X`, `--codegen=target-cpu=X`, and `--codegen target-cpu X`
+    (and the same spellings for `target-feature`); anything else is left untouched.
     """
     kept, found, i = [], {}, 0
     while i < len(tokens):
@@ -102,11 +111,16 @@ def split_flags(tokens):
             pair = token.split("=", 1)[1]
         elif token.startswith("-C") and token != "-C":
             pair = token[2:]
-        key, sep, value = pair.partition("=") if pair else ("", "", "")
-        if sep and key in KEYS:
-            found[KEYS[key]] = value
-            i += width
-            continue
+        if pair:
+            key, sep, value = pair.partition("=")
+            if sep and key in KEYS:
+                found[KEYS[key]] = value
+                i += width
+                continue
+            if not sep and key in KEYS and i + width < len(tokens):
+                found[KEYS[key]] = tokens[i + width]
+                i += width + 1
+                continue
         kept.append(token)
         i += 1
     return kept, found
@@ -119,22 +133,29 @@ def resolve(profile=None, target_cpu=None, target_features=None, rustflags="",
     `profile` is the hardware profile the build is for (None for a build that is nobody's), and
     the two `target_*` arguments override its declaration. Returns `target_cpu`,
     `target_features`, `source`, `flags` (the tokens added to the ambient ones), `rustflags` and
-    `encoded_rustflags` (the final strings; the latter is None when the caller had none).
+    `encoded_rustflags` (the final strings; the latter is None when the caller had none or when
+    it would be empty, so callers unset `CARGO_ENCODED_RUSTFLAGS` instead of leaving an empty
+    value that would make cargo ignore `RUSTFLAGS`).
     """
     path = pathlib.Path(path or profiles_file())
     declared_cpu, declared_features = declared(profile, path)
     cpu = target_cpu or declared_cpu
     features = target_features or declared_features or DEFAULT
     if not cpu:
-        where = (f"profile {profile!r} declares no `targets.{profile}.target_cpu` in {path}"
-                 if profile else "no hardware profile was named")
+        if profile:
+            where = f"profile {profile!r} declares no `targets.{profile}.target_cpu` in {path}"
+            how = (f"Pass `--target-cpu default` to build for that baseline (or `--target-cpu <cpu>` "
+                   f"with `--target-features <list>`), or declare `targets.{profile}` in {path}.")
+        else:
+            where = "no hardware profile was named (neither `--target-profile` nor `$FBENCH_PROFILE`)"
+            how = (f"Pass `--target-profile <profile>` (e.g. `--target-profile ohtaka-fat`) to use "
+                   f"the target declared in {path}, or `--target-cpu default` (or `--target-cpu <cpu>` "
+                   f"with `--target-features <list>`) for a one-off build.")
         raise Refusal(
             f"ERROR: this build does not name its compiler target: {where}, and no --target-cpu "
             f"was given. cargo would compile for the toolchain's own baseline without saying so, "
             f"and two pages behind the same binary hash would then be different kernels "
-            f"(colmat-benchmark#153). Pass `--target-cpu default` to build for that baseline (or "
-            f"`--target-cpu <cpu>` with `--target-features <list>`), or declare the target for the "
-            f"profile in {path}.")
+            f"(colmat-benchmark#153). {how}")
     source = "flag" if (target_cpu or target_features) else f"profile:{profile}"
     # The same thing for a sentence: `profile:ohtaka-fat` is a record value, not prose.
     origin = "the flags" if source == "flag" else f"profile {profile!r}"
@@ -156,7 +177,7 @@ def resolve(profile=None, target_cpu=None, target_features=None, rustflags="",
         flags.append(f"-C target-feature={features}")
     final = kept + flags
     encoded = None
-    if encoded_rustflags is not None:
+    if encoded_rustflags:
         encoded_kept, encoded_found = split_flags(encoded_rustflags.split("\x1f"))
         for key, have, want in (("target-cpu", encoded_found.get("cpu"), cpu),
                                 ("target-feature", encoded_found.get("features"), features)):
@@ -168,7 +189,8 @@ def resolve(profile=None, target_cpu=None, target_features=None, rustflags="",
                     f"name the target you mean with `--target-cpu`/`--target-features`.")
         # `-C target-cpu=X` is the same two codegen tokens the encoded form separates by \x1f.
         added = [part for flag in flags for part in flag.split(" ", 1)]
-        encoded = "\x1f".join(encoded_kept + added)
+        encoded_final = encoded_kept + added
+        encoded = "\x1f".join(encoded_final) if encoded_final else None
     return {"target_cpu": cpu, "target_features": features, "source": source, "flags": flags,
             "rustflags": " ".join(final), "encoded_rustflags": encoded}
 

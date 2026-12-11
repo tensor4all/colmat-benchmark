@@ -143,19 +143,40 @@ def flag_value(argv, name):
     return None
 
 
+def timing_defaults(desc=None):
+    """`(--reps, --prime-ms)` defaults `campaign_toolkit.record_run` uses for this campaign.
+
+    Derived from the descriptor's `timing:` block (`timing.get('reps', 5)`,
+    `timing.get('prime_ms', 500)`), matching `campaign_toolkit.record_run.main` so the numbers are
+    never restated in two places.
+    """
+    if desc is None:
+        try:
+            desc = descriptor.current()
+        except descriptor.DescriptorError:
+            desc = None
+    timing = (desc.get("timing") or {}) if desc is not None else {}
+    return timing.get("reps", 5), timing.get("prime_ms", 500)
+
+
 def frozen_gate(argv, baseline=None, defaults=None):
     """Refuse a sub-frozen timing budget unless `--allow-sub-frozen` says it is deliberate (#151).
 
     Returns `argv` without the recorder's own flag, which the toolkit would refuse as unknown. The
     budget judged is the one the run will be recorded with: the flag if given, else the toolkit's
-    own default for it (`--reps` 5, `--prime-ms` 500 in campaign_toolkit.record_run), so a run
-    cannot fall below the frozen settings by omitting the flag either. The numbers compared are the
-    descriptor's `timing.baseline`; this module holds none of them.
+    own default derived from the descriptor's `timing:` block, so a run cannot fall below the
+    frozen settings by omitting the flag either. The numbers compared are the descriptor's
+    `timing.baseline`; this module holds none of them.
     """
     allowed = SUB_FROZEN in argv
     argv = [token for token in argv if token != SUB_FROZEN]
-    frozen = baseline if baseline is not None else (descriptor.current().timing_baseline or {})
-    defaults = defaults or (5, 500)          # --reps, --prime-ms: the toolkit's own defaults
+    desc = None
+    if baseline is None:
+        desc = descriptor.current()
+        frozen = desc.timing_baseline or {}
+    else:
+        frozen = baseline
+    defaults = timing_defaults(desc) if defaults is None else defaults
     used = []
     for name, default, key in (("--reps", defaults[0], "reps"),
                                ("--prime-ms", defaults[1], "prime_ms")):
@@ -185,21 +206,63 @@ def frozen_gate(argv, baseline=None, defaults=None):
              f"timing line names the priming, the reps and the statistic. Nothing was written.")
 
 
-def apply_target(profile, root, environ=None):
-    """Give the build the compiler target the profile declares, or refuse an unstated one (#153).
+def pop_target_flags(argv):
+    """Strip `--target-cpu` and `--target-features` from `argv`, returning `(cpu, features, rest)`.
+
+    `campaign_toolkit.record_run` does not know these flags (#153): this shim parses them, passes
+    them to `apply_target()` (which also exports `FBENCH_TARGET_CPU` / `FBENCH_TARGET_FEATURES` for
+    `scripts/build_for_faer_rev.sh`), and hands the remaining tokens to the toolkit.
+    """
+    cpu = features = None
+    rest, i = [], 0
+    while i < len(argv):
+        token = argv[i]
+        if token in ("--target-cpu", "--target-features"):
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                sys.exit(f"ERROR: {token} requires a non-empty value. Nothing was written.")
+            if token == "--target-cpu":
+                cpu = argv[i + 1]
+            else:
+                features = argv[i + 1]
+            i += 2
+            continue
+        if token.startswith("--target-cpu="):
+            value = token.split("=", 1)[1]
+            if not value.strip():
+                sys.exit("ERROR: --target-cpu requires a non-empty value. Nothing was written.")
+            cpu = value
+            i += 1
+            continue
+        if token.startswith("--target-features="):
+            value = token.split("=", 1)[1]
+            if not value.strip():
+                sys.exit("ERROR: --target-features requires a non-empty value. Nothing was written.")
+            features = value
+            i += 1
+            continue
+        rest.append(token)
+        i += 1
+    return cpu, features, rest
+
+
+def apply_target(profile, root, environ=None, target_cpu=None, target_features=None):
+    """Give the build the compiler target the profile declares (or CLI overrides), or refuse (#153).
 
     The build inherits this process's environment, so the target is fixed here for a recorded run:
-    `RUSTFLAGS` (and `CARGO_ENCODED_RUSTFLAGS`, when one is set) carry the declared `-C target-cpu`
-    and `-C target-feature`, nothing for `default`, and the toolkit records them as
-    `build.toolchain` beside the manifest's binary hash. A `-C target-cpu` already in the
-    environment that contradicts the declaration is refused here rather than in the build, which is
-    after the allocation; `scripts/build_for_faer_rev.sh` refuses it a second time, for a build
-    started by hand.
+    `RUSTFLAGS` (and `CARGO_ENCODED_RUSTFLAGS`, when non-empty; an empty one is removed so cargo
+    does not drop `RUSTFLAGS`) carry the declared `-C target-cpu` and `-C target-feature`, nothing
+    for `default`, and the toolkit records them as `build.toolchain` beside the manifest's binary
+    hash. Explicit `--target-cpu` / `--target-features` overrides are forwarded through
+    `FBENCH_TARGET_CPU` / `FBENCH_TARGET_FEATURES` so `scripts/build_for_faer_rev.sh` resolves the
+    same target. A `-C target-cpu` already in the environment that contradicts the declaration is
+    refused here rather than in the build, which is after the allocation;
+    `scripts/build_for_faer_rev.sh` refuses it a second time, for a build started by hand.
     """
     environ = os.environ if environ is None else environ
     try:
         target = build_target.resolve(
-            profile["name"], path=pathlib.Path(root) / "benchmarks" / "profiles.yaml",
+            profile["name"], target_cpu=target_cpu, target_features=target_features,
+            path=pathlib.Path(root) / "benchmarks" / "profiles.yaml",
             rustflags=environ.get("RUSTFLAGS", ""),
             encoded_rustflags=environ.get("CARGO_ENCODED_RUSTFLAGS"))
     except build_target.Refusal as refusal:
@@ -207,6 +270,15 @@ def apply_target(profile, root, environ=None):
     environ["RUSTFLAGS"] = target["rustflags"]
     if target["encoded_rustflags"] is not None:
         environ["CARGO_ENCODED_RUSTFLAGS"] = target["encoded_rustflags"]
+    else:
+        environ.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    for name, value in (("FBENCH_TARGET_CPU", target_cpu),
+                        ("FBENCH_TARGET_FEATURES", target_features)):
+        if value:
+            environ[name] = value
+        else:
+            environ.pop(name, None)
+    environ.setdefault("FBENCH_PYTHON", sys.executable)
     print(f"compiler target: target-cpu {target['target_cpu']}, target-features "
           f"{target['target_features']} (from {target['source']})", file=sys.stderr)
     return target
@@ -476,6 +548,8 @@ def main(argv=None, root=None, host_root="/"):
     profiles = descriptor.set_root(root).profiles()
     # A sub-frozen timing budget is the operator's command line, so it is judged first (#151).
     argv = frozen_gate(argv)
+    # Strip the recorder's own compiler-target overrides before matching profile/suite tokens (#153).
+    target_cpu, target_features, argv = pop_target_flags(argv)
     # The profile is the recorder's first positional argument. Every declared profile named
     # anywhere in the arguments is a candidate, and two different ones are refused rather than
     # resolved: an option value (`--label`) that happens to name a profile would otherwise be
@@ -498,7 +572,8 @@ def main(argv=None, root=None, host_root="/"):
     # first, unconditionally, so an argv this shim cannot resolve to a suite (a path, an unknown alias)
     # runs with no policy rather than with an ambient one. The manifest records both names
     # (`measured.recorded_env`), so what ran is on the page either way (#189, #190).
-    for name in ("FBENCH_CELL_CAPS", "FBENCH_CELL_OMIT"):
+    for name in ("FBENCH_CELL_CAPS", "FBENCH_CELL_OMIT",
+                 "FBENCH_TARGET_CPU", "FBENCH_TARGET_FEATURES"):
         os.environ.pop(name, None)
     if suites:
         order = harness_order(load(d.suite_path(suites[0])), os.environ.get("FBENCH_ORDER"))
@@ -512,7 +587,7 @@ def main(argv=None, root=None, host_root="/"):
         # The recorder calls the harness with the static argv its descriptor declares, so the
         # profile reaches the harness through the environment it inherits.
         os.environ["FBENCH_PROFILE"] = profile["name"]
-        apply_target(profile, root)
+        apply_target(profile, root, target_cpu=target_cpu, target_features=target_features)
         apply_placement(profile)
         if profile.get("os_shared"):
             allow_os_shared(profile)

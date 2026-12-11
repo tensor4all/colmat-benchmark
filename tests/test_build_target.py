@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import build_target  # noqa: E402
 import gen_index  # noqa: E402
 import record_run  # noqa: E402
-from campaign_toolkit import hostinfo  # noqa: E402
+from campaign_toolkit import descriptor, hostinfo  # noqa: E402
 
 BUILD_SCRIPT = ROOT / 'scripts/build_for_faer_rev.sh'
 
@@ -61,6 +61,7 @@ class BuildTargetRuleTest(unittest.TestCase):
             build_target.resolve(None)
         message = str(caught.exception)
         self.assertIn('does not name its compiler target', message)
+        self.assertIn('--target-profile <profile>', message)
         self.assertIn('--target-cpu', message)
         self.assertIn('benchmarks/profiles.yaml', message)
 
@@ -120,6 +121,34 @@ class BuildTargetRuleTest(unittest.TestCase):
                 build_target.resolve('probe', path=path,
                                      encoded_rustflags='-C\x1ftarget-cpu=default')
 
+    def test_empty_encoded_rustflags_returns_none_so_callers_unset_it(self):
+        # Cargo prefers a set-but-empty CARGO_ENCODED_RUSTFLAGS over RUSTFLAGS, so resolve()
+        # returns None rather than '' and callers unset the variable instead of letting cargo drop
+        # a declared non-default target.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = profiles_file(tmp, {'probe': {'target_cpu': 'znver5'}})
+            resolved = build_target.resolve('probe', path=path, encoded_rustflags='')
+        self.assertIsNone(resolved['encoded_rustflags'])
+        self.assertEqual(resolved['rustflags'], '-C target-cpu=znver5')
+
+    def test_space_separated_codegen_target_flags_are_parsed_and_refused(self):
+        kept, found = build_target.split_flags(
+            ['-C', 'link-arg=-Wl,-z,now', '-C', 'target-cpu', 'znver2',
+             '--codegen', 'target-feature', '+avx2'])
+        self.assertEqual(kept, ['-C', 'link-arg=-Wl,-z,now'])
+        self.assertEqual(found, {'cpu': 'znver2', 'features': '+avx2'})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = profiles_file(tmp, {'probe': {'target_cpu': 'znver5'}})
+            with self.assertRaises(build_target.Refusal) as caught:
+                build_target.resolve('probe', path=path, rustflags='-C target-cpu znver2')
+            self.assertIn('RUSTFLAGS asks for `-C target-cpu=znver2`', str(caught.exception))
+            with self.assertRaises(build_target.Refusal):
+                build_target.resolve('probe', path=path,
+                                     encoded_rustflags='-C\x1ftarget-cpu\x1fznver2')
+            agreed = build_target.resolve('probe', path=path,
+                                          rustflags='-C link-arg=-Wl,-z,now -C target-cpu znver5')
+            self.assertEqual(agreed['rustflags'], '-C link-arg=-Wl,-z,now -C target-cpu=znver5')
+
     def test_the_declaration_names_the_two_values_the_profile_schema_does_not_carry(self):
         doc = yaml.safe_load((ROOT / 'benchmarks/profiles.yaml').read_text())
         for name, entry in sorted(doc['targets'].items()):
@@ -161,14 +190,51 @@ class BuildTargetRuleTest(unittest.TestCase):
             env = {**os.environ, 'FBENCH_PROFILE': '', 'RUSTFLAGS': '',
                    'PATH': f"{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}"}
             env.pop('CARGO_ENCODED_RUSTFLAGS', None)
+            env.pop('FBENCH_TARGET_CPU', None)
+            env.pop('FBENCH_TARGET_FEATURES', None)
+            env.pop('FBENCH_PYTHON', None)
             done = subprocess.run(
                 ['bash', str(BUILD_SCRIPT), '--checkout', f'{tmp}/fork',
                  '--upstream', f'{tmp}/upstream', '--vendor', 'none', '--out', str(out_file)],
                 capture_output=True, text=True, env=env)
             self.assertNotEqual(done.returncode, 0)
+            self.assertIn('--target-profile <profile>', done.stderr)
             self.assertIn('--target-cpu', done.stderr)
             self.assertIn('colmat-benchmark#153', done.stderr)
             self.assertFalse(out_file.exists(), 'a refused build wrote a build record')
+
+    def test_the_build_script_names_the_interpreter_when_pyyaml_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_py = pathlib.Path(tmp) / 'no-yaml-python'
+            fake_py.write_text('#!/bin/sh\nexit 1\n')
+            fake_py.chmod(0o755)
+            out_file = pathlib.Path(tmp) / 'pin.env'
+            env = {**os.environ, 'FBENCH_PYTHON': str(fake_py)}
+            done = subprocess.run(
+                ['bash', str(BUILD_SCRIPT), '--checkout', f'{tmp}/fork',
+                 '--upstream', f'{tmp}/upstream', '--vendor', 'none', '--out', str(out_file),
+                 '--target-profile', 'ohtaka-fat'],
+                capture_output=True, text=True, env=env)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(str(fake_py), done.stderr)
+            self.assertIn('PyYAML', done.stderr)
+            self.assertIn('FBENCH_PYTHON', done.stderr)
+            self.assertNotIn('Traceback', done.stderr)
+            self.assertFalse(out_file.exists())
+
+    def test_the_build_script_names_missing_interpreter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = pathlib.Path(tmp) / 'pin.env'
+            env = {**os.environ, 'FBENCH_PYTHON': 'definitely-no-such-python3'}
+            done = subprocess.run(
+                ['bash', str(BUILD_SCRIPT), '--checkout', f'{tmp}/fork',
+                 '--upstream', f'{tmp}/upstream', '--vendor', 'none', '--out', str(out_file),
+                 '--target-profile', 'ohtaka-fat'],
+                capture_output=True, text=True, env=env)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('definitely-no-such-python3', done.stderr)
+            self.assertIn('PyYAML', done.stderr)
+            self.assertFalse(out_file.exists())
 
 
 class RecorderExportsTheTargetTest(unittest.TestCase):
@@ -180,11 +246,64 @@ class RecorderExportsTheTargetTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {'RUSTFLAGS': '', 'CARGO_ENCODED_RUSTFLAGS': ''}):
                 with redirect_stderr(io.StringIO()):
                     record_run.apply_target({'name': 'probe'}, tmp, environ=os.environ)
+                # Empty CARGO_ENCODED_RUSTFLAGS must be unset so cargo does not ignore RUSTFLAGS.
+                self.assertNotIn('CARGO_ENCODED_RUSTFLAGS', os.environ)
                 # hostinfo.toolchain() is what campaign_toolkit.record_run writes as
                 # `build.toolchain`, from the environment the build inherits.
                 toolchain = hostinfo.toolchain()
         self.assertEqual(toolchain['target_cpu'], 'znver5')
         self.assertIn('target-feature=+avx512f', toolchain['rustflags'])
+
+    def test_record_run_accepts_target_cpu_and_target_features_passthrough(self):
+        cpu, features, rest = record_run.pop_target_flags(
+            ['zen5-cpu', 'colmat-kernels', '--target-cpu', 'znver5',
+             '--target-features=+avx512f', '--vendor', 'mkl'])
+        self.assertEqual((cpu, features), ('znver5', '+avx512f'))
+        self.assertEqual(rest, ['zen5-cpu', 'colmat-kernels', '--vendor', 'mkl'])
+
+        seen_argv, seen_env = [], {}
+
+        def fake_recorder(argv, root=None):
+            seen_argv.extend(argv)
+            seen_env.update(os.environ)
+            return 0
+
+        # `zen5-cpu` is undeclared in `targets:`, so without `--target-cpu` it is refused; passing
+        # `--target-cpu default` satisfies the refusal and forwards the target to the build script.
+        with mock.patch.dict(os.environ, {'RUSTFLAGS': '', 'FBENCH_TARGET_CPU': 'stale'}, clear=False), \
+                mock.patch.object(record_run, 'record_run_main', fake_recorder), \
+                mock.patch.object(record_run, 'require_host'), \
+                mock.patch.object(record_run, 'apply_placement'), \
+                redirect_stderr(io.StringIO()):
+            os.environ.pop('CARGO_ENCODED_RUSTFLAGS', None)
+            rc = record_run.main(['zen5-cpu', '--target-cpu', 'default', '--no-publish'], root=ROOT)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_argv, ['zen5-cpu', '--no-publish'])
+        self.assertEqual(seen_env['FBENCH_TARGET_CPU'], 'default')
+        # Re-resolving as build_for_faer_rev.sh does agrees idempotently with source='flag'.
+        re_resolved = build_target.resolve(
+            seen_env['FBENCH_PROFILE'], target_cpu=seen_env.get('FBENCH_TARGET_CPU'),
+            target_features=seen_env.get('FBENCH_TARGET_FEATURES'),
+            rustflags=seen_env.get('RUSTFLAGS', ''), path=ROOT / 'benchmarks/profiles.yaml')
+        self.assertEqual((re_resolved['target_cpu'], re_resolved['source']), ('default', 'flag'))
+
+    def test_record_run_drops_stale_ambient_target_env_when_no_flag_is_passed(self):
+        seen_env = {}
+
+        def fake_recorder(argv, root=None):
+            seen_env.update(os.environ)
+            return 0
+
+        with mock.patch.dict(os.environ, {'RUSTFLAGS': '', 'FBENCH_TARGET_CPU': 'znver5'}, clear=False), \
+                mock.patch.object(record_run, 'record_run_main', fake_recorder), \
+                mock.patch.object(record_run, 'require_host'), \
+                mock.patch.object(record_run, 'apply_placement'), \
+                redirect_stderr(io.StringIO()):
+            os.environ.pop('CARGO_ENCODED_RUSTFLAGS', None)
+            rc = record_run.main(['ohtaka-fat', '--no-publish'], root=ROOT)
+        self.assertEqual(rc, 0)
+        self.assertNotIn('FBENCH_TARGET_CPU', seen_env)
+        self.assertEqual(seen_env['RUSTFLAGS'], '')
 
     def test_a_default_target_exports_no_flag_and_records_no_target(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,6 +371,38 @@ class IndexShowsATargetChangeTest(unittest.TestCase):
             pages[1]['profile'] = 'other'
             gen_index.annotate(pages)
         self.assertEqual([p['target_note'] for p in pages], ['', ''])
+
+    def test_later_pages_with_same_target_drop_the_mark_and_index_omits_history_only_legend(self):
+        descriptor.set_root(ROOT)
+        pin_lib, pin_up = 'a' * 40, 'b' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self.page(tmp, 'a', 'default')
+            mid = self.page(tmp, 'b', 'znver5')
+            cur = self.page(tmp, 'c', 'znver5')
+            for page, commit, ts in ((old, '1' * 40, '2026-12-01T00:00:00Z'),
+                                     (mid, '2' * 40, '2026-12-05T00:00:00Z'),
+                                     (cur, pin_lib, '2026-12-10T00:00:00Z')):
+                page.update(
+                    suite='colmat-kernels', profile='ohtaka-cpu', vendor='mkl', required=True,
+                    commit=commit[:12], library_commit=commit, upstream=pin_up[:12],
+                    upstream_commit=pin_up, upstream_ref='faer-v0.24.4', upstream_version='0.24.4',
+                    date=ts[:10], timestamp=ts, below_baseline=[], boost_on=False,
+                    behind=0, stale_after=10, unattributed=False,
+                    sort_key=(ts, commit[:12], pin_up[:12]),
+                )
+            pages = [old, mid, cur]
+            gen_index.annotate(pages)
+            # Only the transition (old -> mid) is marked; `cur` agrees with its predecessor `mid`.
+            self.assertIn('**target: `default`**', old['target_note'])
+            self.assertIn('**target: `znver5`**', mid['target_note'])
+            self.assertEqual(cur['target_note'], '')
+            declared = [{'suite': 'colmat-kernels', 'profile': 'ohtaka-cpu', 'vendor': 'mkl', 'required': True}]
+            refs = {'library': pin_lib, 'upstream': pin_up}
+            index_text = gen_index.render(pages, declared, refs, '2026-12-10T00:00:00Z', refs)
+            history_text = gen_index.render_history(pages, declared, refs, '2026-12-10T00:00:00Z', refs)
+        self.assertNotIn('**target:', index_text)
+        self.assertNotIn(gen_index.TARGET_NOTE[0], index_text)
+        self.assertIn(gen_index.TARGET_NOTE[0], history_text)
 
     def test_the_run_record_is_where_the_target_is_read_from(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -69,7 +69,7 @@ cd /home/shinaoka/projects/tensor4all/faer-benchmark
 # 1. declare the blast radius of the changed paths, then measure the affected families at 4T/8T,
 #    the target cells at 1T and a couple of untouched families as a control. Example for row-major QR/LU:
 export PINNED_RETRIES=8
-python3 scripts/record_run.py zen5-cpu colmat-kernels \
+python3 scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels \
     --checkout ../faer --upstream extern/upstream-faer --vendor mkl \
     --engines colmat,faer,lapack-mkl \
     --regimes linalg-small,linalg-mid,linalg-tall,linalg-wide \
@@ -82,10 +82,10 @@ python3 scripts/record_run.py zen5-cpu colmat-kernels \
 #    before #113 is NOT reusable for a candidate recorded after it: #113 changed fbench (its row
 #    names) and benchmarks/, which are harness paths, so candidate_compare refuses the pair on
 #    `harness commit`. Re-record the baseline at the current harness (it lands under
-#    data/results/zen5-cpu/colmat-kernels/). The suite rename itself is not what refuses:
+#    data/results/evo2-zen5-16c-smt-off/colmat-kernels/). The suite rename itself is not what refuses:
 #    aliases.suite_sha256 keeps the declaration identical across it.
 python3 scripts/candidate_compare.py \
-    --baseline data/results/zen5-cpu/colmat-kernels/<baseline-ref run> \
+    --baseline data/results/evo2-zen5-16c-smt-off/colmat-kernels/<baseline-ref run> \
     --candidate data/probes/acceptance/<candidate run> \
     --checkout ../faer --merged-commit <merge commit> --json /tmp/acceptance.json
 ```

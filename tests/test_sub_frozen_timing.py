@@ -12,6 +12,7 @@ import pathlib
 import sys
 import unittest
 from contextlib import redirect_stderr
+from unittest import mock
 
 import yaml
 
@@ -84,6 +85,20 @@ class SubFrozenRefusalTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             record_run.frozen_gate(['--reps', '2'])
 
+    def test_omitted_flags_derive_defaults_from_the_descriptor_timing_block(self):
+        # If campaign.yaml sets timing.reps or timing.prime_ms below timing.baseline, omitting
+        # the CLI flag must be judged on that descriptor default rather than hardcoded (5, 500).
+        fake = mock.Mock()
+        fake.timing_baseline = BASELINE
+        fake.get.side_effect = lambda key, default=None: (
+            {'reps': 3, 'prime_ms': 100} if key == 'timing' else default)
+        with mock.patch.object(record_run.descriptor, 'current', return_value=fake):
+            with self.assertRaises(SystemExit) as caught:
+                record_run.frozen_gate([])
+        message = str(caught.exception.code)
+        self.assertIn('--reps 3 < 5', message)
+        self.assertIn('--prime-ms 100 < 250', message)
+
 
 class SubFrozenIndexStatusTest(unittest.TestCase):
     """The index's half: a sub-frozen page's row says `sub-frozen` (#151)."""
@@ -111,6 +126,61 @@ class SubFrozenIndexStatusTest(unittest.TestCase):
                                                   'slow'),
                                  [{'below_baseline': ['2 reps < 5']}])
         self.assertIn('scripts/gen_index.py', str(caught.exception.code))
+
+    def _page(self, name, commit, upstream, below_baseline, timestamp):
+        return {
+            'suite': 'colmat-kernels', 'profile': 'ohtaka-cpu', 'vendor': 'mkl',
+            'required': True, 'commit': commit[:12], 'library_commit': commit,
+            'upstream': upstream[:12], 'upstream_commit': upstream, 'upstream_ref': 'faer-v0.24.4',
+            'version': '0.34.0', 'upstream_version': '0.24.4', 'date': timestamp[:10],
+            'timestamp': timestamp, 'coverage': 'full', 'status': 'current', 'behind': 0,
+            'stale_after': 10, 'below_baseline': below_baseline, 'boost_on': False,
+            'page': f'result/ohtaka-cpu/colmat-kernels/{name}.md', 'unattributed': False,
+            'run_dir': ROOT / 'data/results',
+            'sort_key': (timestamp, commit[:12], upstream[:12]),
+        }
+
+    def test_history_only_sub_frozen_page_lets_index_render_and_marks_history(self):
+        # Re-recording a cell at frozen settings moves its old sub-frozen page into HISTORY.md:
+        # INDEX.md legitimately carries no sub-frozen mark and must not fail, while HISTORY.md
+        # carries the renamed `**sub-frozen**` mark.
+        descriptor.set_root(ROOT)
+        pin_lib, pin_up = 'a' * 40, 'b' * 40
+        old_lib = 'c' * 40
+        declared = [{'suite': 'colmat-kernels', 'profile': 'ohtaka-cpu', 'vendor': 'mkl', 'required': True}]
+        references = {'library': pin_lib, 'upstream': pin_up}
+        current_ok = self._page('cur', pin_lib, pin_up, [], '2026-12-11T00:00:00Z')
+        old_sub = self._page('old', old_lib, pin_up, ['2 reps < 5'], '2026-12-01T00:00:00Z')
+        pages = [current_ok, old_sub]
+
+        index_text = gen_index.render(pages, declared, references, '2026-12-11T00:00:00Z', references)
+        history_text = gen_index.render_history(pages, declared, references, '2026-12-11T00:00:00Z', references)
+
+        self.assertNotIn('**sub-frozen**', index_text)
+        self.assertNotIn(gen_index.TOOLKIT_MARK, index_text)
+        self.assertIn('**sub-frozen** (2 reps < 5)', history_text)
+        self.assertNotIn(gen_index.TOOLKIT_MARK, history_text)
+
+    def test_current_sub_frozen_page_is_marked_in_index_and_fails_if_mark_missing(self):
+        descriptor.set_root(ROOT)
+        pin_lib, pin_up = 'a' * 40, 'b' * 40
+        old_lib = 'c' * 40
+        declared = [{'suite': 'colmat-kernels', 'profile': 'ohtaka-cpu', 'vendor': 'mkl', 'required': True}]
+        references = {'library': pin_lib, 'upstream': pin_up}
+        current_sub = self._page('cur', pin_lib, pin_up, ['2 reps < 5'], '2026-12-11T00:00:00Z')
+        old_ok = self._page('old', old_lib, pin_up, [], '2026-12-01T00:00:00Z')
+        pages = [current_sub, old_ok]
+
+        index_text = gen_index.render(pages, declared, references, '2026-12-11T00:00:00Z', references)
+        history_text = gen_index.render_history(pages, declared, references, '2026-12-11T00:00:00Z', references)
+
+        self.assertIn('**sub-frozen** (2 reps < 5)', index_text)
+        self.assertNotIn(gen_index.TOOLKIT_MARK, index_text)
+        self.assertNotIn('**sub-frozen**', history_text)
+        # If the toolkit ever dropped/renamed its mark for the current page, INDEX still fails loudly.
+        with mock.patch.object(gen_index, '_toolkit_render', return_value='| plain row without mark |'):
+            with self.assertRaises(SystemExit):
+                gen_index.render(pages, declared, references, '2026-12-11T00:00:00Z', references)
 
     def test_the_published_index_marks_every_sub_frozen_run_it_lists(self):
         """End to end on the recorded runs: the row of a run below the baseline says `sub-frozen`."""

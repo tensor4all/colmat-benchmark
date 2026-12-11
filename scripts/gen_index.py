@@ -70,42 +70,49 @@ def target_note(page, others):
 
 
 def annotate(pages):
-    """Give every page its build's target, and a mark when its cell's pages disagree (#153)."""
+    """Give every page its build's target, and mark consecutive pages where a cell's target changes (#153)."""
     cells = {}
     for page in pages:
         page["target_cpu"], page["target_features"] = read_target(page["run_dir"])
         key = (page["suite"], page["profile"], page["vendor"])
         cells.setdefault(key, []).append(page)
-    for key, cell in cells.items():
-        for page in cell:
-            page["target_note"] = target_note(page, [p for p in cell if p is not page])
+    for cell in cells.values():
+        ordered = sorted(
+            cell,
+            key=lambda p: p.get("sort_key") or (p.get("timestamp") or p.get("date") or "", p.get("page") or ""),
+        )
+        for index, page in enumerate(ordered):
+            neighbours = [ordered[j] for j in (index - 1, index + 1) if 0 <= j < len(ordered)]
+            page["target_note"] = target_note(page, neighbours)
 
 
 def sub_frozen(text, pages):
     """`text` with the toolkit's timing-baseline mark renamed to `sub-frozen`, where there is one.
 
-    Loud, never silent, when the wording moves: a page that is below the frozen settings and is not
-    visibly marked any more is the failure #151 is about, so an index that cannot mark it fails
-    instead of printing.
+    `pages` is the set of pages rendered into `text` (so `INDEX.md` and `HISTORY.md` are judged
+    independently). Loud, never silent, when the wording moves: a rendered page below the frozen
+    settings that is not visibly marked any more is the failure #151 is about, so an index that
+    cannot mark it fails instead of printing.
     """
     below = [p for p in pages if p and p.get("below_baseline")]
     if not below:
         return text
-    if TOOLKIT_MARK not in text:
+    if text.count(TOOLKIT_MARK) < len(below):
         raise SystemExit(
-            f"ERROR: {len(below)} page(s) were recorded below the campaign's frozen timing "
-            f"settings, but the generated index carries no `{TOOLKIT_MARK}` to rename to `{MARK}`: "
-            f"campaign_toolkit.gen_index changed its wording, so scripts/gen_index.py has to "
-            f"follow (colmat-benchmark#151). Nothing was written.")
+            f"ERROR: {len(below)} rendered page(s) were recorded below the campaign's frozen timing "
+            f"settings, but the generated document carries too few `{TOOLKIT_MARK}` marks to rename "
+            f"to `{MARK}`: campaign_toolkit.gen_index changed its wording, so scripts/gen_index.py "
+            f"has to follow (colmat-benchmark#151). Nothing was written.")
     return text.replace(TOOLKIT_MARK, MARK)
 
 
 TARGET_NOTE = [
     "A `status` marked **target: ...** names the `-C target-cpu` the page's binary was compiled",
-    "for (colmat-benchmark#153). It appears only in a cell whose pages disagree, because two pages",
-    "of one cell built for different targets are two kernels of one library: compare them with each",
-    "other, not across the mark. `unrecorded` is a page recorded before the build recorded its",
-    "target; it is not assumed to have been built like its neighbour.",
+    "for (colmat-benchmark#153). It appears on the pages where a cell's compiler target changes",
+    "from an adjacent page, because two pages of one cell built for different targets are two",
+    "kernels of one library: compare them with each other, not across the mark. `unrecorded` is a",
+    "page recorded before the build recorded its target; it is not assumed to have been built",
+    "like its neighbour.",
 ]
 
 
@@ -119,17 +126,20 @@ def _row(page, dual, profile_mark=""):
 
 def render(pages, declared, references, generated, resolved=None):
     """`INDEX.md`: the toolkit's, with `sub-frozen` (#151) and the target marks (#153)."""
-    text = sub_frozen(_toolkit_render(pages, declared, references, generated, resolved), pages)
-    if any(p and p.get("target_note") for p in pages):
+    current, _ = toolkit.split_pages(pages, declared, resolved if resolved is not None else references)
+    shown = [cell["page"] for cell in current if cell["page"]]
+    text = sub_frozen(_toolkit_render(pages, declared, references, generated, resolved), shown)
+    if any(p and p.get("target_note") for p in shown):
         text = text.rstrip("\n") + "\n" + "\n".join(TARGET_NOTE) + "\n"
     return text
 
 
 def render_history(pages, declared, references, generated, resolved=None):
     """`HISTORY.md`: the toolkit's, with `sub-frozen` (#151) and the target marks (#153)."""
+    _, history = toolkit.split_pages(pages, declared, resolved if resolved is not None else references)
     text = sub_frozen(_toolkit_render_history(pages, declared, references, generated, resolved),
-                      pages)
-    if any(p and p.get("target_note") for p in pages):
+                      history)
+    if any(p and p.get("target_note") for p in history):
         text = text.rstrip("\n") + "\n" + "\n".join(TARGET_NOTE) + "\n"
     return text
 

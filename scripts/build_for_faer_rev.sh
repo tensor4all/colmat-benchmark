@@ -71,8 +71,8 @@ OUT_FILE=""
 VENDOR="${BENCH_VENDOR:-}"
 PROFILE="${BENCH_BUILD_PROFILE:-release}"
 HW_PROFILE="${FBENCH_PROFILE:-}"
-TARGET_CPU=""
-TARGET_FEATURES=""
+TARGET_CPU="${FBENCH_TARGET_CPU:-}"
+TARGET_FEATURES="${FBENCH_TARGET_FEATURES:-}"
 BINS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -98,14 +98,25 @@ fi
 
 # ----------------------------------------------------------- compiler target (#153)
 # Before anything is read or built: which kernel this build is for, from the declaration or from the
-# flags, never from an unsaid fall-back. `build_target.py` prints the assignments read back here,
-# among them the final RUSTFLAGS (the declared target added to the ambient ones, or refused when the
-# two contradict each other) and the three values the build record carries.
+# flags, never from an unsaid fall-back. `build_target.py` requires Python 3 with PyYAML (from
+# `requirements.txt`) to read `benchmarks/profiles.yaml`; set `FBENCH_PYTHON` if the campaign
+# interpreter is not `python3` on PATH. It prints the assignments read back here, among them the
+# final RUSTFLAGS (the declared target added to the ambient ones, or refused when the two contradict
+# each other) and the three values the build record carries.
+PYTHON_BIN="${FBENCH_PYTHON:-python3}"
+if ! PYTHON_PATH="$(command -v "$PYTHON_BIN" 2>/dev/null)"; then
+    echo "ERROR: scripts/build_target.py requires python3 with PyYAML, but '$PYTHON_BIN' was not found on PATH (activate the campaign venv or set FBENCH_PYTHON). Nothing was built." >&2
+    exit 1
+fi
+if ! "$PYTHON_PATH" -c "import yaml" 2>/dev/null; then
+    echo "ERROR: $PYTHON_PATH has no PyYAML ('import yaml' failed), required by scripts/build_target.py to read benchmarks/profiles.yaml (activate the campaign venv or set FBENCH_PYTHON). Nothing was built." >&2
+    exit 1
+fi
 encoded_args=()
-if [[ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]]; then
+if [[ -n "${CARGO_ENCODED_RUSTFLAGS+x}" ]]; then
     encoded_args=(--encoded-rustflags "$CARGO_ENCODED_RUSTFLAGS")
 fi
-if ! target_values="$(python3 "$PROJECT_DIR/scripts/build_target.py" \
+if ! target_values="$("$PYTHON_PATH" "$PROJECT_DIR/scripts/build_target.py" \
         --target-profile "$HW_PROFILE" \
         --target-cpu "$TARGET_CPU" --target-features "$TARGET_FEATURES" \
         --rustflags "${RUSTFLAGS:-}" "${encoded_args[@]}")"; then
@@ -115,6 +126,8 @@ eval "$target_values"
 export RUSTFLAGS
 if [[ -n "${BUILD_TARGET_ENCODED_RUSTFLAGS:-}" ]]; then
     export CARGO_ENCODED_RUSTFLAGS="$BUILD_TARGET_ENCODED_RUSTFLAGS"
+else
+    unset CARGO_ENCODED_RUSTFLAGS
 fi
 
 real="$(cd "$FORK_DIR" 2>/dev/null && pwd -P)" || { echo "ERROR: --checkout '$FORK_DIR' is not a directory" >&2; exit 1; }
@@ -140,11 +153,11 @@ suffix=""
 
 # The package version of each crate, read from its own manifest rather than assumed from a pin.
 version_of() {
-    python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("package", {}).get("version", ""))' "$1"
+    "$PYTHON_PATH" -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("package", {}).get("version", ""))' "$1"
 }
 # Library feature requests are not the harness's vendor-link feature selector.
 features_of() {
-    python3 -c 'import sys, tomllib; print(",".join(tomllib.load(open(sys.argv[1], "rb"))["dependencies"][sys.argv[2]].get("features", [])))' "$PROJECT_DIR/fbench/Cargo.toml" "$1"
+    "$PYTHON_PATH" -c 'import sys, tomllib; print(",".join(tomllib.load(open(sys.argv[1], "rb"))["dependencies"][sys.argv[2]].get("features", [])))' "$PROJECT_DIR/fbench/Cargo.toml" "$1"
 }
 fork_version="$(version_of "$FORK_DIR/faer/Cargo.toml")"
 up_version="$(version_of "$UPSTREAM_DIR/faer/Cargo.toml")"
@@ -195,7 +208,7 @@ case "$VENDOR" in
     [[ -f "$OPENBLAS_SYS_LIB" ]] || { echo "ERROR: FBENCH_OPENBLAS_SYSTEM=$FBENCH_OPENBLAS_SYSTEM is not a file" >&2; exit 1; }
     # exit 3: loaded, but sequential; any other failure is the probe's own (load error, no python3)
     set +e
-    OPENBLAS_SYS_CFG="$(python3 -I - "$OPENBLAS_SYS_LIB" <<'PY'
+    OPENBLAS_SYS_CFG="$("$PYTHON_PATH" -I - "$OPENBLAS_SYS_LIB" <<'PY'
 import ctypes, sys
 try:
     lib = ctypes.CDLL(sys.argv[1])
