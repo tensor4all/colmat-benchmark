@@ -71,6 +71,13 @@ was launched through the site's placement (`srun -c <threads>`) and the list is 
 and what the recorded set is compared with). A page without this line has CPU sets nobody read back.
 The idle-window guard and the observer reservation are the same in both modes.
 
+**The joined comparison page reads it too (#172).** The per-run page above is the toolkit's; the
+site's own joined page (`scripts/gen_comparison.py`) printed only the declared `threads.cpu_sets`, which
+is a set nobody verified. It now prints the recorded set per thread count beside it, labelled
+`allocated` or `declared`, says `not recorded` out loud for a run that predates the sidecar (the field
+is optional, the silence is not), and refuses to be built for an arm whose `threads.allocation.ok` is
+false - the same rows the run declines to publish (`tests/test_comparison_allocation.py`).
+
 **`require_allocation: true` is enforced, per profile (#176).** Before #176 the toolkit read the flag only to
 decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
 that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
@@ -145,6 +152,26 @@ thread variables from the measured process's environment.
 
 Correctness precedes timing. `fbench verify` must report a clean grid for every population and
 thread count before any timing pass; the recorder enforces this and publishes nothing otherwise.
+
+## A failed cell is recorded, not a reason to lose the run (#163)
+
+A timing cell whose command exits non-zero is a *failed cell*: `pinned.sh` archives its stdout,
+stderr, exit status, guard snapshot and exit path beside the cell's CSV (or in the evidence
+directory when the caller declared no CSV), the recorder copies that archive into the run
+directory, writes the cell into `run.yaml`'s `failed_cells` and continues with the next cell. It is
+never retried silently. A run in which *every* timing cell failed is a build or environment
+problem and stops; one failed cell is recorded and carried on the page, and the run ends non-zero
+(`--no-publish` probes included) and is not published.
+
+`scripts/failed_cells.py` reads the archives: `list RUN_DIR` renders the section the report adds,
+`guard RUN_DIR` refuses a published page, `all-failed RUN_DIR` is the "nothing succeeded" bound.
+It looks beside the CSVs *and* in the directory `pinned.sh` used when no CSV was declared
+(`--evidence`, `$PINNED_EVIDENCE_DIR`, the Slurm job's `failed-evidence`, else `$TMPDIR`). A cell
+that failed and was then re-run into the same run directory is unblocked only explicitly, with
+`failed_cells.py clear RUN_DIR --reason TEXT`: that refuses a cell whose CSV is absent (so it
+cannot hide a failure that produced no numbers), renames the archive `.cleared.` and keeps it, and
+records the reason in `cleared-cells.json`. The manifest is not edited; re-record for the page to
+match.
 
 ## Coverage is data, not an apology
 

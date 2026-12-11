@@ -1,8 +1,9 @@
-"""#183: the guard's who-line, from a fixed fake /proc."""
+"""#183/#185: the guard's who-line, from a fixed fake /proc."""
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'benchmarks/scripts'))
 import idle_cpus  # noqa: E402
@@ -36,6 +37,31 @@ class WhoTest(unittest.TestCase):
             line,
             'idle_cpus: running on cpus 0-15: own tree (2) [300/300: fbench; 300/301: rayon (w) 0]; '
             'foreign (1) [900/900: stress-ng]')
+
+    def test_the_who_process_does_not_name_itself(self):
+        # #185 item 5: the observer lists /proc; its own pid is not evidence about who ran there.
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'proc').mkdir()
+            thread(root, 200, 200, 'pinned.sh', 'S', 1, 40)
+            thread(root, 300, 300, 'python3', 'R', 200, 3)       # this is the `who` process
+            thread(root, 900, 900, 'stress-ng', 'R', 1, 7)
+            line = idle_cpus.busy_threads_line(root, '0-15', [200], exclude=(300,))
+        self.assertEqual(
+            line,
+            'idle_cpus: running on cpus 0-15: own tree (0) []; foreign (1) [900/900: stress-ng]')
+
+    def test_the_parent_map_and_the_thread_list_are_one_scan(self):
+        # #185 item 5: a pid recycled between two scans must not make a foreign thread look ours.
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'proc').mkdir()
+            thread(root, 200, 200, 'pinned.sh', 'S', 1, 40)
+            thread(root, 300, 300, 'fbench', 'R', 200, 3)
+            with mock.patch.object(idle_cpus, 'threads', wraps=idle_cpus.threads) as scan, \
+                 mock.patch.object(idle_cpus, 'lineage', side_effect=AssertionError('separate scan')):
+                idle_cpus.busy_threads_line(root, '0-15', [200])
+        self.assertEqual(scan.call_count, 1)
 
 
 if __name__ == '__main__':
