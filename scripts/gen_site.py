@@ -41,6 +41,7 @@ import markdown
 import pathlib
 import re
 import statistics
+import subprocess
 import sys
 
 import yaml
@@ -244,7 +245,81 @@ def _declared_orders(manifest):
     return ' and '.join(names.get(o, o.upper()) for o in orders) + ' order only'
 
 
-def provenance_html(arms, folded=False):
+def _observer_note(manifest):
+    """The observer-unavailable caveat for `provenance_html`, or None when an observer was reserved."""
+    threads = manifest.get('threads') or {}
+    observer = threads.get('observer') or {}
+    caveat = observer.get('caveat')
+    if not caveat:
+        return None
+    affinity = html.escape(str(observer.get('affinity') or '-'))
+    logical = (manifest.get('host') or {}).get('logical_cpus')
+    cpu_sets = threads.get('cpu_sets') or {}
+    sub_full = sorted(
+        int(t) for t in (threads.get('counts') or [])
+        if not (logical and str(t) in cpu_sets
+                and len(set(family_matrix.parse_cpu_list(str(cpu_sets[str(t)])))) >= int(logical)))
+    if sub_full:
+        span = f'{sub_full[0]}T&ndash;{sub_full[-1]}T' if len(sub_full) > 1 else f'{sub_full[0]}T'
+        detail = (f'; at {span} the observer is also unavailable for the whole invocation, '
+                  'so the recorder shared a measured core (weaker guard evidence)')
+    else:
+        detail = '; the recorder shared a measured core (weaker guard evidence)'
+    return (f'observer: <strong>unavailable</strong> ({html.escape(str(caveat))}), '
+            f'recorder affinity <code>{affinity}</code>{detail}')
+
+
+def commit_tags(commit, repo=None):
+    """Tags naming `commit` in `extern/colmat` (or `repo`), or None when lookup cannot be made.
+
+    Returns a sorted list of tag names (empty when `commit` is present in `repo` with no tag
+    pointing at it) and `None` when `repo` is absent, not a git checkout, or cannot place `commit`
+    -- so callers stay silent instead of asserting "no tag" without checking (#248).
+    """
+    if not commit:
+        return None
+    checkout = pathlib.Path(repo) if repo is not None else ROOT / 'extern' / 'colmat'
+    if not checkout.exists():
+        return None
+    try:
+        present = subprocess.run(
+            ['git', '-C', str(checkout), 'cat-file', '-e', f'{commit}^{{commit}}'],
+            capture_output=True,
+        )
+        if present.returncode != 0:
+            return None
+        out = subprocess.run(
+            ['git', '-C', str(checkout), 'tag', '--points-at', str(commit)],
+            capture_output=True, text=True,
+        )
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    return sorted(line.strip() for line in out.stdout.splitlines() if line.strip())
+
+
+def _select_tag(tags, version=None):
+    """Pick the tag matching `version` when multiple tags point at one commit.
+
+    A workspace release commit can carry one tag per crate (e.g. `v0.35.0` for `colmat` and
+    `v0.26.0` for `colmat-traits` on `7b9ad9af`). Prefer the tag matching the declared `version`
+    (`v<version>`, `<version>`, or `*-v<version>` / `*-<version>`); otherwise return the first tag.
+    """
+    if not tags:
+        return None
+    if version:
+        v = str(version)
+        for candidate in (f'v{v}', v):
+            if candidate in tags:
+                return candidate
+        for tag in tags:
+            if tag.endswith(f'-v{v}') or tag.endswith(f'-{v}'):
+                return tag
+    return tags[0]
+
+
+def provenance_html(arms, folded=False, repo=None):
     """One profile's provenance section, read from its current arms' own manifests.
 
     It names its profile in its heading: it used to be one site-wide block on the landing page and
@@ -279,15 +354,30 @@ def provenance_html(arms, folded=False):
         f"the recorded suite's declared grid (<code>{html.escape(str(first.get('suite_id') or 'recorded suite'))}</code>): "
         f"{html.escape(dtypes)} at {threads}T, {html.escape(orders)}, every declared regime",
     ]
+    obs_note = _observer_note(first)
+    if obs_note:
+        items.append(obs_note)
     profile = html.escape(first['target_profile'])
     heading = f'Current {profile} recordings: scope and provenance'
     out = (f'<details>\n<summary>{heading}</summary>\n<ul>\n' if folded
            else f'<section>\n<h2>{heading}</h2>\n<ul>\n')
     out += ''.join(f'<li>{item}</li>\n' for item in items)
     out += '</ul>\n'
-    if not lib.get('tag'):
+    if lib.get('tag'):
+        tags = [str(lib['tag'])]
+    else:
+        tags = commit_tags(lib.get('commit'), repo=repo)
+    if tags:
+        tag = _select_tag(tags, lib.get('version'))
+        tag_html = html.escape(tag)
+        version_note = (f' (declared version <code>{html.escape(str(lib.get("version")))}</code>)'
+                        if lib.get('version') else '')
+        out += (f'<p><strong>Tag <code>{tag_html}</code> names this revision.</strong> '
+                f"<code>{html.escape(lib['commit'][:12])}</code> carries tag "
+                f'<code>{tag_html}</code>{version_note}.</p>\n')
+    elif tags == []:
         out += ('<p><strong>No tag names this revision.</strong> '
-                f"<code>{lib['commit'][:12]}</code> is the library's development head, not a release: "
+                f"<code>{html.escape(lib['commit'][:12])}</code> is the library's development head, not a release: "
                 f'the version string <code>{html.escape(str(lib.get("version")))}</code> comes from its '
                 'manifest and does not identify this snapshot, and the published crates.io source for '
                 'that version was cut from a different commit (see the worklog). The commit does '

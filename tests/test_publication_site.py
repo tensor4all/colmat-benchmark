@@ -4,6 +4,7 @@ import html
 import io
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -237,6 +238,16 @@ class PublicationSiteTest(unittest.TestCase):
         # folded and named for its profile rather than as a site-wide block.
         self.assertIn(html.escape(gen_site.limitation_text()), published)
         self.assertIn(f'<summary>Current {PUBLISHED} recordings: scope and provenance</summary>', published)
+        # #248: the pinned commit 7b9ad9af carries release tag v0.35.0, so provenance names the tag
+        # rather than claiming "No tag names this revision"; untagged older pins still say untagged.
+        self.assertIn('Tag <code>v0.35.0</code> names this revision.', published)
+        self.assertNotIn('No tag names this revision', published)
+        self.assertIn('No tag names this revision.', zen5)
+        # Provenance reports the recorded small-suite thread budgets (1/4/8/16T) and discloses that
+        # observer unavailability applied to 1T-8T as well (recorder sharing a measured core).
+        self.assertIn('at 1/4/8/16T', published)
+        self.assertIn('at 1T&ndash;8T the observer is also unavailable for the whole invocation, '
+                      'so the recorder shared a measured core (weaker guard evidence)', published)
         self.assertNotIn('joined comparison', zen5)
         self.assertNotIn('<h2>Current', index)
         pages = {(p['suite'], p['vendor']): p for p in current_pages()}
@@ -261,6 +272,8 @@ class PublicationSiteTest(unittest.TestCase):
         for column in ('colmat MKL (ms)', 'colmat OpenBLAS (ms)', 'MKL (ms)', 'OpenBLAS (ms)'):
             self.assertIn(f'<th>{column}</th>', joined)
         self.assertIn('<tr><td class="k">', joined)
+        self.assertIn('at 1T&ndash;8T the observer is unavailable for the whole invocation, '
+                      'so the recorder shared a measured core (weaker guard evidence)', joined)
         images = re.findall(r'<img src="([^"]+)"', index)
         self.assertTrue(images)
         for image in images:
@@ -280,6 +293,101 @@ class PublicationSiteTest(unittest.TestCase):
         small = yaml.safe_load((ROOT / 'benchmarks/suites/colmat-kernels.yaml').read_text())
         self.assertTrue(any(gen_site.limitation_text() in spot
                             for spot in small['workloads']['known_blind_spots']))
+
+    def test_provenance_states_tag_when_tagged_untagged_when_not_and_silent_without_lookup(self):
+        # #248: provenance derives the tag claim from the repository checkout instead of hardcoding
+        # "No tag names this revision". Tagged commits state the tag (preferring the tag matching
+        # the declared version when a workspace commit carries multiple crate tags), confirmed
+        # untagged commits emit the untagged wording, and an unavailable lookup stays silent.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            repo = tmp / 'colmat-repo'
+            repo.mkdir()
+
+            def git(*args):
+                return subprocess.run(
+                    ['git', '-C', str(repo), *args],
+                    check=True, capture_output=True, text=True,
+                ).stdout.strip()
+
+            git('init', '-q')
+            (repo / 'README.md').write_text('v0.35.0\n')
+            git('add', 'README.md')
+            git('-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+                'commit', '-qm', 'release 0.35.0')
+            tagged_commit = git('rev-parse', 'HEAD')
+            git('tag', 'v0.26.0')
+            git('tag', 'v0.35.0')
+
+            (repo / 'README.md').write_text('v0.36.0\n')
+            git('add', 'README.md')
+            git('-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+                'commit', '-qm', 'release 0.36.0')
+            annotated_commit = git('rev-parse', 'HEAD')
+            git('-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                '-c', 'tag.gpgsign=false', 'tag', '-a', 'v0.36.0', '-m', 'release 0.36.0')
+
+            (repo / 'README.md').write_text('dev head\n')
+            git('add', 'README.md')
+            git('-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+                'commit', '-qm', 'untagged dev commit')
+            untagged_commit = git('rev-parse', 'HEAD')
+
+            def make_arm(name, commit, version):
+                arm = tmp / name
+                arm.mkdir()
+                manifest = {
+                    'target_profile': 'fixture-host',
+                    'suite_id': 'colmat-kernels',
+                    'suite_file': 'benchmarks/suites/colmat-kernels.yaml',
+                    'host': {'hostname': 'fixture', 'cpu': 'AMD EPYC', 'logical_cpus': 16},
+                    'library': {
+                        'url': 'https://github.com/tensor4all/colmat-rs',
+                        'commit': commit,
+                        'version': version,
+                    },
+                    'upstream': {'commit': '0' * 40, 'ref': 'faer-v0.24.4'},
+                    'toolkit': {'commit': '1' * 40},
+                    'harness': {'commit': '2' * 40},
+                    'vendor': {'name': 'mkl', 'version': '2026.2', 'linkage': 'shared'},
+                    'threads': {'counts': [1, 4], 'cpu_sets': {'1': '0', '4': '0-3'}},
+                    'run_spec': {'dtypes': ['f64']},
+                }
+                (arm / 'run.yaml').write_text(yaml.safe_dump(manifest, sort_keys=False))
+                return {'mkl': arm}
+
+            # 1. Tagged commit with multiple crate tags selects the tag matching library.version.
+            tagged_html = gen_site.provenance_html(
+                make_arm('tagged', tagged_commit, '0.35.0'), repo=repo)
+            self.assertIn('Tag <code>v0.35.0</code> names this revision.', tagged_html)
+            self.assertNotIn('No tag names this revision', tagged_html)
+            self.assertNotIn('v0.26.0', tagged_html)
+
+            # 2. Annotated tag is resolved the same way.
+            annotated_html = gen_site.provenance_html(
+                make_arm('annotated', annotated_commit, '0.36.0'), repo=repo)
+            self.assertIn('Tag <code>v0.36.0</code> names this revision.', annotated_html)
+            self.assertNotIn('No tag names this revision', annotated_html)
+
+            # 3. Confirmed untagged commit emits the untagged wording.
+            untagged_html = gen_site.provenance_html(
+                make_arm('untagged', untagged_commit, '0.36.0'), repo=repo)
+            self.assertIn('No tag names this revision.', untagged_html)
+            self.assertIn("is the library's development head, not a release", untagged_html)
+
+            # 4. Unavailable lookup (absent checkout or unknown commit) stays silent.
+            missing_repo_html = gen_site.provenance_html(
+                make_arm('missing-repo', tagged_commit, '0.35.0'), repo=tmp / 'no-such-repo')
+            self.assertNotIn('No tag names this revision', missing_repo_html)
+            self.assertNotIn('names this revision', missing_repo_html)
+
+            unknown_commit_html = gen_site.provenance_html(
+                make_arm('unknown-commit', 'f' * 40, '0.35.0'), repo=repo)
+            self.assertNotIn('No tag names this revision', unknown_commit_html)
+            self.assertNotIn('names this revision', unknown_commit_html)
 
 
 class ThroughputPagesTest(unittest.TestCase):
