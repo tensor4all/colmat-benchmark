@@ -23,12 +23,58 @@ from __future__ import annotations
 
 import argparse
 import collections
+from dataclasses import dataclass
 import json
 import math
 import pathlib
 import statistics
 import sys
 from typing import Any
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import tune_sweep  # noqa: E402
+
+
+class SampleValidationError(ValueError):
+    """Raised when sample/drop records fail schema, stride, or run-identity validation."""
+
+
+@dataclass(frozen=True)
+class RunProvenance:
+    """Run provenance loaded exclusively from `manifest.json` (never inferred from samples)."""
+
+    status: str  # "valid", "missing", or "invalid"
+    manifest_path: str | None
+    errors: tuple[str, ...] = ()
+    grid_id: str | None = None
+    grid_sha256: str | None = None
+    profile: str | None = None
+    placement: str | None = None
+    timestamp_utc: str | None = None
+    host: dict[str, Any] | None = None
+    revisions: dict[str, Any] | None = None
+    toolchain: dict[str, Any] | None = None
+    binaries: dict[str, Any] | None = None
+    noise_rule: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "manifest_path": self.manifest_path,
+            "errors": list(self.errors),
+            "grid_id": self.grid_id,
+            "grid_sha256": self.grid_sha256,
+            "profile": self.profile,
+            "placement": self.placement,
+            "timestamp_utc": self.timestamp_utc,
+            "host": self.host,
+            "revisions": self.revisions,
+            "toolchain": self.toolchain,
+            "binaries": self.binaries,
+        }
 
 
 def _reduce_samples(values: list[float], stat: str) -> float:
@@ -115,11 +161,31 @@ def compare_pair(
     }
 
 
-def cell_key_from_record(rec: dict[str, Any]) -> tuple[Any, ...]:
-    """Canonical cell identity key from a sample or drop record."""
+def run_identity_from_record(rec: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Return `(revisions.colmat, isa, toolchain)` identifying the run that produced `rec`."""
+    revs = rec.get("revisions")
+    colmat_rev = revs.get("colmat") if isinstance(revs, dict) else None
+    isa = rec.get("isa")
+    toolchain = rec.get("toolchain")
+    return (
+        colmat_rev if isinstance(colmat_rev, str) and colmat_rev else None,
+        isa if isinstance(isa, str) and isa else None,
+        toolchain if isinstance(toolchain, str) and toolchain else None,
+    )
+
+
+def cell_key_from_record(
+    rec: dict[str, Any],
+    *,
+    default_run_identity: tuple[str | None, str | None, str | None] | None = None,
+) -> tuple[Any, ...]:
+    """Canonical cell identity key from a sample or drop record, including `(colmat_rev, isa, toolchain)`."""
     flags = rec.get("flags") or {}
     order = flags.get("order", "f")
     ld_pad = int(flags.get("ld_pad", 0))
+    run_id = run_identity_from_record(rec)
+    if all(v is None for v in run_id) and default_run_identity is not None:
+        run_id = default_run_identity
     return (
         rec["primitive"],
         rec["dtype"],
@@ -129,6 +195,9 @@ def cell_key_from_record(rec: dict[str, Any]) -> tuple[Any, ...]:
         order,
         ld_pad,
         int(rec["width_requested"]),
+        run_id[0],
+        run_id[1],
+        run_id[2],
     )
 
 
@@ -141,43 +210,138 @@ def format_cell_id(cell: dict[str, Any]) -> str:
     )
 
 
-def load_run_data(path: pathlib.Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load `(manifest, sample_records, dropped_records)` from a run directory or JSONL file."""
-    path = pathlib.Path(path)
-    manifest: dict[str, Any] | None = None
-    dropped: list[dict[str, Any]] = []
+def _validate_sample_or_raise(rec: Any, source: str) -> None:
+    errs = tune_sweep.validate_sample_record(rec)
+    if not errs:
+        # Cross-check strides explicitly in the analyser against (m, n, k, order, ld_pad).
+        flags = rec["flags"]
+        expected = tune_sweep.strides_for(
+            rec["m"], rec["n"], rec["k"], flags["order"], flags.get("ld_pad", 0)
+        )
+        for mat in ("a", "b", "c"):
+            if rec["strides"][mat] != expected[mat]:
+                errs.append(
+                    f"strides.{mat}={rec['strides'][mat]} disagrees with expected {expected[mat]}"
+                )
+        if [rec["row_stride"], rec["col_stride"]] != expected["c"]:
+            errs.append(
+                f"(row_stride, col_stride)=({rec['row_stride']}, {rec['col_stride']}) "
+                f"disagrees with expected {tuple(expected['c'])}"
+            )
+    if errs:
+        raise SampleValidationError(f"{source}: invalid sample record: {'; '.join(errs)}")
 
+
+def _validate_drop_or_raise(rec: Any, source: str) -> None:
+    errs = tune_sweep.validate_drop_record(rec)
+    if not errs:
+        flags = rec["flags"]
+        expected = tune_sweep.strides_for(
+            rec["m"], rec["n"], rec["k"], flags["order"], flags.get("ld_pad", 0)
+        )
+        for mat in ("a", "b", "c"):
+            if rec["strides"][mat] != expected[mat]:
+                errs.append(
+                    f"strides.{mat}={rec['strides'][mat]} disagrees with expected {expected[mat]}"
+                )
+    if errs:
+        raise SampleValidationError(f"{source}: invalid drop record: {'; '.join(errs)}")
+
+
+def load_run_provenance(path: pathlib.Path) -> RunProvenance:
+    """Load and validate run provenance exclusively from `manifest.json` (never from samples)."""
+    path = pathlib.Path(path)
+    mpath = (path / "manifest.json") if path.is_dir() else (path.parent / "manifest.json")
+    if not mpath.exists():
+        return RunProvenance(
+            status="missing",
+            manifest_path=str(mpath),
+            errors=(f"manifest not found: {mpath}",),
+        )
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return RunProvenance(
+            status="invalid",
+            manifest_path=str(mpath),
+            errors=(f"invalid JSON in {mpath}: {exc}",),
+        )
+    errs = tune_sweep.validate_manifest(manifest)
+    if errs:
+        return RunProvenance(
+            status="invalid",
+            manifest_path=str(mpath),
+            errors=tuple(errs),
+        )
+    grid = manifest.get("grid") if isinstance(manifest.get("grid"), dict) else {}
+    bins_raw = manifest.get("binaries") if isinstance(manifest.get("binaries"), dict) else {}
+    binaries = {
+        bid: {
+            "path": info.get("path"),
+            "sha256": info.get("sha256"),
+            "colmat_commit": info.get("colmat_commit"),
+            "colmat_dirty": info.get("colmat_dirty"),
+            "lock_sha256": info.get("lock_sha256"),
+        }
+        for bid, info in bins_raw.items()
+        if isinstance(info, dict)
+    }
+    return RunProvenance(
+        status="valid",
+        manifest_path=str(mpath),
+        errors=(),
+        grid_id=grid.get("id"),
+        grid_sha256=manifest.get("grid_sha256"),
+        profile=manifest.get("profile"),
+        placement=manifest.get("placement"),
+        timestamp_utc=manifest.get("timestamp_utc"),
+        host=manifest.get("host"),
+        revisions=manifest.get("revisions"),
+        toolchain=manifest.get("toolchain"),
+        binaries=binaries,
+        noise_rule=grid.get("noise_rule"),
+    )
+
+
+def load_run_data(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load and validate `(sample_records, dropped_records)` alone (no manifest/provenance)."""
+    path = pathlib.Path(path)
     if path.is_dir():
-        mpath = path / "manifest.json"
-        if mpath.exists():
-            manifest = json.loads(mpath.read_text(encoding="utf-8"))
-            dropped.extend(manifest.get("dropped_candidates") or [])
-        dpath = path / "dropped.jsonl"
-        if dpath.exists() and not dropped:
-            for line in dpath.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    dropped.append(json.loads(line))
         samples_path = path / "samples.jsonl"
+        dropped_path = path / "dropped.jsonl"
     else:
         samples_path = path
-        sibling_manifest = path.parent / "manifest.json"
-        if sibling_manifest.exists():
-            manifest = json.loads(sibling_manifest.read_text(encoding="utf-8"))
-        sibling_dropped = path.parent / "dropped.jsonl"
-        if sibling_dropped.exists():
-            for line in sibling_dropped.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    dropped.append(json.loads(line))
+        dropped_path = path.parent / "dropped.jsonl"
 
     if not samples_path.exists():
         raise FileNotFoundError(f"samples file not found: {samples_path}")
 
-    samples = [
-        json.loads(line)
-        for line in samples_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    return manifest, samples, dropped
+    samples: list[dict[str, Any]] = []
+    for lineno, line in enumerate(samples_path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise SampleValidationError(f"{samples_path}:{lineno}: invalid JSON: {exc}") from exc
+        _validate_sample_or_raise(rec, f"{samples_path}:{lineno}")
+        samples.append(rec)
+
+    dropped: list[dict[str, Any]] = []
+    if dropped_path.exists():
+        for lineno, line in enumerate(dropped_path.read_text(encoding="utf-8").splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise SampleValidationError(f"{dropped_path}:{lineno}: invalid JSON: {exc}") from exc
+            _validate_drop_or_raise(rec, f"{dropped_path}:{lineno}")
+            dropped.append(rec)
+
+    return samples, dropped
 
 
 def judge_cell(
@@ -448,16 +612,36 @@ def analyze_records(
     samples: list[dict[str, Any]],
     *,
     dropped: list[dict[str, Any]] | None = None,
-    manifest: dict[str, Any] | None = None,
+    provenance: RunProvenance | None = None,
     set_statistic: str | None = None,
     min_sets: int | None = None,
     require_non_overlapping: bool | None = None,
     min_ratio_margin: float | None = None,
+    allow_mixed_runs: bool = False,
 ) -> dict[str, Any]:
-    """Analyze saved sample/drop records and return structured cell winners + crossovers."""
-    grid_rule = ((manifest or {}).get("grid") or {}).get("noise_rule") or {}
-    eff_stat = set_statistic or grid_rule.get("set_statistic", "median")
+    """Validate and analyze sample/drop records; attach provenance exclusively from `provenance`."""
+    eff_provenance = (
+        provenance
+        if provenance is not None
+        else RunProvenance(
+            status="missing",
+            manifest_path=None,
+            errors=("no manifest/provenance supplied",),
+        )
+    )
+
+    grid_rule: dict[str, Any] = {}
+    if eff_provenance.status == "valid" and isinstance(eff_provenance.noise_rule, dict):
+        grid_rule = tune_sweep._validate_noise_rule(eff_provenance.noise_rule, "provenance.noise_rule")
+
+    eff_stat = set_statistic if set_statistic is not None else grid_rule.get("set_statistic", "median")
+    if eff_stat not in tune_sweep.SUPPORTED_SET_STATS:
+        raise ValueError(
+            f"unsupported set_statistic {eff_stat!r} (supported: {tune_sweep.SUPPORTED_SET_STATS})"
+        )
     eff_min_sets = min_sets if min_sets is not None else int(grid_rule.get("min_sets", 2))
+    if isinstance(eff_min_sets, bool) or not isinstance(eff_min_sets, int) or eff_min_sets < 1:
+        raise ValueError(f"min_sets must be an integer >= 1, got {eff_min_sets!r}")
     eff_no_overlap = (
         require_non_overlapping
         if require_non_overlapping is not None
@@ -468,6 +652,31 @@ def analyze_records(
         if min_ratio_margin is not None
         else float(grid_rule.get("min_ratio_margin", 0.0))
     )
+    if (
+        isinstance(eff_margin, bool)
+        or not math.isfinite(float(eff_margin))
+        or float(eff_margin) < 0.0
+    ):
+        raise ValueError(f"min_ratio_margin must be a finite number >= 0.0, got {eff_margin!r}")
+
+    for idx, rec in enumerate(samples):
+        _validate_sample_or_raise(rec, f"samples[{idx}]")
+    for idx, rec in enumerate(dropped or []):
+        _validate_drop_or_raise(rec, f"dropped[{idx}]")
+
+    sample_identities = {run_identity_from_record(rec) for rec in samples}
+    drop_identities = {
+        run_identity_from_record(rec)
+        for rec in (dropped or [])
+        if any(v is not None for v in run_identity_from_record(rec))
+    }
+    all_identities = sample_identities | drop_identities
+    if not allow_mixed_runs and len(all_identities) > 1:
+        raise SampleValidationError(
+            "mixed run identities (revisions.colmat, isa, toolchain) across records: "
+            f"{sorted(all_identities)}; refusing to combine records from different runs"
+        )
+    default_run_id = next(iter(sample_identities)) if len(sample_identities) == 1 else None
 
     cell_metas: dict[tuple[Any, ...], dict[str, Any]] = {}
     grouped: dict[tuple[Any, ...], dict[str, dict[int, list[float]]]] = collections.defaultdict(
@@ -477,7 +686,7 @@ def analyze_records(
     dropped_by_cell: dict[tuple[Any, ...], set[str]] = collections.defaultdict(set)
 
     for rec in dropped or []:
-        key = cell_key_from_record(rec)
+        key = cell_key_from_record(rec, default_run_identity=default_run_id)
         dropped_by_cell[key].add(rec["candidate"])
         if key not in cell_metas:
             cell_metas[key] = {
@@ -512,26 +721,31 @@ def analyze_records(
         cand_widths[key][cand] = int(rec["width_effective"])
 
     cells = []
+    cells_by_run_id: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = collections.defaultdict(list)
     for key in sorted(cell_metas):
-        cells.append(
-            judge_cell(
-                cell_metas[key],
-                grouped[key],
-                cand_widths[key],
-                dropped_candidates=sorted(dropped_by_cell[key]),
-                set_statistic=eff_stat,
-                min_sets=eff_min_sets,
-                require_non_overlapping=eff_no_overlap,
-                min_ratio_margin=eff_margin,
-            )
+        judged = judge_cell(
+            cell_metas[key],
+            grouped[key],
+            cand_widths[key],
+            dropped_candidates=sorted(dropped_by_cell[key]),
+            set_statistic=eff_stat,
+            min_sets=eff_min_sets,
+            require_non_overlapping=eff_no_overlap,
+            min_ratio_margin=eff_margin,
         )
+        cells.append(judged)
+        cells_by_run_id[(key[8], key[9], key[10])].append(judged)
 
-    crossovers = find_crossovers(cells)
+    crossovers: list[dict[str, Any]] = []
+    for run_id in sorted(cells_by_run_id, key=lambda t: tuple("" if x is None else x for x in t)):
+        crossovers.extend(find_crossovers(cells_by_run_id[run_id]))
+
     status_counts = collections.Counter(c["status"] for c in cells)
     return {
         "noise_rule": {
             "rule": "pair_feature_arms_v1",
             "set_statistic": eff_stat,
+            "spread": "range_over_median",
             "min_sets": eff_min_sets,
             "require_non_overlapping_ranges": eff_no_overlap,
             "min_ratio_margin": eff_margin,
@@ -543,26 +757,9 @@ def analyze_records(
             "status_counts": dict(status_counts),
             "crossovers": len(crossovers),
         },
-        "manifest_meta": _extract_manifest_meta(manifest),
+        "provenance": eff_provenance.to_dict(),
         "cells": cells,
         "crossovers": crossovers,
-    }
-
-
-def _extract_manifest_meta(manifest: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not manifest:
-        return None
-    revs = manifest.get("revisions") or {}
-    return {
-        "grid_id": (manifest.get("grid") or {}).get("id"),
-        "profile": manifest.get("profile"),
-        "placement": manifest.get("placement"),
-        "timestamp_utc": manifest.get("timestamp_utc"),
-        "colmat_commit": (revs.get("colmat") or {}).get("commit"),
-        "harness_commit": (revs.get("harness") or {}).get("commit"),
-        "binaries": {
-            k: v.get("sha256") for k, v in (manifest.get("binaries") or {}).items()
-        },
     }
 
 
@@ -579,21 +776,25 @@ def _fmt_ns(ns: float | None) -> str:
 def format_report(analysis: dict[str, Any]) -> str:
     """Render a concise, reproducible plain-text report of per-cell winners and crossovers."""
     lines: list[str] = []
-    meta = analysis.get("manifest_meta")
+    prov = analysis["provenance"]
     rule = analysis["noise_rule"]
     summary = analysis["summary"]
 
     lines.append("=== Tuning Sweep Analysis ===")
-    if meta:
-        colmat_rev = (meta.get("colmat_commit") or "?")[:12]
-        harness_rev = (meta.get("harness_commit") or "?")[:12]
+    if prov["status"] == "valid":
+        revs = prov.get("revisions") or {}
+        colmat_rev = ((revs.get("colmat") or {}).get("commit") or "?")[:12]
+        harness_rev = ((revs.get("harness") or {}).get("commit") or "?")[:12]
         lines.append(
-            f"grid={meta.get('grid_id')} profile={meta.get('profile')} "
-            f"placement={meta.get('placement')} colmat={colmat_rev} harness={harness_rev}"
+            f"provenance=valid grid={prov.get('grid_id')} profile={prov.get('profile')} "
+            f"placement={prov.get('placement')} colmat={colmat_rev} harness={harness_rev}"
         )
+    else:
+        reason = "; ".join(prov.get("errors") or []) or prov["status"]
+        lines.append(f"provenance={prov['status']} ({reason})")
     lines.append(
-        f"rule={rule['rule']} set_stat={rule['set_statistic']} min_sets={rule['min_sets']} "
-        f"non_overlapping={rule['require_non_overlapping_ranges']} "
+        f"rule={rule['rule']} set_stat={rule['set_statistic']} spread={rule['spread']} "
+        f"min_sets={rule['min_sets']} non_overlapping={rule['require_non_overlapping_ranges']} "
         f"min_ratio_margin={rule['min_ratio_margin']}"
     )
     lines.append(
@@ -692,11 +893,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    manifest, samples, dropped = load_run_data(args.input)
+    provenance = load_run_provenance(args.input)
+    samples, dropped = load_run_data(args.input)
     analysis = analyze_records(
         samples,
         dropped=dropped,
-        manifest=manifest,
+        provenance=provenance,
         set_statistic=args.set_statistic,
         min_sets=args.min_sets,
         min_ratio_margin=args.min_ratio_margin,
@@ -704,6 +906,11 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(format_report(analysis))
     if args.json_out:
         args.json_out.write_text(json.dumps(analysis, indent=2) + "\n", encoding="utf-8")
+    if provenance.status == "invalid":
+        print(
+            f"WARNING: invalid manifest at {provenance.manifest_path}: {'; '.join(provenance.errors)}",
+            file=sys.stderr,
+        )
     return 0
 
 

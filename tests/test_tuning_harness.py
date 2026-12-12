@@ -88,6 +88,101 @@ class TestGridParsing(unittest.TestCase):
                     with self.assertRaises(tune_sweep.GridError):
                         tune_sweep.load_grid(p)
 
+    def test_candidate_build_kind_and_dead_keys_are_refused(self):
+        base = yaml.safe_load(GRID_PATH.read_text(encoding="utf-8"))
+        bad_cases = [
+            (
+                "candidate_build_kind",
+                lambda d: d["candidates"].append(
+                    {
+                        "name": "no-tile-split",
+                        "kind": "candidate_build",
+                        "forced_width": 8,
+                        "checkout": "/tmp/colmat-alt",
+                        "extra_features": "no-tile-split",
+                    }
+                ),
+            ),
+            (
+                "unknown_kind",
+                lambda d: d["candidates"].append({"name": "mystery", "kind": "custom_build", "forced_width": 4}),
+            ),
+            (
+                "forced_width_with_checkout_key",
+                lambda d: d["candidates"][0].__setitem__("checkout", "/tmp/colmat-alt"),
+            ),
+            (
+                "forced_width_with_extra_features_key",
+                lambda d: d["candidates"][0].__setitem__("extra_features", "avx512"),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, mutate in bad_cases:
+                data = yaml.safe_load(yaml.safe_dump(base))
+                mutate(data)
+                p = pathlib.Path(tmp) / f"{label}.yaml"
+                p.write_text(yaml.safe_dump(data), encoding="utf-8")
+                with self.subTest(label=label):
+                    with self.assertRaises(tune_sweep.GridError) as ctx:
+                        tune_sweep.load_grid(p)
+                    self.assertIn("forced_width", str(ctx.exception))
+
+    def test_unimplemented_noise_rule_and_correctness_values_are_refused(self):
+        base = yaml.safe_load(GRID_PATH.read_text(encoding="utf-8"))
+        refusal_cases = [
+            ("noise_rule.rule", lambda d: d["noise_rule"].__setitem__("rule", "bootstrap_v2"), "pair_feature_arms_v1"),
+            ("noise_rule.rule_case", lambda d: d["noise_rule"].__setitem__("rule", "PAIR_FEATURE_ARMS_V1"), "pair_feature_arms_v1"),
+            ("noise_rule.spread", lambda d: d["noise_rule"].__setitem__("spread", "iqr_over_median"), "range_over_median"),
+            ("noise_rule.set_statistic", lambda d: d["noise_rule"].__setitem__("set_statistic", "mean"), "median"),
+            ("noise_rule.set_statistic_case", lambda d: d["noise_rule"].__setitem__("set_statistic", "MEDIAN"), "median"),
+            ("noise_rule.non_overlap_str", lambda d: d["noise_rule"].__setitem__("require_non_overlapping_ranges", "false"), "boolean"),
+            ("noise_rule.min_sets_zero", lambda d: d["noise_rule"].__setitem__("min_sets", 0), "min_sets"),
+            ("noise_rule.min_sets_bool", lambda d: d["noise_rule"].__setitem__("min_sets", True), "min_sets"),
+            ("noise_rule.min_ratio_margin_neg", lambda d: d["noise_rule"].__setitem__("min_ratio_margin", -0.05), "min_ratio_margin"),
+            ("noise_rule.min_ratio_margin_bool", lambda d: d["noise_rule"].__setitem__("min_ratio_margin", False), "min_ratio_margin"),
+            ("correctness.reference", lambda d: d["correctness"].__setitem__("reference", "openblas_dgemm"), "naive_f64_gemm"),
+            (
+                "correctness.tolerance_formula",
+                lambda d: d["correctness"].__setitem__("tolerance_formula", "tol * frob(c_ref)"),
+                "tol * max(m, n, k) * max(frob(c_ref), 1.0)",
+            ),
+            ("correctness.tol_bool", lambda d: d["correctness"].__setitem__("tol", True), "tol"),
+            ("correctness.on_failure", lambda d: d["correctness"].__setitem__("on_failure", "fail_run"), "drop_candidate_from_cell"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, mutate, expected_needle in refusal_cases:
+                data = yaml.safe_load(yaml.safe_dump(base))
+                mutate(data)
+                p = pathlib.Path(tmp) / f"{label}.yaml"
+                p.write_text(yaml.safe_dump(data), encoding="utf-8")
+                with self.subTest(label=label):
+                    with self.assertRaises(tune_sweep.GridError) as ctx:
+                        tune_sweep.load_grid(p)
+                    self.assertIn(expected_needle, str(ctx.exception))
+
+            # Surrounding whitespace and implemented options ('min', False) are accepted and normalized.
+            ok_data = yaml.safe_load(yaml.safe_dump(base))
+            ok_data["noise_rule"]["rule"] = "  pair_feature_arms_v1  "
+            ok_data["noise_rule"]["set_statistic"] = " min "
+            ok_data["noise_rule"]["spread"] = " range_over_median "
+            ok_data["noise_rule"]["require_non_overlapping_ranges"] = False
+            ok_data["correctness"]["reference"] = " naive_f64_gemm "
+            ok_data["correctness"]["tolerance_formula"] = "  tol * max(m, n, k) * max(frob(c_ref), 1.0)  "
+            ok_data["correctness"]["on_failure"] = " drop_candidate_from_cell "
+            ok_path = pathlib.Path(tmp) / "ok_whitespace.yaml"
+            ok_path.write_text(yaml.safe_dump(ok_data), encoding="utf-8")
+            parsed = tune_sweep.load_grid(ok_path)
+            self.assertEqual(parsed["noise_rule"]["rule"], "pair_feature_arms_v1")
+            self.assertEqual(parsed["noise_rule"]["set_statistic"], "min")
+            self.assertEqual(parsed["noise_rule"]["spread"], "range_over_median")
+            self.assertFalse(parsed["noise_rule"]["require_non_overlapping_ranges"])
+            self.assertEqual(parsed["correctness"]["reference"], "naive_f64_gemm")
+            self.assertEqual(
+                parsed["correctness"]["tolerance_formula"],
+                "tol * max(m, n, k) * max(frob(c_ref), 1.0)",
+            )
+            self.assertEqual(parsed["correctness"]["on_failure"], "drop_candidate_from_cell")
+
     def test_cpu_sets_resolve_for_declared_profiles(self):
         grid = tune_sweep.load_grid(GRID_PATH)
         sets_evo2, placement_evo2, _ = tune_sweep.resolve_profile_cpu_sets(
@@ -144,6 +239,37 @@ class TestRecordSchema(unittest.TestCase):
 
         good_scratch = dict(valid, scratch_bytes=4096)
         self.assertEqual(tune_sweep.validate_sample_record(good_scratch), [])
+
+    def test_stride_cross_checks_against_shape_order_and_padding(self):
+        valid = json.loads(FIXTURE_JSONL.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(tune_sweep.validate_sample_record(valid), [])
+
+        # Valid padded C-order rectangular record passes.
+        padded_c = dict(
+            valid,
+            m=4,
+            n=16,
+            k=8,
+            row_stride=19,
+            col_stride=1,
+            strides={"a": [11, 1], "b": [19, 1], "c": [19, 1]},
+            flags=dict(valid["flags"], order="c", ld_pad=3),
+        )
+        self.assertEqual(tune_sweep.validate_sample_record(padded_c), [])
+
+        # Mismatched top-level col_stride vs (m=32, order='f', ld_pad=0) is flagged.
+        bad_top = dict(valid, col_stride=64)
+        self.assertTrue(any("col_stride" in e for e in tune_sweep.validate_sample_record(bad_top)))
+
+        # Mismatched strides.a vs (m, k, order, ld_pad) is flagged.
+        bad_a = dict(valid, strides={"a": [1, 40], "b": [1, 32], "c": [1, 32]})
+        self.assertTrue(any("strides.a" in e for e in tune_sweep.validate_sample_record(bad_a)))
+
+        # Mismatched ld_pad vs strides is flagged.
+        bad_pad = dict(valid, flags=dict(valid["flags"], ld_pad=4))
+        errs = tune_sweep.validate_sample_record(bad_pad)
+        self.assertTrue(any("strides.c" in e for e in errs))
+        self.assertTrue(any("col_stride" in e for e in errs))
 
 
 class TestPairingRule(unittest.TestCase):
@@ -225,10 +351,13 @@ class TestPairingRule(unittest.TestCase):
 
 class TestAnalysisFixture(unittest.TestCase):
     def test_fixture_finds_expected_winners_and_crossovers_per_axis(self):
-        manifest, samples, dropped = tune_analyze.load_run_data(FIXTURE_JSONL)
-        self.assertIsNone(manifest)
+        provenance = tune_analyze.load_run_provenance(FIXTURE_JSONL)
+        self.assertEqual(provenance.status, "missing")
+        samples, dropped = tune_analyze.load_run_data(FIXTURE_JSONL)
         self.assertEqual(dropped, [])
-        analysis = tune_analyze.analyze_records(samples)
+        analysis = tune_analyze.analyze_records(samples, provenance=provenance)
+        self.assertEqual(analysis["provenance"]["status"], "missing")
+        self.assertIsNone(analysis["provenance"]["revisions"])
 
         winners = {
             (c["m"], c["n"], c["k"], c["order"], c["width_requested"]): (c["status"], c["winner"])
@@ -278,6 +407,88 @@ class TestAnalysisFixture(unittest.TestCase):
         self.assertEqual(len(o_xos), 1)
         self.assertEqual((o_xos[0]["from_candidate"], o_xos[0]["to_candidate"]), ("team-4", "team-8"))
 
+    def test_analyser_validates_samples_strides_and_run_identity(self):
+        samples, dropped = tune_analyze.load_run_data(FIXTURE_JSONL)
+        self.assertEqual(dropped, [])
+        key = tune_analyze.cell_key_from_record(samples[0])
+        # Cell key carries (revisions.colmat, isa, toolchain).
+        self.assertEqual(key[-3:], (samples[0]["revisions"]["colmat"], samples[0]["isa"], samples[0]["toolchain"]))
+
+        # Accepted path: unmodified fixture analyzes cleanly.
+        ok_analysis = tune_analyze.analyze_records(samples)
+        self.assertEqual(ok_analysis["summary"]["crossovers"], 8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+
+            # Refusal 1: stride mismatch in samples.jsonl is rejected by both load_run_data and analyze_records.
+            bad_stride_samples = [json.loads(json.dumps(r)) for r in samples]
+            bad_stride_samples[0]["strides"]["c"] = [1, 999]
+            bad_stride_path = tmp_path / "bad_stride.jsonl"
+            bad_stride_path.write_text(
+                "\n".join(json.dumps(r) for r in bad_stride_samples) + "\n", encoding="utf-8"
+            )
+            with self.assertRaises(tune_analyze.SampleValidationError):
+                tune_analyze.load_run_data(bad_stride_path)
+            with self.assertRaises(tune_analyze.SampleValidationError):
+                tune_analyze.analyze_records(bad_stride_samples)
+
+            # Refusal 2: records from different runs (revisions.colmat / isa / toolchain) are refused.
+            for label, mutate in (
+                ("mixed_colmat_rev", lambda r: r["revisions"].__setitem__("colmat", "deadbeef" * 5)),
+                ("mixed_isa", lambda r: r.__setitem__("isa", "x86_64+avx2+fma")),
+                ("mixed_toolchain", lambda r: r.__setitem__("toolchain", "rustc 1.99.0")),
+            ):
+                mixed = [json.loads(json.dumps(r)) for r in samples]
+                mutate(mixed[-1])
+                with self.subTest(label=label):
+                    with self.assertRaises(tune_analyze.SampleValidationError):
+                        tune_analyze.analyze_records(mixed)
+
+    def test_provenance_separated_from_samples_and_reports_missing_or_invalid_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            run_dir = tmp_path / "run_no_manifest"
+            run_dir.mkdir()
+            (run_dir / "samples.jsonl").write_text(FIXTURE_JSONL.read_text(encoding="utf-8"), encoding="utf-8")
+
+            # Missing manifest: load_run_data succeeds; load_run_provenance explicitly reports missing;
+            # analysis provenance does NOT take revisions/toolchain/host from sample records.
+            samples, dropped = tune_analyze.load_run_data(run_dir)
+            self.assertEqual(len(samples), 75)
+            self.assertEqual(dropped, [])
+            prov_missing = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov_missing.status, "missing")
+            self.assertIsNone(prov_missing.revisions)
+            self.assertIsNone(prov_missing.host)
+            self.assertIsNone(prov_missing.binaries)
+            analysis_missing = tune_analyze.analyze_records(samples, dropped=dropped, provenance=prov_missing)
+            self.assertEqual(analysis_missing["provenance"]["status"], "missing")
+            self.assertIsNone(analysis_missing["provenance"]["revisions"])
+            self.assertIsNone(analysis_missing["provenance"]["toolchain"])
+            report_missing = tune_analyze.format_report(analysis_missing)
+            self.assertIn("provenance=missing", report_missing)
+
+            # Invalid manifest (corrupt JSON): load_run_data still loads samples cleanly (decoupled),
+            # while load_run_provenance explicitly reports invalid with errors and zero inferred fields.
+            (run_dir / "manifest.json").write_text("{not-json", encoding="utf-8")
+            samples2, _ = tune_analyze.load_run_data(run_dir)
+            self.assertEqual(len(samples2), 75)
+            prov_corrupt = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov_corrupt.status, "invalid")
+            self.assertTrue(prov_corrupt.errors)
+            self.assertIsNone(prov_corrupt.revisions)
+
+            # Invalid manifest (schema/fields missing): explicitly reported as invalid.
+            (run_dir / "manifest.json").write_text(json.dumps({"schema": "wrong/0"}), encoding="utf-8")
+            prov_bad_schema = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov_bad_schema.status, "invalid")
+            self.assertTrue(any("schema" in e for e in prov_bad_schema.errors))
+            analysis_invalid = tune_analyze.analyze_records(samples2, provenance=prov_bad_schema)
+            self.assertEqual(analysis_invalid["provenance"]["status"], "invalid")
+            self.assertIsNone(analysis_invalid["provenance"]["revisions"])
+            self.assertIn("provenance=invalid", tune_analyze.format_report(analysis_invalid))
+
     def test_analyze_cli_reproduces_from_saved_data_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             json_out = pathlib.Path(tmp) / "analysis.json"
@@ -287,12 +498,15 @@ class TestAnalysisFixture(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
+            self.assertIn("provenance=missing", proc.stdout)
             self.assertIn("Axis: square_n", proc.stdout)
             self.assertIn("team-1 -> team-4 between square_n=32 and square_n=96", proc.stdout)
             self.assertIn("deciding before:", proc.stdout)
             self.assertIn("deciding after:", proc.stdout)
             data = json.loads(json_out.read_text(encoding="utf-8"))
             self.assertEqual(data["summary"]["crossovers"], 8)
+            self.assertEqual(data["provenance"]["status"], "missing")
+            self.assertIsNone(data["provenance"]["revisions"])
 
 
 class TestRunnerCorrectnessDropAndManifest(unittest.TestCase):
@@ -328,6 +542,11 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
                     "strides": strides,
                     "flags": {{"order": order, "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": ld_pad}},
                     "candidate": cname, "width_requested": width_req, "width_effective": weff,
+                    "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+                    "revisions": {{
+                        "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+                        "harness": opts["--harness-rev"], "harness_dirty": False,
+                    }},
                     "rep": rep, "residual": 0.5, "tolerance": 3.2e-9, "non_finite": False,
                     "reason": "synthetic correctness failure",
                 }}) + "\\n")
@@ -388,6 +607,9 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
 
             manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["binaries"]["pinned"]["sha256"], tune_sweep.sha256_file(stub))
+            self.assertEqual(manifest["revisions"]["colmat"]["commit"], "unknown")
+            self.assertFalse(manifest["revisions"]["colmat"]["matches_pin"])
+            self.assertEqual(manifest["binaries"]["pinned"]["colmat_commit"], "unknown")
             self.assertIn("host", manifest)
             self.assertEqual(manifest["counts"]["dropped_events"], 2)
 
@@ -396,17 +618,77 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
                 for line in (run_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
+            # Without --colmat-rev/--checkout, prebuilt binary samples carry "unknown", never the pin.
+            pin_commit = tune_sweep.read_pin_rev(ROOT / "pins" / "colmat.rev")
+            self.assertTrue(all(r["revisions"]["colmat"] == "unknown" for r in samples))
+            self.assertFalse(any(r["revisions"]["colmat"] == pin_commit for r in samples))
             # team-2 was dropped on 32x32x32 -> zero timed samples for it on that cell!
             self.assertFalse(any(r["m"] == 32 and r["candidate"] == "team-2" for r in samples))
             self.assertTrue(any(r["m"] == 48 and r["candidate"] == "team-2" for r in samples))
 
-            # Analyze the saved run dir directly
-            m_loaded, s_loaded, d_loaded = tune_analyze.load_run_data(run_dir)
-            analysis = tune_analyze.analyze_records(s_loaded, dropped=d_loaded, manifest=m_loaded)
+            # Analyze the saved run dir directly via split sample + provenance loaders.
+            prov = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov.status, "valid")
+            self.assertEqual(prov.revisions["colmat"]["commit"], "unknown")
+            s_loaded, d_loaded = tune_analyze.load_run_data(run_dir)
+            analysis = tune_analyze.analyze_records(s_loaded, dropped=d_loaded, provenance=prov)
+            self.assertEqual(analysis["provenance"]["status"], "valid")
+            self.assertEqual(analysis["provenance"]["binaries"]["pinned"]["sha256"], tune_sweep.sha256_file(stub))
             cell32 = next(c for c in analysis["cells"] if c["m"] == 32)
             self.assertEqual(cell32["dropped_candidates"], ["team-2"])
             self.assertEqual(cell32["status"], "win")
             self.assertEqual(cell32["winner"], "team-1")
+
+    def test_prebuilt_binary_revision_unknown_by_default_and_honors_explicit_rev(self):
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: unpinned\\n")
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 32, "n": 32, "k": 32, "shape_group": "square-small",
+        "row_stride": 1, "col_stride": 32, "strides": {{"a": [1, 32], "b": [1, 32], "c": [1, 32]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        pin_commit = tune_sweep.read_pin_rev(ROOT / "pins" / "colmat.rev")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_rev.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            base_argv = [
+                "--grid", str(GRID_PATH), "--profile", "evo2-zen5-16c", "--binary", str(stub),
+                "--widths", "1", "--groups", "square-small", "--orders", "f",
+                "--sets", "1", "--samples", "1", "--prime-ms", "0",
+                "--unpinned", "--allow-host-mismatch", "--allow-boost",
+            ]
+
+            cases = [
+                ("no_rev", [], "unknown", False),
+                ("pin_rev", ["--colmat-rev", pin_commit], pin_commit, True),
+                ("other_rev", ["--colmat-rev", "deadbeefcafebabe"], "deadbeefcafebabe", False),
+            ]
+            for label, extra, expected_commit, expected_match in cases:
+                run_dir = tmp_path / label
+                rc = tune_sweep.main([*base_argv, *extra, "--out", str(run_dir)])
+                self.assertEqual(rc, 0)
+                manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+                with self.subTest(label=label):
+                    self.assertEqual(manifest["revisions"]["colmat"]["commit"], expected_commit)
+                    self.assertIs(manifest["revisions"]["colmat"]["matches_pin"], expected_match)
+                    samples, _ = tune_analyze.load_run_data(run_dir)
+                    self.assertTrue(all(r["revisions"]["colmat"] == expected_commit for r in samples))
 
 
 if __name__ == "__main__":

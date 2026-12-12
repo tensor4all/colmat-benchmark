@@ -477,6 +477,8 @@ fn format_drop_record(
             "\"strides\":{{\"a\":[{},{}],\"b\":[{},{}],\"c\":[{},{}]}},",
             "\"flags\":{{\"order\":{},\"accum\":\"replace\",\"conj_lhs\":\"no\",\"conj_rhs\":\"no\",\"alpha\":1.0,\"ld_pad\":{}}},",
             "\"candidate\":{},\"width_requested\":{},\"width_effective\":{},",
+            "\"isa\":{},\"toolchain\":{},",
+            "\"revisions\":{{\"colmat\":{},\"colmat_dirty\":{},\"harness\":{},\"harness_dirty\":{}}},",
             "\"rep\":{},\"residual\":{},\"tolerance\":{},\"non_finite\":{},\"reason\":{}}}"
         ),
         json_str(SCHEMA_DROP),
@@ -495,6 +497,12 @@ fn format_drop_record(
         json_str(&cand.name),
         ctx.width_requested,
         cand.width_effective,
+        json_str(ctx.isa),
+        json_str(ctx.toolchain),
+        json_str(ctx.colmat_rev),
+        ctx.colmat_dirty,
+        json_str(ctx.harness_rev),
+        ctx.harness_dirty,
         ctx.rep,
         json_f64(outcome.residual),
         json_f64(outcome.tolerance),
@@ -752,6 +760,108 @@ fn write_affinity_sidecar(path: &PathBuf, width_requested: usize) -> Result<(), 
         .map_err(|e| format!("cannot write affinity sidecar {}: {e}", path.display()))
 }
 
+fn run_cell_candidates<FEval, FMeasure>(
+    cell: &CellSpec,
+    candidates: &[CandidateSpec],
+    tol: f64,
+    ctx: &EmitContext<'_>,
+    sample_writer: &mut dyn Write,
+    mut drop_writer: Option<&mut dyn Write>,
+    mut eval_once: FEval,
+    mut measure: FMeasure,
+) -> Result<(), String>
+where
+    FEval: FnMut(
+        &[f64],
+        MatrixLayout,
+        &[f64],
+        MatrixLayout,
+        &mut [f64],
+        MatrixLayout,
+        &CandidateSpec,
+    ) -> Result<(), String>,
+    FMeasure: FnMut(
+        &[f64],
+        MatrixLayout,
+        &[f64],
+        MatrixLayout,
+        &mut [f64],
+        MatrixLayout,
+        &CandidateSpec,
+    ) -> Result<Vec<u64>, String>,
+{
+    let la = MatrixLayout::new(cell.m, cell.k, cell.order, cell.ld_pad);
+    let lb = MatrixLayout::new(cell.k, cell.n, cell.order, cell.ld_pad);
+    let lc = MatrixLayout::new(cell.m, cell.n, cell.order, cell.ld_pad);
+
+    let a = fill_matrix(la, case_seed(cell.m, cell.k, cell.n, 1));
+    let b = fill_matrix(lb, case_seed(cell.k, cell.n, cell.m, 2));
+    let c_ref = reference_gemm(cell.m, cell.n, cell.k, &a, la, &b, lb, lc);
+    let mut c = vec![0.0_f64; lc.len];
+
+    for cand in candidates {
+        // Correctness BEFORE timing: run once with the candidate's forced width and check
+        // against `c_ref`. A failing candidate is dropped from this cell and never timed.
+        c.fill(0.0);
+        eval_once(&a, la, &b, lb, &mut c, lc, cand)?;
+        let outcome = check_gemm(cell.m, cell.n, cell.k, &c, &c_ref, lc, tol);
+        if !outcome.passed {
+            let reason = if outcome.non_finite {
+                "non-finite entry in candidate GEMM output".to_owned()
+            } else {
+                format!(
+                    "residual {:e} (max_diff {:e}, scale {:e}) exceeds tolerance {:e}",
+                    outcome.residual, outcome.max_diff, outcome.scale, outcome.tolerance
+                )
+            };
+            eprintln!(
+                "tune_gemm: DROPPED candidate={} cell={}x{}x{} order={} ld_pad={} width_req={} width_eff={} rep={}: {}",
+                cand.name,
+                cell.m,
+                cell.n,
+                cell.k,
+                cell.order.label(),
+                cell.ld_pad,
+                ctx.width_requested,
+                cand.width_effective,
+                ctx.rep,
+                reason
+            );
+            let line = format_drop_record(cell, la, lb, lc, cand, outcome, ctx, &reason);
+            if let Some(ref mut dw) = drop_writer {
+                writeln!(dw, "{line}")
+                    .map_err(|e| format!("failed writing drop record: {e}"))?;
+                dw.flush()
+                    .map_err(|e| format!("failed flushing drop record: {e}"))?;
+            }
+            continue;
+        }
+
+        let samples = measure(&a, la, &b, lb, &mut c, lc, cand)?;
+
+        for (idx, ns) in samples.iter().enumerate() {
+            let line = format_sample_record(
+                cell,
+                la,
+                lb,
+                lc,
+                cand,
+                outcome.residual,
+                ctx,
+                idx,
+                *ns,
+            );
+            writeln!(sample_writer, "{line}")
+                .map_err(|e| format!("failed writing sample record: {e}"))?;
+        }
+        sample_writer
+            .flush()
+            .map_err(|e| format!("failed flushing sample output: {e}"))?;
+    }
+
+    Ok(())
+}
+
 fn run_sweep(args: SweepArgs) -> Result<(), String> {
     if let Some(ref aff) = args.affinity_out_path {
         write_affinity_sidecar(aff, args.width_requested)?;
@@ -794,88 +904,38 @@ fn run_sweep(args: SweepArgs) -> Result<(), String> {
     };
 
     for cell in &args.cells {
-        let la = MatrixLayout::new(cell.m, cell.k, cell.order, cell.ld_pad);
-        let lb = MatrixLayout::new(cell.k, cell.n, cell.order, cell.ld_pad);
-        let lc = MatrixLayout::new(cell.m, cell.n, cell.order, cell.ld_pad);
-
-        let a = fill_matrix(la, case_seed(cell.m, cell.k, cell.n, 1));
-        let b = fill_matrix(lb, case_seed(cell.k, cell.n, cell.m, 2));
-        let c_ref = reference_gemm(cell.m, cell.n, cell.k, &a, la, &b, lb, lc);
-        let mut c = vec![0.0_f64; lc.len];
-
-        for cand in &args.candidates {
-            // Correctness BEFORE timing: run once with the candidate's forced width and check
-            // against `c_ref`. A failing candidate is dropped from this cell and never timed.
-            c.fill(0.0);
-            with_forced_width(cand.width_effective, |par| {
-                run_matmul_once(&a, la, &b, lb, &mut c, lc, par);
-            })?;
-            let outcome = check_gemm(cell.m, cell.n, cell.k, &c, &c_ref, lc, args.tol);
-            if !outcome.passed {
-                let reason = if outcome.non_finite {
-                    "non-finite entry in candidate GEMM output".to_owned()
-                } else {
-                    format!(
-                        "residual {:e} (max_diff {:e}, scale {:e}) exceeds tolerance {:e}",
-                        outcome.residual, outcome.max_diff, outcome.scale, outcome.tolerance
-                    )
-                };
-                eprintln!(
-                    "tune_gemm: DROPPED candidate={} cell={}x{}x{} order={} ld_pad={} width_req={} width_eff={} rep={}: {}",
-                    cand.name,
-                    cell.m,
-                    cell.n,
-                    cell.k,
-                    cell.order.label(),
-                    cell.ld_pad,
-                    args.width_requested,
-                    cand.width_effective,
-                    args.rep,
-                    reason
-                );
-                let line = format_drop_record(cell, la, lb, lc, cand, outcome, &ctx, &reason);
-                if let Some(ref mut dw) = drop_writer {
-                    writeln!(dw, "{line}")
-                        .map_err(|e| format!("failed writing drop record: {e}"))?;
-                    dw.flush()
-                        .map_err(|e| format!("failed flushing drop record: {e}"))?;
-                }
-                continue;
-            }
-
-            let samples = measure_candidate(
-                &a,
-                la,
-                &b,
-                lb,
-                &mut c,
-                lc,
-                cand.width_effective,
-                args.prime_ms,
-                args.min_samples,
-                args.min_sample_ms,
-                args.max_samples,
-            )?;
-
-            for (idx, ns) in samples.iter().enumerate() {
-                let line = format_sample_record(
-                    cell,
+        let dw: Option<&mut dyn Write> = match drop_writer.as_mut() {
+            Some(w) => Some(w),
+            None => None,
+        };
+        run_cell_candidates(
+            cell,
+            &args.candidates,
+            args.tol,
+            &ctx,
+            sample_writer.as_mut(),
+            dw,
+            |a, la, b, lb, c, lc, cand| {
+                with_forced_width(cand.width_effective, |par| {
+                    run_matmul_once(a, la, b, lb, c, lc, par);
+                })
+            },
+            |a, la, b, lb, c, lc, cand| {
+                measure_candidate(
+                    a,
                     la,
+                    b,
                     lb,
+                    c,
                     lc,
-                    cand,
-                    outcome.residual,
-                    &ctx,
-                    idx,
-                    *ns,
-                );
-                writeln!(sample_writer, "{line}")
-                    .map_err(|e| format!("failed writing sample record: {e}"))?;
-            }
-            sample_writer
-                .flush()
-                .map_err(|e| format!("failed flushing sample output: {e}"))?;
-        }
+                    cand.width_effective,
+                    args.prime_ms,
+                    args.min_samples,
+                    args.min_sample_ms,
+                    args.max_samples,
+                )
+            },
+        )?;
     }
 
     Ok(())
@@ -1047,5 +1107,106 @@ mod tests {
         ] {
             assert!(line.contains(needle), "missing {needle} in {line}");
         }
+    }
+
+    #[test]
+    fn correctness_gate_runs_before_timing_and_drops_bad_candidate_without_measuring() {
+        let cell = CellSpec {
+            m: 8,
+            n: 8,
+            k: 8,
+            order: Order::F,
+            ld_pad: 0,
+            group: "square-small".to_owned(),
+        };
+        let candidates = vec![
+            CandidateSpec {
+                name: "bad-stub".to_owned(),
+                width_effective: 1,
+            },
+            CandidateSpec {
+                name: "good-stub".to_owned(),
+                width_effective: 1,
+            },
+        ];
+        let ctx = EmitContext {
+            isa: "x86_64+avx2+fma",
+            toolchain: "rustc 1.100.0",
+            colmat_rev: "81560db94498478e8dd65153739e208391e434b6",
+            colmat_dirty: false,
+            harness_rev: "0c73cfb3f77e0000000000000000000000000000",
+            harness_dirty: false,
+            width_requested: 2,
+            rep: 0,
+        };
+
+        let mut samples_buf: Vec<u8> = Vec::new();
+        let mut drops_buf: Vec<u8> = Vec::new();
+        let events = std::cell::RefCell::new(Vec::<String>::new());
+
+        run_cell_candidates(
+            &cell,
+            &candidates,
+            1e-10,
+            &ctx,
+            &mut samples_buf,
+            Some(&mut drops_buf),
+            |a, la, b, lb, c, lc, cand| {
+                events.borrow_mut().push(format!("check:{}", cand.name));
+                if cand.name == "bad-stub" {
+                    // Return garbage output so the reference check rejects this candidate.
+                    c.fill(999.0);
+                } else {
+                    with_forced_width(cand.width_effective, |par| {
+                        run_matmul_once(a, la, b, lb, c, lc, par);
+                    })?;
+                }
+                Ok(())
+            },
+            |_a, _la, _b, _lb, _c, _lc, cand| {
+                events.borrow_mut().push(format!("measure:{}", cand.name));
+                Ok(vec![1000, 1050])
+            },
+        )
+        .unwrap();
+
+        // Ordering check: bad-stub is checked and NEVER measured; good-stub is checked BEFORE measured.
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                "check:bad-stub".to_owned(),
+                "check:good-stub".to_owned(),
+                "measure:good-stub".to_owned(),
+            ]
+        );
+
+        let sample_lines: Vec<String> = String::from_utf8(samples_buf)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        let drop_lines: Vec<String> = String::from_utf8(drops_buf)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+
+        // Zero sample records and exactly one drop record for bad-stub.
+        assert_eq!(
+            sample_lines.iter().filter(|l| l.contains("\"candidate\":\"bad-stub\"")).count(),
+            0,
+            "rejected candidate must yield zero sample records: {sample_lines:?}"
+        );
+        assert_eq!(drop_lines.len(), 1, "expected 1 drop record: {drop_lines:?}");
+        assert!(drop_lines[0].contains("\"schema\":\"colmat-tune-drop/1\""));
+        assert!(drop_lines[0].contains("\"candidate\":\"bad-stub\""));
+        assert!(drop_lines[0].contains("\"isa\":\"x86_64+avx2+fma\""));
+
+        // Passing candidate yields its two sample records and no drop record.
+        assert_eq!(
+            sample_lines.iter().filter(|l| l.contains("\"candidate\":\"good-stub\"")).count(),
+            2,
+            "passing candidate must yield 2 sample records: {sample_lines:?}"
+        );
     }
 }
