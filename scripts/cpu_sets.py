@@ -68,12 +68,26 @@ def fmt_cpu_list(cpus):
 
 
 def l3_domains(sysfs_root=Path('/')):
-    """Distinct L3 domains of the online CPUs, as sorted CPU lists, lowest first."""
+    """Distinct L3 domains of the online CPUs, as sorted CPU lists, lowest first.
+
+    Exits with a diagnostic when sysfs carries no L3 cache topology (e.g. an empty
+    `--sysfs-root` or a host without `cache/index3/shared_cpu_list`), rather than returning an
+    empty list that would let callers misdiagnose or silently skip L3 validation.
+    """
+    root = Path(sysfs_root)
     seen = {}
-    for p in Path(sysfs_root).glob('sys/devices/system/cpu/cpu[0-9]*/cache/index3/shared_cpu_list'):
+    for p in root.glob('sys/devices/system/cpu/cpu[0-9]*/cache/index3/shared_cpu_list'):
         cpus = tuple(sorted(parse_cpu_list(p.read_text())))
+        if not cpus:
+            raise SystemExit(f'cpu_sets: empty L3 shared_cpu_list at {p}')
         seen[cpus] = None
     domains = sorted(seen)
+    if not domains:
+        raise SystemExit(
+            f'cpu_sets: no L3 cache topology found under {root} '
+            '(expected sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list); '
+            'pass --sysfs-root pointing at a node sysfs or checked-in fixture'
+        )
     flat = [c for d in domains for c in d]
     if len(flat) != len(set(flat)):
         raise SystemExit('L3 domains overlap: ' + json.dumps(domains))
@@ -148,12 +162,19 @@ def judge_interleaved_row(label, threads, measured, observer, nodes):
 def cmd_check_interleaved(args, nodes):
     rows, suites = declared(args.profile)
     bad = []
-    if args.sysfs_root:
-        for dom in l3_domains(Path(args.sysfs_root)):
+    domains = None
+    if args.sysfs_root is not None:
+        domains = l3_domains(Path(args.sysfs_root))
+        for dom in domains:
             if len({c % nodes for c in dom}) != 1:
                 bad.append(f'L3 domain {fmt_cpu_list(dom)} spans more than one declared NUMA node '
                            f'(node k = CPUs that are k mod {nodes})')
     print(f'profile {args.profile}: {nodes} NUMA nodes, node k = CPUs that are k mod {nodes}')
+    if domains is not None:
+        print(f'L3 domains: {len(domains)} of sizes {sorted({len(d) for d in domains})} '
+              f'(checked against node k = CPUs that are k mod {nodes})')
+    else:
+        print('L3 sysfs: not checked (pass --sysfs-root to verify cache/index3/shared_cpu_list)')
     for t, row in rows.items():
         b, counts = judge_interleaved_row('profile row', t, row['measured'], row.get('observer'), nodes)
         bad += b
@@ -262,7 +283,7 @@ def cmd_check(args):
     nodes = numa_declaration(args.profile)
     if nodes:
         return cmd_check_interleaved(args, nodes)
-    domains = l3_domains(Path(args.sysfs_root or '/'))
+    domains = l3_domains(Path('/' if args.sysfs_root is None else args.sysfs_root))
     rows, suites = declared(args.profile)
     for t, row in rows.items():
         if len(parse_cpu_list(row['measured'])) != 1 and ',' in row['measured']:

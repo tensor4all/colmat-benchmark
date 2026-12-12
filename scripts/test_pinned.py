@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 PINNED = Path(__file__).resolve().parents[1] / 'benchmarks/scripts/pinned.sh'
@@ -63,6 +65,12 @@ if name == 'writer':
     print(f'sample={n}')
     if os.environ.get('WRITER_STDERR'):
         print(os.environ['WRITER_STDERR'], file=sys.stderr)
+    if os.environ.get('WAIT_FOR_SIGNAL'):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        (root / 'writer.started').write_text(str(os.getpid()))
+        import time
+        time.sleep(30)
     if os.environ.get('KILL_SELF'):
         os.kill(os.getpid(), int(os.environ['KILL_SELF']))
     sys.exit(int(os.environ.get('COMMAND_STATUS','0')))
@@ -70,8 +78,8 @@ raise RuntimeError(name)
 '''
 
 
-def run_evidence(add_cleanup, status, **extra_env):
-    """Run pinned.sh with fake programs; `add_cleanup` is a TestCase's addCleanup."""
+def prepare_evidence_env(add_cleanup, status, **extra_env):
+    """Set up fake programs and environment for pinned.sh; returns (root, local, cmd, env)."""
     tmp = tempfile.TemporaryDirectory(prefix='pinned evidence ')
     add_cleanup(tmp.cleanup)
     root = Path(tmp.name)
@@ -88,8 +96,14 @@ def run_evidence(add_cleanup, status, **extra_env):
     env.update(PATH=str(bindir)+os.pathsep+os.environ['PATH'], SIM_ROOT=str(root),
            TMPDIR=str(local), PINNED_WAIT='0',
            PINNED_IDLE_SECONDS='0', COMMAND_STATUS=str(status), **{'FAIL_CHECKS': '', 'PINNED_RETRIES': '1', **extra_env})
-    result = subprocess.run(['bash',str(PINNED),'4','--',str(bindir/'writer')],
-                        env=env,text=True,capture_output=True,cwd=root)
+    cmd = ['bash',str(PINNED),'4','--',str(bindir/'writer')]
+    return root, local, cmd, env
+
+
+def run_evidence(add_cleanup, status, **extra_env):
+    """Run pinned.sh with fake programs; `add_cleanup` is a TestCase's addCleanup."""
+    root, local, cmd, env = prepare_evidence_env(add_cleanup, status, **extra_env)
+    result = subprocess.run(cmd, env=env, text=True, capture_output=True, cwd=root)
     return root, local, result
 
 
@@ -408,6 +422,56 @@ class PinnedTest(unittest.TestCase):
         root, local, result = self._run_evidence(0, PINNED_EVIDENCE_DIR=str(ro))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('cannot create evidence dir', result.stderr)
+
+    def test_sigterm_and_sigint_retain_shared_evidence_and_log_paths(self):
+        # #143: TERM and INT traps run cleanup while keeping the direct-written shared-FS evidence
+        # directory and files intact and logging their paths on stderr.
+        shared = tempfile.TemporaryDirectory(prefix='shared fs ')
+        self.addCleanup(shared.cleanup)
+        cases = (
+            ('sigterm_slurm', signal.SIGTERM, 143,
+             {'SLURM_JOB_ID': '5150', 'SLURM_SUBMIT_DIR': shared.name},
+             Path(shared.name)/'failed-evidence'/'5150'),
+            ('sigterm_explicit', signal.SIGTERM, 143,
+             {'PINNED_EVIDENCE_DIR': str(Path(shared.name)/'term-explicit')},
+             Path(shared.name)/'term-explicit'),
+            ('sigint_explicit', signal.SIGINT, 130,
+             {'PINNED_EVIDENCE_DIR': str(Path(shared.name)/'int-explicit')},
+             Path(shared.name)/'int-explicit'),
+        )
+        for label, sig, expected_rc, extra_env, where in cases:
+            with self.subTest(label=label):
+                root, local, cmd, env = prepare_evidence_env(
+                    self.addCleanup, 0, WAIT_FOR_SIGNAL='1',
+                    WRITER_STDERR='in-flight stderr', **extra_env)
+                proc = subprocess.Popen(cmd, env=env, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
+                try:
+                    deadline = time.monotonic() + 10.0
+                    started = root/'writer.started'
+                    while not started.exists():
+                        if proc.poll() is not None:
+                            _, err = proc.communicate(timeout=5)
+                            self.fail(f'pinned.sh exited before writer started (rc={proc.returncode}): {err}')
+                        if time.monotonic() > deadline:
+                            self.fail('timed out waiting for fake writer to start')
+                        time.sleep(0.02)
+                    proc.send_signal(sig)
+                    _, stderr = proc.communicate(timeout=10)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                self.assertEqual(proc.returncode, expected_rc, stderr)
+                self.assertEqual(list(local.iterdir()), [], 'nothing may be left on node-local tmp')
+                self.assertTrue(where.is_dir(), f'shared evidence dir missing: {where}')
+                (out_f,) = where.glob('pinned-stdout.*')
+                (err_f,) = where.glob('pinned-stderr.*')
+                (guard_f,) = where.glob('pinned-guard.*')
+                self.assertIn(f'pinned.sh: evidence retained at {out_f}, {err_f} and {guard_f}', stderr)
+                self.assertIn('sample=1', out_f.read_text())
+                self.assertIn('in-flight stderr', err_f.read_text())
+                self.assertIn('cpu16 busy=0.00', guard_f.read_text())
 
 
 if __name__ == '__main__':

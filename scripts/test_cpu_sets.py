@@ -275,5 +275,45 @@ class CheckedInFixtureTest(unittest.TestCase):
             self.assertIn(f'{t}T: {cpu_sets.derive_row(t, domains)["l3_domains_spanned"]}', l3)
 
 
+class MissingSysfsTest(unittest.TestCase):
+    """#143/#170: an empty or missing L3 sysfs fails explicitly rather than silently proceeding."""
+
+    def test_empty_sysfs_fails_for_derive_and_contiguous_check(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaises(SystemExit) as cm_l3:
+                cpu_sets.l3_domains(Path(t))
+            self.assertIn('no L3 cache topology found', str(cm_l3.exception))
+            self.assertIn('shared_cpu_list', str(cm_l3.exception))
+
+            with self.assertRaises(SystemExit) as cm_derive:
+                cpu_sets.main(['derive', '--threads', '1,16', '--sysfs-root', t])
+            self.assertIn('no L3 cache topology found', str(cm_derive.exception))
+
+            with self.assertRaises(SystemExit) as cm_check:
+                cpu_sets.main(['check', 'ohtaka-cpu', '--sysfs-root', t])
+            self.assertIn('no L3 cache topology found', str(cm_check.exception))
+
+    def test_empty_sysfs_fails_for_interleaved_check_instead_of_silently_skipping(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaises(SystemExit) as cm:
+                cpu_sets.main(['check', 'ohtaka-fat', '--sysfs-root', t])
+            self.assertIn('no L3 cache topology found', str(cm.exception))
+
+    def test_interleaved_check_validates_l3_domains_when_sysfs_is_provided(self):
+        with tempfile.TemporaryDirectory() as t:
+            for node in range(4):
+                members = list(range(node, 112, 4))
+                text = ','.join(str(c) for c in members) + '\n'
+                for c in members:
+                    d = Path(t) / f'sys/devices/system/cpu/cpu{c}/cache/index3'
+                    d.mkdir(parents=True)
+                    (d / 'shared_cpu_list').write_text(text)
+            self.assertEqual(cpu_sets.main(['check', 'ohtaka-fat', '--sysfs-root', t]), 0)
+
+        with tempfile.TemporaryDirectory() as t:
+            fake_sysfs(t, 4, cpus=112)  # contiguous 0-3 spans all 4 mod-4 nodes
+            self.assertEqual(cpu_sets.main(['check', 'ohtaka-fat', '--sysfs-root', t]), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
