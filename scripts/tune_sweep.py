@@ -679,6 +679,11 @@ def validate_sample_record(rec: dict[str, Any]) -> list[str]:
     sb = rec.get("scratch_bytes")
     if sb is not None and not _is_nonneg_int(sb):
         errors.append(f"scratch_bytes must be null or non-negative int, got {sb!r}")
+    bsha = rec.get("binary_sha256")
+    if bsha is not None and (
+        not isinstance(bsha, str) or len(bsha) != 64 or any(c not in "0123456789abcdefABCDEF" for c in bsha)
+    ):
+        errors.append(f"binary_sha256 must be null or a 64-char hex sha256, got {bsha!r}")
     for key in ("rep", "sample", "ns"):
         v = rec.get(key)
         if not _is_nonneg_int(v):
@@ -712,6 +717,11 @@ def validate_drop_record(rec: dict[str, Any]) -> list[str]:
             f"width_effective ({rec['width_effective']}) > width_requested ({rec['width_requested']})"
         )
     _validate_strides_and_flags(rec, errors, require_top_level_strides=False)
+    bsha = rec.get("binary_sha256")
+    if bsha is not None and (
+        not isinstance(bsha, str) or len(bsha) != 64 or any(c not in "0123456789abcdefABCDEF" for c in bsha)
+    ):
+        errors.append(f"binary_sha256 must be null or a 64-char hex sha256, got {bsha!r}")
     if not _is_nonneg_int(rec.get("rep")):
         errors.append(f"'rep' must be a non-negative integer, got {rec.get('rep')!r}")
     if not isinstance(rec.get("reason"), str) or not rec["reason"]:
@@ -1155,6 +1165,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 "true" if harness_dirty else "false",
                 "--toolchain",
                 toolchain,
+                "--binary-sha256",
+                build_info["sha256"],
                 "--out",
                 str(samples_path),
                 "--dropped-out",

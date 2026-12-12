@@ -395,6 +395,13 @@ fn json_f64(v: f64) -> String {
     }
 }
 
+fn json_opt_str(v: Option<&str>) -> String {
+    match v {
+        Some(s) => json_str(s),
+        None => "null".to_owned(),
+    }
+}
+
 struct EmitContext<'a> {
     isa: &'a str,
     toolchain: &'a str,
@@ -402,6 +409,7 @@ struct EmitContext<'a> {
     colmat_dirty: bool,
     harness_rev: &'a str,
     harness_dirty: bool,
+    binary_sha256: Option<&'a str>,
     width_requested: usize,
     rep: usize,
 }
@@ -425,7 +433,7 @@ fn format_sample_record(
             "\"strides\":{{\"a\":[{},{}],\"b\":[{},{}],\"c\":[{},{}]}},",
             "\"flags\":{{\"order\":{},\"accum\":\"replace\",\"conj_lhs\":\"no\",\"conj_rhs\":\"no\",\"alpha\":1.0,\"ld_pad\":{}}},",
             "\"candidate\":{},\"width_requested\":{},\"width_effective\":{},",
-            "\"isa\":{},\"toolchain\":{},",
+            "\"isa\":{},\"toolchain\":{},\"binary_sha256\":{},",
             "\"revisions\":{{\"colmat\":{},\"colmat_dirty\":{},\"harness\":{},\"harness_dirty\":{}}},",
             "\"scratch_bytes\":null,\"residual\":{},\"rep\":{},\"sample\":{},\"ns\":{}}}"
         ),
@@ -449,6 +457,7 @@ fn format_sample_record(
         cand.width_effective,
         json_str(ctx.isa),
         json_str(ctx.toolchain),
+        json_opt_str(ctx.binary_sha256),
         json_str(ctx.colmat_rev),
         ctx.colmat_dirty,
         json_str(ctx.harness_rev),
@@ -477,7 +486,7 @@ fn format_drop_record(
             "\"strides\":{{\"a\":[{},{}],\"b\":[{},{}],\"c\":[{},{}]}},",
             "\"flags\":{{\"order\":{},\"accum\":\"replace\",\"conj_lhs\":\"no\",\"conj_rhs\":\"no\",\"alpha\":1.0,\"ld_pad\":{}}},",
             "\"candidate\":{},\"width_requested\":{},\"width_effective\":{},",
-            "\"isa\":{},\"toolchain\":{},",
+            "\"isa\":{},\"toolchain\":{},\"binary_sha256\":{},",
             "\"revisions\":{{\"colmat\":{},\"colmat_dirty\":{},\"harness\":{},\"harness_dirty\":{}}},",
             "\"rep\":{},\"residual\":{},\"tolerance\":{},\"non_finite\":{},\"reason\":{}}}"
         ),
@@ -499,6 +508,7 @@ fn format_drop_record(
         cand.width_effective,
         json_str(ctx.isa),
         json_str(ctx.toolchain),
+        json_opt_str(ctx.binary_sha256),
         json_str(ctx.colmat_rev),
         ctx.colmat_dirty,
         json_str(ctx.harness_rev),
@@ -610,6 +620,7 @@ struct SweepArgs {
     harness_rev: String,
     harness_dirty: bool,
     toolchain: String,
+    binary_sha256: Option<String>,
     out_path: Option<PathBuf>,
     dropped_out_path: Option<PathBuf>,
     affinity_out_path: Option<PathBuf>,
@@ -638,6 +649,7 @@ fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
     let mut harness_rev = "unknown".to_owned();
     let mut harness_dirty = false;
     let mut toolchain = "unknown".to_owned();
+    let mut binary_sha256: Option<String> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut dropped_out_path: Option<PathBuf> = None;
     let mut affinity_out_path: Option<PathBuf> = None;
@@ -698,6 +710,7 @@ fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
             "--harness-rev" => harness_rev = next(&mut i, flag)?,
             "--harness-dirty" => harness_dirty = parse_bool(&next(&mut i, flag)?, flag)?,
             "--toolchain" => toolchain = next(&mut i, flag)?,
+            "--binary-sha256" => binary_sha256 = Some(next(&mut i, flag)?),
             "--out" => {
                 let v = next(&mut i, flag)?;
                 out_path = if v == "-" { None } else { Some(PathBuf::from(v)) };
@@ -744,6 +757,7 @@ fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
         harness_rev,
         harness_dirty,
         toolchain,
+        binary_sha256,
         out_path,
         dropped_out_path,
         affinity_out_path,
@@ -881,6 +895,7 @@ fn run_sweep(args: SweepArgs) -> Result<(), String> {
         colmat_dirty: args.colmat_dirty,
         harness_rev: &args.harness_rev,
         harness_dirty: args.harness_dirty,
+        binary_sha256: args.binary_sha256.as_deref(),
         width_requested: args.width_requested,
         rep: args.rep,
     };
@@ -1089,6 +1104,7 @@ mod tests {
             name: "team-4".to_owned(),
             width_effective: 4,
         };
+        let sha = "a".repeat(64);
         let ctx = EmitContext {
             isa: "x86_64+avx2+fma",
             toolchain: "rustc 1.100.0",
@@ -1096,6 +1112,7 @@ mod tests {
             colmat_dirty: false,
             harness_rev: "0c73cfb3f77e0000000000000000000000000000",
             harness_dirty: false,
+            binary_sha256: Some(&sha),
             width_requested: 8,
             rep: 2,
         };
@@ -1108,6 +1125,7 @@ mod tests {
             "\"strides\":{\"a\":[1,32],\"b\":[1,32],\"c\":[1,32]}",
             "\"candidate\":\"team-4\"",
             "\"width_requested\":8,\"width_effective\":4",
+            &format!("\"binary_sha256\":\"{sha}\""),
             "\"scratch_bytes\":null",
             "\"rep\":2,\"sample\":3,\"ns\":12345",
         ] {
@@ -1135,6 +1153,7 @@ mod tests {
                 width_effective: 1,
             },
         ];
+        let sha = "b".repeat(64);
         let ctx = EmitContext {
             isa: "x86_64+avx2+fma",
             toolchain: "rustc 1.100.0",
@@ -1142,6 +1161,7 @@ mod tests {
             colmat_dirty: false,
             harness_rev: "0c73cfb3f77e0000000000000000000000000000",
             harness_dirty: false,
+            binary_sha256: Some(&sha),
             width_requested: 2,
             rep: 0,
         };
@@ -1207,6 +1227,7 @@ mod tests {
         assert!(drop_lines[0].contains("\"schema\":\"colmat-tune-drop/1\""));
         assert!(drop_lines[0].contains("\"candidate\":\"bad-stub\""));
         assert!(drop_lines[0].contains("\"isa\":\"x86_64+avx2+fma\""));
+        assert!(drop_lines[0].contains(&format!("\"binary_sha256\":\"{sha}\"")));
 
         // Passing candidate yields its two sample records and no drop record.
         assert_eq!(

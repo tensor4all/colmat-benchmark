@@ -242,6 +242,11 @@ class TestRecordSchema(unittest.TestCase):
         good_scratch = dict(valid, scratch_bytes=4096)
         self.assertEqual(tune_sweep.validate_sample_record(good_scratch), [])
 
+        good_bsha = dict(valid, binary_sha256="a" * 64)
+        self.assertEqual(tune_sweep.validate_sample_record(good_bsha), [])
+        bad_bsha = dict(valid, binary_sha256="not-a-sha")
+        self.assertTrue(any("binary_sha256" in e for e in tune_sweep.validate_sample_record(bad_bsha)))
+
     def test_stride_cross_checks_against_shape_order_and_padding(self):
         valid = json.loads(FIXTURE_JSONL.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(tune_sweep.validate_sample_record(valid), [])
@@ -598,7 +603,22 @@ class TestAnalysisFixture(unittest.TestCase):
             tune_analyze.analyze_records(unknown_samples, provenance=prov_multi)
         self.assertIn("multiple binaries", str(ctx_multi.exception))
 
-        # 4. A sample carrying a conflicting `binary_sha256` against provenance is refused.
+        # 4. Two records with the same `"unknown"` commit and different `binary_sha256` are refused
+        #    as mixed run identity (even without provenance), while a single consistent `binary_sha256`
+        #    on `"unknown"` records analyzes cleanly.
+        per_rec_ok = [json.loads(json.dumps(r)) for r in unknown_samples]
+        for r in per_rec_ok:
+            r["binary_sha256"] = sha_a
+        ok_from_rec_sha = tune_analyze.analyze_records(per_rec_ok)
+        self.assertEqual(ok_from_rec_sha["cells"][0]["binary_sha256"], sha_a)
+
+        mixed_unknown_bins = [json.loads(json.dumps(r)) for r in per_rec_ok]
+        mixed_unknown_bins[-1]["binary_sha256"] = sha_b
+        with self.assertRaises(tune_analyze.SampleValidationError) as ctx_mixed_bin:
+            tune_analyze.analyze_records(mixed_unknown_bins)
+        self.assertIn("mixed run identities", str(ctx_mixed_bin.exception))
+
+        # 5. A sample carrying a conflicting `binary_sha256` against provenance is refused.
         conflict = [json.loads(json.dumps(r)) for r in unknown_samples]
         conflict[0]["binary_sha256"] = sha_b
         with self.assertRaises(tune_analyze.SampleValidationError) as ctx_conflict:
@@ -658,18 +678,24 @@ class TestAnalysisFixture(unittest.TestCase):
             prov = tune_analyze.load_run_provenance(run_dir)
             self.assertEqual(prov.status, "valid")
             self.assertEqual(prov.dropped_candidates_count, 1)
+            self.assertEqual(len(prov.dropped_candidates), 1)
+            self.assertEqual(prov.dropped_candidates[0]["candidate"], "team-2")
             loaded_samples, loaded_dropped = tune_analyze.load_run_data(run_dir)
             self.assertEqual(loaded_dropped, [])
 
             stderr_buf = io.StringIO()
             with contextlib.redirect_stderr(stderr_buf):
                 analysis = tune_analyze.analyze_records(loaded_samples, dropped=loaded_dropped, provenance=prov)
+            self.assertEqual(len(analysis["provenance"]["dropped_candidates"]), 1)
+            self.assertEqual(analysis["provenance"]["dropped_candidates"][0]["candidate"], "team-2")
             self.assertEqual(len(analysis["warnings"]), 1)
             self.assertIn("manifest.dropped_candidates", analysis["warnings"][0])
             self.assertIn("dropped.jsonl", analysis["warnings"][0])
             self.assertIn("WARNING:", stderr_buf.getvalue())
             self.assertIn("manifest.dropped_candidates", stderr_buf.getvalue())
             report_text = tune_analyze.format_report(analysis)
+            self.assertIn("manifest_dropped_candidates=1", report_text)
+            self.assertIn("team-2@", report_text)
             self.assertIn("WARNING:", report_text)
             self.assertIn("manifest.dropped_candidates", report_text)
 
@@ -796,6 +822,7 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
                     "flags": {{"order": order, "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": ld_pad}},
                     "candidate": cname, "width_requested": width_req, "width_effective": weff,
                     "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+                    "binary_sha256": opts.get("--binary-sha256"),
                     "revisions": {{
                         "colmat": opts["--colmat-rev"], "colmat_dirty": False,
                         "harness": opts["--harness-rev"], "harness_dirty": False,
@@ -813,6 +840,7 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
                     "flags": {{"order": order, "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": ld_pad}},
                     "candidate": cname, "width_requested": width_req, "width_effective": weff,
                     "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+                    "binary_sha256": opts.get("--binary-sha256"),
                     "revisions": {{
                         "colmat": opts["--colmat-rev"], "colmat_dirty": False,
                         "harness": opts["--harness-rev"], "harness_dirty": False,
@@ -871,9 +899,12 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
                 for line in (run_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
-            # Without --colmat-rev/--checkout, prebuilt binary samples carry "unknown", never the pin.
+            # Without --colmat-rev/--checkout, prebuilt binary samples carry "unknown", never the pin,
+            # and every sample/drop record carries the binary's sha256.
             pin_commit = tune_sweep.read_pin_rev(ROOT / "pins" / "colmat.rev")
+            expected_sha = tune_sweep.sha256_file(stub)
             self.assertTrue(all(r["revisions"]["colmat"] == "unknown" for r in samples))
+            self.assertTrue(all(r["binary_sha256"] == expected_sha for r in samples))
             self.assertFalse(any(r["revisions"]["colmat"] == pin_commit for r in samples))
             # team-2 was dropped on 32x32x32 -> zero timed samples for it on that cell!
             self.assertFalse(any(r["m"] == 32 and r["candidate"] == "team-2" for r in samples))
@@ -908,6 +939,7 @@ with open(opts["--out"], "a") as fout:
         "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
         "candidate": "team-1", "width_requested": 1, "width_effective": 1,
         "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
         "revisions": {{
             "colmat": opts["--colmat-rev"], "colmat_dirty": False,
             "harness": opts["--harness-rev"], "harness_dirty": False,

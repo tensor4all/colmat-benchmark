@@ -60,7 +60,11 @@ class RunProvenance:
     binaries: dict[str, Any] | None = None
     noise_rule: dict[str, Any] | None = None
     correctness: dict[str, Any] | None = None
-    dropped_candidates_count: int = 0
+    dropped_candidates: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def dropped_candidates_count(self) -> int:
+        return len(self.dropped_candidates)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -76,7 +80,8 @@ class RunProvenance:
             "revisions": self.revisions,
             "toolchain": self.toolchain,
             "binaries": self.binaries,
-            "dropped_candidates_count": self.dropped_candidates_count,
+            "dropped_candidates": list(self.dropped_candidates),
+            "dropped_candidates_count": len(self.dropped_candidates),
         }
 
 
@@ -304,7 +309,11 @@ def load_run_provenance(path: pathlib.Path) -> RunProvenance:
         if isinstance(info, dict)
     }
     raw_dropped_cands = manifest.get("dropped_candidates")
-    dropped_candidates_count = len(raw_dropped_cands) if isinstance(raw_dropped_cands, list) else 0
+    dropped_candidates = (
+        tuple(entry for entry in raw_dropped_cands if isinstance(entry, dict))
+        if isinstance(raw_dropped_cands, list)
+        else ()
+    )
     return RunProvenance(
         status="valid",
         manifest_path=str(mpath),
@@ -320,7 +329,7 @@ def load_run_provenance(path: pathlib.Path) -> RunProvenance:
         binaries=binaries,
         noise_rule=grid.get("noise_rule"),
         correctness=grid.get("correctness"),
-        dropped_candidates_count=dropped_candidates_count,
+        dropped_candidates=dropped_candidates,
     )
 
 
@@ -901,6 +910,19 @@ def format_report(analysis: dict[str, Any]) -> str:
         f"dropped_events={summary['dropped_events']} statuses={summary['status_counts']} "
         f"crossovers={summary['crossovers']}"
     )
+    prov_drops = prov.get("dropped_candidates") or []
+    if prov_drops:
+        drop_labels = sorted(
+            {
+                f"{d.get('candidate', '?')}@{d.get('m', '?')}x{d.get('n', '?')}x{d.get('k', '?')}"
+                f"/{((d.get('flags') or {}).get('order', '?'))}/{d.get('width_requested', '?')}T"
+                for d in prov_drops
+                if isinstance(d, dict)
+            }
+        )
+        lines.append(
+            f"manifest_dropped_candidates={len(prov_drops)} ({', '.join(drop_labels)})"
+        )
     for warning in analysis.get("warnings") or []:
         lines.append(f"WARNING: {warning}")
 
