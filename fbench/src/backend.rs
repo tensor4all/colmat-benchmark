@@ -282,6 +282,7 @@ macro_rules! define_backend {
                         qr_op::<T>(m, n, batch, order)?,
                         qr_in_place_op::<T>(m, n, batch, order)?,
                     ]),
+                    "qp3" => Ok(vec![qp3_in_place_op::<T>(m, n, batch, order)?]),
                     // The LU factors are defined for a rectangular matrix too:
                     // `dgetrf` takes any shape and faer's `lu_in_place` does as
                     // well, with `min(m, n)` pivots and a trapezoidal `L` or
@@ -1064,6 +1065,131 @@ macro_rules! define_backend {
                 ))
             }
 
+            // ---------------------------------------------------------- qp3
+
+            /// Column-pivoted QR (`qr::col_pivoting::factor::qr_in_place`, both `colmat` and
+            /// upstream `faer`): the factorization in place on a prepared buffer, matching
+            /// LAPACK's `?geqp3_work`. The check reconstructs `Q` outside the clock and checks
+            /// `A P = Q R` and `Q^H Q = I`.
+            fn qp3_in_place_op<T: Scalar + ComplexField>(
+                m: usize,
+                n: usize,
+                batch: usize,
+                order: Order,
+            ) -> Result<Op, String> {
+                use fk::linalg::qr::col_pivoting::factor as cpqr;
+                let size = m.min(n);
+                let block_size = cpqr::recommended_block_size::<T>(m, n);
+                let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 59));
+                let par = cfg_par();
+                let scratch = StackReq::any_of(&[
+                    cpqr::qr_in_place_scratch::<usize, T>(
+                        m,
+                        n,
+                        block_size,
+                        parmod::shape(par),
+                        Default::default(),
+                    ),
+                    householder::apply_block_householder_sequence_on_the_left_in_place_scratch::<T>(
+                        m,
+                        block_size,
+                        size,
+                    ),
+                ]);
+                struct S<T> {
+                    a: Vec<T>,
+                    a0: Vec<T>,
+                    qc: Vec<T>,
+                    perms: Vec<(Vec<usize>, Vec<usize>)>,
+                    mem: MemBuffer,
+                    m: usize,
+                    n: usize,
+                    block_size: usize,
+                    size: usize,
+                    batch: usize,
+                    order: Order,
+                    par: ParCfg,
+                }
+                let state = S {
+                    a: a0.clone(),
+                    a0,
+                    qc: vec![T::zero(); block_size * size * batch],
+                    perms: (0..batch).map(|_| (vec![0usize; n], vec![0usize; n])).collect(),
+                    mem: MemBuffer::new(scratch),
+                    m,
+                    n,
+                    block_size,
+                    size,
+                    batch,
+                    order,
+                    par,
+                };
+                Ok(op_from(
+                    state,
+                    String::new(),
+                    |s| {
+                        s.a.copy_from_slice(&s.a0);
+                        s.qc.fill(T::zero());
+                        for (fwd, bwd) in &mut s.perms {
+                            fwd.fill(0);
+                            bwd.fill(0);
+                        }
+                        Ok(())
+                    },
+                    |s, mut tk| {
+                        for bi in 0..s.batch {
+                            let a = mmut(&mut s.a[bi * s.m * s.n..], s.m, s.n, s.order);
+                            let qc = mmut(
+                                &mut s.qc[bi * s.block_size * s.size..],
+                                s.block_size,
+                                s.size,
+                                Order::F,
+                            );
+                            let (fwd, bwd) = &mut s.perms[bi];
+                            cpqr::qr_in_place(
+                                a,
+                                qc,
+                                fwd,
+                                bwd,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                                Default::default(),
+                            );
+                        }
+                        Ok(())
+                    },
+                    |s| {
+                        for bi in 0..s.batch {
+                            let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let a = &s.a[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let qc = &s.qc[bi * s.block_size * s.size
+                                ..(bi + 1) * s.block_size * s.size];
+                            let (fwd, _) = &s.perms[bi];
+                            check_perm(fwd, s.n, "qp3")?;
+                            let r = upper_left_r(a, s.m, s.n, s.order);
+                            let mut q = vec![T::zero(); s.m * s.size];
+                            for i in 0..s.size {
+                                q[idx(i, i, s.m, s.size, s.order)] = T::one();
+                            }
+                            householder::apply_block_householder_sequence_on_the_left_in_place_with_conj(
+                                mref(a, s.m, s.n, s.order).get(.., ..s.size),
+                                mref(qc, s.block_size, s.size, Order::F),
+                                Conj::No,
+                                mmut(&mut q, s.m, s.size, s.order),
+                                parmod::verify_par(s.par),
+                                MemStack::new(&mut s.mem),
+                            );
+                            let mut recon = vec![T::zero(); s.m * s.n];
+                            mul(s.m, s.size, s.n, s.order, &q, &r, &mut recon);
+                            let ap = permute_cols(a0, fwd, s.m, s.n, s.order);
+                            within::<T>(max_diff(&ap, &recon), frob(a0), s.n.max(s.m), "qp3")?;
+                            within::<T>(gram_residual(&q, s.m, s.size, s.order), 1.0, s.m, "qp3 Q")?;
+                        }
+                        Ok(())
+                    },
+                ))
+            }
+
             /// `(L, U)` of a packed LU, built element by element for the check (outside the clock).
             fn check_split_lu<T: ComplexField>(lu: MatRef<'_, T>) -> (fk::Mat<T>, fk::Mat<T>) {
                 let (m, n) = lu.shape();
@@ -1655,6 +1781,11 @@ macro_rules! highlevel_ops {
                         .to_owned(),
                 ));
             }
+            if matches!(family, "ql" | "rq" | "lq" | "polar_svd" | "polar_qdwh") {
+                return Some(Err(format!(
+                    "{family} has no upstream faer 0.24 route; the faer row is skipped"
+                )));
+            }
             None
         }
         use fk::linalg::solvers::{
@@ -2230,10 +2361,18 @@ macro_rules! highlevel_ops {
 macro_rules! explicit_ops {
     () => {
 
-            /// The families only the colmat row has: the non-symmetric eigensolver and the Schur
-            /// iteration (upstream faer 0.24 has no standalone `hessenberg_schur`). `None` for any
-            /// other family; a dtype other than f64 and c64 is a skip.
+            /// The families only the colmat row has: `ql`, `rq`, `lq`, `polar_svd`, `polar_qdwh`
+            /// (upstream faer 0.24 has none of them), plus the non-symmetric eigensolver and the
+            /// Schur iteration (`hessenberg_schur`). `None` for any other family.
             fn special_ops(dtype: Dtype, family: &str, case: Case, order: Order) -> Option<Result<Vec<Op>, String>> {
+                if matches!(family, "ql" | "rq" | "lq" | "polar_svd" | "polar_qdwh") {
+                    return Some(match dtype {
+                        Dtype::F64 => colmat_only_ops::<f64>(family, case, order),
+                        Dtype::C64 => colmat_only_ops::<Complex64>(family, case, order),
+                        Dtype::F32 => colmat_only_ops::<f32>(family, case, order),
+                        Dtype::C32 => colmat_only_ops::<num_complex::Complex32>(family, case, order),
+                    });
+                }
                 let (schur, input) = spectral_family(family)?;
                 if let Err(e) = square(case, family) {
                     return Some(Err(e));
@@ -2246,6 +2385,438 @@ macro_rules! explicit_ops {
                     (Dtype::C64, true) => schur_cplx_op(n, batch, order, input).map(|o| vec![o]),
                     _ => Err(format!("{family} is measured for f64 and c64 only")),
                 })
+            }
+
+            fn colmat_only_ops<T: Scalar + ComplexField>(
+                family: &str,
+                case: Case,
+                order: Order,
+            ) -> Result<Vec<Op>, String> {
+                use fk::linalg::polar::PolarMethod;
+                let (m, n, batch) = (case.m, case.n, case.batch);
+                match family {
+                    "ql" => Ok(vec![ql_in_place_op::<T>(m, n, batch, order)?]),
+                    "rq" => Ok(vec![rq_in_place_op::<T>(m, n, batch, order)?]),
+                    "lq" => Ok(vec![lq_in_place_op::<T>(m, n, batch, order)?]),
+                    "polar_svd" => polar_ops::<T>(case, order, PolarMethod::Svd, "polar_svd"),
+                    "polar_qdwh" => polar_ops::<T>(case, order, PolarMethod::Qdwh, "polar_qdwh"),
+                    _ => unreachable!(),
+                }
+            }
+
+            /// `ql`: `ql_in_place` + thin `unitary` into a prepared `m x min(m, n)` buffer.
+            /// `L` stays in the lower-right trapezoid of the factor buffer, matching `qr`'s
+            /// contract and the vendor `?geqlf_work` + `?orgql_work`/`?ungql_work` route.
+            fn ql_in_place_op<T: Scalar + ComplexField>(
+                m: usize,
+                n: usize,
+                batch: usize,
+                order: Order,
+            ) -> Result<Op, String> {
+                use fk::linalg::ql::no_pivoting::{factor as qlf, unitary as qlu};
+                let size = m.min(n);
+                let block_size = qlf::recommended_block_size::<T>(m, n);
+                let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 3));
+                let par = cfg_par();
+                let scratch = StackReq::any_of(&[
+                    qlf::ql_in_place_scratch::<T>(m, n, block_size, parmod::shape(par), Default::default()),
+                    qlu::unitary_scratch::<T>(m, n, size, block_size, parmod::shape(par)),
+                ]);
+                struct S<T> {
+                    a: Vec<T>,
+                    a0: Vec<T>,
+                    q: Vec<T>,
+                    qc: Vec<T>,
+                    mem: MemBuffer,
+                    m: usize,
+                    n: usize,
+                    block_size: usize,
+                    size: usize,
+                    batch: usize,
+                    order: Order,
+                    par: ParCfg,
+                }
+                let state = S {
+                    a: a0.clone(),
+                    a0,
+                    q: vec![T::zero(); m * size * batch],
+                    qc: vec![T::zero(); block_size * size * batch],
+                    mem: MemBuffer::new(scratch),
+                    m,
+                    n,
+                    block_size,
+                    size,
+                    batch,
+                    order,
+                    par,
+                };
+                Ok(op_from(
+                    state,
+                    String::new(),
+                    |s| {
+                        s.a.copy_from_slice(&s.a0);
+                        s.qc.fill(T::zero());
+                        s.q.fill(T::zero());
+                        Ok(())
+                    },
+                    |s, mut tk| {
+                        for bi in 0..s.batch {
+                            let a = mmut(&mut s.a[bi * s.m * s.n..], s.m, s.n, s.order);
+                            let qc = mmut(
+                                &mut s.qc[bi * s.block_size * s.size..],
+                                s.block_size,
+                                s.size,
+                                Order::F,
+                            );
+                            qlf::ql_in_place(
+                                a,
+                                qc,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                                Default::default(),
+                            );
+                            let q = mmut(&mut s.q[bi * s.m * s.size..], s.m, s.size, s.order);
+                            qlu::unitary(
+                                q,
+                                mref(&s.a[bi * s.m * s.n..], s.m, s.n, s.order),
+                                mref(
+                                    &s.qc[bi * s.block_size * s.size..],
+                                    s.block_size,
+                                    s.size,
+                                    Order::F,
+                                ),
+                                false,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                            );
+                        }
+                        Ok(())
+                    },
+                    |s| {
+                        for bi in 0..s.batch {
+                            let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let a = &s.a[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let q = &s.q[bi * s.m * s.size..(bi + 1) * s.m * s.size];
+                            let l = lower_right_l(a, s.m, s.n, s.order);
+                            let mut recon = vec![T::zero(); s.m * s.n];
+                            mul(s.m, s.size, s.n, s.order, q, &l, &mut recon);
+                            within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "ql")?;
+                            within::<T>(gram_residual(q, s.m, s.size, s.order), 1.0, s.m, "ql Q")?;
+                        }
+                        Ok(())
+                    },
+                ))
+            }
+
+            /// `lq`: `lq_in_place` + thin `unitary` into a prepared `min(m, n) x n` buffer.
+            /// `L` stays in the lower-left trapezoid of the factor buffer, matching the vendor
+            /// `?gelqf_work` + `?orglq_work`/`?unglq_work` route.
+            fn lq_in_place_op<T: Scalar + ComplexField>(
+                m: usize,
+                n: usize,
+                batch: usize,
+                order: Order,
+            ) -> Result<Op, String> {
+                use fk::linalg::lq::no_pivoting::{factor as lqf, unitary as lqu};
+                let size = m.min(n);
+                let block_size = lqf::recommended_block_size::<T>(m, n);
+                let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 3));
+                let par = cfg_par();
+                let scratch = StackReq::any_of(&[
+                    lqf::lq_in_place_scratch::<T>(m, n, block_size, parmod::shape(par), Default::default()),
+                    lqu::unitary_scratch::<T>(m, n, size, block_size, parmod::shape(par)),
+                ]);
+                struct S<T> {
+                    a: Vec<T>,
+                    a0: Vec<T>,
+                    q: Vec<T>,
+                    qc: Vec<T>,
+                    mem: MemBuffer,
+                    m: usize,
+                    n: usize,
+                    block_size: usize,
+                    size: usize,
+                    batch: usize,
+                    order: Order,
+                    par: ParCfg,
+                }
+                let state = S {
+                    a: a0.clone(),
+                    a0,
+                    q: vec![T::zero(); size * n * batch],
+                    qc: vec![T::zero(); block_size * size * batch],
+                    mem: MemBuffer::new(scratch),
+                    m,
+                    n,
+                    block_size,
+                    size,
+                    batch,
+                    order,
+                    par,
+                };
+                Ok(op_from(
+                    state,
+                    String::new(),
+                    |s| {
+                        s.a.copy_from_slice(&s.a0);
+                        s.qc.fill(T::zero());
+                        s.q.fill(T::zero());
+                        Ok(())
+                    },
+                    |s, mut tk| {
+                        for bi in 0..s.batch {
+                            let a = mmut(&mut s.a[bi * s.m * s.n..], s.m, s.n, s.order);
+                            let qc = mmut(
+                                &mut s.qc[bi * s.block_size * s.size..],
+                                s.block_size,
+                                s.size,
+                                Order::F,
+                            );
+                            lqf::lq_in_place(
+                                a,
+                                qc,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                                Default::default(),
+                            );
+                            let q = mmut(&mut s.q[bi * s.size * s.n..], s.size, s.n, s.order);
+                            lqu::unitary(
+                                q,
+                                mref(&s.a[bi * s.m * s.n..], s.m, s.n, s.order),
+                                mref(
+                                    &s.qc[bi * s.block_size * s.size..],
+                                    s.block_size,
+                                    s.size,
+                                    Order::F,
+                                ),
+                                false,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                            );
+                        }
+                        Ok(())
+                    },
+                    |s| {
+                        for bi in 0..s.batch {
+                            let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let a = &s.a[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let q = &s.q[bi * s.size * s.n..(bi + 1) * s.size * s.n];
+                            let l = lower_left_l(a, s.m, s.n, s.order);
+                            let mut recon = vec![T::zero(); s.m * s.n];
+                            mul(s.m, s.size, s.n, s.order, &l, q, &mut recon);
+                            within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "lq")?;
+                            within::<T>(gram_adj_residual(q, s.size, s.n, s.order), 1.0, s.n, "lq Q")?;
+                        }
+                        Ok(())
+                    },
+                ))
+            }
+
+            /// `rq`: `rq_in_place` + thin `unitary` into a prepared `min(m, n) x n` buffer.
+            /// `R` stays in the upper-right trapezoid of the factor buffer, matching `lq`'s
+            /// contract (with reversed views) and the vendor `?gerqf_work` + `?orgrq_work`/`?ungrq_work` route.
+            fn rq_in_place_op<T: Scalar + ComplexField>(
+                m: usize,
+                n: usize,
+                batch: usize,
+                order: Order,
+            ) -> Result<Op, String> {
+                use fk::linalg::rq::no_pivoting::{factor as rqf, unitary as rqu};
+                let size = m.min(n);
+                let block_size = rqf::recommended_block_size::<T>(m, n);
+                let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 3));
+                let par = cfg_par();
+                let scratch = StackReq::any_of(&[
+                    rqf::rq_in_place_scratch::<T>(m, n, block_size, parmod::shape(par), Default::default()),
+                    rqu::unitary_scratch::<T>(m, n, size, block_size, parmod::shape(par)),
+                ]);
+                struct S<T> {
+                    a: Vec<T>,
+                    a0: Vec<T>,
+                    q: Vec<T>,
+                    qc: Vec<T>,
+                    mem: MemBuffer,
+                    m: usize,
+                    n: usize,
+                    block_size: usize,
+                    size: usize,
+                    batch: usize,
+                    order: Order,
+                    par: ParCfg,
+                }
+                let state = S {
+                    a: a0.clone(),
+                    a0,
+                    q: vec![T::zero(); size * n * batch],
+                    qc: vec![T::zero(); block_size * size * batch],
+                    mem: MemBuffer::new(scratch),
+                    m,
+                    n,
+                    block_size,
+                    size,
+                    batch,
+                    order,
+                    par,
+                };
+                Ok(op_from(
+                    state,
+                    String::new(),
+                    |s| {
+                        s.a.copy_from_slice(&s.a0);
+                        s.qc.fill(T::zero());
+                        s.q.fill(T::zero());
+                        Ok(())
+                    },
+                    |s, mut tk| {
+                        for bi in 0..s.batch {
+                            let a = mmut(&mut s.a[bi * s.m * s.n..], s.m, s.n, s.order);
+                            let qc = mmut(
+                                &mut s.qc[bi * s.block_size * s.size..],
+                                s.block_size,
+                                s.size,
+                                Order::F,
+                            );
+                            rqf::rq_in_place(
+                                a,
+                                qc,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                                Default::default(),
+                            );
+                            let q = mmut(&mut s.q[bi * s.size * s.n..], s.size, s.n, s.order);
+                            rqu::unitary(
+                                q,
+                                mref(&s.a[bi * s.m * s.n..], s.m, s.n, s.order),
+                                mref(
+                                    &s.qc[bi * s.block_size * s.size..],
+                                    s.block_size,
+                                    s.size,
+                                    Order::F,
+                                ),
+                                false,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                            );
+                        }
+                        Ok(())
+                    },
+                    |s| {
+                        for bi in 0..s.batch {
+                            let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let a = &s.a[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let q = &s.q[bi * s.size * s.n..(bi + 1) * s.size * s.n];
+                            let r = upper_right_r(a, s.m, s.n, s.order);
+                            let mut recon = vec![T::zero(); s.m * s.n];
+                            mul(s.m, s.size, s.n, s.order, &r, q, &mut recon);
+                            within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "rq")?;
+                            within::<T>(gram_adj_residual(q, s.size, s.n, s.order), 1.0, s.n, "rq Q")?;
+                        }
+                        Ok(())
+                    },
+                ))
+            }
+
+            /// Left polar decomposition `A = W P` (`m >= n`) on both a well-conditioned (`cond=well`)
+            /// and an ill-conditioned (`cond=ill`) input, with prepared outputs and `MemStack`.
+            fn polar_ops<T: Scalar + ComplexField>(
+                case: Case,
+                order: Order,
+                method: fk::linalg::polar::PolarMethod,
+                family: &'static str,
+            ) -> Result<Vec<Op>, String> {
+                if case.m < case.n {
+                    return Err(format!(
+                        "{family} requires m >= n (left polar); {} has m < n",
+                        case.shape()
+                    ));
+                }
+                PolarCondition::BOTH
+                    .into_iter()
+                    .map(|cond| polar_op::<T>(case.m, case.n, case.batch, order, method, cond, family))
+                    .collect()
+            }
+
+            fn polar_op<T: Scalar + ComplexField>(
+                m: usize,
+                n: usize,
+                batch: usize,
+                order: Order,
+                method: fk::linalg::polar::PolarMethod,
+                cond: PolarCondition,
+                family: &'static str,
+            ) -> Result<Op, String> {
+                use fk::linalg::polar::{left_polar, left_polar_scratch, PolarParams};
+                let salt = match cond {
+                    PolarCondition::Well => 61,
+                    PolarCondition::Ill => 67,
+                };
+                let a0 = polar_matrix::<T>(m, n, batch, order, cond, seed(m, n, salt));
+                let par = cfg_par();
+                let mut cfg = <PolarParams as fk::Auto<T>>::auto();
+                cfg.method = method;
+                let params: fk::Spec<PolarParams, T> = cfg.into();
+                let req = left_polar_scratch::<T>(m, n, parmod::shape(par), params);
+                struct S<T: ComplexField> {
+                    a0: Vec<T>,
+                    w: Vec<T>,
+                    p: Vec<T>,
+                    mem: MemBuffer,
+                    m: usize,
+                    n: usize,
+                    batch: usize,
+                    order: Order,
+                    par: ParCfg,
+                    params: fk::Spec<PolarParams, T>,
+                    what: String,
+                }
+                let state = S {
+                    a0,
+                    w: vec![T::zero(); m * n * batch],
+                    p: vec![T::zero(); n * n * batch],
+                    mem: MemBuffer::new(req),
+                    m,
+                    n,
+                    batch,
+                    order,
+                    par,
+                    params,
+                    what: format!("{family} {}", cond.note()),
+                };
+                Ok(op_from(
+                    state,
+                    cond.note().to_owned(),
+                    |s| {
+                        s.w.fill(T::zero());
+                        s.p.fill(T::zero());
+                        Ok(())
+                    },
+                    |s, mut tk| {
+                        for bi in 0..s.batch {
+                            let a = mref(&s.a0[bi * s.m * s.n..], s.m, s.n, s.order);
+                            let w = mmut(&mut s.w[bi * s.m * s.n..], s.m, s.n, s.order);
+                            let p = mmut(&mut s.p[bi * s.n * s.n..], s.n, s.n, s.order);
+                            left_polar(
+                                a,
+                                w,
+                                p,
+                                parmod::mk_from(&mut tk, s.par),
+                                MemStack::new(&mut s.mem),
+                                s.params,
+                            )
+                            .map_err(|e| format!("{} failed: {e}", s.what))?;
+                        }
+                        Ok(())
+                    },
+                    |s| {
+                        for bi in 0..s.batch {
+                            let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let w = &s.w[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                            let p = &s.p[bi * s.n * s.n..(bi + 1) * s.n * s.n];
+                            check_left_polar(a0, w, p, s.m, s.n, s.order, &s.what)?;
+                        }
+                        Ok(())
+                    },
+                ))
             }
 
             /// Eigenvalues and right eigenvectors (`evd_real`, no left vectors) of a prepared

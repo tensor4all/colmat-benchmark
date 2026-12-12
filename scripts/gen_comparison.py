@@ -34,6 +34,7 @@ import yaml
 import candidate_compare
 from campaign_toolkit import campaign as suite_decl
 from campaign_toolkit import descriptor
+from campaign_toolkit.hostinfo import parse_cpu_list
 
 KEY = ('regime', 'family', 'dtype', 'order', 'm', 'n', 'k', 'batch', 'threads', 'note')
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -147,7 +148,7 @@ def read_sets(run_dir):
                         skips[(key[:-1], engine(row['row']))] = row['note']
                     continue
                 sets.setdefault(key, {}).setdefault(engine(row['row']), []).append(float(row['total_ms']))
-    return manifest, sets, skips
+    return manifest, sets, dict(sorted(skips.items()))
 
 
 def control(previous_mkl, current_mkl):
@@ -618,6 +619,29 @@ def vendor_ratio_cell(r, field):
     return f'<td{cls(r[field])}>{fmt(r[field])}</td>'
 
 
+def observer_text(manifest):
+    """Observer summary for the joined comparison header, including any unavailable-observer caveat."""
+    threads = manifest.get('threads') or {}
+    observer = threads.get('observer') or {}
+    affinity = html.escape(str(observer.get('affinity')))
+    caveat = observer.get('caveat')
+    if not caveat:
+        return f'observer {affinity}'
+    logical = (manifest.get('host') or {}).get('logical_cpus')
+    cpu_sets = threads.get('cpu_sets') or {}
+    sub_full = sorted(
+        int(t) for t in (threads.get('counts') or [])
+        if not (logical and str(t) in cpu_sets
+                and len(set(parse_cpu_list(str(cpu_sets[str(t)])))) >= int(logical)))
+    if sub_full:
+        span = f'{sub_full[0]}T&ndash;{sub_full[-1]}T' if len(sub_full) > 1 else f'{sub_full[0]}T'
+        detail = (f' — at {span} the observer is unavailable for the whole invocation, '
+                  'so the recorder shared a measured core (weaker guard evidence)')
+    else:
+        detail = ' — the recorder shared a measured core (weaker guard evidence)'
+    return f'observer {affinity} (unavailable: {html.escape(str(caveat))}{detail})'
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--mkl', required=True, help='run directory of the three-engine arm')
@@ -776,7 +800,7 @@ colmat is faster; the cells outside 0.95-1.05 are tinted.</p>
  <li>upstream: <code>{library['upstream']['commit']}</code> ({html.escape(str(library['upstream'].get('ref')))})</li>
  <li>MKL: {html.escape(str(mkl['manifest']['vendor'].get('name')))} {html.escape(str(mkl['manifest']['vendor'].get('version')))} ({html.escape(str(mkl['manifest']['vendor'].get('linkage')))})</li>
  <li>OpenBLAS: {html.escape(str(ob['manifest']['vendor'].get('name')))} {html.escape(str(ob['manifest']['vendor'].get('version')))} ({html.escape(str(ob['manifest']['vendor'].get('linkage')))})</li>{ao_vendor}
- <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; observer {html.escape(str(library['threads']['observer'].get('affinity')))}; one host: {html.escape(describe_host(identity))}</li>
+ <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; {observer_text(library)}; one host: {html.escape(describe_host(identity))}</li>
  {allocation_html}
  <li>timing policy: v{timing['version']}, {calls}, {timing['statistic']}, priming {timing['minimum_untimed_priming_ms']} ms; guards: idle {guards['idle_window_seconds']} s, max {guards['max_busy_percent']}% busy, {guards['attempts']} attempts</li>
  <li>recorded: <code>{library['timestamp']}</code> (MKL arm) and <code>{ob['manifest']['timestamp']}</code> (OpenBLAS arm){ao_recorded}</li>
