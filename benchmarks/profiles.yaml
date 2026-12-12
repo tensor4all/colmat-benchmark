@@ -82,6 +82,13 @@ profiles:
     # Derived from the two 8-CPU L3 domains (`scripts/cpu_sets.py derive --threads 1,4,8,16`):
     # 1/4/8T sit inside the 0-7 L3 domain with 8-15 as observer; 16T spans both domains and
     # declares no observer (unobserved_rows caveat, like ohtaka-cpu 128T).
+    # Frequency floor (#218, campaign-toolkit#119): under the 3.0 GHz OS cap with governor
+    # performance, the six recorded evo2-zen5-16c-smt-off cells held a minimum of 2.965 GHz with
+    # 0 samples below 2.85 GHz (docs/benchmark-set.md), so 2.85 GHz (2850000 kHz, 5% below cap)
+    # is the floor. Recordings taken under campaign-toolkit@20a2d845 sample scaling_cur_freq from
+    # the row's observer CPUs (8-15 on 1/4/8T; unobserved on 16T), write <csv>.freq.csv, and
+    # refuse publication when any row falls below min_freq_khz.
+    min_freq_khz: 2850000
     thread_rows:
       - {threads: 1, measured: "0", observer: "8-15"}
       - {threads: 4, measured: "0-3", observer: "8-15"}

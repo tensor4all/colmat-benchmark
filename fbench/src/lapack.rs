@@ -64,6 +64,8 @@ mod imp {
     const SIDE_L: c_char = b'L' as c_char;
     const TRANS_N: c_char = b'N' as c_char;
     const CBLAS_NO_TRANS: i32 = 111;
+    const CBLAS_TRANS: i32 = 112;
+    const CBLAS_CONJ_TRANS: i32 = 113;
     const CBLAS_UPPER: i32 = 121;
     const CBLAS_NON_UNIT: i32 = 131;
     const CBLAS_LEFT: i32 = 141;
@@ -238,6 +240,157 @@ mod imp {
             tau: *const Complex64,
             work: *mut Complex64,
             lwork: i32,
+        ) -> i32;
+        fn LAPACKE_dgeqlf_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut f64,
+            lda: i32,
+            tau: *mut f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_zgeqlf_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut Complex64,
+            lda: i32,
+            tau: *mut Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_dorgql_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            a: *mut f64,
+            lda: i32,
+            tau: *const f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_zungql_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            a: *mut Complex64,
+            lda: i32,
+            tau: *const Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_dgerqf_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut f64,
+            lda: i32,
+            tau: *mut f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_zgerqf_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut Complex64,
+            lda: i32,
+            tau: *mut Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_dorgrq_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            a: *mut f64,
+            lda: i32,
+            tau: *const f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_zungrq_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            a: *mut Complex64,
+            lda: i32,
+            tau: *const Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_dgelqf_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut f64,
+            lda: i32,
+            tau: *mut f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_zgelqf_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut Complex64,
+            lda: i32,
+            tau: *mut Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_dorglq_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            a: *mut f64,
+            lda: i32,
+            tau: *const f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        fn LAPACKE_zunglq_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            a: *mut Complex64,
+            lda: i32,
+            tau: *const Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn LAPACKE_dgeqp3_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut f64,
+            lda: i32,
+            jpvt: *mut i32,
+            tau: *mut f64,
+            work: *mut f64,
+            lwork: i32,
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn LAPACKE_zgeqp3_work(
+            layout: i32,
+            m: i32,
+            n: i32,
+            a: *mut Complex64,
+            lda: i32,
+            jpvt: *mut i32,
+            tau: *mut Complex64,
+            work: *mut Complex64,
+            lwork: i32,
+            rwork: *mut f64,
         ) -> i32;
         #[allow(clippy::too_many_arguments)]
         fn LAPACKE_dormqr_work(
@@ -568,6 +721,21 @@ mod imp {
         /// The optimum a `lwork = -1` query returned, as an element count.
         fn as_len(self) -> usize;
 
+        /// `C = A^H * B` (real: `A^T * B`), used by `polar_svd` to form `P = (V^H)^H (Sigma V^H)`.
+        #[allow(clippy::too_many_arguments)]
+        fn gemm_adj_a(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &[Self],
+            b: &[Self],
+            c: &mut [Self],
+            lda: i32,
+            ldb: i32,
+            ldc: i32,
+        );
+
         fn geqrf(
             layout: i32,
             m: usize,
@@ -576,6 +744,78 @@ mod imp {
             lda: i32,
             tau: &mut [Self],
             work: &mut [Self],
+        ) -> i32;
+        fn geqlf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Self],
+            lda: i32,
+            tau: &mut [Self],
+            work: &mut [Self],
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn orgql(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [Self],
+            lda: i32,
+            tau: &[Self],
+            work: &mut [Self],
+        ) -> i32;
+        fn gerqf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Self],
+            lda: i32,
+            tau: &mut [Self],
+            work: &mut [Self],
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn orgrq(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [Self],
+            lda: i32,
+            tau: &[Self],
+            work: &mut [Self],
+        ) -> i32;
+        fn gelqf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Self],
+            lda: i32,
+            tau: &mut [Self],
+            work: &mut [Self],
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn orglq(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [Self],
+            lda: i32,
+            tau: &[Self],
+            work: &mut [Self],
+        ) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn geqp3(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Self],
+            lda: i32,
+            jpvt: &mut [i32],
+            tau: &mut [Self],
+            work: &mut [Self],
+            rwork: &mut [f64],
         ) -> i32;
         fn orgqr(
             layout: i32,
@@ -690,6 +930,14 @@ mod imp {
 
         /// The workspace sizes the reference wrapper would have allocated for itself.
         fn geqrf_scratch(m: usize, n: usize) -> usize;
+        fn geqlf_scratch(m: usize, n: usize) -> usize;
+        fn orgql_scratch(m: usize, n: usize, k: usize) -> usize;
+        fn gerqf_scratch(m: usize, n: usize) -> usize;
+        fn orgrq_scratch(m: usize, n: usize, k: usize) -> usize;
+        fn gelqf_scratch(m: usize, n: usize) -> usize;
+        fn orglq_scratch(m: usize, n: usize, k: usize) -> usize;
+        /// `(work, rwork)` for `geqp3`.
+        fn geqp3_scratch(m: usize, n: usize) -> (usize, usize);
         fn orgqr_scratch(m: usize, n: usize, k: usize) -> usize;
         fn ormqr_scratch(m: usize, ncols: usize, k: usize) -> usize;
         /// `(work, rwork, iwork)` for `gesdd`.
@@ -880,6 +1128,203 @@ mod imp {
         }
         fn as_len(self) -> usize {
             self as usize
+        }
+        fn gemm_adj_a(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &[f64],
+            b: &[f64],
+            c: &mut [f64],
+            lda: i32,
+            ldb: i32,
+            ldc: i32,
+        ) {
+            unsafe {
+                cblas_dgemm(
+                    layout,
+                    CBLAS_TRANS,
+                    CBLAS_NO_TRANS,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    1.0,
+                    a.as_ptr(),
+                    lda,
+                    b.as_ptr(),
+                    ldb,
+                    0.0,
+                    c.as_mut_ptr(),
+                    ldc,
+                );
+            }
+        }
+        fn geqlf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [f64],
+            lda: i32,
+            tau: &mut [f64],
+            work: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dgeqlf_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn orgql(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [f64],
+            lda: i32,
+            tau: &[f64],
+            work: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dorgql_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn gerqf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [f64],
+            lda: i32,
+            tau: &mut [f64],
+            work: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dgerqf_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn orgrq(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [f64],
+            lda: i32,
+            tau: &[f64],
+            work: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dorgrq_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn gelqf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [f64],
+            lda: i32,
+            tau: &mut [f64],
+            work: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dgelqf_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn orglq(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [f64],
+            lda: i32,
+            tau: &[f64],
+            work: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dorglq_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn geqp3(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [f64],
+            lda: i32,
+            jpvt: &mut [i32],
+            tau: &mut [f64],
+            work: &mut [f64],
+            _rwork: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_dgeqp3_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    jpvt.as_mut_ptr(),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
         }
 
         fn geqrf(
@@ -1310,6 +1755,144 @@ mod imp {
             };
             debug_assert_eq!(info, 0, "syevd size query failed");
             (work[0].as_len(), 0, iwork[0].max(1) as usize)
+        }
+        fn geqlf_scratch(m: usize, n: usize) -> usize {
+            let mut a = vec![0.0f64; m * n];
+            let mut tau = vec![0.0f64; m.min(n)];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dgeqlf_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "geqlf size query failed");
+            work[0].as_len()
+        }
+        fn orgql_scratch(m: usize, n: usize, k: usize) -> usize {
+            let mut a = vec![0.0f64; m * n];
+            let tau = vec![0.0f64; k];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dorgql_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "orgql size query failed");
+            work[0].as_len()
+        }
+        fn gerqf_scratch(m: usize, n: usize) -> usize {
+            let mut a = vec![0.0f64; m * n];
+            let mut tau = vec![0.0f64; m.min(n)];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dgerqf_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "gerqf size query failed");
+            work[0].as_len()
+        }
+        fn orgrq_scratch(m: usize, n: usize, k: usize) -> usize {
+            let mut a = vec![0.0f64; m * n];
+            let tau = vec![0.0f64; k];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dorgrq_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "orgrq size query failed");
+            work[0].as_len()
+        }
+        fn gelqf_scratch(m: usize, n: usize) -> usize {
+            let mut a = vec![0.0f64; m * n];
+            let mut tau = vec![0.0f64; m.min(n)];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dgelqf_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "gelqf size query failed");
+            work[0].as_len()
+        }
+        fn orglq_scratch(m: usize, n: usize, k: usize) -> usize {
+            let mut a = vec![0.0f64; m * n];
+            let tau = vec![0.0f64; k];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dorglq_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "orglq size query failed");
+            work[0].as_len()
+        }
+        fn geqp3_scratch(m: usize, n: usize) -> (usize, usize) {
+            let mut a = vec![0.0f64; m * n];
+            let mut jpvt = vec![0i32; n];
+            let mut tau = vec![0.0f64; m.min(n)];
+            let mut work = [0.0f64; 1];
+            let info = unsafe {
+                LAPACKE_dgeqp3_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    jpvt.as_mut_ptr(),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "geqp3 size query failed");
+            (work[0].as_len(), 0)
         }
     }
 
@@ -1974,6 +2557,347 @@ mod imp {
                 iwork[0].max(1) as usize,
             )
         }
+        fn gemm_adj_a(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &[Complex64],
+            b: &[Complex64],
+            c: &mut [Complex64],
+            lda: i32,
+            ldb: i32,
+            ldc: i32,
+        ) {
+            let alpha = Complex64::new(1.0, 0.0);
+            let beta = Complex64::new(0.0, 0.0);
+            unsafe {
+                cblas_zgemm(
+                    layout,
+                    CBLAS_CONJ_TRANS,
+                    CBLAS_NO_TRANS,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    (&alpha as *const Complex64).cast::<c_void>(),
+                    a.as_ptr().cast::<c_void>(),
+                    lda,
+                    b.as_ptr().cast::<c_void>(),
+                    ldb,
+                    (&beta as *const Complex64).cast::<c_void>(),
+                    c.as_mut_ptr().cast::<c_void>(),
+                    ldc,
+                );
+            }
+        }
+        fn geqlf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            tau: &mut [Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zgeqlf_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn orgql(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            tau: &[Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zungql_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn gerqf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            tau: &mut [Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zgerqf_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn orgrq(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            tau: &[Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zungrq_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn gelqf(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            tau: &mut [Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zgelqf_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn orglq(
+            layout: i32,
+            m: usize,
+            n: usize,
+            k: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            tau: &[Complex64],
+            work: &mut [Complex64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zunglq_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                )
+            }
+        }
+        fn geqp3(
+            layout: i32,
+            m: usize,
+            n: usize,
+            a: &mut [Complex64],
+            lda: i32,
+            jpvt: &mut [i32],
+            tau: &mut [Complex64],
+            work: &mut [Complex64],
+            rwork: &mut [f64],
+        ) -> i32 {
+            unsafe {
+                LAPACKE_zgeqp3_work(
+                    layout,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    lda,
+                    jpvt.as_mut_ptr(),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    work.len() as i32,
+                    rwork.as_mut_ptr(),
+                )
+            }
+        }
+        fn geqlf_scratch(m: usize, n: usize) -> usize {
+            let mut a = vec![Complex64::zero(); m * n];
+            let mut tau = vec![Complex64::zero(); m.min(n)];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zgeqlf_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "geqlf size query failed");
+            work[0].as_len()
+        }
+        fn orgql_scratch(m: usize, n: usize, k: usize) -> usize {
+            let mut a = vec![Complex64::zero(); m * n];
+            let tau = vec![Complex64::zero(); k];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zungql_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "ungql size query failed");
+            work[0].as_len()
+        }
+        fn gerqf_scratch(m: usize, n: usize) -> usize {
+            let mut a = vec![Complex64::zero(); m * n];
+            let mut tau = vec![Complex64::zero(); m.min(n)];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zgerqf_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "gerqf size query failed");
+            work[0].as_len()
+        }
+        fn orgrq_scratch(m: usize, n: usize, k: usize) -> usize {
+            let mut a = vec![Complex64::zero(); m * n];
+            let tau = vec![Complex64::zero(); k];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zungrq_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "ungrq size query failed");
+            work[0].as_len()
+        }
+        fn gelqf_scratch(m: usize, n: usize) -> usize {
+            let mut a = vec![Complex64::zero(); m * n];
+            let mut tau = vec![Complex64::zero(); m.min(n)];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zgelqf_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "gelqf size query failed");
+            work[0].as_len()
+        }
+        fn orglq_scratch(m: usize, n: usize, k: usize) -> usize {
+            let mut a = vec![Complex64::zero(); m * n];
+            let tau = vec![Complex64::zero(); k];
+            let mut work = [Complex64::zero(); 1];
+            let info = unsafe {
+                LAPACKE_zunglq_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    k as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    tau.as_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                )
+            };
+            debug_assert_eq!(info, 0, "unglq size query failed");
+            work[0].as_len()
+        }
+        fn geqp3_scratch(m: usize, n: usize) -> (usize, usize) {
+            let mut a = vec![Complex64::zero(); m * n];
+            let mut jpvt = vec![0i32; n];
+            let mut tau = vec![Complex64::zero(); m.min(n)];
+            let mut work = [Complex64::zero(); 1];
+            let lrwork = (2 * n).max(1);
+            let mut rwork = vec![0.0f64; lrwork];
+            let info = unsafe {
+                LAPACKE_zgeqp3_work(
+                    COL_MAJOR,
+                    m as i32,
+                    n as i32,
+                    a.as_mut_ptr(),
+                    leading(m, n, Order::F),
+                    jpvt.as_mut_ptr(),
+                    tau.as_mut_ptr(),
+                    work.as_mut_ptr(),
+                    -1,
+                    rwork.as_mut_ptr(),
+                )
+            };
+            debug_assert_eq!(info, 0, "geqp3 size query failed");
+            (work[0].as_len(), lrwork)
+        }
     }
 
     impl LapackBlas for num_complex::Complex32 {
@@ -2086,6 +3010,11 @@ mod imp {
     const DRIVER_FAMILIES: &[&str] = &[
         "qr_factor",
         "qr",
+        "ql",
+        "rq",
+        "lq",
+        "qp3",
+        "polar_svd",
         "lu",
         "full_piv_lu",
         "cholesky",
@@ -2219,6 +3148,15 @@ mod imp {
             // prepared buffer" on both arms: `geqrf` + `ormqr` here,
             // `qr_in_place` + the block-Householder apply on the faer rows.
             "qr" => Ok(vec![qr_op::<T>(m, n, batch, order)?]),
+            "ql" => Ok(vec![ql_op::<T>(m, n, batch, order)?]),
+            "rq" => Ok(vec![rq_op::<T>(m, n, batch, order)?]),
+            "lq" => Ok(vec![lq_op::<T>(m, n, batch, order)?]),
+            "qp3" => Ok(vec![qp3_op::<T>(m, n, batch, order)?]),
+            "polar_svd" => polar_svd_ops::<T>(case, order),
+            "polar_qdwh" => Err(
+                "polar_qdwh has no LAPACK route (colmat-only); the vendor row is skipped"
+                    .to_owned(),
+            ),
             "lu" => Ok(vec![lu_op::<T>(m, n, batch, order)?]),
             "cholesky" => {
                 square(case, family)?;
@@ -2585,6 +3523,537 @@ mod imp {
                     mul(s.m, s.size, s.n, s.order, qmat, &rmat, &mut recon);
                     within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "qr")?;
                     within::<T>(gram_residual(qmat, s.m, s.size, s.order), 1.0, s.m, "qr Q")?;
+                }
+                Ok(())
+            },
+        ))
+    }
+
+    /// `ql` times `?geqlf_work` followed by `?orgql_work`/`?ungql_work` on a prepared `m x r`
+    /// (`r = min(m, n)`) copy of the trailing `r` reflector columns, leaving `L` intact in the
+    /// factor buffer -- the same explicit-Q contract as colmat's `ql_in_place` + `unitary`.
+    fn ql_op<T: LapackScalar>(
+        m: usize,
+        n: usize,
+        batch: usize,
+        order: Order,
+    ) -> Result<Op, String> {
+        let r = m.min(n);
+        let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 3));
+        let lwork = T::geqlf_scratch(m, n).max(T::orgql_scratch(m, r, r));
+        struct S<T> {
+            a0: Vec<T>,
+            a: Vec<Vec<T>>,
+            tau: Vec<Vec<T>>,
+            q: Vec<Vec<T>>,
+            work: Vec<T>,
+            m: usize,
+            n: usize,
+            size: usize,
+            batch: usize,
+            order: Order,
+        }
+        let state = S {
+            a: a0.chunks_exact(m * n).map(|a| a.to_vec()).collect(),
+            tau: vec![vec![T::zero(); r]; batch],
+            q: vec![vec![T::zero(); m * r]; batch],
+            work: vec![T::zero(); lwork.max(1)],
+            a0,
+            m,
+            n,
+            size: r,
+            batch,
+            order,
+        };
+        Ok(op_from(
+            state,
+            String::new(),
+            |s| {
+                for bi in 0..s.batch {
+                    s.a[bi].copy_from_slice(&s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n]);
+                    s.tau[bi].fill(T::zero());
+                    s.q[bi].fill(T::zero());
+                }
+                Ok(())
+            },
+            |s, _tk| {
+                for bi in 0..s.batch {
+                    let info = T::geqlf(
+                        driver_layout(s.order),
+                        s.m,
+                        s.n,
+                        &mut s.a[bi],
+                        leading(s.m, s.n, s.order),
+                        &mut s.tau[bi],
+                        &mut s.work,
+                    );
+                    if info != 0 {
+                        return Err(format!("geqlf returned {info}"));
+                    }
+                    // Trailing `r` columns of column-major `a` hold the `r` QL reflectors.
+                    let col_start = (s.n - s.size) * s.m;
+                    s.q[bi].copy_from_slice(&s.a[bi][col_start..col_start + s.m * s.size]);
+                    let info = T::orgql(
+                        driver_layout(s.order),
+                        s.m,
+                        s.size,
+                        s.size,
+                        &mut s.q[bi],
+                        leading(s.m, s.size, s.order),
+                        &s.tau[bi],
+                        &mut s.work,
+                    );
+                    if info != 0 {
+                        return Err(format!("orgql/ungql returned {info}"));
+                    }
+                }
+                Ok(())
+            },
+            |s| {
+                for bi in 0..s.batch {
+                    let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                    let lmat = lower_right_l(&s.a[bi], s.m, s.n, s.order);
+                    let qmat = &s.q[bi];
+                    let mut recon = vec![T::zero(); s.m * s.n];
+                    mul(s.m, s.size, s.n, s.order, qmat, &lmat, &mut recon);
+                    within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "ql")?;
+                    within::<T>(gram_residual(qmat, s.m, s.size, s.order), 1.0, s.m, "ql Q")?;
+                }
+                Ok(())
+            },
+        ))
+    }
+
+    /// `lq` times `?gelqf_work` followed by `?orglq_work`/`?unglq_work` on a prepared `r x n`
+    /// (`r = min(m, n)`) copy of the leading `r` reflector rows, leaving `L` intact in the factor
+    /// buffer -- the same explicit-Q contract as colmat's `lq_in_place` + `unitary`.
+    fn lq_op<T: LapackScalar>(
+        m: usize,
+        n: usize,
+        batch: usize,
+        order: Order,
+    ) -> Result<Op, String> {
+        let r = m.min(n);
+        let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 3));
+        let lwork = T::gelqf_scratch(m, n).max(T::orglq_scratch(r, n, r));
+        struct S<T> {
+            a0: Vec<T>,
+            a: Vec<Vec<T>>,
+            tau: Vec<Vec<T>>,
+            q: Vec<Vec<T>>,
+            work: Vec<T>,
+            m: usize,
+            n: usize,
+            size: usize,
+            batch: usize,
+            order: Order,
+        }
+        let state = S {
+            a: a0.chunks_exact(m * n).map(|a| a.to_vec()).collect(),
+            tau: vec![vec![T::zero(); r]; batch],
+            q: vec![vec![T::zero(); r * n]; batch],
+            work: vec![T::zero(); lwork.max(1)],
+            a0,
+            m,
+            n,
+            size: r,
+            batch,
+            order,
+        };
+        Ok(op_from(
+            state,
+            String::new(),
+            |s| {
+                for bi in 0..s.batch {
+                    s.a[bi].copy_from_slice(&s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n]);
+                    s.tau[bi].fill(T::zero());
+                    s.q[bi].fill(T::zero());
+                }
+                Ok(())
+            },
+            |s, _tk| {
+                for bi in 0..s.batch {
+                    let info = T::gelqf(
+                        driver_layout(s.order),
+                        s.m,
+                        s.n,
+                        &mut s.a[bi],
+                        leading(s.m, s.n, s.order),
+                        &mut s.tau[bi],
+                        &mut s.work,
+                    );
+                    if info != 0 {
+                        return Err(format!("gelqf returned {info}"));
+                    }
+                    // Leading `r` rows of column-major `a` hold the `r` LQ reflectors.
+                    for j in 0..s.n {
+                        s.q[bi][j * s.size..j * s.size + s.size]
+                            .copy_from_slice(&s.a[bi][j * s.m..j * s.m + s.size]);
+                    }
+                    let info = T::orglq(
+                        driver_layout(s.order),
+                        s.size,
+                        s.n,
+                        s.size,
+                        &mut s.q[bi],
+                        leading(s.size, s.n, s.order),
+                        &s.tau[bi],
+                        &mut s.work,
+                    );
+                    if info != 0 {
+                        return Err(format!("orglq/unglq returned {info}"));
+                    }
+                }
+                Ok(())
+            },
+            |s| {
+                for bi in 0..s.batch {
+                    let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                    let lmat = lower_left_l(&s.a[bi], s.m, s.n, s.order);
+                    let qmat = &s.q[bi];
+                    let mut recon = vec![T::zero(); s.m * s.n];
+                    mul(s.m, s.size, s.n, s.order, &lmat, qmat, &mut recon);
+                    within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "lq")?;
+                    within::<T>(gram_adj_residual(qmat, s.size, s.n, s.order), 1.0, s.n, "lq Q")?;
+                }
+                Ok(())
+            },
+        ))
+    }
+
+    /// `rq` times `?gerqf_work` followed by `?orgrq_work`/`?ungrq_work` on a prepared `r x n`
+    /// (`r = min(m, n)`) copy of the trailing `r` reflector rows, leaving `R` intact in the factor
+    /// buffer -- the same explicit-Q contract as colmat's `rq_in_place` + `unitary`.
+    fn rq_op<T: LapackScalar>(
+        m: usize,
+        n: usize,
+        batch: usize,
+        order: Order,
+    ) -> Result<Op, String> {
+        let r = m.min(n);
+        let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 3));
+        let lwork = T::gerqf_scratch(m, n).max(T::orgrq_scratch(r, n, r));
+        struct S<T> {
+            a0: Vec<T>,
+            a: Vec<Vec<T>>,
+            tau: Vec<Vec<T>>,
+            q: Vec<Vec<T>>,
+            work: Vec<T>,
+            m: usize,
+            n: usize,
+            size: usize,
+            batch: usize,
+            order: Order,
+        }
+        let state = S {
+            a: a0.chunks_exact(m * n).map(|a| a.to_vec()).collect(),
+            tau: vec![vec![T::zero(); r]; batch],
+            q: vec![vec![T::zero(); r * n]; batch],
+            work: vec![T::zero(); lwork.max(1)],
+            a0,
+            m,
+            n,
+            size: r,
+            batch,
+            order,
+        };
+        Ok(op_from(
+            state,
+            String::new(),
+            |s| {
+                for bi in 0..s.batch {
+                    s.a[bi].copy_from_slice(&s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n]);
+                    s.tau[bi].fill(T::zero());
+                    s.q[bi].fill(T::zero());
+                }
+                Ok(())
+            },
+            |s, _tk| {
+                for bi in 0..s.batch {
+                    let info = T::gerqf(
+                        driver_layout(s.order),
+                        s.m,
+                        s.n,
+                        &mut s.a[bi],
+                        leading(s.m, s.n, s.order),
+                        &mut s.tau[bi],
+                        &mut s.work,
+                    );
+                    if info != 0 {
+                        return Err(format!("gerqf returned {info}"));
+                    }
+                    // Trailing `r` rows of column-major `a` hold the `r` RQ reflectors.
+                    let row_start = s.m - s.size;
+                    for j in 0..s.n {
+                        s.q[bi][j * s.size..j * s.size + s.size]
+                            .copy_from_slice(&s.a[bi][j * s.m + row_start..j * s.m + s.m]);
+                    }
+                    let info = T::orgrq(
+                        driver_layout(s.order),
+                        s.size,
+                        s.n,
+                        s.size,
+                        &mut s.q[bi],
+                        leading(s.size, s.n, s.order),
+                        &s.tau[bi],
+                        &mut s.work,
+                    );
+                    if info != 0 {
+                        return Err(format!("orgrq/ungrq returned {info}"));
+                    }
+                }
+                Ok(())
+            },
+            |s| {
+                for bi in 0..s.batch {
+                    let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                    let rmat = upper_right_r(&s.a[bi], s.m, s.n, s.order);
+                    let qmat = &s.q[bi];
+                    let mut recon = vec![T::zero(); s.m * s.n];
+                    mul(s.m, s.size, s.n, s.order, &rmat, qmat, &mut recon);
+                    within::<T>(max_diff(a0, &recon), frob(a0), s.n.max(s.m), "rq")?;
+                    within::<T>(gram_adj_residual(qmat, s.size, s.n, s.order), 1.0, s.n, "rq Q")?;
+                }
+                Ok(())
+            },
+        ))
+    }
+
+    /// `qp3` times `?geqp3_work` on a prepared buffer with all columns free (`jpvt = 0`). The
+    /// check forms `Q` via `orgqr`/`ungqr` outside the clock and checks `A P = Q R` and `Q^H Q = I`.
+    fn qp3_op<T: LapackScalar>(
+        m: usize,
+        n: usize,
+        batch: usize,
+        order: Order,
+    ) -> Result<Op, String> {
+        let r = m.min(n);
+        let a0 = fill_seeded::<T>(m * n * batch, seed(m, n, 59));
+        let (lwork_qp3, lrwork) = T::geqp3_scratch(m, n);
+        let lwork = lwork_qp3.max(T::orgqr_scratch(m, r, r));
+        struct S<T> {
+            a0: Vec<T>,
+            a: Vec<Vec<T>>,
+            jpvt: Vec<Vec<i32>>,
+            tau: Vec<Vec<T>>,
+            work: Vec<T>,
+            rwork: Vec<f64>,
+            m: usize,
+            n: usize,
+            batch: usize,
+            order: Order,
+        }
+        let state = S {
+            a: a0.chunks_exact(m * n).map(|a| a.to_vec()).collect(),
+            jpvt: vec![vec![0i32; n]; batch],
+            tau: vec![vec![T::zero(); r]; batch],
+            work: vec![T::zero(); lwork.max(1)],
+            rwork: vec![0.0f64; lrwork.max(1)],
+            a0,
+            m,
+            n,
+            batch,
+            order,
+        };
+        Ok(op_from(
+            state,
+            String::new(),
+            |s| {
+                for bi in 0..s.batch {
+                    s.a[bi].copy_from_slice(&s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n]);
+                    s.jpvt[bi].fill(0);
+                    s.tau[bi].fill(T::zero());
+                }
+                Ok(())
+            },
+            |s, _tk| {
+                for bi in 0..s.batch {
+                    let info = T::geqp3(
+                        driver_layout(s.order),
+                        s.m,
+                        s.n,
+                        &mut s.a[bi],
+                        leading(s.m, s.n, s.order),
+                        &mut s.jpvt[bi],
+                        &mut s.tau[bi],
+                        &mut s.work,
+                        &mut s.rwork,
+                    );
+                    if info != 0 {
+                        return Err(format!("geqp3 returned {info}"));
+                    }
+                }
+                Ok(())
+            },
+            |s| {
+                for bi in 0..s.batch {
+                    let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                    let mut perm = Vec::with_capacity(s.n);
+                    for (j, &p) in s.jpvt[bi].iter().enumerate() {
+                        if p < 1 || p as usize > s.n {
+                            return Err(format!("qp3: jpvt[{j}] = {p} outside 1..={}", s.n));
+                        }
+                        perm.push(p as usize - 1);
+                    }
+                    check_perm(&perm, s.n, "qp3")?;
+                    let rmat = upper_left_r(&s.a[bi], s.m, s.n, s.order);
+                    let qmat = thin_q(&s.a[bi], &s.tau[bi], s.m, s.n, s.order, &mut s.work)?;
+                    let mut recon = vec![T::zero(); s.m * s.n];
+                    mul(s.m, s.m.min(s.n), s.n, s.order, &qmat, &rmat, &mut recon);
+                    let ap = permute_cols(a0, &perm, s.m, s.n, s.order);
+                    within::<T>(max_diff(&ap, &recon), frob(a0), s.n.max(s.m), "qp3")?;
+                    within::<T>(
+                        gram_residual(&qmat, s.m, s.m.min(s.n), s.order),
+                        1.0,
+                        s.m,
+                        "qp3 Q",
+                    )?;
+                }
+                Ok(())
+            },
+        ))
+    }
+
+    /// `polar_svd` on the vendor arm: thin `?gesdd_work` (`JOBZ='S'`) + `?gemm` for `W = U V^H`
+    /// and `P = V Sigma V^H` (symmetrized to exact Hermitian), on both a well-conditioned
+    /// (`cond=well`) and an ill-conditioned (`cond=ill`) input matching colmat's `polar_svd`.
+    fn polar_svd_ops<T: LapackScalar>(case: Case, order: Order) -> Result<Vec<Op>, String> {
+        if case.m < case.n {
+            return Err(format!(
+                "polar_svd requires m >= n (left polar); {} has m < n",
+                case.shape()
+            ));
+        }
+        PolarCondition::BOTH
+            .into_iter()
+            .map(|cond| polar_svd_op::<T>(case.m, case.n, case.batch, order, cond))
+            .collect()
+    }
+
+    fn polar_svd_op<T: LapackScalar>(
+        m: usize,
+        n: usize,
+        batch: usize,
+        order: Order,
+        cond: PolarCondition,
+    ) -> Result<Op, String> {
+        let salt = match cond {
+            PolarCondition::Well => 61,
+            PolarCondition::Ill => 67,
+        };
+        let a0 = polar_matrix::<T>(m, n, batch, order, cond, seed(m, n, salt));
+        let (lwork, lrwork, liwork) = T::gesdd_scratch(m, n, SvdKind::Thin);
+        struct S<T> {
+            a0: Vec<T>,
+            a: Vec<Vec<T>>,
+            s: Vec<f64>,
+            u: Vec<T>,
+            vt: Vec<T>,
+            svt: Vec<T>,
+            w: Vec<Vec<T>>,
+            p: Vec<Vec<T>>,
+            work: Vec<T>,
+            rwork: Vec<f64>,
+            iwork: Vec<i32>,
+            m: usize,
+            n: usize,
+            batch: usize,
+            order: Order,
+            what: String,
+        }
+        let state = S {
+            a: a0.chunks_exact(m * n).map(|a| a.to_vec()).collect(),
+            s: vec![0.0f64; n],
+            u: vec![T::zero(); m * n],
+            vt: vec![T::zero(); n * n],
+            svt: vec![T::zero(); n * n],
+            w: vec![vec![T::zero(); m * n]; batch],
+            p: vec![vec![T::zero(); n * n]; batch],
+            work: vec![T::zero(); lwork.max(1)],
+            rwork: vec![0.0f64; lrwork.max(1)],
+            iwork: vec![0i32; liwork.max(1)],
+            a0,
+            m,
+            n,
+            batch,
+            order,
+            what: format!("polar_svd {}", cond.note()),
+        };
+        Ok(op_from(
+            state,
+            cond.note().to_owned(),
+            |s| {
+                for bi in 0..s.batch {
+                    s.a[bi].copy_from_slice(&s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n]);
+                    s.w[bi].fill(T::zero());
+                    s.p[bi].fill(T::zero());
+                }
+                Ok(())
+            },
+            |s, _tk| {
+                let lay = driver_layout(s.order);
+                let ldm = s.m as i32;
+                let ldn = s.n as i32;
+                let half = T::from_f64(0.5);
+                for bi in 0..s.batch {
+                    let info = T::gesdd(
+                        lay,
+                        JOB_S,
+                        s.m,
+                        s.n,
+                        &mut s.a[bi],
+                        ldm,
+                        &mut s.s,
+                        &mut s.u,
+                        ldm,
+                        &mut s.vt,
+                        ldn,
+                        &mut s.work,
+                        &mut s.rwork,
+                        &mut s.iwork,
+                    );
+                    if info != 0 {
+                        return Err(format!("gesdd returned {info}"));
+                    }
+                    // W = U * V^H
+                    T::gemm(lay, s.m, s.n, s.n, &s.u, &s.vt, &mut s.w[bi], ldm, ldn, ldm);
+                    // svt = Sigma * V^H (row i of V^H scaled by s[i])
+                    for j in 0..s.n {
+                        for i in 0..s.n {
+                            s.svt[i + j * s.n] = s.vt[i + j * s.n].mul(T::from_f64(s.s[i]));
+                        }
+                    }
+                    // P = (V^H)^H * (Sigma * V^H) = V * Sigma * V^H
+                    T::gemm_adj_a(
+                        lay,
+                        s.n,
+                        s.n,
+                        s.n,
+                        &s.vt,
+                        &s.svt,
+                        &mut s.p[bi],
+                        ldn,
+                        ldn,
+                        ldn,
+                    );
+                    // P <- (P + P^H) / 2, real diagonal (exact Hermitian, matching colmat)
+                    let p = &mut s.p[bi];
+                    for j in 0..s.n {
+                        for i in 0..j {
+                            let v = p[i + j * s.n].add(p[j + i * s.n].conj()).mul(half);
+                            p[i + j * s.n] = v;
+                            p[j + i * s.n] = v.conj();
+                        }
+                        let d = p[j + j * s.n];
+                        p[j + j * s.n] = T::from_f64(d.real_part());
+                    }
+                }
+                Ok(())
+            },
+            |s| {
+                for bi in 0..s.batch {
+                    let a0 = &s.a0[bi * s.m * s.n..(bi + 1) * s.m * s.n];
+                    check_left_polar(a0, &s.w[bi], &s.p[bi], s.m, s.n, s.order, &s.what)?;
                 }
                 Ok(())
             },
@@ -3802,6 +5271,94 @@ mod imp {
             }
         }
 
+        /// `polar_svd` on the vendor arm (`?gesdd` + `?gemm`) must produce the same `(W, P)` as
+        /// `colmat::linalg::polar::left_polar(..., PolarMethod::Svd)` on both square and tall
+        /// matrices and on both `Well` and `Ill` inputs (`P` is unique; `W` is unique for full
+        /// rank, up to `tol * cond(A)`).
+        fn polar_svd_agrees<T: LapackScalar + ComplexField>() {
+            use colmat::dyn_stack::{MemBuffer, MemStack};
+            use colmat::linalg::polar::{left_polar, left_polar_scratch, PolarMethod, PolarParams};
+            use colmat::{Auto, MatMut, MatRef, Par, ParShape, Spec};
+            let order = Order::F;
+            for (m, n) in [(16, 16), (32, 12)] {
+                for cond in PolarCondition::BOTH {
+                    let salt = match cond {
+                        PolarCondition::Well => 61,
+                        PolarCondition::Ill => 67,
+                    };
+                    let a0 = polar_matrix::<T>(m, n, 1, order, cond, seed(m, n, salt));
+                    // Vendor `polar_svd`:
+                    let mut a = a0.clone();
+                    let (lwork, lrwork, liwork) = T::gesdd_scratch(m, n, SvdKind::Thin);
+                    let mut s = vec![0.0f64; n];
+                    let mut u = vec![T::zero(); m * n];
+                    let mut vt = vec![T::zero(); n * n];
+                    let mut svt = vec![T::zero(); n * n];
+                    let mut w_v = vec![T::zero(); m * n];
+                    let mut p_v = vec![T::zero(); n * n];
+                    let mut work = vec![T::zero(); lwork.max(1)];
+                    let mut rwork = vec![0.0f64; lrwork.max(1)];
+                    let mut iwork = vec![0i32; liwork.max(1)];
+                    let info = T::gesdd(
+                        COL_MAJOR,
+                        JOB_S,
+                        m,
+                        n,
+                        &mut a,
+                        m as i32,
+                        &mut s,
+                        &mut u,
+                        m as i32,
+                        &mut vt,
+                        n as i32,
+                        &mut work,
+                        &mut rwork,
+                        &mut iwork,
+                    );
+                    assert_eq!(info, 0, "gesdd {m}x{n} {cond:?}");
+                    T::gemm(COL_MAJOR, m, n, n, &u, &vt, &mut w_v, m as i32, n as i32, m as i32);
+                    for j in 0..n {
+                        for i in 0..n {
+                            svt[i + j * n] = Scalar::mul(vt[i + j * n], T::from_f64(s[i]));
+                        }
+                    }
+                    T::gemm_adj_a(
+                        COL_MAJOR,
+                        n,
+                        n,
+                        n,
+                        &vt,
+                        &svt,
+                        &mut p_v,
+                        n as i32,
+                        n as i32,
+                        n as i32,
+                    );
+                    // Colmat `left_polar(..., PolarMethod::Svd)`:
+                    let mut cfg = <PolarParams as Auto<T>>::auto();
+                    cfg.method = PolarMethod::Svd;
+                    let params: Spec<PolarParams, T> = cfg.into();
+                    let mut mem = MemBuffer::new(left_polar_scratch::<T>(m, n, ParShape::Seq, params));
+                    let mut w_c = vec![T::zero(); m * n];
+                    let mut p_c = vec![T::zero(); n * n];
+                    let a_ref = unsafe { MatRef::from_raw_parts(a0.as_ptr(), m, n, 1, m as isize) };
+                    let w_mut = unsafe { MatMut::from_raw_parts_mut(w_c.as_mut_ptr(), m, n, 1, m as isize) };
+                    let p_mut = unsafe { MatMut::from_raw_parts_mut(p_c.as_mut_ptr(), n, n, 1, n as isize) };
+                    left_polar(a_ref, w_mut, p_mut, Par::Seq, MemStack::new(&mut mem), params)
+                        .expect("colmat left_polar");
+                    agree(&p_v, &p_c, m.max(n), &format!("polar_svd {m}x{n} {cond:?} P"));
+                    if cond == PolarCondition::Well {
+                        agree(&w_v, &w_c, m.max(n), &format!("polar_svd {m}x{n} {cond:?} W"));
+                    } else {
+                        // On severely ill-conditioned input (`cond ~ 1e10`), `W`'s forward
+                        // sensitivity is `O(eps * cond)`; check defining properties directly.
+                        check_left_polar(&a0, &w_v, &p_v, m, n, order, "polar_svd ill vendor")
+                            .expect("vendor ill polar");
+                    }
+                }
+            }
+        }
+
         #[test]
         fn vendor_routes_agree_with_colmat() {
             crate::vendor::set_threads(1).unwrap();
@@ -3813,6 +5370,8 @@ mod imp {
             full_piv_lu_agrees::<Complex64>();
             householder_apply_agrees::<f64>();
             householder_apply_agrees::<Complex64>();
+            polar_svd_agrees::<f64>();
+            polar_svd_agrees::<Complex64>();
         }
 
         #[test]

@@ -34,6 +34,7 @@ import yaml
 import candidate_compare
 from campaign_toolkit import campaign as suite_decl
 from campaign_toolkit import descriptor
+from campaign_toolkit.hostinfo import parse_cpu_list
 
 KEY = ('regime', 'family', 'dtype', 'order', 'm', 'n', 'k', 'batch', 'threads', 'note')
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -147,7 +148,7 @@ def read_sets(run_dir):
                         skips[(key[:-1], engine(row['row']))] = row['note']
                     continue
                 sets.setdefault(key, {}).setdefault(engine(row['row']), []).append(float(row['total_ms']))
-    return manifest, sets, skips
+    return manifest, sets, dict(sorted(skips.items()))
 
 
 def control(previous_mkl, current_mkl):
@@ -350,6 +351,59 @@ def allocation_lines(arms):
         record = recorded_allocation(arm['manifest'])
         if record is None or record != first:
             lines.append(allocation_line(arm))
+    return '\n '.join(lines)
+
+
+def recorded_frequency(manifest):
+    """The per-row frequency summary `threads.frequency`, or None when not recorded."""
+    record = (manifest.get('threads') or {}).get('frequency')
+    if not isinstance(record, dict) or not record.get('rows'):
+        return None
+    return record
+
+
+def frequency_line(arm):
+    """The page line stating per-cell frequency evidence, or that it was not recorded."""
+    record = recorded_frequency(arm['manifest'])
+    label = html.escape(arm['label'])
+    if record is None:
+        return (f'<li>CPU frequency evidence ({label} arm): <strong>not recorded</strong> '
+                '(recorded before per-cell frequency sampling)</li>')
+    parts = []
+    any_observed = False
+    for count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key):
+        freq = row.get('freq_khz')
+        if isinstance(freq, dict) and freq.get('min') is not None:
+            reading = f"min {freq['min']} kHz, mean {freq['mean']} kHz"
+        else:
+            reading = 'frequency not observable'
+        if row.get('unobserved'):
+            where = 'unobserved (sampled from recorder CPUs)'
+        else:
+            any_observed = True
+            obs = html.escape(str(row.get('observer_cpus') or '-'))
+            where = f'observer <code>{obs}</code>'
+        floor = (f", floor {row['min_freq_khz']} kHz"
+                 if row.get('min_freq_khz') is not None else '')
+        parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor})')
+    caveat = ('sampled by the observing side off the measured CPUs; '
+              'evidence about the host run, not per-thread frequency'
+              if any_observed else
+              'sampled from the recorder CPUs; evidence about the host run, not per-thread frequency')
+    status = ' — <strong>below declared floor</strong>' if record.get('ok') is False else ''
+    return f'<li>CPU frequency evidence ({label} arm, {caveat}): {"; ".join(parts)}{status}</li>'
+
+
+def frequency_lines(arms):
+    """Frequency evidence line for each arm whose record differs from the first arm's, or is absent."""
+    if not arms:
+        return ''
+    first = recorded_frequency(arms[0]['manifest'])
+    lines = [frequency_line(arms[0])]
+    for arm in arms[1:]:
+        record = recorded_frequency(arm['manifest'])
+        if record is None or record != first:
+            lines.append(frequency_line(arm))
     return '\n '.join(lines)
 
 
@@ -618,6 +672,29 @@ def vendor_ratio_cell(r, field):
     return f'<td{cls(r[field])}>{fmt(r[field])}</td>'
 
 
+def observer_text(manifest):
+    """Observer summary for the joined comparison header, including any unavailable-observer caveat."""
+    threads = manifest.get('threads') or {}
+    observer = threads.get('observer') or {}
+    affinity = html.escape(str(observer.get('affinity')))
+    caveat = observer.get('caveat')
+    if not caveat:
+        return f'observer {affinity}'
+    logical = (manifest.get('host') or {}).get('logical_cpus')
+    cpu_sets = threads.get('cpu_sets') or {}
+    sub_full = sorted(
+        int(t) for t in (threads.get('counts') or [])
+        if not (logical and str(t) in cpu_sets
+                and len(set(parse_cpu_list(str(cpu_sets[str(t)])))) >= int(logical)))
+    if sub_full:
+        span = f'{sub_full[0]}T&ndash;{sub_full[-1]}T' if len(sub_full) > 1 else f'{sub_full[0]}T'
+        detail = (f' — at {span} the observer is unavailable for the whole invocation, '
+                  'so the recorder shared a measured core (weaker guard evidence)')
+    else:
+        detail = ' — the recorder shared a measured core (weaker guard evidence)'
+    return f'observer {affinity} (unavailable: {html.escape(str(caveat))}{detail})'
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--mkl', required=True, help='run directory of the three-engine arm')
@@ -747,6 +824,7 @@ def main(argv=None):
     # sets), plus one for every arm that has no record at all - a page that cannot say what the
     # rows ran on says so for each arm.
     allocation_html = allocation_lines(arms)
+    frequency_html = frequency_lines(arms)
     parts = [f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>{html.escape(title)}</title>
@@ -776,8 +854,9 @@ colmat is faster; the cells outside 0.95-1.05 are tinted.</p>
  <li>upstream: <code>{library['upstream']['commit']}</code> ({html.escape(str(library['upstream'].get('ref')))})</li>
  <li>MKL: {html.escape(str(mkl['manifest']['vendor'].get('name')))} {html.escape(str(mkl['manifest']['vendor'].get('version')))} ({html.escape(str(mkl['manifest']['vendor'].get('linkage')))})</li>
  <li>OpenBLAS: {html.escape(str(ob['manifest']['vendor'].get('name')))} {html.escape(str(ob['manifest']['vendor'].get('version')))} ({html.escape(str(ob['manifest']['vendor'].get('linkage')))})</li>{ao_vendor}
- <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; observer {html.escape(str(library['threads']['observer'].get('affinity')))}; one host: {html.escape(describe_host(identity))}</li>
+ <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; {observer_text(library)}; one host: {html.escape(describe_host(identity))}</li>
  {allocation_html}
+ {frequency_html}
  <li>timing policy: v{timing['version']}, {calls}, {timing['statistic']}, priming {timing['minimum_untimed_priming_ms']} ms; guards: idle {guards['idle_window_seconds']} s, max {guards['max_busy_percent']}% busy, {guards['attempts']} attempts</li>
  <li>recorded: <code>{library['timestamp']}</code> (MKL arm) and <code>{ob['manifest']['timestamp']}</code> (OpenBLAS arm){ao_recorded}</li>
  <li>harness {harness_text}, toolkit <code>{library['toolkit']['commit'][:12]}</code></li>
