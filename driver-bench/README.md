@@ -66,6 +66,11 @@ A run directory holds:
 - `summary.md`: per cell, the median, the IQR, the minimum, the median of each rep, and the
   colmat-next / colmat-rs ratio of the medians.
 
+**Published runs.** A published run keeps its `summary.md` and its `manifest.json` under
+`data/results/<profile>/driver-bench/<UTC time>-<colmat-next rev8>/`. The manifest drops the
+hostname and gives the binaries relative to the repository. `samples.jsonl` (about 64 MB for all
+cells) is not committed.
+
 **Placement.** On Linux, `BENCH_CPU=<list>` runs the measured process under `taskset -c`. Choose the
 CPU set and the idle check as the shared measurement rules say (`tensor4all-agent-rules`,
 `rules/benchmark/measurement.md`): the observer off the measured cores, and one measurement at a
