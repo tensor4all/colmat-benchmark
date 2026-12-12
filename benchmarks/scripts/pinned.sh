@@ -27,7 +27,9 @@
 # longer exist. The directory is $PINNED_EVIDENCE_DIR if set, else
 # $SLURM_SUBMIT_DIR/failed-evidence/$SLURM_JOB_ID inside a Slurm job, else $TMPDIR (or /tmp).
 # Writing there directly (not copying from an EXIT trap) means a SIGKILL, a wall-time kill or a
-# node failure still leaves the files. A valid run deletes them; a failed one keeps them. A
+# node failure still leaves the files; EXIT, TERM and INT traps also run cleanup so SIGTERM/SIGINT
+# keep the evidence in place and log its shared-filesystem path on stderr. A valid run deletes them;
+# a failed or signalled one keeps them. A
 # rejected attempt (busy after the run) is archived beside $PINNED_CSV when that is declared, else
 # in the evidence directory, so the "no valid run" outcome is on the shared filesystem too.
 #
@@ -187,7 +189,11 @@ exit_path_report() {  # $1 = events snapshot before, $2 = start epoch, $3 = arch
     } > "$out" 2>&1 || true
 }
 keep=0
+cleaned=0
+child_pid=
 cleanup() {
+    [[ $cleaned == 0 ]] || return 0
+    cleaned=1
     if [[ $keep == 1 ]]; then
         echo "pinned.sh: evidence retained at $tmp, $errf and $guard" >&2
     else
@@ -195,19 +201,42 @@ cleanup() {
         for d in ${made_dirs[@]+"${made_dirs[@]}"}; do rmdir -- "$d" 2>/dev/null || true; done
     fi
 }
+on_signal() {
+    local code=$1
+    keep=1
+    if [[ -n $child_pid ]]; then
+        # A non-interactive background child inherits SIG_IGN for SIGINT, so stop it with TERM.
+        kill -s TERM "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+        child_pid=
+    fi
+    cleanup
+    trap - EXIT
+    exit "$code"
+}
 trap cleanup EXIT
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
 for attempt in $(seq 1 "$retries"); do
     if ! check; then
         echo "pinned.sh: cpus $cpus busy before run (attempt $attempt); waiting" >&2
         cat "$guard" >&2
-        sleep "$wait"; continue
+        sleep "$wait" &
+        child_pid=$!
+        wait "$child_pid" || true
+        child_pid=
+        continue
     fi
     events_before=$(events_snapshot); started=$(date +%s)
     keep=1  # Retain through command execution, post-check and fallible archival.
-    if ${runner[@]+"${runner[@]}"} "$@" > "$tmp" 2> "$errf"; then
+    ${runner[@]+"${runner[@]}"} "$@" > "$tmp" 2> "$errf" &
+    child_pid=$!
+    if wait "$child_pid"; then
+        child_pid=
         cat "$errf" >&2
     else
         status=$?
+        child_pid=
         cat "$errf" >&2
         # Failed cell (#163): archive both streams, the status and the pre-run guard snapshot, then
         # report it with a distinct status. No post-check (the load is not ours to judge after a
