@@ -680,7 +680,8 @@ class ComparisonTest(unittest.TestCase):
         # observable" when cpufreq sysfs was absent.
         page = self.generate([cell('lu', 'colmat', 10.0), cell('lu', 'lapack-mkl', 20.0)],
                              [cell('lu', 'colmat', 10.0), cell('lu', 'lapack-openblas', 20.0)])
-        self.assertIn('CPU frequency evidence (mkl arm): <strong>not recorded</strong>', page)
+        self.assertIn('CPU frequency evidence (mkl, openblas arms): <strong>not recorded</strong>',
+                      page)
 
         observed = gen_comparison.frequency_line({
             'label': 'mkl',
@@ -704,6 +705,8 @@ class ComparisonTest(unittest.TestCase):
                       'evidence about the host run, not per-thread frequency', observed)
         self.assertIn('min 2965000 kHz, mean 2989000.0 kHz', observed)
         self.assertIn('floor 2850000 kHz', observed)
+        # A passing record states no verdict of its own.
+        self.assertNotIn('<strong>', observed)
 
         unobservable = gen_comparison.frequency_line({
             'label': 'mkl',
@@ -724,6 +727,122 @@ class ComparisonTest(unittest.TestCase):
             },
         })
         self.assertIn('16T: frequency not observable', unobservable)
+        # A row with no declared floor says "no floor declared" instead of staying silent: the
+        # page never leaves the reader to infer one (#255 review n2).
+        self.assertIn('no floor declared', unobservable)
+
+        unobserved = gen_comparison.frequency_line({
+            'label': 'mkl',
+            'manifest': {
+                'threads': {
+                    'frequency': {
+                        'ok': True,
+                        'rows': {
+                            '16': {
+                                'freq_khz': {'min': 2_970_000, 'mean': 2_975_000.0},
+                                'observer_cpus': '',
+                                'unobserved': True,
+                                'min_freq_khz': 2_850_000,
+                            },
+                        },
+                    },
+                },
+            },
+        })
+        # No observer CPU was free, so the sampler read the recorder's own CPUs and the line says
+        # that rather than claiming the observing side took the samples (#255 review n5).
+        self.assertIn('unobserved (sampled from recorder CPUs)', unobserved)
+        self.assertIn('sampled from the recorder CPUs; evidence about the host run, '
+                      'not per-thread frequency', unobserved)
+
+        # The record's own verdict is stated, from each row's `status`: `ok: false` is a row below
+        # its floor *or* one with no readable sample under it, and only the status says which
+        # (#255 review n1).
+        below_floor = gen_comparison.frequency_line({
+            'label': 'mkl',
+            'manifest': {
+                'threads': {
+                    'frequency': {
+                        'ok': False,
+                        'rows': {
+                            '4': {
+                                'freq_khz': {'min': 2_849_000, 'mean': 2_849_000.0},
+                                'observer_cpus': '8-15',
+                                'unobserved': False,
+                                'min_freq_khz': 2_850_000,
+                                'status': 'below_min_freq',
+                                'problems': ['the measured CPUs fell to 2849000 kHz'],
+                            },
+                        },
+                    },
+                },
+            },
+        })
+        self.assertIn('<strong>below declared floor</strong>', below_floor)
+        self.assertNotIn('unmeasured', below_floor)
+        unmeasured = gen_comparison.frequency_line({
+            'label': 'mkl',
+            'manifest': {
+                'threads': {
+                    'frequency': {
+                        'ok': False,
+                        'rows': {
+                            '4': {
+                                'freq_khz': None,
+                                'observer_cpus': '8-15',
+                                'unobserved': False,
+                                'min_freq_khz': 2_850_000,
+                                'status': 'unmeasured',
+                                'problems': ['no readable frequency sample'],
+                            },
+                        },
+                    },
+                },
+            },
+        })
+        self.assertIn('<strong>unmeasured (no readable sample under the declared floor)</strong>',
+                      unmeasured)
+        self.assertNotIn('below declared floor', unmeasured)
+        # `ok: false` with no row naming a cause is stated as just that, never as a floor breach.
+        cause_unknown = gen_comparison.frequency_line({
+            'label': 'mkl',
+            'manifest': {'threads': {'frequency': {
+                'ok': False,
+                'rows': {'4': {'freq_khz': None, 'min_freq_khz': 2_850_000}},
+            }}},
+        })
+        self.assertIn('<strong>recorded as not ok</strong>', cause_unknown)
+        self.assertNotIn('below declared floor', cause_unknown)
+
+    def test_frequency_lines_state_one_group_per_shared_record_and_name_every_arm(self):
+        # The arms are separate runs: arms whose record is the same share one line, and an arm
+        # whose record differs gets its own, so the page never describes one arm by another's
+        # record (#255 review n4).
+        shown = {
+            'ok': True,
+            'rows': {'4': {
+                'freq_khz': {'min': 2_965_000, 'mean': 2_989_000.0},
+                'observer_cpus': '8-15',
+                'unobserved': False,
+                'min_freq_khz': 2_850_000,
+            }},
+        }
+
+        def arm(label, record):
+            threads = {} if record is None else {'frequency': record}
+            return {'label': label, 'manifest': {'threads': threads}}
+
+        grouped = gen_comparison.frequency_lines([
+            arm('mkl', None), arm('openblas', None), arm('aocl', None)])
+        self.assertIn('CPU frequency evidence (mkl, openblas, aocl arms): '
+                      '<strong>not recorded</strong>', grouped)
+        self.assertEqual(grouped.count('not recorded'), 1)
+
+        differing = gen_comparison.frequency_lines([
+            arm('mkl', shown), arm('openblas', None), arm('aocl', shown)])
+        self.assertIn('CPU frequency evidence (mkl, aocl arms), ', differing)
+        self.assertIn('CPU frequency evidence (openblas arm): <strong>not recorded</strong>',
+                      differing)
 
 
 if __name__ == '__main__':

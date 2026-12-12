@@ -267,6 +267,16 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   2026-12-11 `evo2-zen5-16c-smt-off` 0.35.0 record) predate `campaign_toolkit.frequency` and carry
   neither `<csv>.freq.csv` nor `threads.frequency`; they are not retrofitted, `validate_run.py`
   admits an absent `threads.frequency`, and the generated site pages state `not recorded`.
+- **On the generated pages:** the site's provenance block (`scripts/gen_site.py`) and the joined
+  comparison page (`scripts/gen_comparison.py`) print this in one wording, from
+  `gen_comparison.frequency_text`: the sampling caveat, the per-thread reading, the row's declared
+  `min_freq_khz` or `no floor declared` (never left to be inferred), and the record's own verdict
+  taken from each row's `status` — `below declared floor` for `below_min_freq`, `unmeasured` for a
+  row with no readable sample under a declared floor — so `ok: false` is never printed as a floor
+  breach it did not record. A run whose `threads.frequency.ok` is false is refused publication, so
+  that verdict describes a record's own state, not a claim about a number on a page. The item is
+  printed per group of arms that share a record: the arms of a publication are separate runs, and
+  an arm whose record differs (or is absent) is never described by another arm's.
 
 ## What a report may and may not claim
 
