@@ -24,6 +24,7 @@ SUITES = (
     'colmat-kernels-large',
     'colmat-kernels-regimes',
     'colmat-kernels-products',
+    'colmat-kernels-ql-polar',
 )
 
 
