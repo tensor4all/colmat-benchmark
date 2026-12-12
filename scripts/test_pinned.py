@@ -25,6 +25,7 @@ if name == 'python3' and sys.argv[2:3] == ['who']:
     sys.exit(0)
 if name == 'python3':
     n = count('checks')
+    (root / ('check%d.argv' % n)).write_text(' '.join(sys.argv[1:]))
     bad = str(n) in os.environ.get('FAIL_CHECKS','').split(',')
     print('cpu4 busy=0.00\ncpu16 busy=' + ('0.20' if bad else '0.00') + ' (cache peer)',file=sys.stderr)
     sys.exit(1 if bad else 0)
@@ -172,6 +173,21 @@ class PinnedTest(unittest.TestCase):
         self.assertRegex(last, r"\(exit 75 is the guard's verdict, not a failed cell\); "
                                r'idle_cpus: running on cpus 4: FAKE-WHO --own \d+ --own \d+$')
 
+    def test_the_verdict_knows_which_tree_is_this_runs_own(self):
+        # #231: the check that decides the row is told the run's own process tree, so a row measured
+        # on every online CPU cannot reject itself; without the pids the guard would judge the
+        # observer's own CPU time as foreign load.
+        root, _, result = self._run_evidence(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = (root/'check1.argv').read_text().split()
+        self.assertTrue(argv[0].endswith('idle_cpus.py'), argv)
+        self.assertEqual(argv[1:3], ['check', '4'], argv)
+        own = [argv[i+1] for i, arg in enumerate(argv) if arg == '--own']
+        self.assertEqual(len(own), 2, argv)
+        self.assertTrue(all(pid.isdigit() for pid in own), argv)
+        self.assertIn('--seconds', argv)
+        self.assertIn('--max-busy', argv)
+
     def test_a_failed_cell_is_listed_refused_at_publication_and_does_not_stop_the_next_cell(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('failed_cells', Path(__file__).with_name('failed_cells.py'))
@@ -188,9 +204,9 @@ class PinnedTest(unittest.TestCase):
         self.assertEqual(good.returncode, 0)
         (run/'cell2.csv').write_text('fake,1\n')
         [rec] = fc.failed(run)
-        self.assertEqual((rec['cell'], rec['status']), ('cell1.csv', 1))
+        self.assertEqual((rec['cell'], rec['status']), ('cell1', 1))
         self.assertTrue((Path(rec['archive'])/'command.stderr').exists())
-        self.assertIn('`cell1.csv`: status 1', fc.section(run))
+        self.assertIn('`cell1`: status 1', fc.section(run))
         self.assertEqual(fc.main(['guard', str(run)]), 1)       # publication refuses
         self.assertEqual(fc.main(['all-failed', str(run)]), 0)  # one good cell: keep going
         (run/'cell2.csv').unlink()

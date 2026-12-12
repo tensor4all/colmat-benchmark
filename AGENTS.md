@@ -71,6 +71,13 @@ was launched through the site's placement (`srun -c <threads>`) and the list is 
 and what the recorded set is compared with). A page without this line has CPU sets nobody read back.
 The idle-window guard and the observer reservation are the same in both modes.
 
+**The joined comparison page reads it too (#172).** The per-run page above is the toolkit's; the
+site's own joined page (`scripts/gen_comparison.py`) printed only the declared `threads.cpu_sets`, which
+is a set nobody verified. It now prints the recorded set per thread count beside it, labelled
+`allocated` or `declared`, says `not recorded` out loud for a run that predates the sidecar (the field
+is optional, the silence is not), and refuses to be built for an arm whose `threads.allocation.ok` is
+false - the same rows the run declines to publish (`tests/test_comparison_allocation.py`).
+
 **`require_allocation: true` is enforced, per profile (#176).** Before #176 the toolkit read the flag only to
 decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
 that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
@@ -112,7 +119,10 @@ a per-revision target directory would let a second recorder build another revisi
 measurement. Every timing goes through this repository's protocol script
 (`benchmarks/scripts/pinned.sh`, which the harness owns because colmat has no `benchmarks/` directory
 of its own); it pins the cores and checks that those cores **and their SMT siblings** were idle
-before and after, and a run spoiled by other load is rejected, not published.
+before and after, and a run spoiled by other load is rejected, not published. The
+run's own tree (the wrapper, the recorder that launched it and the checker) is not
+that load: its CPU time is subtracted from the window, so a row measured on every
+online CPU cannot reject itself (#231).
 Rejected stdout/CSV and detailed guard output are retained in a unique archive;
 the recorder declares the effective CSV with `PINNED_CSV`. Direct callers writing
 a CSV must declare it too. Archives are evidence, not additional accepted samples.
@@ -142,6 +152,33 @@ thread variables from the measured process's environment.
 
 Correctness precedes timing. `fbench verify` must report a clean grid for every population and
 thread count before any timing pass; the recorder enforces this and publishes nothing otherwise.
+
+## A failed cell is recorded, not a reason to lose the run (#163)
+
+A timing cell whose command exits non-zero is a *failed cell*: `pinned.sh` archives its stdout,
+stderr, exit status, guard snapshot and exit path beside the cell's CSV (or in the evidence
+directory when the caller declared no CSV), the recorder copies that archive into the run
+directory, writes the cell into `run.yaml`'s `failed_cells` and continues with the next cell. It is
+never retried silently. A run in which *every* timing cell failed is a build or environment
+problem and stops; one failed cell is recorded and carried on the page, and the run ends non-zero
+(`--no-publish` probes included) and is not published.
+
+`scripts/failed_cells.py` reads the archives: `list RUN_DIR` renders the section the report adds,
+`guard RUN_DIR` refuses a published page, `all-failed RUN_DIR` is the "nothing succeeded" bound.
+It looks beside the CSVs *and* in the directory `pinned.sh` used when no CSV was declared
+(`--evidence`, `$PINNED_EVIDENCE_DIR`, the Slurm job's
+`${SLURM_SUBMIT_DIR:-$PWD}/failed-evidence/$SLURM_JOB_ID`, else `${TMPDIR:-/tmp}`). A cell that
+failed and was then re-run into the same run directory is unblocked only explicitly, with
+`failed_cells.py clear RUN_DIR --reason TEXT`: that refuses a cell whose CSV is absent (so it
+cannot hide a failure that produced no numbers) - the one exception is an evidence archive outside
+the run directory (`pinned.failed.*`, no CSV was ever declared), cleared only when `--cell` names
+it and `--evidence` points at the directory holding it - and refuses a manifest cell whose
+archive is gone; `--archive-missing` is the explicit route past the latter, recording the loss
+(`archive: null`, `archive_missing: true`) with the reason instead of refusing. A present archive
+is renamed `.cleared.` and kept, and the reason is recorded in `cleared-cells.json`. An archive
+found nowhere means the evidence is gone and the run must be re-recorded; `--evidence` and
+re-recording are the remedies, and a refusal renames and writes nothing. The manifest is not
+edited.
 
 ## Coverage is data, not an apology
 

@@ -67,7 +67,13 @@ seconds=${PINNED_IDLE_SECONDS:-3}
 max_busy=${PINNED_MAX_BUSY:-0.05}
 retries=${PINNED_RETRIES:-3}
 wait=${PINNED_WAIT:-30}
-check() { python3 "$here/idle_cpus.py" check "$cpus" --seconds "$seconds" --max-busy "$max_busy" 2> "$guard"; }
+# The verdict excludes this run's own process tree (#231): on a row whose measured set is every
+# online CPU there is no CPU left for the recorder or for this checker, so their own CPU time would
+# otherwise reject the cell they are there to observe. `$$` is this script, `$PPID` the launcher
+# that started it (the recorder); a thread of either, or below either, is ours. A foreign process on
+# a measured CPU is still busy - its time is not ours to subtract - and still rejects the run.
+check() { python3 "$here/idle_cpus.py" check "$cpus" --seconds "$seconds" --max-busy "$max_busy" \
+    --own "$$" --own "$PPID" 2> "$guard"; }
 placement=${PINNED_PLACEMENT:-declared}
 count_cpus() {  # "0-3,8" -> 5
     local n=0 part
@@ -247,8 +253,9 @@ for attempt in $(seq 1 "$retries"); do
     keep=0
 done
 # #183: name who was running on the measured CPUs at this instant (one /proc/<pid>/task scan of the
-# threads in state R), own tree (this script and its parent launcher, with all their descendants)
-# vs foreign. It is the line a reader of the exit-75 verdict gets, so it comes last.
+# threads in state R), own tree (this script and its parent launcher, with all their descendants - the
+# same two pids `check` excludes from the verdict, #231) vs foreign. It is the line a reader of the
+# exit-75 verdict gets, so it comes last.
 who=$(python3 "$here/idle_cpus.py" who "$cpus" --own "$$" --own "$PPID" 2>&1) || who="idle_cpus: who unavailable"
 echo "pinned.sh: no valid run on cpus $cpus after $retries attempts of ${seconds}s (exit 75 is the guard's verdict, not a failed cell); $who" >&2
 exit 75

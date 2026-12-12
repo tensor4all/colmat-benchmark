@@ -212,16 +212,15 @@ def declared(profile_name):
                          f'or in campaign_toolkit/profiles/{profile_name}.yaml')
     rows = {r['threads']: r for r in prof['thread_rows']}
     suites = {}
-    # A toolkit-declared profile's thread grid may be scoped to it by `profile_threads` (#137); the
-    # profiles declared here keep judging against the run's `threads`, as before.
-    scoped = local_profile(profile_name) is None
+    # A profile's thread grid may be scoped to it by `profile_threads` (#137), whether the profile
+    # is resolved from the toolkit or declared inline in `benchmarks/profiles.yaml`.
     for path in sorted((ROOT / 'benchmarks/suites').glob('*.yaml')):
         for run in yaml.safe_load(path.read_text()).get('runs') or []:
             sets = run.get('cpu_sets') or {}
             sets = sets.get(profile_name) if isinstance(sets, dict) else None
             if sets:
                 threads = run['threads']
-                if scoped and isinstance(run.get('profile_threads'), dict):
+                if isinstance(run.get('profile_threads'), dict):
                     threads = run['profile_threads'].get(profile_name, threads)
                 suites[path.stem] = suites.get(path.stem, []) + [(threads, sets)]
     return rows, suites

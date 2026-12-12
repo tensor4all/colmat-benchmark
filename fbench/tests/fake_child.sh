@@ -9,6 +9,11 @@
 #              crash_after_last report every result, then exit 3
 #              bad_result       one line with a field too many, then exit 0
 #              bad_numbers      a line whose sample is not a number, then exit 0
+#              nan_sample       one result whose only sample is NaN (all other fields valid), exit 0
+#              inf_sample       the same with inf
+#              neg_sample       the same with a negative sample
+#              huge_line        a 20 MB line with no newline, then sleep (a child that floods its stdout)
+#              skip_on_respawn  from=0: COUNT, then sleep (the parent cuts variant 1); from=1: SKIP; else normal
 #              kill_self        SIGKILL itself before any result (an external kill, e.g. the OOM killer)
 #              kill_after_last  report every result, then SIGKILL itself
 #              crash_first      exit 3 before any result
@@ -24,6 +29,14 @@ case "$mode" in
     crash_first) exit 3 ;;
     bad_result) printf 'RESULT\t%s\tok\t\t1.0\textra\n' "$from"; exit 0 ;;
     bad_numbers) printf 'RESULT\t%s\tok\t\tgarbage\n' "$from"; exit 0 ;;
+    nan_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\tNaN\n' "$n" "$from"; exit 0 ;;
+    inf_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\tinf\n' "$n" "$from"; exit 0 ;;
+    neg_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\t-1.0\n' "$n" "$from"; exit 0 ;;
+    huge_line) head -c 20000000 /dev/zero | tr '\0' A; exec sleep 300 ;;
+    skip_on_respawn)
+        [ "$from" -eq 0 ] && { printf 'COUNT\t%s\n' "$n"; exec sleep 300; }
+        [ "$from" -eq 1 ] && { printf 'COUNT\t%s\nSKIP\tunsupported\n' "$n"; exit 0; }
+        ;;
 esac
 printf 'COUNT\t%s\n' "$n"
 i=$from
