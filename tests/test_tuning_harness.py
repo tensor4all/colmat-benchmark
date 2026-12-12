@@ -4,6 +4,8 @@ and runner integration with correctness-drop handling.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -271,6 +273,41 @@ class TestRecordSchema(unittest.TestCase):
         self.assertTrue(any("strides.c" in e for e in errs))
         self.assertTrue(any("col_stride" in e for e in errs))
 
+    def test_validate_manifest_refuses_unsupported_kind_build_id_and_unknown_pin_match(self):
+        grid = tune_sweep.load_grid(GRID_PATH)
+        base_manifest = {
+            "schema": tune_sweep.SCHEMA_MANIFEST,
+            "timestamp_utc": "2026-12-12T00:00:00Z",
+            "grid": grid,
+            "grid_sha256": "a" * 64,
+            "host": {"hostname": "test-host"},
+            "binaries": {"pinned": {"sha256": "b" * 64}},
+            "revisions": {
+                "colmat": {"commit": "7b9ad9af145a" + "0" * 28, "matches_pin": True},
+                "harness": {"commit": "c" * 40},
+            },
+            "candidates": [
+                {"name": "team-1", "kind": "forced_width", "forced_width": 1, "build_id": "pinned"},
+            ],
+            "counts": {"cells_declared": 1, "sets": 1, "samples_written": 1, "dropped_events": 0},
+        }
+        self.assertEqual(tune_sweep.validate_manifest(base_manifest), [])
+
+        bad_kind = json.loads(json.dumps(base_manifest))
+        bad_kind["candidates"][0]["kind"] = "candidate_build"
+        errs_kind = tune_sweep.validate_manifest(bad_kind)
+        self.assertTrue(any("candidate_build" in e and "forced_width" in e for e in errs_kind), errs_kind)
+
+        bad_build = json.loads(json.dumps(base_manifest))
+        bad_build["candidates"][0]["build_id"] = "other"
+        errs_build = tune_sweep.validate_manifest(bad_build)
+        self.assertTrue(any("build_id='other'" in e and "pinned" in e for e in errs_build), errs_build)
+
+        bad_unknown_pin = json.loads(json.dumps(base_manifest))
+        bad_unknown_pin["revisions"]["colmat"] = {"commit": "unknown", "matches_pin": True}
+        errs_unknown = tune_sweep.validate_manifest(bad_unknown_pin)
+        self.assertTrue(any("matches_pin" in e and "unknown" in e for e in errs_unknown), errs_unknown)
+
 
 class TestPairingRule(unittest.TestCase):
     def test_decisive_win_clears_both_spreads_and_non_overlapping(self):
@@ -411,8 +448,16 @@ class TestAnalysisFixture(unittest.TestCase):
         samples, dropped = tune_analyze.load_run_data(FIXTURE_JSONL)
         self.assertEqual(dropped, [])
         key = tune_analyze.cell_key_from_record(samples[0])
-        # Cell key carries (revisions.colmat, isa, toolchain).
-        self.assertEqual(key[-3:], (samples[0]["revisions"]["colmat"], samples[0]["isa"], samples[0]["toolchain"]))
+        # Cell key carries (revisions.colmat, isa, toolchain, binary_sha256).
+        self.assertEqual(
+            key[-4:],
+            (samples[0]["revisions"]["colmat"], samples[0]["isa"], samples[0]["toolchain"], None),
+        )
+        key_with_sha = tune_analyze.cell_key_from_record(samples[0], binary_sha256="a" * 64)
+        self.assertEqual(
+            key_with_sha[-4:],
+            (samples[0]["revisions"]["colmat"], samples[0]["isa"], samples[0]["toolchain"], "a" * 64),
+        )
 
         # Accepted path: unmodified fixture analyzes cleanly.
         ok_analysis = tune_analyze.analyze_records(samples)
@@ -444,6 +489,212 @@ class TestAnalysisFixture(unittest.TestCase):
                 with self.subTest(label=label):
                     with self.assertRaises(tune_analyze.SampleValidationError):
                         tune_analyze.analyze_records(mixed)
+
+    def test_legacy_partial_drop_identity_raises_validation_error_not_typeerror(self):
+        samples, _ = tune_analyze.load_run_data(FIXTURE_JSONL)
+        first = samples[0]
+        # Pre-PR drop record carries `revisions` but omits `isa` and `toolchain` -> (rev, None, None, None).
+        legacy_drop = {
+            "schema": tune_sweep.SCHEMA_DROP,
+            "primitive": first["primitive"],
+            "dtype": first["dtype"],
+            "m": first["m"],
+            "n": first["n"],
+            "k": first["k"],
+            "shape_group": first["shape_group"],
+            "strides": first["strides"],
+            "flags": first["flags"],
+            "candidate": "team-2",
+            "width_requested": first["width_requested"],
+            "width_effective": 2,
+            "revisions": dict(first["revisions"]),
+            "rep": 0,
+            "residual": 0.5,
+            "tolerance": 1e-9,
+            "non_finite": False,
+            "reason": "legacy drop without isa/toolchain",
+        }
+        self.assertEqual(tune_sweep.validate_drop_record(legacy_drop), [])
+        with self.assertRaises(tune_analyze.SampleValidationError) as ctx:
+            tune_analyze.analyze_records(samples, dropped=[legacy_drop])
+        msg = str(ctx.exception)
+        self.assertIn("mixed run identities", msg)
+        self.assertIn("refusing to combine", msg)
+
+    def test_analyser_validates_correctness_explicitly(self):
+        samples, _ = tune_analyze.load_run_data(FIXTURE_JSONL)
+        grid = tune_sweep.load_grid(GRID_PATH)
+        valid_prov = tune_analyze.RunProvenance(
+            status="valid",
+            manifest_path="/tmp/manifest.json",
+            noise_rule=grid["noise_rule"],
+            correctness=grid["correctness"],
+            binaries={"pinned": {"sha256": "a" * 64}},
+        )
+        ok = tune_analyze.analyze_records(samples, provenance=valid_prov)
+        self.assertEqual(ok["correctness"]["reference"], "naive_f64_gemm")
+
+        for label, bad_corr, needle in (
+            ("bad_reference", dict(grid["correctness"], reference="openblas_dgemm"), "naive_f64_gemm"),
+            ("bad_formula", dict(grid["correctness"], tolerance_formula="tol * frob(c_ref)"), "max(m, n, k)"),
+            ("bad_tol", dict(grid["correctness"], tol=0.0), "correctness.tol"),
+            ("bad_on_failure", dict(grid["correctness"], on_failure="fail_run"), "drop_candidate_from_cell"),
+        ):
+            bad_prov = tune_analyze.RunProvenance(
+                status="valid",
+                manifest_path="/tmp/manifest.json",
+                noise_rule=grid["noise_rule"],
+                correctness=bad_corr,
+                binaries={"pinned": {"sha256": "a" * 64}},
+            )
+            with self.subTest(label=label):
+                with self.assertRaises(tune_sweep.GridError) as ctx:
+                    tune_analyze.analyze_records(samples, provenance=bad_prov)
+                self.assertIn(needle, str(ctx.exception))
+
+    def test_binary_sha256_folded_into_run_identity_and_multi_binary_or_unknown_refused(self):
+        samples, _ = tune_analyze.load_run_data(FIXTURE_JSONL)
+        unknown_samples = [json.loads(json.dumps(r)) for r in samples]
+        for r in unknown_samples:
+            r["revisions"]["colmat"] = "unknown"
+
+        # 1. Without a binary sha256 from valid provenance, `unknown` revision runs are refused
+        #    so two different `--binary` builds cannot silently merge.
+        with self.assertRaises(tune_analyze.SampleValidationError) as ctx:
+            tune_analyze.analyze_records(unknown_samples)
+        self.assertIn("unknown", str(ctx.exception))
+        self.assertIn("binaries.pinned.sha256", str(ctx.exception))
+
+        # 2. With valid provenance naming a single pinned binary sha256, `unknown` analyzes cleanly
+        #    and folds the binary sha256 into the cell key and cell metadata (distinguishing two binaries).
+        sha_a = "1" * 64
+        sha_b = "2" * 64
+        prov_a = tune_analyze.RunProvenance(
+            status="valid",
+            manifest_path="/tmp/a/manifest.json",
+            binaries={"pinned": {"sha256": sha_a}},
+        )
+        prov_b = tune_analyze.RunProvenance(
+            status="valid",
+            manifest_path="/tmp/b/manifest.json",
+            binaries={"pinned": {"sha256": sha_b}},
+        )
+        res_a = tune_analyze.analyze_records(unknown_samples, provenance=prov_a)
+        res_b = tune_analyze.analyze_records(unknown_samples, provenance=prov_b)
+        self.assertEqual(res_a["cells"][0]["binary_sha256"], sha_a)
+        self.assertEqual(res_b["cells"][0]["binary_sha256"], sha_b)
+        self.assertNotEqual(
+            tune_analyze.cell_key_from_record(unknown_samples[0], binary_sha256=sha_a),
+            tune_analyze.cell_key_from_record(unknown_samples[0], binary_sha256=sha_b),
+        )
+
+        # 3. Provenance naming more than one binary is refused.
+        prov_multi = tune_analyze.RunProvenance(
+            status="valid",
+            manifest_path="/tmp/multi/manifest.json",
+            binaries={"pinned": {"sha256": sha_a}, "candidate_b": {"sha256": sha_b}},
+        )
+        with self.assertRaises(tune_analyze.SampleValidationError) as ctx_multi:
+            tune_analyze.analyze_records(unknown_samples, provenance=prov_multi)
+        self.assertIn("multiple binaries", str(ctx_multi.exception))
+
+        # 4. A sample carrying a conflicting `binary_sha256` against provenance is refused.
+        conflict = [json.loads(json.dumps(r)) for r in unknown_samples]
+        conflict[0]["binary_sha256"] = sha_b
+        with self.assertRaises(tune_analyze.SampleValidationError) as ctx_conflict:
+            tune_analyze.analyze_records(conflict, provenance=prov_a)
+        self.assertIn("binary_sha256", str(ctx_conflict.exception))
+
+    def test_missing_dropped_jsonl_with_manifest_drops_emits_warning_to_stderr_and_report(self):
+        samples, _ = tune_analyze.load_run_data(FIXTURE_JSONL)
+        grid = tune_sweep.load_grid(GRID_PATH)
+        first = samples[0]
+        drop_entry = {
+            "schema": tune_sweep.SCHEMA_DROP,
+            "primitive": first["primitive"],
+            "dtype": first["dtype"],
+            "m": first["m"],
+            "n": first["n"],
+            "k": first["k"],
+            "shape_group": first["shape_group"],
+            "strides": first["strides"],
+            "flags": first["flags"],
+            "candidate": "team-2",
+            "width_requested": first["width_requested"],
+            "width_effective": 2,
+            "isa": first["isa"],
+            "toolchain": first["toolchain"],
+            "revisions": dict(first["revisions"]),
+            "rep": 0,
+            "residual": 0.5,
+            "tolerance": 1e-9,
+            "non_finite": False,
+            "reason": "synthetic drop",
+        }
+        manifest = {
+            "schema": tune_sweep.SCHEMA_MANIFEST,
+            "timestamp_utc": "2026-12-12T00:00:00Z",
+            "grid": grid,
+            "grid_sha256": "a" * 64,
+            "host": {"hostname": "test-host"},
+            "binaries": {"pinned": {"sha256": "b" * 64}},
+            "revisions": {
+                "colmat": {"commit": first["revisions"]["colmat"], "matches_pin": True},
+                "harness": {"commit": first["revisions"]["harness"]},
+            },
+            "candidates": [
+                {"name": "team-1", "kind": "forced_width", "forced_width": 1, "build_id": "pinned"},
+            ],
+            "counts": {"cells_declared": 1, "sets": 1, "samples_written": len(samples), "dropped_events": 1},
+            "dropped_candidates": [drop_entry],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp) / "run_missing_drops"
+            run_dir.mkdir()
+            (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (run_dir / "samples.jsonl").write_text(FIXTURE_JSONL.read_text(encoding="utf-8"), encoding="utf-8")
+            # Intentionally omit `dropped.jsonl`.
+
+            prov = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov.status, "valid")
+            self.assertEqual(prov.dropped_candidates_count, 1)
+            loaded_samples, loaded_dropped = tune_analyze.load_run_data(run_dir)
+            self.assertEqual(loaded_dropped, [])
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                analysis = tune_analyze.analyze_records(loaded_samples, dropped=loaded_dropped, provenance=prov)
+            self.assertEqual(len(analysis["warnings"]), 1)
+            self.assertIn("manifest.dropped_candidates", analysis["warnings"][0])
+            self.assertIn("dropped.jsonl", analysis["warnings"][0])
+            self.assertIn("WARNING:", stderr_buf.getvalue())
+            self.assertIn("manifest.dropped_candidates", stderr_buf.getvalue())
+            report_text = tune_analyze.format_report(analysis)
+            self.assertIn("WARNING:", report_text)
+            self.assertIn("manifest.dropped_candidates", report_text)
+
+            # CLI path also emits warning to stderr, stdout report, and JSON `warnings` field.
+            json_out = pathlib.Path(tmp) / "out.json"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "tune_analyze.py"), str(run_dir), "--json", str(json_out)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("WARNING:", proc.stderr)
+            self.assertIn("manifest.dropped_candidates", proc.stderr)
+            self.assertIn("WARNING:", proc.stdout)
+            cli_data = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(len(cli_data["warnings"]), 1)
+
+            # Once `dropped.jsonl` exists and is loaded, no warning is emitted.
+            (run_dir / "dropped.jsonl").write_text(json.dumps(drop_entry) + "\n", encoding="utf-8")
+            loaded_samples2, loaded_dropped2 = tune_analyze.load_run_data(run_dir)
+            stderr_buf2 = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf2):
+                analysis2 = tune_analyze.analyze_records(loaded_samples2, dropped=loaded_dropped2, provenance=prov)
+            self.assertEqual(analysis2["warnings"], [])
+            self.assertEqual(stderr_buf2.getvalue(), "")
 
     def test_provenance_separated_from_samples_and_reports_missing_or_invalid_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,6 +763,8 @@ class TestAnalysisFixture(unittest.TestCase):
 class TestRunnerCorrectnessDropAndManifest(unittest.TestCase):
     def test_runner_records_manifest_binary_hash_and_dropped_candidate(self):
         stub_code = f"""#!{sys.executable}
+import contextlib
+import io
 import json, pathlib, sys
 args = sys.argv[1:]
 assert args[0] == "sweep"
@@ -641,6 +894,8 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
 
     def test_prebuilt_binary_revision_unknown_by_default_and_honors_explicit_rev(self):
         stub_code = f"""#!{sys.executable}
+import contextlib
+import io
 import json, pathlib, sys
 args = sys.argv[1:]
 opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}

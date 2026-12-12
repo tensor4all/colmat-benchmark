@@ -59,6 +59,8 @@ class RunProvenance:
     toolchain: dict[str, Any] | None = None
     binaries: dict[str, Any] | None = None
     noise_rule: dict[str, Any] | None = None
+    correctness: dict[str, Any] | None = None
+    dropped_candidates_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +76,7 @@ class RunProvenance:
             "revisions": self.revisions,
             "toolchain": self.toolchain,
             "binaries": self.binaries,
+            "dropped_candidates_count": self.dropped_candidates_count,
         }
 
 
@@ -161,30 +164,43 @@ def compare_pair(
     }
 
 
-def run_identity_from_record(rec: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
-    """Return `(revisions.colmat, isa, toolchain)` identifying the run that produced `rec`."""
+def _identity_sort_key(ident: tuple[Any, ...]) -> tuple[tuple[int, str], ...]:
+    """None-safe deterministic sort key for run-identity tuples."""
+    return tuple((0, "") if x is None else (1, str(x)) for x in ident)
+
+
+def run_identity_from_record(
+    rec: dict[str, Any],
+    *,
+    binary_sha256: str | None = None,
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Return `(revisions.colmat, isa, toolchain, binary_sha256)` identifying the run that produced `rec`."""
     revs = rec.get("revisions")
     colmat_rev = revs.get("colmat") if isinstance(revs, dict) else None
     isa = rec.get("isa")
     toolchain = rec.get("toolchain")
+    rec_sha = rec.get("binary_sha256")
+    eff_sha = rec_sha if isinstance(rec_sha, str) and rec_sha else binary_sha256
     return (
         colmat_rev if isinstance(colmat_rev, str) and colmat_rev else None,
         isa if isinstance(isa, str) and isa else None,
         toolchain if isinstance(toolchain, str) and toolchain else None,
+        eff_sha if isinstance(eff_sha, str) and eff_sha else None,
     )
 
 
 def cell_key_from_record(
     rec: dict[str, Any],
     *,
-    default_run_identity: tuple[str | None, str | None, str | None] | None = None,
+    default_run_identity: tuple[str | None, str | None, str | None, str | None] | None = None,
+    binary_sha256: str | None = None,
 ) -> tuple[Any, ...]:
-    """Canonical cell identity key from a sample or drop record, including `(colmat_rev, isa, toolchain)`."""
+    """Canonical cell identity key from a sample or drop record, including `(colmat_rev, isa, toolchain, binary_sha256)`."""
     flags = rec.get("flags") or {}
     order = flags.get("order", "f")
     ld_pad = int(flags.get("ld_pad", 0))
-    run_id = run_identity_from_record(rec)
-    if all(v is None for v in run_id) and default_run_identity is not None:
+    run_id = run_identity_from_record(rec, binary_sha256=binary_sha256)
+    if all(v is None for v in run_id[:3]) and default_run_identity is not None:
         run_id = default_run_identity
     return (
         rec["primitive"],
@@ -198,6 +214,7 @@ def cell_key_from_record(
         run_id[0],
         run_id[1],
         run_id[2],
+        run_id[3],
     )
 
 
@@ -286,6 +303,8 @@ def load_run_provenance(path: pathlib.Path) -> RunProvenance:
         for bid, info in bins_raw.items()
         if isinstance(info, dict)
     }
+    raw_dropped_cands = manifest.get("dropped_candidates")
+    dropped_candidates_count = len(raw_dropped_cands) if isinstance(raw_dropped_cands, list) else 0
     return RunProvenance(
         status="valid",
         manifest_path=str(mpath),
@@ -300,6 +319,8 @@ def load_run_provenance(path: pathlib.Path) -> RunProvenance:
         toolchain=manifest.get("toolchain"),
         binaries=binaries,
         noise_rule=grid.get("noise_rule"),
+        correctness=grid.get("correctness"),
+        dropped_candidates_count=dropped_candidates_count,
     )
 
 
@@ -631,8 +652,13 @@ def analyze_records(
     )
 
     grid_rule: dict[str, Any] = {}
-    if eff_provenance.status == "valid" and isinstance(eff_provenance.noise_rule, dict):
+    if eff_provenance.status == "valid" and eff_provenance.noise_rule is not None:
         grid_rule = tune_sweep._validate_noise_rule(eff_provenance.noise_rule, "provenance.noise_rule")
+    grid_correctness: dict[str, Any] | None = None
+    if eff_provenance.status == "valid" and eff_provenance.correctness is not None:
+        grid_correctness = tune_sweep._validate_correctness(
+            eff_provenance.correctness, "provenance.correctness"
+        )
 
     eff_stat = set_statistic if set_statistic is not None else grid_rule.get("set_statistic", "median")
     if eff_stat not in tune_sweep.SUPPORTED_SET_STATS:
@@ -659,24 +685,89 @@ def analyze_records(
     ):
         raise ValueError(f"min_ratio_margin must be a finite number >= 0.0, got {eff_margin!r}")
 
+    pinned_binary_sha256: str | None = None
+    if eff_provenance.status == "valid" and isinstance(eff_provenance.binaries, dict):
+        bin_entries = eff_provenance.binaries
+        distinct_shas = {
+            info.get("sha256")
+            for info in bin_entries.values()
+            if isinstance(info, dict) and isinstance(info.get("sha256"), str) and info.get("sha256")
+        }
+        if not allow_mixed_runs and (len(bin_entries) > 1 or len(distinct_shas) > 1):
+            raise SampleValidationError(
+                f"multiple binaries in provenance ({sorted(bin_entries)}, sha256={sorted(distinct_shas)}); "
+                "refusing to combine records when more than one binary is in play"
+            )
+        pinned_info = bin_entries.get("pinned")
+        if (
+            isinstance(pinned_info, dict)
+            and isinstance(pinned_info.get("sha256"), str)
+            and pinned_info["sha256"]
+        ):
+            pinned_binary_sha256 = pinned_info["sha256"]
+
+    dropped_list = list(dropped or [])
     for idx, rec in enumerate(samples):
         _validate_sample_or_raise(rec, f"samples[{idx}]")
-    for idx, rec in enumerate(dropped or []):
+    for idx, rec in enumerate(dropped_list):
         _validate_drop_or_raise(rec, f"dropped[{idx}]")
 
-    sample_identities = {run_identity_from_record(rec) for rec in samples}
-    drop_identities = {
-        run_identity_from_record(rec)
-        for rec in (dropped or [])
-        if any(v is not None for v in run_identity_from_record(rec))
+    if not allow_mixed_runs and pinned_binary_sha256 is not None:
+        for label, recs in (("sample", samples), ("drop", dropped_list)):
+            for rec in recs:
+                rec_sha = rec.get("binary_sha256")
+                if isinstance(rec_sha, str) and rec_sha and rec_sha != pinned_binary_sha256:
+                    raise SampleValidationError(
+                        f"{label} binary_sha256={rec_sha!r} disagrees with provenance pinned binary "
+                        f"sha256={pinned_binary_sha256!r}"
+                    )
+
+    sample_identities = {
+        run_identity_from_record(rec, binary_sha256=pinned_binary_sha256) for rec in samples
     }
+    drop_identities = set()
+    for rec in dropped_list:
+        ident = run_identity_from_record(rec, binary_sha256=pinned_binary_sha256)
+        if any(v is not None for v in ident[:3]) or (
+            isinstance(rec.get("binary_sha256"), str) and bool(rec.get("binary_sha256"))
+        ):
+            drop_identities.add(ident)
     all_identities = sample_identities | drop_identities
     if not allow_mixed_runs and len(all_identities) > 1:
+        ordered_ids = sorted(all_identities, key=_identity_sort_key)
         raise SampleValidationError(
-            "mixed run identities (revisions.colmat, isa, toolchain) across records: "
-            f"{sorted(all_identities)}; refusing to combine records from different runs"
+            "mixed run identities (revisions.colmat, isa, toolchain, binary_sha256) across records: "
+            f"{ordered_ids}; refusing to combine records from different runs"
         )
+    if not allow_mixed_runs:
+        for ident in sorted(all_identities, key=_identity_sort_key):
+            if ident[0] == tune_sweep.UNKNOWN_REVISION and ident[3] is None:
+                raise SampleValidationError(
+                    "records carry revisions.colmat='unknown' without a binary sha256 from valid "
+                    "provenance (binaries.pinned.sha256); refusing to analyze unidentifiable "
+                    "--binary runs that could silently merge different binaries"
+                )
     default_run_id = next(iter(sample_identities)) if len(sample_identities) == 1 else None
+
+    warnings: list[str] = []
+    if (
+        eff_provenance.status == "valid"
+        and eff_provenance.dropped_candidates_count > 0
+        and not dropped_list
+    ):
+        if eff_provenance.manifest_path:
+            dropped_path = pathlib.Path(eff_provenance.manifest_path).parent / "dropped.jsonl"
+            state = "missing" if not dropped_path.exists() else "empty"
+            location = f"{dropped_path} is {state}"
+        else:
+            location = "dropped.jsonl is missing or empty"
+        msg = (
+            f"manifest.dropped_candidates lists {eff_provenance.dropped_candidates_count} drop event(s), "
+            f"but no dropped records were loaded ({location}); "
+            "correctness drops may not be excluded from cell judging"
+        )
+        warnings.append(msg)
+        print(f"WARNING: {msg}", file=sys.stderr)
 
     cell_metas: dict[tuple[Any, ...], dict[str, Any]] = {}
     grouped: dict[tuple[Any, ...], dict[str, dict[int, list[float]]]] = collections.defaultdict(
@@ -685,8 +776,12 @@ def analyze_records(
     cand_widths: dict[tuple[Any, ...], dict[str, int]] = collections.defaultdict(dict)
     dropped_by_cell: dict[tuple[Any, ...], set[str]] = collections.defaultdict(set)
 
-    for rec in dropped or []:
-        key = cell_key_from_record(rec, default_run_identity=default_run_id)
+    for rec in dropped_list:
+        key = cell_key_from_record(
+            rec,
+            default_run_identity=default_run_id,
+            binary_sha256=pinned_binary_sha256,
+        )
         dropped_by_cell[key].add(rec["candidate"])
         if key not in cell_metas:
             cell_metas[key] = {
@@ -699,10 +794,11 @@ def analyze_records(
                 "ld_pad": key[6],
                 "width_requested": key[7],
                 "shape_group": rec.get("shape_group", ""),
+                "binary_sha256": key[11],
             }
 
     for rec in samples:
-        key = cell_key_from_record(rec)
+        key = cell_key_from_record(rec, binary_sha256=pinned_binary_sha256)
         if key not in cell_metas:
             cell_metas[key] = {
                 "primitive": key[0],
@@ -714,6 +810,7 @@ def analyze_records(
                 "ld_pad": key[6],
                 "width_requested": key[7],
                 "shape_group": rec.get("shape_group", ""),
+                "binary_sha256": key[11],
             }
         cand = rec["candidate"]
         rep = int(rec["rep"])
@@ -721,8 +818,8 @@ def analyze_records(
         cand_widths[key][cand] = int(rec["width_effective"])
 
     cells = []
-    cells_by_run_id: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = collections.defaultdict(list)
-    for key in sorted(cell_metas):
+    cells_by_run_id: dict[tuple[Any, Any, Any, Any], list[dict[str, Any]]] = collections.defaultdict(list)
+    for key in sorted(cell_metas, key=lambda k: (k[:8], _identity_sort_key(k[8:]))):
         judged = judge_cell(
             cell_metas[key],
             grouped[key],
@@ -734,10 +831,10 @@ def analyze_records(
             min_ratio_margin=eff_margin,
         )
         cells.append(judged)
-        cells_by_run_id[(key[8], key[9], key[10])].append(judged)
+        cells_by_run_id[(key[8], key[9], key[10], key[11])].append(judged)
 
     crossovers: list[dict[str, Any]] = []
-    for run_id in sorted(cells_by_run_id, key=lambda t: tuple("" if x is None else x for x in t)):
+    for run_id in sorted(cells_by_run_id, key=_identity_sort_key):
         crossovers.extend(find_crossovers(cells_by_run_id[run_id]))
 
     status_counts = collections.Counter(c["status"] for c in cells)
@@ -750,13 +847,15 @@ def analyze_records(
             "require_non_overlapping_ranges": eff_no_overlap,
             "min_ratio_margin": eff_margin,
         },
+        "correctness": grid_correctness,
         "summary": {
             "samples": len(samples),
             "cells": len(cells),
-            "dropped_events": len(dropped or []),
+            "dropped_events": len(dropped_list),
             "status_counts": dict(status_counts),
             "crossovers": len(crossovers),
         },
+        "warnings": warnings,
         "provenance": eff_provenance.to_dict(),
         "cells": cells,
         "crossovers": crossovers,
@@ -802,6 +901,8 @@ def format_report(analysis: dict[str, Any]) -> str:
         f"dropped_events={summary['dropped_events']} statuses={summary['status_counts']} "
         f"crossovers={summary['crossovers']}"
     )
+    for warning in analysis.get("warnings") or []:
+        lines.append(f"WARNING: {warning}")
 
     lines.append("")
     lines.append("--- Per-cell winners ---")

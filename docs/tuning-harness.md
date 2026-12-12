@@ -79,7 +79,7 @@ By default, runs are written to `target/tuning/<grid-id>/<UTC-timestamp>/` (unde
 
 - `manifest.json` (`colmat-tune-manifest/1`): the full declared grid and its sha256, host record (`campaign_toolkit.hostinfo.collect()`), profile/placement/CPU sets and observed affinity, `colmat` + harness revisions (and whether `colmat` matches `pins/colmat.rev`), compiler target, binary sha256 hashes, overrides, counts, and any dropped candidates. When `--binary` is supplied without `--colmat-rev` or a git `--checkout`, `revisions.colmat.commit` (and every sample's `revisions.colmat`) is recorded as `"unknown"` with `matches_pin: false` rather than attributing the prebuilt binary to `pins/colmat.rev`.
 - `samples.jsonl` (`colmat-tune/1`): one JSON object per timed sample containing `primitive`, `dtype`, `m`, `n`, `k`, `shape_group`, `row_stride`, `col_stride`, `strides` (`a`/`b`/`c`), `flags`, `candidate`, `width_requested`, `width_effective`, `isa`, `toolchain`, `revisions` (`colmat`, `harness`, dirty flags), `scratch_bytes` (`null` when not exposed by the public API), `residual`, `rep`, `sample`, and `ns`.
-- `dropped.jsonl` (`colmat-tune-drop/1`): one JSON object per candidate dropped by the pre-timing correctness gate. A failing candidate is never primed or timed on that cell.
+- `dropped.jsonl` (`colmat-tune-drop/1`): one JSON object per candidate dropped by the pre-timing correctness gate, carrying cell/stride/flag/candidate metadata plus `isa`, `toolchain`, `revisions` (`colmat`, `harness`, dirty flags — used by the analyser's mixed-run refusal), `rep`, `residual`, `tolerance`, `non_finite`, and `reason`. A failing candidate is never primed or timed on that cell.
 - `guard-<W>T-rep<R>.log` and `affinity-<W>T-rep<R>.txt`: `pinned.sh` idle-guard logs and `/proc/self/status` `Cpus_allowed_list` sidecars.
 
 ## Pairing rule and crossovers
@@ -87,7 +87,7 @@ By default, runs are written to `target/tuning/<grid-id>/<UTC-timestamp>/` (unde
 `scripts/tune_analyze.py` keeps sample loading (`load_run_data`) separate from manifest provenance (`load_run_provenance` / `RunProvenance`):
 
 - Every sample and drop record is validated through `validate_sample_record` / `validate_drop_record`, including cross-checking `row_stride`, `col_stride`, and `strides.{a,b,c}` against `(m, n, k, order, ld_pad)`.
-- Cell identity keys include `(revisions.colmat, isa, toolchain)`, and inputs mixing records from different runs are refused so different revisions/ISAs/toolchains cannot silently produce a winner.
+- Cell identity keys include `(revisions.colmat, isa, toolchain, binary_sha256)` (folding `binaries.pinned.sha256` from provenance), and inputs mixing records from different runs, multiple binaries in provenance, or `revisions.colmat == "unknown"` without a binary sha256 are refused so different revisions/ISAs/toolchains/binaries cannot silently produce a winner.
 - Provenance (`manifest.json`: grid, host, revisions, binary hashes) is loaded only from `manifest.json` and never inferred from sample records; a missing or invalid manifest is reported explicitly in both the text report and the structured JSON output.
 
 For each valid cell, `scripts/tune_analyze.py` reduces each `(cell, candidate, rep)` to one per-set time (`set_statistic`, `median` or `min`, default `median`) and applies `scripts/pair_feature_arms.py`'s rule across outer sets:

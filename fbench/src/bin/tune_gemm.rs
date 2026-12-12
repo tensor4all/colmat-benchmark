@@ -760,6 +760,12 @@ fn write_affinity_sidecar(path: &PathBuf, width_requested: usize) -> Result<(), 
         .map_err(|e| format!("cannot write affinity sidecar {}: {e}", path.display()))
 }
 
+/// Evaluate and time all candidates for a single cell.
+///
+/// Invariant: for each candidate, the correctness check (`eval_once` + `check_gemm` against the
+/// naive `f64` reference) MUST run before `measure`. A candidate that fails the correctness gate
+/// is recorded as a `colmat-tune-drop/1` event and skipped via `continue`, so a rejected candidate
+/// is never primed or measured.
 fn run_cell_candidates<FEval, FMeasure>(
     cell: &CellSpec,
     candidates: &[CandidateSpec],
