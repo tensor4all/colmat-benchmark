@@ -233,6 +233,37 @@ from this host's topology. A run recorded before that field existed is still val
 that admitted it was the same rule - but its observer pin is not visible in its provenance, and the
 agent's own pin has to be re-established after a restart because affinity lives in the process.
 
+### Per-cell frequency and temperature sampling
+
+`host.power` records the static power controls once before timing; it does not prove that the
+measured CPUs held their clock under load. Under `campaign-toolkit` `133f42ef` (`requirements.txt`,
+`campaign_toolkit.frequency`), `scripts/record_run.py` automatically runs a background sampler
+(`DEFAULT_INTERVAL_S = 10.0` s) on every pinned profile cell, reading
+`/sys/devices/system/cpu/cpuN/cpufreq/scaling_cur_freq` for each measured CPU and the highest
+`/sys/class/hwmon/hwmon*/temp*_input`.
+
+- **Sidecar and manifest:** each timed cell writes `<csv>.freq.csv` beside `<csv>` (columns
+  `timestamp_unix,sample,cpu,freq_khz,temp_max_c`), and `run.yaml` summarises every thread row under
+  `threads.frequency` (`interval_s`, `source`, `ok`, and per-row `freq_khz.{min,mean}`,
+  `temp_max_c`, `sample_count`, `samples`, `observer_cpus`, `unobserved`, `min_freq_khz`, `status`,
+  `problems`). `scripts/validate_run.py` checks that every named `<csv>.freq.csv` sidecar exists and
+  agrees with `threads.frequency`.
+- **Observer placement:** `campaign_toolkit.record_run.frequency_observer` pins the sampling thread
+  to the row's declared `observer` CPUs in `benchmarks/profiles.yaml` (`8-15` for `1T`/`4T`/`8T` on
+  `evo2-zen5-16c-smt-off`, off the measured cores `0`, `0-3`, `0-7`). On rows whose declared
+  `observer` is empty (`16T` = `0-15` on `evo2`, `128T` on `ohtaka-cpu`, `112T` on `ohtaka-fat`),
+  there is no free CPU on the host, so the sampler records `unobserved: true` and samples from the
+  recorder's CPUs.
+- **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
+  `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below
+  2.85 GHz under the 3.0 GHz OS cap). Any row with a sample below `min_freq_khz` (or with no
+  readable frequency sample when `min_freq_khz` is declared) sets `threads.frequency.ok: false`,
+  causes `record_run.py` to exit non-zero, and is refused by `scripts/publish_report.py`.
+- **Historical runs:** runs recorded under `campaign-toolkit` `0a2ff1bf` or earlier (including the
+  2026-12-11 `evo2-zen5-16c-smt-off` 0.35.0 record) predate `campaign_toolkit.frequency` and carry
+  neither `<csv>.freq.csv` nor `threads.frequency`; `validate_run.py` admits an absent
+  `threads.frequency` for those runs rather than fabricating samples.
+
 ## What a report may and may not claim
 
 A report states the fork revision, the upstream revision, the harness, the host,

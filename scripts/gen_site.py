@@ -244,6 +244,30 @@ def _declared_orders(manifest):
     return ' and '.join(names.get(o, o.upper()) for o in orders) + ' order only'
 
 
+def _observer_note(manifest):
+    """The observer-unavailable caveat for `provenance_html`, or None when an observer was reserved."""
+    threads = manifest.get('threads') or {}
+    observer = threads.get('observer') or {}
+    caveat = observer.get('caveat')
+    if not caveat:
+        return None
+    affinity = html.escape(str(observer.get('affinity') or '-'))
+    logical = (manifest.get('host') or {}).get('logical_cpus')
+    cpu_sets = threads.get('cpu_sets') or {}
+    sub_full = sorted(
+        int(t) for t in (threads.get('counts') or [])
+        if not (logical and str(t) in cpu_sets
+                and len(set(family_matrix.parse_cpu_list(str(cpu_sets[str(t)])))) >= int(logical)))
+    if sub_full:
+        span = f'{sub_full[0]}T&ndash;{sub_full[-1]}T' if len(sub_full) > 1 else f'{sub_full[0]}T'
+        detail = (f'; at {span} the observer is also unavailable for the whole invocation, '
+                  'so the recorder shared a measured core (weaker guard evidence)')
+    else:
+        detail = '; the recorder shared a measured core (weaker guard evidence)'
+    return (f'observer: <strong>unavailable</strong> ({html.escape(str(caveat))}), '
+            f'recorder affinity <code>{affinity}</code>{detail}')
+
+
 def provenance_html(arms, folded=False):
     """One profile's provenance section, read from its current arms' own manifests.
 
@@ -279,6 +303,9 @@ def provenance_html(arms, folded=False):
         f"the recorded suite's declared grid (<code>{html.escape(str(first.get('suite_id') or 'recorded suite'))}</code>): "
         f"{html.escape(dtypes)} at {threads}T, {html.escape(orders)}, every declared regime",
     ]
+    obs_note = _observer_note(first)
+    if obs_note:
+        items.append(obs_note)
     profile = html.escape(first['target_profile'])
     heading = f'Current {profile} recordings: scope and provenance'
     out = (f'<details>\n<summary>{heading}</summary>\n<ul>\n' if folded

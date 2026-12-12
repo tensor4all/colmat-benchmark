@@ -237,6 +237,11 @@ class PublicationSiteTest(unittest.TestCase):
         # folded and named for its profile rather than as a site-wide block.
         self.assertIn(html.escape(gen_site.limitation_text()), published)
         self.assertIn(f'<summary>Current {PUBLISHED} recordings: scope and provenance</summary>', published)
+        # Provenance reports the recorded small-suite thread budgets (1/4/8/16T) and discloses that
+        # observer unavailability applied to 1T-8T as well (recorder sharing a measured core).
+        self.assertIn('at 1/4/8/16T', published)
+        self.assertIn('at 1T&ndash;8T the observer is also unavailable for the whole invocation, '
+                      'so the recorder shared a measured core (weaker guard evidence)', published)
         self.assertNotIn('joined comparison', zen5)
         self.assertNotIn('<h2>Current', index)
         pages = {(p['suite'], p['vendor']): p for p in current_pages()}
@@ -261,6 +266,8 @@ class PublicationSiteTest(unittest.TestCase):
         for column in ('colmat MKL (ms)', 'colmat OpenBLAS (ms)', 'MKL (ms)', 'OpenBLAS (ms)'):
             self.assertIn(f'<th>{column}</th>', joined)
         self.assertIn('<tr><td class="k">', joined)
+        self.assertIn('at 1T&ndash;8T the observer is unavailable for the whole invocation, '
+                      'so the recorder shared a measured core (weaker guard evidence)', joined)
         images = re.findall(r'<img src="([^"]+)"', index)
         self.assertTrue(images)
         for image in images:

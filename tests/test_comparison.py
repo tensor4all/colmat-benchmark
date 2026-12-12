@@ -636,6 +636,22 @@ class ComparisonTest(unittest.TestCase):
         body = page[page.index('<tbody>') + len('<tbody>'):page.index('</tbody>')]
         self.assertEqual(body, (ROOT / 'tests' / 'fixtures' / 'comparison-table.html').read_text())
 
+    def test_skip_keys_are_emitted_in_sorted_order(self):
+        # Skip keys returned by read_sets/load are emitted in one fixed sorted order regardless of
+        # input CSV row order.
+        rows_a = [
+            cell('svd_thin', 'lapack-mkl', None, status='skipped', note='c-order skip'),
+            cell('cholesky', 'lapack-mkl', None, status='skipped', note='c-order skip'),
+            cell('lu', 'lapack-mkl', None, status='skipped', note='c-order skip'),
+        ]
+        rows_b = list(reversed(rows_a))
+        run_a = write_run(self.dir / 'skip-a', 'mkl', rows_a)
+        run_b = write_run(self.dir / 'skip-b', 'mkl', rows_b)
+        _, _, skips_a = gen_comparison.read_sets(run_a)
+        _, _, skips_b = gen_comparison.read_sets(run_b)
+        self.assertEqual(list(skips_a.keys()), sorted(skips_a.keys()))
+        self.assertEqual(list(skips_a.keys()), list(skips_b.keys()))
+
 
 if __name__ == '__main__':
     unittest.main()
