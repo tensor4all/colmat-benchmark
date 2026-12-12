@@ -302,8 +302,13 @@ import json, pathlib, sys
 args = sys.argv[1:]
 assert args[0] == "sweep"
 opts = {{}}
+truncate = False
 i = 1
 while i < len(args):
+    if args[i] == "--truncate":
+        truncate = True
+        i += 1
+        continue
     opts[args[i]] = args[i + 1]
     i += 2
 cells = []
@@ -317,7 +322,8 @@ rep = int(opts["--rep"])
 pathlib.Path(opts["--affinity-out"]).write_text(
     f"observed_cpus: 0-3\\nwidth_requested: {{width_req}}\\nplacement: unpinned\\n"
 )
-with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop:
+mode = "w" if truncate else "a"
+with open(opts["--out"], mode) as fout, open(opts["--dropped-out"], mode) as fdrop:
     for m, n, k, order, ld_pad, group in cells:
         strides = {{"a": [1, m + ld_pad], "b": [1, k + ld_pad], "c": [1, m + ld_pad]}} if order == "f" else {{"a": [k + ld_pad, 1], "b": [n + ld_pad, 1], "c": [n + ld_pad, 1]}}
         for cname, weff in cands:
@@ -390,6 +396,14 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
             self.assertEqual(manifest["binaries"]["pinned"]["sha256"], tune_sweep.sha256_file(stub))
             self.assertIn("host", manifest)
             self.assertEqual(manifest["counts"]["dropped_events"], 2)
+            # Prebuilt --binary without --checkout/--colmat-rev must not claim to match pins/colmat.rev.
+            self.assertEqual(manifest["revisions"]["colmat"]["commit"], "unknown")
+            self.assertFalse(manifest["revisions"]["colmat"]["matches_pin"])
+            # Staging files are removed after merging into samples.jsonl / dropped.jsonl.
+            self.assertEqual(list(run_dir.glob("part-*")), [])
+            # Observed affinity records every rep and tracks consistency.
+            self.assertEqual(sorted(manifest["observed_affinity"]["4"]["reps"].keys()), ["0", "1"])
+            self.assertTrue(manifest["observed_affinity"]["4"]["consistent"])
 
             samples = [
                 json.loads(line)
@@ -407,6 +421,93 @@ with open(opts["--out"], "a") as fout, open(opts["--dropped-out"], "a") as fdrop
             self.assertEqual(cell32["dropped_candidates"], ["team-2"])
             self.assertEqual(cell32["status"], "win")
             self.assertEqual(cell32["winner"], "team-1")
+
+    def test_truncate_and_staging_prevent_retry_pollution(self):
+        # Simulate a wrapper (like pinned.sh retrying after a busy post-check) that runs
+        # the inner command twice against the same staging file: attempt 1 writes spoiled
+        # high-latency samples, attempt 2 truncates and writes clean samples.
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys
+args = sys.argv[1:]
+assert args[0] == "sweep"
+opts = {{}}
+truncate = False
+i = 1
+while i < len(args):
+    if args[i] == "--truncate":
+        truncate = True
+        i += 1
+        continue
+    opts[args[i]] = args[i + 1]
+    i += 2
+assert truncate, "runner must pass --truncate so pinned.sh retries overwrite stale staging files"
+out_path = pathlib.Path(opts["--out"])
+# First write spoiled data simulating an earlier rejected pinned.sh attempt on the same path.
+out_path.write_text("SPOILED\\n", encoding="utf-8")
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: unpinned\\n")
+# Then overwrite in truncate mode with the accepted sample.
+with open(out_path, "w", encoding="utf-8") as fout, open(opts["--dropped-out"], "w", encoding="utf-8"):
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 32, "n": 32, "k": 32, "shape_group": "square-small",
+        "row_stride": 1, "col_stride": 32,
+        "strides": {{"a": [1, 32], "b": [1, 32], "c": [1, 32]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 500,
+    }}) + "\\n")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_retry.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            run_dir = tmp_path / "run"
+
+            rc = tune_sweep.main(
+                [
+                    "--grid",
+                    str(GRID_PATH),
+                    "--profile",
+                    "evo2-zen5-16c",
+                    "--binary",
+                    str(stub),
+                    "--colmat-rev",
+                    "deadbeef0000",
+                    "--widths",
+                    "1",
+                    "--groups",
+                    "square-small",
+                    "--orders",
+                    "f",
+                    "--sets",
+                    "2",
+                    "--samples",
+                    "1",
+                    "--prime-ms",
+                    "0",
+                    "--unpinned",
+                    "--allow-host-mismatch",
+                    "--allow-boost",
+                    "--out",
+                    str(run_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(tune_sweep.validate_run_dir(run_dir, check_git=False, root=ROOT), [])
+            raw_lines = [
+                ln for ln in (run_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+            self.assertEqual(len(raw_lines), 2)
+            self.assertFalse(any("SPOILED" in ln for ln in raw_lines))
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["revisions"]["colmat"]["commit"], "deadbeef0000")
+            self.assertFalse(manifest["revisions"]["colmat"]["matches_pin"])
 
 
 if __name__ == "__main__":

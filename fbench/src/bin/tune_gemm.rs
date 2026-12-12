@@ -605,6 +605,7 @@ struct SweepArgs {
     out_path: Option<PathBuf>,
     dropped_out_path: Option<PathBuf>,
     affinity_out_path: Option<PathBuf>,
+    truncate_outputs: bool,
 }
 
 fn parse_bool(text: &str, flag: &str) -> Result<bool, String> {
@@ -634,6 +635,7 @@ fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
     let mut dropped_out_path: Option<PathBuf> = None;
     let mut affinity_out_path: Option<PathBuf> = None;
     let mut allow_oversubscribe = false;
+    let mut truncate_outputs = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -696,6 +698,7 @@ fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
             }
             "--dropped-out" => dropped_out_path = Some(PathBuf::from(next(&mut i, flag)?)),
             "--affinity-out" => affinity_out_path = Some(PathBuf::from(next(&mut i, flag)?)),
+            "--truncate" => truncate_outputs = true,
             "--allow-oversubscribe" => allow_oversubscribe = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -739,6 +742,7 @@ fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
         out_path,
         dropped_out_path,
         affinity_out_path,
+        truncate_outputs,
     })
 }
 
@@ -771,9 +775,14 @@ fn run_sweep(args: SweepArgs) -> Result<(), String> {
 
     let mut sample_writer: Box<dyn Write> = match &args.out_path {
         Some(path) => {
-            let f = OpenOptions::new()
-                .create(true)
-                .append(true)
+            let mut opts = OpenOptions::new();
+            opts.create(true);
+            if args.truncate_outputs {
+                opts.write(true).truncate(true);
+            } else {
+                opts.append(true);
+            }
+            let f = opts
                 .open(path)
                 .map_err(|e| format!("cannot open output {}: {e}", path.display()))?;
             Box::new(BufWriter::new(f))
@@ -783,9 +792,14 @@ fn run_sweep(args: SweepArgs) -> Result<(), String> {
 
     let mut drop_writer: Option<BufWriter<File>> = match &args.dropped_out_path {
         Some(path) => {
-            let f = OpenOptions::new()
-                .create(true)
-                .append(true)
+            let mut opts = OpenOptions::new();
+            opts.create(true);
+            if args.truncate_outputs {
+                opts.write(true).truncate(true);
+            } else {
+                opts.append(true);
+            }
+            let f = opts
                 .open(path)
                 .map_err(|e| format!("cannot open dropped output {}: {e}", path.display()))?;
             Some(BufWriter::new(f))
@@ -911,7 +925,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: tune_gemm info | sweep --width-requested W --candidates name:w,... (--cell m,n,k,order[,ld_pad[,group]] | --cells-file PATH) [--rep R] [--prime-ms MS] [--samples N] [--min-sample-ms MS] [--max-samples N] [--tol F] [--out PATH] [--dropped-out PATH] [--affinity-out PATH]"
+                "usage: tune_gemm info | sweep --width-requested W --candidates name:w,... (--cell m,n,k,order[,ld_pad[,group]] | --cells-file PATH) [--rep R] [--prime-ms MS] [--samples N] [--min-sample-ms MS] [--max-samples N] [--tol F] [--out PATH] [--dropped-out PATH] [--affinity-out PATH] [--truncate]"
             );
             ExitCode::from(2)
         }
@@ -1004,6 +1018,24 @@ mod tests {
         .collect();
         let err = parse_sweep_args(&args).err().unwrap();
         assert!(err.contains("oversubscribe"), "{err}");
+    }
+
+    #[test]
+    fn truncate_flag_parses_on_sweep_args() {
+        let args: Vec<String> = [
+            "--width-requested",
+            "2",
+            "--candidates",
+            "team-1:1",
+            "--cell",
+            "16,16,16,f,0,square",
+            "--truncate",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = parse_sweep_args(&args).unwrap();
+        assert!(parsed.truncate_outputs);
     }
 
     #[test]

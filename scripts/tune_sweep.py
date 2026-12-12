@@ -795,14 +795,18 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
 
         record_run.require_host(profile_obj)
 
+    if not args.unpinned:
+        import record_run
+
+        effective_placement = record_run.apply_placement(profile_obj, environ=dict(os.environ))
+
     from campaign_toolkit import hostinfo
 
     boost = hostinfo.boost_decision(host_record.get("power"))
-    if boost["disabled"] is False and not args.allow_boost:
-        raise SystemExit(
-            f"ERROR: CPU boost/turbo is ON ({', '.join(boost['on'])}); "
-            f"disable boost before measuring or pass --allow-boost for a non-publication smoke run."
-        )
+    if not args.allow_boost:
+        import record_run
+
+        record_run.require_boost_disabled()
 
     pin_commit = read_pin_rev(root / "pins" / "colmat.rev")
     harness_commit, harness_dirty = _git_rev_and_dirty(root)
@@ -816,7 +820,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             colmat_commit, colmat_dirty = _git_rev_and_dirty(pathlib.Path(args.colmat_checkout))
             colmat_checkout_str = str(pathlib.Path(args.colmat_checkout).resolve())
         else:
-            colmat_commit = args.colmat_rev or pin_commit
+            colmat_commit = args.colmat_rev or "unknown"
             colmat_dirty = False
             colmat_checkout_str = str(args.colmat_checkout or "")
         build_info = {
@@ -857,7 +861,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
     pinned_sh = root / "benchmarks" / "scripts" / "pinned.sh"
     env = _clean_measured_env(root, effective_placement, args.pinned_idle_seconds)
 
-    observed_affinity: dict[str, dict[str, str]] = {}
+    observed_affinity: dict[str, dict[str, Any]] = {}
     cells_by_width: dict[int, list[dict[str, Any]]] = {}
     for cell in cells:
         cells_by_width.setdefault(cell["width_requested"], []).append(cell)
@@ -876,6 +880,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             ]
             cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             affinity_file = out_dir / f"affinity-{width}T-rep{rep}.txt"
+            part_samples = out_dir / f"part-samples-{width}T-rep{rep}.jsonl"
+            part_dropped = out_dir / f"part-dropped-{width}T-rep{rep}.jsonl"
 
             inner_cmd = [
                 build_info["path"],
@@ -909,21 +915,24 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 "--toolchain",
                 toolchain,
                 "--out",
-                str(samples_path),
+                str(part_samples),
                 "--dropped-out",
-                str(dropped_path),
+                str(part_dropped),
                 "--affinity-out",
                 str(affinity_file),
+                "--truncate",
             ]
 
             guard_log = out_dir / f"guard-{width}T-rep{rep}.log"
+            call_env = dict(env)
             if args.unpinned:
                 cmd = inner_cmd
             else:
                 cpus = resolved_cpu_sets[str(width)]["measured"]
+                call_env["PINNED_CSV"] = str(part_samples)
                 cmd = ["bash", str(pinned_sh), cpus, "--", *inner_cmd]
 
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            proc = subprocess.run(cmd, env=call_env, capture_output=True, text=True)
             guard_log.write_text(proc.stderr, encoding="utf-8")
             cells_file.unlink(missing_ok=True)
             if proc.returncode != 0:
@@ -931,8 +940,40 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                     f"ERROR: sweep failed for width={width}T rep={rep} (exit {proc.returncode}); "
                     f"see {guard_log}\n{proc.stderr}"
                 )
-            if str(width) not in observed_affinity:
-                observed_affinity[str(width)] = _parse_affinity_file(affinity_file)
+
+            if part_samples.exists():
+                with open(samples_path, "a", encoding="utf-8") as dst, open(
+                    part_samples, encoding="utf-8"
+                ) as src:
+                    dst.write(src.read())
+                part_samples.unlink(missing_ok=True)
+            if part_dropped.exists():
+                with open(dropped_path, "a", encoding="utf-8") as dst, open(
+                    part_dropped, encoding="utf-8"
+                ) as src:
+                    dst.write(src.read())
+                part_dropped.unlink(missing_ok=True)
+
+            w_key = str(width)
+            aff = _parse_affinity_file(affinity_file)
+            entry = observed_affinity.setdefault(w_key, {"reps": {}})
+            entry["reps"][str(rep)] = aff
+
+    for w_key, entry in observed_affinity.items():
+        rep_vals = list(entry["reps"].values())
+        cpu_strs = [r.get("observed_cpus") for r in rep_vals if r.get("observed_cpus")]
+        place_strs = [r.get("placement") for r in rep_vals if r.get("placement")]
+        entry["observed_cpus"] = cpu_strs[0] if cpu_strs else None
+        entry["placement"] = place_strs[0] if place_strs else None
+        entry["consistent"] = len(set(cpu_strs)) <= 1
+        if not args.unpinned and entry["observed_cpus"] and entry["observed_cpus"] != "unavailable":
+            declared_cpus = sorted(cpu_sets.parse_cpu_list(resolved_cpu_sets[w_key]["measured"]))
+            entry["matches_declared"] = (
+                entry["consistent"]
+                and sorted(cpu_sets.parse_cpu_list(entry["observed_cpus"])) == declared_cpus
+            )
+        else:
+            entry["matches_declared"] = None
 
     dropped_records = [
         json.loads(line)
@@ -991,7 +1032,9 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 "features": build_info["colmat_features"],
                 "checkout": build_info["colmat_checkout"],
                 "pin_commit": pin_commit,
-                "matches_pin": build_info["colmat_commit"] == pin_commit,
+                "matches_pin": (
+                    build_info["colmat_commit"] == pin_commit and not build_info["colmat_dirty"]
+                ),
             },
             "harness": {
                 "commit": harness_commit,
