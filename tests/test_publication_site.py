@@ -248,6 +248,8 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertIn('at 1/4/8/16T', published)
         self.assertIn('at 1T&ndash;8T the observer is also unavailable for the whole invocation, '
                       'so the recorder shared a measured core (weaker guard evidence)', published)
+        # Historical evo2 manifests predate threads.frequency and state "not recorded" out loud.
+        self.assertIn('frequency evidence: <strong>not recorded</strong>', published)
         self.assertNotIn('joined comparison', zen5)
         self.assertNotIn('<h2>Current', index)
         pages = {(p['suite'], p['vendor']): p for p in current_pages()}
@@ -274,6 +276,7 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertIn('<tr><td class="k">', joined)
         self.assertIn('at 1T&ndash;8T the observer is unavailable for the whole invocation, '
                       'so the recorder shared a measured core (weaker guard evidence)', joined)
+        self.assertIn('CPU frequency evidence (mkl arm): <strong>not recorded</strong>', joined)
         images = re.findall(r'<img src="([^"]+)"', index)
         self.assertTrue(images)
         for image in images:
@@ -388,6 +391,46 @@ class PublicationSiteTest(unittest.TestCase):
                 make_arm('unknown-commit', 'f' * 40, '0.35.0'), repo=repo)
             self.assertNotIn('No tag names this revision', unknown_commit_html)
             self.assertNotIn('names this revision', unknown_commit_html)
+
+            # 5. Frequency evidence wording: "not recorded" when absent, observer-side wording
+            # when present, and "frequency not observable" when cpufreq sysfs was absent.
+            self.assertIn('frequency evidence: <strong>not recorded</strong>', tagged_html)
+            obs_arm = make_arm('freq-observed', tagged_commit, '0.35.0')
+            obs_manifest = yaml.safe_load((obs_arm['mkl'] / 'run.yaml').read_text())
+            obs_manifest['threads']['frequency'] = {
+                'ok': True,
+                'rows': {
+                    '4': {
+                        'freq_khz': {'min': 2_965_000, 'mean': 2_989_000.0},
+                        'observer_cpus': '8-15',
+                        'unobserved': False,
+                        'min_freq_khz': 2_850_000,
+                    },
+                },
+            }
+            (obs_arm['mkl'] / 'run.yaml').write_text(yaml.safe_dump(obs_manifest, sort_keys=False))
+            obs_html = gen_site.provenance_html(obs_arm, repo=repo)
+            self.assertIn('sampled by the observing side off the measured CPUs '
+                          '(evidence about the host run, not per-thread frequency)', obs_html)
+            self.assertIn('min 2965000 kHz, mean 2989000.0 kHz', obs_html)
+
+            no_cpufreq_arm = make_arm('freq-unobservable', tagged_commit, '0.35.0')
+            no_cpufreq_manifest = yaml.safe_load((no_cpufreq_arm['mkl'] / 'run.yaml').read_text())
+            no_cpufreq_manifest['threads']['frequency'] = {
+                'ok': True,
+                'rows': {
+                    '4': {
+                        'freq_khz': None,
+                        'observer_cpus': '8-15',
+                        'unobserved': False,
+                        'min_freq_khz': None,
+                    },
+                },
+            }
+            (no_cpufreq_arm['mkl'] / 'run.yaml').write_text(
+                yaml.safe_dump(no_cpufreq_manifest, sort_keys=False))
+            no_cpufreq_html = gen_site.provenance_html(no_cpufreq_arm, repo=repo)
+            self.assertIn('4T: frequency not observable', no_cpufreq_html)
 
 
 class ThroughputPagesTest(unittest.TestCase):
