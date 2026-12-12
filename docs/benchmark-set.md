@@ -103,7 +103,7 @@ Open item: commit a byte-identical copy of `~/work/evo2-0.35.0-r3/summary.txt` a
 
 Minimum over the six cells: 2.965 GHz, 0 samples below 2.85 GHz in any cell, max temperature 57.6 °C.
 
-All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the table above comes from the measurement host's summary rather than from committed run artifacts. Recordings taken with `requirements.txt`'s pin (`20a2d845`, which carries `campaign_toolkit/frequency.py`, present since `133f42ef`) emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml`.
+All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the table above comes from the measurement host's summary rather than from committed run artifacts. Recordings taken with `requirements.txt`'s pin (`20a2d845`, which carries `campaign_toolkit/frequency.py` and `docs/measurement-scope.md`) emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml`.
 
 ## What does not count
 
