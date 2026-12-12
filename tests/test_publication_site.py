@@ -17,10 +17,10 @@ import gen_site  # noqa: E402
 from campaign_toolkit import pin_recorded, report_run  # noqa: E402
 from campaign_toolkit.stack import rev_file_value  # noqa: E402
 
-# The profile the publication at the pin was recorded on: evo2 since the twelve-family campaign
-# (#129), which moved the pin to colmat 81560db9. zen5-cpu, ohtaka and keyaki keep their pages at the
-# previous pin, 93da6217, as history.
-PUBLISHED = 'evo2-zen5-16c'
+# The profile the publication at the pin was recorded on: evo2 (SMT off, boost off) since the
+# colmat 0.35.0 (7b9ad9af) recording (#218). evo2-zen5-16c keeps its pages at 81560db9, and
+# zen5-cpu, ohtaka and keyaki keep their pages at the previous pin, 93da6217, as history.
+PUBLISHED = 'evo2-zen5-16c-smt-off'
 PREVIOUS_PIN = '93da62172a96260ae3d5ed7481690f440f58d904'
 # The arms this publication recorded: both suites on the MKL, OpenBLAS and AOCL arms.
 # `benchmarks/campaign.yaml` `figures.runs` declares the same six positions; adding an
@@ -298,7 +298,7 @@ class ThroughputPagesTest(unittest.TestCase):
         self.assertEqual(gen_site.machine_link('a-stray-machine', {}, {'a-stray-machine': []}),
                          'a-stray-machine')
         available = {PUBLISHED: [(('f64', 'f'), [{'svg': 'x'}])]}
-        self.assertIn('href="throughput-evo2-zen5-16c-f64-f.html"',
+        self.assertIn(f'href="throughput-{PUBLISHED}-f64-f.html"',
                       gen_site.machine_link(PUBLISHED, {}, available))
 
     def test_four_dataset_pages_and_a_short_landing_index(self):
@@ -489,11 +489,11 @@ class LandingPageTest(unittest.TestCase):
         # in the strictest view, one tile and one column per recorded machine, the os-shared run
         # folded into its machine
         self.assertEqual(list(self.machines),
-                         ['zen5-cpu', PUBLISHED, 'ohtaka-cpu', 'keyaki-64', 'ohtaka-fat'])
+                         ['zen5-cpu', 'evo2-zen5-16c', PUBLISHED, 'ohtaka-cpu', 'keyaki-64', 'ohtaka-fat'])
         strictest = self.strictest()
         head = strictest.split('<table class="share">', 1)[1].split('</thead>', 1)[0]
         self.assertEqual(re.findall(r'<a href="#([^"]+)">', head), list(self.machines))
-        self.assertEqual(strictest.count('<div class="tile" id='), 5)
+        self.assertEqual(strictest.count('<div class="tile" id='), 6)
         # in a vendor's section, one tile and one column per machine that measured that arm
         for vendor in ('mkl', 'openblas', 'aocl'):
             measured = [p for p, m in self.machines.items() if vendor in m['vendors']]
@@ -514,9 +514,9 @@ class LandingPageTest(unittest.TestCase):
             self.assertIn(f'{m["total"]["win"]} / {m["total"]["tie"]} / {m["total"]["lose"]} '
                           f'(win / tie / lose', self.index)
             self.assertIn(f"{m['arch']} (vs {gen_site._vendors(m['compared'])}", headline)
-        # the denominator is the 12 families the machines recorded, not the 9 any machine compared
-        self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 12 families compared)', headline)
-        self.assertIn('Intel Cascade Lake (vs MKL, 4 of 12 families compared)', headline)
+        # the denominator is the 13 families the machines recorded, not the 9 any machine compared
+        self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 13 families compared)', headline)
+        self.assertIn('Intel Cascade Lake (vs MKL, 4 of 13 families compared)', headline)
         self.assertIn('<code>lu</code>', headline)
         # the subline states the cell rule comparable() applies: every dimension, not n alone
         self.assertIn('F order, f64/c64, every dimension &ge; 256 &middot;', self.index)
@@ -546,20 +546,22 @@ class LandingPageTest(unittest.TestCase):
         self.assertIn('EPYC 7702P &middot; 64 cores', tile)
         self.assertIn('vs MKL (OpenBLAS, AOCL not measured)', tile)
         # keyaki was measured at the previous pin: its tile says how far behind, never "current pin"
-        self.assertIn('<b>9 of 12 families compared</b> &middot; 16&ndash;60 threads &middot; 2026-11-22 &middot; '
+        self.assertIn('<b>9 of 13 families compared</b> &middot; 16&ndash;60 threads &middot; 2026-11-22 &middot; '
                       '<span class="badge">older pin:', tile)
         self.assertNotIn('current pin', tile)
         published = self.index.split(f'<div class="tile" id="{PUBLISHED}">', 1)[1].split('<div class="tile"', 1)[0]
         self.assertIn('AMD Zen 5', published)
         self.assertIn('Ryzen AI MAX+ 395 &middot; 16 cores', published)
-        self.assertRegex(published, r'<b>\d+ of 12 families compared</b> &middot; 1&ndash;8 threads &middot; '
+        # the 16T row measures every core: it is listed with the machine and never counted
+        self.assertRegex(published, r'<b>\d+ of 13 families compared</b> &middot; 1&ndash;8 threads &middot; '
                                     r'[0-9-]+ &middot; current pin')
+        self.assertIn('16T row measures every core (no observing CPU left); listed, not counted', published)
         # the os-shared 64T run is listed with its machine and never counted
         self.assertIn('64T os-shared run listed, not counted', tile)
         self.assertEqual(sorted({t for a in m['arms'] for t in a.manifest['threads']['counts']}), [16, 32, 60])
         ohtaka = self.index.split('<div class="tile" id="ohtaka-fat">', 1)[1].split('</div>\n', 1)[0]
         self.assertIn('vs MKL (OpenBLAS not measured)', ohtaka)      # AOCL is an AMD-host arm
-        self.assertIn('<b>4 of 12 families compared</b>', ohtaka)
+        self.assertIn('<b>4 of 13 families compared</b>', ohtaka)
         self.assertIn('below the timing baseline', ohtaka)
         # the 112T row measures every core: it is listed with the machine and never counted
         self.assertIn('16&ndash;64 threads', ohtaka)
@@ -577,6 +579,12 @@ class LandingPageTest(unittest.TestCase):
         self.assertTrue(all(c['at'][3] != 112 for c in counted))
         self.assertEqual(sum(c['win'] + c['tie'] + c['lose'] for c in m['families'].values()),
                          len(counted))
+        evo2 = self.machines[PUBLISHED]
+        self.assertEqual(evo2['os_shared'], [16])
+        self.assertNotIn(16, evo2['threads'])
+        evo2_counted = [c for f in evo2['families'].values() for c in f['cells']]
+        self.assertTrue(evo2_counted)
+        self.assertTrue(all(c['at'][3] != 16 for c in evo2_counted))
 
     def test_a_below_baseline_run_applies_the_campaign_margin(self):
         fm = gen_site.family_matrix
@@ -646,20 +654,25 @@ class LandingPageTest(unittest.TestCase):
         no_vendor = ('full_piv_lu', 'triangular_solve', 'householder_apply')
         for family, cells in rows.items():
             tds = re.findall(r'<td class="([^"]+)"[^>]*>(?:<a [^>]*>)?([^<]*)<', cells)
-            # columns in profile order: zen5, evo2, ohtaka-cpu, keyaki, ohtaka-fat
-            for cls, text in (tds[0], tds[3]):
+            # columns in profile order: zen5, evo2, evo2-smt-off, ohtaka-cpu, keyaki, ohtaka-fat
+            for cls, text in (tds[0], tds[4]):
                 self.assertEqual((cls, text) == ('na', 'no vendor cell'), family in no_vendor, family)
-            # evo2 was recorded with the vendor routes of #133 (getc2, trsm), so only
-            # householder_apply, which has no row inside the cell rule, is still a dashed cell there
+                self.assertEqual((cls, text) == ('na', 'not measured'), family == 'eig', family)
+            # evo2 (81560db9) was recorded with the vendor routes of #133 (getc2, trsm) and without
+            # eig, so householder_apply is "no vendor cell" and eig is "not measured"
             self.assertEqual(tds[1] == ('na', 'no vendor cell'), family == 'householder_apply', family)
+            self.assertEqual(tds[1] == ('na', 'not measured'), family == 'eig', family)
+            # evo2-zen5-16c-smt-off (7b9ad9af) also measured eig, so only householder_apply is dashed
+            self.assertEqual(tds[2] == ('na', 'no vendor cell'), family == 'householder_apply', family)
+            self.assertNotEqual(tds[2], ('na', 'not measured'), family)
             # ohtaka-fat recorded gemm, lu, cholesky and qr_factor only
-            self.assertEqual(tds[4] == ('na', 'not measured'),
+            self.assertEqual(tds[5] == ('na', 'not measured'),
                              family not in ('gemm', 'lu', 'cholesky', 'qr_factor'), family)
             # ohtaka-cpu's recordings change as pages are published for it (older pin: those four;
             # the small family at the current pin: more), so its "not measured" cells are the
             # families none of its arms has a row of, read from the recorded rows (`Arm.recorded`)
             recorded = {f for a in self.machines['ohtaka-cpu']['arms'] for f in a.recorded}
-            self.assertEqual(tds[2] == ('na', 'not measured'), family not in recorded, family)
+            self.assertEqual(tds[3] == ('na', 'not measured'), family not in recorded, family)
         self.assertIn('title="no vendor cell (recorded; no vendor row at the cells colmat recorded)"',
                       rows['full_piv_lu'])
         self.assertIn('no row inside the cell rule', rows['householder_apply'])
@@ -836,7 +849,7 @@ class LandingPageTest(unittest.TestCase):
     def test_only_the_machines_the_charts_were_drawn_from_link_to_them(self):
         # a tile is one line of the page; only a machine the charts were drawn from links them, and
         # it links its own pages (#114), not another machine's
-        for profile in ('zen5-cpu', 'keyaki-64', 'ohtaka-fat'):
+        for profile in ('zen5-cpu', 'evo2-zen5-16c', 'keyaki-64', 'ohtaka-fat'):
             tile = self.index.split(f'<div class="tile" id="{profile}">', 1)[1].split('\n', 1)[0]
             self.assertNotIn('throughput-', tile, profile)
         published = self.index.split(f'<div class="tile" id="{PUBLISHED}">', 1)[1].split('\n', 1)[0]
