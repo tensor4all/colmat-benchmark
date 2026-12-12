@@ -156,10 +156,12 @@ The two suites answer different questions, so they run on different triggers.
 | --- | --- | --- |
 | question | *has anything regressed* - the whole family list at every thread budget | *does the result hold at scale* - the first size whose working set leaves the cache |
 | shapes | squares 32-512, tall/wide up to `4096x256` | `1024`, `1024^3`, and the boundary shapes `255/257/511/513` |
-| thread budgets | 1T, 4T, 8T | 4T, 8T |
+| thread budgets | 1T, 4T, 8T, 16T (evo2) | 4T, 8T, 16T (evo2) |
 | families | all 14 | the 10 factor/decompose families plus `gemm` |
 | working set | 2 MB at 512, resident in L2/L3 | 8 MB at 1024, which fills the Zen5c 8 MiB L3 domain, so bandwidth and reuse dominate |
 | cost, both arms | 5h17 (measured 2026-10-19) | 5h37 (measured 2026-10-19) |
+
+On the landing page, the `evo2` tile counts `1–8` threads (`1–8T`); the 16T row measures every core (no observing CPU left) and is `listed, not counted` (the same rule as `ohtaka-fat`'s 112T row).
 
 The regime/family rows for the colmat perf issues are not part of this grid: they are their own
 suites, `colmat-kernels-regimes` (f64/c64, order f, 728 family x shape x dtype x order x thread

@@ -10,13 +10,14 @@ Two vendors, three hosts. The vendor arms follow the host's CPU.
 
 | host (profile) | CPU | vendor arm | thread rows | suites (`suite_id`) |
 |---|---|---|---|---|
-| `evo2` (`evo2-zen5-16c`) | Ryzen AI MAX+ 395 (Zen 5) | OpenBLAS, MKL, AOCL | 1, 4, 8, 16† | `small` (`colmat-kernels`) only |
+| `evo2` (`evo2-zen5-16c-smt-off`) | Ryzen AI MAX+ 395 (Zen 5) | OpenBLAS, MKL, AOCL | 1, 4, 8, 16† | `small` (`colmat-kernels`) only |
 | `ohtaka-cpu` | 2× EPYC 7702 (Zen 2) | OpenBLAS 0.3.15 (the system package; see rule 1) | 1, 16, 32, 64, 128† | `small` (`faer-kernels-ohtaka-small`), `large` (`faer-kernels-ohtaka-large`), `c64` (`faer-kernels-ohtaka-c64`) |
 | `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small` (`faer-kernels-ohtaka-fat-small`), `large` (`faer-kernels-ohtaka-fat-large`), `c64` (`faer-kernels-ohtaka-fat-c64`): the `ohtaka-cpu` shape grids at fat's own rows, in their own files |
 
 † The top thread row has no observing CPU: `ohtaka-cpu`'s 128T and `ohtaka-fat`'s 112T measure every core
-(declared in `benchmarks/profiles.yaml`); `evo2`'s 16T leaves only the SMT siblings of the measured cores, so it is
-recorded only with SMT off (declared in `campaign_toolkit/profiles/evo2-zen5-16c.yaml`). Each is recorded as "observer unavailable".
+(declared in `benchmarks/profiles.yaml`); `evo2`'s 16T (`0-15`) measures every physical core with SMT off
+(declared in `benchmarks/profiles.yaml` under `evo2-zen5-16c-smt-off`, and in `campaign_toolkit/profiles/evo2-zen5-16c.yaml`).
+Each is recorded as "observer unavailable". On the landing page, the `evo2` tile counts 1–8 threads (`1–8T`), while the 16T row measures every core and is `listed, not counted` (the same rule as `ohtaka-fat`'s 112T row). Because the six `evo2-zen5-16c-smt-off` runs included 16T (`0-15`) in the same invocation, `observer_cpus` took the union `0-15`, so observer unavailability applied to the whole invocation: 1T–8T also ran unobserved (recorder sharing measured cores, weaker guard evidence) even though CPUs `8-15` were free (already stated in each page header).
 
 Not in the set: `colmat-kernels-large` on `evo2` (its pages exist at the current pin; they neither complete
 nor block the set), the four chunk suites `faer-kernels-ohtaka-fat-gemm`, `-qr`, `-factor` and `-xlarge`
@@ -60,21 +61,22 @@ declarations; this table says which of them count.
    `upgrade_factor`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
    would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete
    host (`evo2` or `ohtaka-cpu`), Intel needs `ohtaka-fat`.
-5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** Its MKL
-   arm page carries the upstream faer row (`--engines colmat,faer,lapack-mkl`); the OpenBLAS and AOCL pages carry
-   colmat and the vendor only. The one-arm hosts (`ohtaka-cpu`, `ohtaka-fat`) do not measure faer at all
-   (their suites' run `engines` omit `faer`), so they answer "colmat versus the vendor" only.
+5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** All three
+   arms (`openblas`, `mkl`, `aocl`) run `--engines colmat,faer,lapack-<vendor>` and carry the upstream `faer` row
+   across every declared thread row (1/4/8/16T on `small`, 4/8/16T on `large`). The one-arm hosts (`ohtaka-cpu`,
+   `ohtaka-fat`) do not measure faer at all (their suites' run `engines` omit `faer`), so they answer "colmat versus
+   the vendor" only.
 
 ## Done
 
-Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-zen5-16c/`) **at the current pins** (`pins/colmat.rev` and `pins/upstream-faer.rev`: a page at older pins is in `result/HISTORY.md`, not in the index cells), each with a
+Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-zen5-16c-smt-off/`) **at the current pins** (`pins/colmat.rev` and `pins/upstream-faer.rev`: a page at older pins is in `result/HISTORY.md`, not in the index cells), each with a
 `timing policy` line reading the frozen v2 settings (`median of 5 reps, priming 250 ms`,
 [`protocol-v2-baseline.md`](protocol-v2-baseline.md)), and each with a `result/INDEX.md` row that is not `missing`.
 `evo2` `small` counts as one page and is complete only when every arm of the table (three) has its row.
-Open point: the evo2 pages at the pin are `partial` (no 16T row; no `faer` row on the OpenBLAS and AOCL arms). They meet
-this definition but not rule 4. Making them `full` needs a recordable 16T run (it needs SMT off, which the recorder
-and `validate_run` do not accept today: toolkit follow-up) and the `faer` engine on those arms. The maintainer decides
-whether rule 4 or "Done" governs until then.
+Status of `evo2` at the pin: all three `evo2-zen5-16c-smt-off` arms ran `--engines colmat,faer,lapack-<vendor>` through
+16T (`1/4/8/16T` on `colmat-kernels`, `4/8/16T` on `colmat-kernels-large`), and `result/INDEX.md` reports `small` as
+`full`, meeting both "Done" and rule 4. (On the landing page, the `evo2` tile counts `1–8` threads; the 16T row measures
+every core and is `listed, not counted`, matching `ohtaka-fat`'s 112T row.)
 
 1. `evo2` · `small` (OpenBLAS, MKL, AOCL)
 2. `ohtaka-cpu` · `small`
@@ -83,6 +85,23 @@ whether rule 4 or "Done" governs until then.
 5. `ohtaka-fat` · `small` (MKL)
 6. `ohtaka-fat` · `large` (MKL)
 7. `ohtaka-fat` · `c64` (MKL)
+
+### Frequency, per cell
+
+Source: `~/work/evo2-0.35.0-r3/summary.txt` on `evo2` (read-only; not committed to this repository).
+
+| cell | suite / vendor | samples | min | mean | max | samples below 2.85 GHz |
+|---|---|---|---|---|---|---|
+| 1 | `colmat-kernels` mkl | 1625 | 2.969 | 2.988 | 3.012 | 0 |
+| 2 | `colmat-kernels` openblas | 577 | 2.965 | 2.988 | 3.012 | 0 |
+| 3 | `colmat-kernels` aocl | 1524 | 2.967 | 2.989 | 3.023 | 0 |
+| 4 | `colmat-kernels-large` mkl | 819 | 2.969 | 2.993 | 3.016 | 0 |
+| 5 | `colmat-kernels-large` openblas | 225 | 2.970 | 2.990 | 3.008 | 0 |
+| 6 | `colmat-kernels-large` aocl | 1217 | 2.969 | 2.991 | 3.015 | 0 |
+
+Minimum over the six cells: 2.965 GHz, 0 samples below 2.85 GHz in any cell, max temperature 57.6 °C.
+
+All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the table above comes from the measurement host's summary rather than from committed run artifacts. Recordings taken under `requirements.txt`'s `133f42ef` emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml`.
 
 ## What does not count
 
