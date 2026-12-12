@@ -1,8 +1,12 @@
 """Fixed-input tests for per-cell frequency sampling and the evo2 2.85 GHz floor."""
 import csv
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
+
+import yaml
 
 from campaign_toolkit import (
     declarations,
@@ -208,13 +212,24 @@ class FrequencySamplingTest(unittest.TestCase):
             self.assertIn("no frequency floor declared", lines)
 
     def test_below_floor_run_is_refused_for_publication(self):
-        # A run whose threads.frequency.ok is false is recorded on disk, then refused by
-        # publish_report with the failing row and problem named.
-        import yaml
-
+        # A run whose threads.frequency.ok is false is recorded on disk beside its sidecar, then
+        # refused for publication with the failing row and problem named.
         with tempfile.TemporaryDirectory() as tmp:
-            run_dir = pathlib.Path(tmp) / "below-floor-run"
+            tmp = pathlib.Path(tmp)
+            run_dir = tmp / "below-floor-run"
             run_dir.mkdir()
+            # The sidecar the manifest names is written, so the refusal asserted here is the floor
+            # gate and not a missing sidecar (#255 review n6).
+            sysfs = tmp / "below-floor-sysfs"
+            write_sysfs(sysfs, {0: 2_849_000, 1: 2_851_000}, [55_000])
+            sampler = frequency.Sampler([0, 1], observer=range(8, 16), root=sysfs,
+                                        clock=lambda: 1000.0)
+            sampler.take()
+            sidecar = run_dir / "run0.csv.freq.csv"
+            frequency.write_samples(sidecar, sampler.samples)
+            stats = frequency.summarise(sampler.samples)
+            status, problems = frequency.guard(EVO2_MIN_FREQ_KHZ, stats, cells=1)
+            self.assertEqual(status, "below_min_freq")
             manifest = {
                 "suite_id": "colmat-kernels",
                 "target_profile": EVO2_PROFILE,
@@ -232,16 +247,11 @@ class FrequencySamplingTest(unittest.TestCase):
                                 "observer_source": "the profile's thread_rows",
                                 "unobserved": False,
                                 "min_freq_khz": EVO2_MIN_FREQ_KHZ,
-                                "samples": ["run0.csv.freq.csv"],
+                                "samples": [sidecar.name],
                                 "cells": 1,
-                                "freq_khz": {"min": 2_849_000, "mean": 2_849_000.0},
-                                "temp_max_c": 55.0,
-                                "sample_count": 1,
-                                "status": "below_min_freq",
-                                "problems": [
-                                    "the measured CPUs fell to 2849000 kHz, below the profile's "
-                                    f"min_freq_khz {EVO2_MIN_FREQ_KHZ}"
-                                ],
+                                **stats,
+                                "status": status,
+                                "problems": problems,
                             },
                         },
                     },
@@ -249,11 +259,23 @@ class FrequencySamplingTest(unittest.TestCase):
             }
             (run_dir / "run.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
             descriptor.set_root(ROOT)
+            self.assertEqual(validate_run.frequency_errors(manifest, run_dir), [])
             with self.assertRaises(SystemExit) as refused:
                 publish_report.publish(run_dir)
             msg = str(refused.exception)
             self.assertIn("min_freq_khz", msg)
             self.assertIn("2849000", msg)
+
+            # The campaign's shim is the route publication actually takes: its failed-cell guard
+            # runs on the run directory first and finds nothing to refuse, then the toolkit's
+            # floor gate refuses it. Exercised here so the guard path cannot rot unnoticed.
+            shim = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "publish_report.py"), str(run_dir)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(shim.returncode, 0)
+            self.assertIn("min_freq_khz", shim.stdout + shim.stderr)
+            self.assertIn("2849000", shim.stdout + shim.stderr)
 
 
 if __name__ == "__main__":

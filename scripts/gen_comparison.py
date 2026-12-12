@@ -362,13 +362,17 @@ def recorded_frequency(manifest):
     return record
 
 
-def frequency_line(arm):
-    """The page line stating per-cell frequency evidence, or that it was not recorded."""
-    record = recorded_frequency(arm['manifest'])
-    label = html.escape(arm['label'])
-    if record is None:
-        return (f'<li>CPU frequency evidence ({label} arm): <strong>not recorded</strong> '
-                '(recorded before per-cell frequency sampling)</li>')
+# The wording of a row's own `status`, so a page states the verdict the record states (#255 review
+# n1). `ok: false` covers both a row below its declared floor and a row with no readable sample
+# under one (docs/timing-policy.md), and only the row's `status` says which.
+FREQUENCY_STATUS_TEXT = {
+    'below_min_freq': 'below declared floor',
+    'unmeasured': 'unmeasured (no readable sample under the declared floor)',
+}
+
+
+def frequency_readings(record):
+    """The per-thread readings of a `threads.frequency` record, and whether the observer took any."""
     parts = []
     any_observed = False
     for count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key):
@@ -383,28 +387,83 @@ def frequency_line(arm):
             any_observed = True
             obs = html.escape(str(row.get('observer_cpus') or '-'))
             where = f'observer <code>{obs}</code>'
+        # A floor is declared or it is not: "no floor declared" is stated out loud, like the
+        # toolkit's own run page and the docs' "a floor is never inferred" (#255 review n2).
         floor = (f", floor {row['min_freq_khz']} kHz"
-                 if row.get('min_freq_khz') is not None else '')
+                 if row.get('min_freq_khz') is not None else ', no floor declared')
         parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor})')
+    return parts, any_observed
+
+
+def frequency_status(record):
+    """The verdict the record states about itself, from its rows' own `status`."""
+    statuses = []
+    for _count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key):
+        status = row.get('status')
+        if status in (None, 'ok'):
+            continue
+        text = FREQUENCY_STATUS_TEXT.get(status, html.escape(str(status)))
+        if text not in statuses:
+            statuses.append(text)
+    if statuses:
+        return f" — <strong>{'; '.join(statuses)}</strong>"
+    if record.get('ok') is False:
+        # No row names a cause: say only what the record says rather than assert one.
+        return ' — <strong>recorded as not ok</strong>'
+    return ''
+
+
+def frequency_text(record):
+    """The caveat, the readings and the recorded verdict: one wording for both generated pages."""
+    parts, any_observed = frequency_readings(record)
     caveat = ('sampled by the observing side off the measured CPUs; '
               'evidence about the host run, not per-thread frequency'
               if any_observed else
               'sampled from the recorder CPUs; evidence about the host run, not per-thread frequency')
-    status = ' — <strong>below declared floor</strong>' if record.get('ok') is False else ''
-    return f'<li>CPU frequency evidence ({label} arm, {caveat}): {"; ".join(parts)}{status}</li>'
+    return f'{caveat}: {"; ".join(parts)}{frequency_status(record)}'
+
+
+def frequency_records(arms):
+    """(labels, record) groups: the arms whose frequency record is the same one, or is absent.
+
+    The arms are separate runs, so naming only the first arm would describe the others by a record
+    that is not theirs (#255 review n4); arms whose record is identical share one statement rather
+    than repeating it.
+    """
+    groups = []
+    for arm in arms:
+        record = recorded_frequency(arm['manifest'])
+        for labels, seen in groups:
+            if seen == record:
+                labels.append(arm['label'])
+                break
+        else:
+            groups.append(([arm['label']], record))
+    return groups
+
+
+def frequency_item(labels, record):
+    """One group of arms' frequency-evidence statement, without list markup.
+
+    Both generated pages print this one wording (`frequency_text`): the comparison page per arm,
+    the site's provenance block as its own `<li>` (#255 review n3).
+    """
+    names = ', '.join(html.escape(str(label)) for label in labels)
+    which = f' ({names} arm)' if len(labels) == 1 else f' ({names} arms)'
+    if record is None:
+        return f'CPU frequency evidence{which}: <strong>not recorded</strong>'
+    return f'CPU frequency evidence{which}, {frequency_text(record)}'
+
+
+def frequency_line(arm):
+    """The page line stating per-cell frequency evidence, or that it was not recorded."""
+    return f'<li>{frequency_item([arm["label"]], recorded_frequency(arm["manifest"]))}</li>'
 
 
 def frequency_lines(arms):
-    """Frequency evidence line for each arm whose record differs from the first arm's, or is absent."""
-    if not arms:
-        return ''
-    first = recorded_frequency(arms[0]['manifest'])
-    lines = [frequency_line(arms[0])]
-    for arm in arms[1:]:
-        record = recorded_frequency(arm['manifest'])
-        if record is None or record != first:
-            lines.append(frequency_line(arm))
-    return '\n '.join(lines)
+    """The page lines: one per group of arms that share a frequency record (see `frequency_records`)."""
+    return '\n '.join(f'<li>{frequency_item(labels, record)}</li>'
+                      for labels, record in frequency_records(arms))
 
 
 def budgets(arm):
