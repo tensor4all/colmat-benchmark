@@ -57,8 +57,8 @@ declarations; this table says which of them count.
    cover the families the suite declares for each of the host's arms (`vendor_families` narrows them per arm, e.g.
    evo2's OpenBLAS arm) at every thread row the suite declares for that host (`threads`, `profile_threads`; the
    `large` and `c64` suites declare fewer rows than the ohtaka-cpu profile does). The `coverage` column of
-   `result/INDEX.md` is the same test over the suite's whole declared spec (grid, dtypes, orders and engines) per arm. Families the harness records as `skipped` for every arm (`eig`,
-   `upgrade_factor`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
+   `result/INDEX.md` is the same test over the suite's whole declared spec (grid, dtypes, orders and engines) per arm. Families the harness records as `skipped` for every arm
+   (`upgrade_factor`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
    would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete
    host (`evo2` or `ohtaka-cpu`), Intel needs `ohtaka-fat`.
 5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** All three
@@ -90,6 +90,8 @@ every core and is `listed, not counted`, matching `ohtaka-fat`'s 112T row.)
 
 Source: `~/work/evo2-0.35.0-r3/summary.txt` on `evo2` (read-only; not committed to this repository).
 
+Open item: commit a byte-identical copy of `~/work/evo2-0.35.0-r3/summary.txt` at `docs/frequency/evo2-0.35.0-r3-summary.txt` from a host with SSH access to `evo2` so the table below is re-derivable from the repository alone.
+
 | cell | suite / vendor | samples | min | mean | max | samples below 2.85 GHz |
 |---|---|---|---|---|---|---|
 | 1 | `colmat-kernels` mkl | 1625 | 2.969 | 2.988 | 3.012 | 0 |
@@ -101,7 +103,7 @@ Source: `~/work/evo2-0.35.0-r3/summary.txt` on `evo2` (read-only; not committed 
 
 Minimum over the six cells: 2.965 GHz, 0 samples below 2.85 GHz in any cell, max temperature 57.6 °C.
 
-All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the table above comes from the measurement host's summary rather than from committed run artifacts. Recordings taken under `requirements.txt`'s `133f42ef` emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml`.
+All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the table above comes from the measurement host's summary rather than from committed run artifacts. Recordings taken with `requirements.txt`'s pin (`20a2d845`, which carries `campaign_toolkit/frequency.py` and `docs/measurement-scope.md`) emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml`.
 
 ## What does not count
 
