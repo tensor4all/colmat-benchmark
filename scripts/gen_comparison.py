@@ -269,6 +269,90 @@ def cpu_sets(manifest):
             for count, cpus in ((manifest.get('threads') or {}).get('cpu_sets') or {}).items()}
 
 
+def thread_count_key(kv):
+    """Sort `(thread count, row)` pairs by the count, keeping a malformed key last and reported."""
+    try:
+        return (0, int(kv[0]))
+    except (TypeError, ValueError):
+        return (1, str(kv[0]))
+
+
+def recorded_allocation(manifest):
+    """The CPU set each row's measured process reported, or None when the run did not read it back (#172).
+
+    `threads.cpu_sets` is the *declared* set: what the profile says the row measures. The record is
+    what the process was actually allowed to run on (`Cpus_allowed_list` of `/proc/self/status`,
+    archived beside the cell as its `<csv>.affinity` sidecar), and a page that prints only the
+    declaration states a CPU set nobody verified. A run recorded before the harness read its own
+    affinity back has no record: that page still renders, and says the sets above are declared.
+    """
+    record = (manifest.get('threads') or {}).get('allocation')
+    if not isinstance(record, dict):
+        return None
+    if not record.get('rows') and record.get('ok') is not False:
+        # A record with neither rows nor an `ok: false` verdict is the old shape: no read-back.
+        # An `ok: false` record without rows is a refusal and must reach `require_recorded_allocation`.
+        return None
+    return record
+
+
+def require_recorded_allocation(arms):
+    """Refuse a page whose rows measure a set other than the one they declare (#172).
+
+    The site's rule is the run's: a row whose allocation differs from its declaration, or whose set
+    is not symmetric over the NUMA nodes it uses, is a warning on the run page and a run that is not
+    published (`allocation.ok` false, written by the recorder). Printing it here as a footnote
+    would invite exactly the reading the record exists to prevent, so the page is not built.
+    """
+    for arm in arms:
+        record = recorded_allocation(arm['manifest'])
+        if record is None or record.get('ok') is not False:
+            continue
+        bad = [f"{count}T: {row.get('recorded') or '-'} recorded, {row.get('declared') or '-'} declared"
+               + (f" ({'; '.join(row['problems'])})" if row.get('problems') else '')
+               for count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key)
+               if row.get('problems') or row.get('matches_declaration') is False]
+        sys.exit(f"ERROR: the {arm['label']} arm measured something other than its labels "
+                 f"({'; '.join(bad) or 'the recorder marked the allocation not ok'}); "
+                 f"refusing to build a page over it")
+
+
+def allocation_line(arm):
+    """The page line saying which CPUs the measured process reported, or that it did not say."""
+    record = recorded_allocation(arm['manifest'])
+    if record is None:
+        return (f'<li>measured CPUs the process reported ({html.escape(arm["label"])} arm): '
+                '<strong>not recorded</strong> - the CPU sets above are declared, not read back '
+                'from the measured process</li>')
+    rows = []
+    for count, row in sorted((record.get('rows') or {}).items(), key=thread_count_key):
+        kind = row.get('placement') or 'unverified'
+        rows.append(f"{count}T -&gt; <code>{html.escape(str(row.get('recorded') or '-'))}</code> "
+                    f"({html.escape(str(kind))}"
+                    + (f", per NUMA node {html.escape(str(row['nodes']))}" if row.get('nodes') else '')
+                    + ')')
+    return (f'<li>measured CPUs the process reported ({html.escape(arm["label"])} arm, read back '
+            f"from <code>/proc/self/status</code> in the measured process): {'; '.join(rows)}; "
+            f"source: {html.escape(str(record.get('source') or 'not stated'))}</li>")
+
+
+def allocation_lines(arms):
+    """The allocation line for every arm whose record differs from the first arm's, or is absent.
+
+    Two arms that predate the sidecar both have no record; naming only the first would under-state
+    which arms are unrecorded, so every unrecorded arm gets its own line.
+    """
+    if not arms:
+        return ''
+    first = recorded_allocation(arms[0]['manifest'])
+    lines = [allocation_line(arms[0])]
+    for arm in arms[1:]:
+        record = recorded_allocation(arm['manifest'])
+        if record is None or record != first:
+            lines.append(allocation_line(arm))
+    return '\n '.join(lines)
+
+
 def budgets(arm):
     """The thread budgets an arm was asked for: its measured cells and its skipped rows."""
     skipped = [key for key, _row in arm['skips']]   # keyed without the note column
@@ -548,6 +632,7 @@ def main(argv=None):
     ob = vendor_arm('openblas', args.openblas)
     ao = vendor_arm('aocl', args.aocl) if args.aocl else None
     arms = [mkl, ob] + ([ao] if ao else [])
+    require_recorded_allocation(arms)
     identity = require_one_protocol(arms)
     # `require_one_protocol` accepts a pair only when one harness measured both arms: the same
     # commit, or two commits whose measured harness paths are identical. So whether these ratios
@@ -657,6 +742,11 @@ def main(argv=None):
         ao_vendor = (f"\n <li>AOCL: {html.escape(str(v.get('name')))} {html.escape(str(v.get('version')))} "
                      f"({html.escape(str(v.get('linkage')))}; kernels {html.escape(str(v.get('corename')))})</li>")
         ao_recorded = f" and <code>{ao['manifest']['timestamp']}</code> (AOCL arm)"
+    # #172: the CPU set each row's process was allowed to run on, beside the declared one. One line
+    # per arm whose record differs from the first arm's (the same host and profile record the same
+    # sets), plus one for every arm that has no record at all - a page that cannot say what the
+    # rows ran on says so for each arm.
+    allocation_html = allocation_lines(arms)
     parts = [f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>{html.escape(title)}</title>
@@ -687,6 +777,7 @@ colmat is faster; the cells outside 0.95-1.05 are tinted.</p>
  <li>MKL: {html.escape(str(mkl['manifest']['vendor'].get('name')))} {html.escape(str(mkl['manifest']['vendor'].get('version')))} ({html.escape(str(mkl['manifest']['vendor'].get('linkage')))})</li>
  <li>OpenBLAS: {html.escape(str(ob['manifest']['vendor'].get('name')))} {html.escape(str(ob['manifest']['vendor'].get('version')))} ({html.escape(str(ob['manifest']['vendor'].get('linkage')))})</li>{ao_vendor}
  <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; observer {html.escape(str(library['threads']['observer'].get('affinity')))}; one host: {html.escape(describe_host(identity))}</li>
+ {allocation_html}
  <li>timing policy: v{timing['version']}, {calls}, {timing['statistic']}, priming {timing['minimum_untimed_priming_ms']} ms; guards: idle {guards['idle_window_seconds']} s, max {guards['max_busy_percent']}% busy, {guards['attempts']} attempts</li>
  <li>recorded: <code>{library['timestamp']}</code> (MKL arm) and <code>{ob['manifest']['timestamp']}</code> (OpenBLAS arm){ao_recorded}</li>
  <li>harness {harness_text}, toolkit <code>{library['toolkit']['commit'][:12]}</code></li>

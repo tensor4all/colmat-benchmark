@@ -82,25 +82,19 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-c64` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-c64` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-c64` | `ohtaka-fat` (optional) | `aocl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-factor` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-gemm` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-qr` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-fat-small` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-xlarge` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-large` | `ohtaka-fat` (optional) | `aocl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-small` | `ohtaka-fat` (optional) | `openblas` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-small` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-small` | `ohtaka-fat` (optional) | `aocl` | - | - | - | - | missing | - |
 
 `missing` is a normal cell, not an error: the campaign is not run on every
 profile for every commit. A cell is listed here only with a page measured at the

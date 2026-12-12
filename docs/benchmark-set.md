@@ -12,7 +12,7 @@ Two vendors, three hosts. The vendor arms follow the host's CPU.
 |---|---|---|---|---|
 | `evo2` (`evo2-zen5-16c`) | Ryzen AI MAX+ 395 (Zen 5) | OpenBLAS, MKL, AOCL | 1, 4, 8, 16† | `small` (`colmat-kernels`) only |
 | `ohtaka-cpu` | 2× EPYC 7702 (Zen 2) | OpenBLAS 0.3.15 (the system package; see rule 1) | 1, 16, 32, 64, 128† | `small` (`faer-kernels-ohtaka-small`), `large` (`faer-kernels-ohtaka-large`), `c64` (`faer-kernels-ohtaka-c64`) |
-| `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small`, `large`, `c64` (the `ohtaka-cpu` shape grids at fat's own rows; suite ids `faer-kernels-ohtaka-fat-small/-large/-c64`, not yet written) |
+| `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small` (`faer-kernels-ohtaka-fat-small`), `large` (`faer-kernels-ohtaka-fat-large`), `c64` (`faer-kernels-ohtaka-fat-c64`): the `ohtaka-cpu` shape grids at fat's own rows, in their own files |
 
 † The top thread row has no observing CPU: `ohtaka-cpu`'s 128T and `ohtaka-fat`'s 112T measure every core
 (declared in `benchmarks/profiles.yaml`); `evo2`'s 16T leaves only the SMT siblings of the measured cores, so it is
@@ -95,21 +95,22 @@ merely at the frozen settings but at an older pin does not count either.
 
 Six of the seven pages are not done at the pin today. `ohtaka-cpu` `small`, `large` and `c64` exist only at the older
 pin `93da6217` with `priming 100 ms; 3 reps`, so they do not count (above) and are `missing` in `result/INDEX.md`:
-they are to be re-recorded at `pins/colmat.rev` with `--reps 5 --prime-ms 250`. The three `ohtaka-fat` suites do not
-exist yet. They reuse the `ohtaka-cpu` shape grids with fat's thread rows (16, 32, 64, 112), MKL as the only arm.
+they are to be re-recorded at `pins/colmat.rev` with `--reps 5 --prime-ms 250`. The three `ohtaka-fat` suites exist
+(`faer-kernels-ohtaka-fat-small`, `-large`, `-c64`: the `ohtaka-cpu` shape grids with fat's thread rows, MKL as the
+only arm), but nothing has been recorded on the profile at the pin yet, so their cells are `missing` in
+`result/INDEX.md`.
 
-- **Prefer three separate `-fat-` suite files over binding fat to the ohtaka-cpu suites.** A suite can list several
-  profiles and give each its own `profile_threads` and `cpu_sets`, but at the pinned toolkit that route has costs:
-  the suite's `engines` gate the arm (`faer-kernels-ohtaka-small` and `-c64` declare `lapack-openblas` only, and
-  `validate_run` rejects a recorded engine the suite does not declare), arms are crossed with every listed
-  profile (so adding `lapack-mkl` also declares a `missing` `ohtaka-cpu`/`mkl` cell and a permanent
-  `ohtaka-fat`/`openblas` cell that rule 1 says does not exist), and `validate_run` compares a manifest's thread
-  counts with the unscoped `threads`, so a complete scoped run fails the manifest gate. Re-check against the
-  toolkit revision in force when the suites are written.
-- **Host-correct prose is required either way.** The `ohtaka-cpu` suites carry Zen 2 prose that is false on four
+- **The three `-fat-` suites are separate files, not `profile_threads` entries of the `ohtaka-cpu` suites.** A suite
+  can list several profiles and give each its own `profile_threads` and `cpu_sets`, but `engines` and
+  `family_groups` belong to the suite, not to a profile: a shared file that declares `lapack-mkl` for fat also
+  declares that arm for `ohtaka-cpu`, and a file declaring the `ohtaka-cpu` OpenBLAS arm also declares it for fat,
+  where rule 1 says the cell does not exist. The arm would appear in the declared spec, in the coverage column and
+  in `result/INDEX.md` as a permanent `missing` cell on a machine where that arm is not measured. A page is a suite,
+  so separate files are also what give fat the three pages of "Done" (5-7) instead of a second column on the
+  `ohtaka-cpu` pages. The toolkit pin `0a2ff1bf` does resolve `profile_threads` in `validate_run` (`threads_for`),
+  so the thread-count gate is no longer an argument either way; the arm crossing is.
+- **Host-correct prose is required either way.** The `ohtaka-cpu` suites carried Zen 2 prose that is false on four
   28-core Cascade Lake sockets (one 39424 KiB L3 per socket, 28 CPUs): "NOT L3-LOCAL ... 4 CPUs each, 32 of them",
-  the "2 sockets, 8 NUMA nodes" layout, "exposes no cpufreq" (fat does expose it), and "No MKL arm"
-  (`grep -rn "NOT L3-LOCAL\|2 sockets, 8 NUMA nodes\|exposes no cpufreq\|No MKL arm" benchmarks/suites/`: `small`,
-  `large` and `c64`; `large` instead says "No OpenBLAS arm here"). They also state "reps 3 ... priming 100 ms", which the
-  re-recording at the frozen settings falsifies. The `-fat-` files copy these grids, so each source needs the
-  fix, not one.
+  the "2 sockets, 8 NUMA nodes" layout, "exposes no cpufreq" (fat does expose it), and "No MKL arm". The `-fat-`
+  files carry the fat layout, the boost and observer declarations and the MKL-only arm themselves, and the
+  `ohtaka-cpu` files no longer list `ohtaka-fat`, so neither page carries the other machine's prose.

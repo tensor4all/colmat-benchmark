@@ -5,6 +5,7 @@ import io
 import pathlib
 import re
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -33,6 +34,18 @@ def unrecorded_throughput_runs():
     """`run N` labels of the declared throughput runs that have no current page, in order."""
     runs = yaml.safe_load((ROOT / 'benchmarks/campaign.yaml').read_text())['figures']['throughput']['runs']
     return [f'run {i}' for i, r in enumerate(runs) if (r['suite'], r['vendor']) not in RECORDED]
+
+
+def machine_labels():
+    """{profile: hardware label} from the data, as the chart pages read it."""
+    order, pages, _ = gen_site.family_matrix.collect()
+    return gen_site.machine_names(gen_site.family_matrix.machines(order, pages),
+                                 gen_site.family_matrix.unrecorded(order, pages))
+
+
+def machine_on(profile=PUBLISHED):
+    """What a chart page's title prints for the machine: the hardware, the profile id second."""
+    return gen_site.machine_on(profile, machine_labels())
 
 
 def collect():
@@ -136,6 +149,56 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertIsNone(out)
         self.assertEqual(reported, refusal)
 
+    def test_each_profile_with_two_arms_gets_its_own_joined_view(self):
+        # #114: the joined view is per profile, filed under the machine whose runs were joined, and
+        # a profile with one arm has nothing to join instead of borrowing another's.
+        runs = pathlib.Path('/runs')
+        groups = {(profile, gen_site.SUITE): {v: runs / profile / v
+                                              for v in ('mkl', 'openblas')}
+                  for profile in ('host-a', 'host-b')}
+        groups[('host-c', gen_site.SUITE)] = {'mkl': runs / 'host-c' / 'mkl'}
+        with mock.patch.object(gen_site.gen_comparison, 'main') as comparison, \
+             mock.patch.object(gen_site, 'load', return_value={'library': {'commit': 'a' * 40}}), \
+             mock.patch.object(gen_site, 'control_arm', return_value=None):
+            written = gen_site.write_comparisons(groups, history=[])
+        self.assertEqual(list(written), ['host-a', 'host-b'])
+        self.assertEqual(comparison.call_count, 2)
+        for profile, (page, refusal) in written.items():
+            self.assertIsNone(refusal)
+            self.assertEqual(page.relative_to(ROOT / 'result').parts[:2], (profile, gen_site.SUITE))
+            self.assertEqual(page.name, 'a' * 12 + '-comparison.html')
+
+    def test_the_control_arm_is_another_revision_of_the_same_machine(self):
+        # The control is the machine's own newest MKL arm of *another* revision. The index keeps a
+        # revision as `commit` (12 characters, for display) and `library_commit` (the manifest's
+        # full sha, gen_index._row), while the caller passes the full sha from run.yaml -- so
+        # comparing the two fields directly excluded nothing and a second page at the pin (a
+        # re-run, which the campaign rejects) would be joined as "the unchanged row".
+        pin = '81560db94498478e8dd65153739e208391e434b6'
+        older = '93da62172a96260ae3d5ed7481690f440f58d904'
+
+        def row(profile, suite, vendor, commit, run_dir):
+            return dict(profile=profile, suite=suite, vendor=vendor, commit=commit[:12],
+                        library_commit=commit, run_dir=run_dir)
+
+        history = [
+            row(PUBLISHED, gen_site.SUITE, 'mkl', pin, '/at/the/pin'),      # a re-run: not a control
+            row(PUBLISHED, gen_site.SUITE + '-large', 'mkl', older, '/other/suite'),
+            row('some-other-machine', gen_site.SUITE, 'mkl', older, '/other/machine'),
+            row(PUBLISHED, gen_site.SUITE, 'openblas', older, '/an/openblas/arm'),
+            row(PUBLISHED, gen_site.SUITE, 'mkl', older, '/the/control'),
+        ]
+        self.assertEqual(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin, history),
+                         '/the/control')
+        # Nothing but pages at the pin: no control rather than a re-run.
+        self.assertIsNone(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin, history[:1]))
+        # A row that records only the 12-character `commit` is excluded the same way.
+        truncated = [dict(history[0], library_commit=None)]
+        self.assertIsNone(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin, truncated))
+        # Either side may be the short form: a 12-character revision still matches its page.
+        self.assertEqual(gen_site.control_arm(PUBLISHED, gen_site.SUITE, pin[:12], history),
+                         '/the/control')
+
     def test_a_broken_run_still_fails_the_site(self):
         # Only the pairing guard's refusal is published around. A run whose files are missing publishes
         # a page with no numbers in it, so that exit has to abort the deploy instead of being framed as
@@ -220,24 +283,38 @@ class PublicationSiteTest(unittest.TestCase):
 
 
 class ThroughputPagesTest(unittest.TestCase):
-    """One page per recorded (dtype, order) dataset, linked from a short landing index (#90)."""
+    """One page per recorded profile and (dtype, order) dataset, linked from a short index (#114)."""
 
     PAGES = [('f64', 'f'), ('f64', 'c'), ('c64', 'f'), ('c64', 'c')]
+
+    def page_name(self, variant, profile=PUBLISHED):
+        return gen_site.chart_page_name(profile, variant)
+
+    def test_a_profile_without_a_declared_dataset_is_named_but_not_linked(self):
+        # A charted profile whose charts are all for a dataset that `benchmarks/throughput.yaml` no
+        # longer declares has no page to send a reader to; the machine nav must name it and the
+        # deploy must not fail on it.
+        self.assertEqual(gen_site.machine_link('a-stray-machine', {}, {}), 'a-stray-machine')
+        self.assertEqual(gen_site.machine_link('a-stray-machine', {}, {'a-stray-machine': []}),
+                         'a-stray-machine')
+        available = {PUBLISHED: [(('f64', 'f'), [{'svg': 'x'}])]}
+        self.assertIn('href="throughput-evo2-zen5-16c-f64-f.html"',
+                      gen_site.machine_link(PUBLISHED, {}, available))
 
     def test_four_dataset_pages_and_a_short_landing_index(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(gen_site.main([]), 0)
         index = (ROOT / 'result' / 'index.html').read_text()
-        # The landing page links the four dataset pages in the declared order -- f64 / F, the
-        # column-major default view, first -- on one line of the published machine's section, not as a bullet
-        # list of its own (#116); no throughput chart is carried inline, only the trend section.
-        links = re.findall(r'<a href="(throughput-\w+-\w\.html)">(\w+ / \w order)</a>', index)
+        # The landing page links the four dataset pages of the recorded profile in the declared
+        # order -- f64 / F, the column-major default view, first -- on one line of the published
+        # machine's section, not as a bullet list of its own (#116); no throughput chart is
+        # carried inline, only the trend section. The pages name the machine they were drawn
+        # from (#114).
+        links = re.findall(r'<a href="(throughput-[^"]+\.html)">(\w+ / \w order)</a>', index)
         # the tile and the top nav reach the default view in one click
-        self.assertIn('<a href="throughput-f64-f.html">Throughput charts &rarr;</a>', index)
-        self.assertEqual(links, [('throughput-f64-f.html', 'f64 / F order'),
-                                 ('throughput-f64-c.html', 'f64 / C order'),
-                                 ('throughput-c64-f.html', 'c64 / F order'),
-                                 ('throughput-c64-c.html', 'c64 / C order')])
+        self.assertIn(f'<a href="{self.page_name(("f64", "f"))}">Throughput charts &rarr;</a>', index)
+        self.assertEqual(links, [(self.page_name(v), f'{v[0]} / {v[1].upper()} order')
+                                 for v in self.PAGES])
         self.assertIn('(default view)', index)
         self.assertIn('joined comparison', index)
         inline = re.findall(r'<img src="([^"]+)"', index)
@@ -248,15 +325,21 @@ class ThroughputPagesTest(unittest.TestCase):
         # the trend figures carry a log y axis (charts.log_axis in the toolkit); the caption says so
         self.assertIn('log axis', index)
         self.assertNotIn('linear axis', index)
-        # Each dataset page carries its own title, the four-way nav (the current page bold,
-        # the others links) and only the charts of its own dataset; the landing page's provenance
-        # and the suite's limitation follow the charts (#106).
+        # Each dataset page carries its own title, the machine nav and the four-way dataset nav
+        # (the current page bold, the others links) and only the charts of its own dataset; the
+        # profile's provenance and the suite's limitation follow the charts (#106).
         for dtype, order in self.PAGES:
-            page = (ROOT / 'result' / f'throughput-{dtype}-{order}.html').read_text()
-            title = f'Throughput charts: {dtype} / {order.upper()} order'
+            name = self.page_name((dtype, order))
+            page = (ROOT / 'result' / name).read_text()
+            # The title names the hardware the charts describe, not the profile id alone (#114,
+            # #116); the id stays in the URL and beside the name.
+            title = f'Throughput charts: {dtype} / {order.upper()} order on {machine_on()}'
+            self.assertNotEqual(machine_on(), PUBLISHED)
+            self.assertIn(PUBLISHED, title)
             self.assertIn(f'<title>{title}</title>', page)
             self.assertIn(f'<h1>{title}</h1>', page)
-            self.assertEqual(len(re.findall(r'href="throughput-\w+-\w\.html"', page)), 3)
+            self.assertIn(f'<strong>{gen_site.machine_text(PUBLISHED, machine_labels())}</strong>', page)
+            self.assertEqual(len(re.findall(r'href="throughput-[^"]+\.html"', page)), 3)
             self.assertIn('<strong>%s / %s order</strong>' % (dtype, order.upper()), page)
             self.assertIn(f'<h2>Current {PUBLISHED} recordings: scope and provenance</h2>', page)
             self.assertIn(html.escape(gen_site.limitation_text()), page)
@@ -269,7 +352,7 @@ class ThroughputPagesTest(unittest.TestCase):
             self.assertEqual(len(images), 9, (dtype, order))   # every declared family
             for image in images:
                 self.assertTrue((ROOT / 'result' / image).is_file(), image)
-                self.assertIn(f'/{dtype}-{order}/', image)
+                self.assertIn(f'/{PUBLISHED}/{dtype}-{order}/', image)
             # #106: the charts start where the page opens -- title, one line of dataset nav, then
             # the charts -- and everything a reader consults after reading them follows below:
             # the provenance, the limitation, the config's chart notes and the revisions line that
@@ -282,6 +365,47 @@ class ThroughputPagesTest(unittest.TestCase):
                           'Generated by the Pages deploy',   # the notes' own first words
                           'Revisions:'):
                 self.assertGreater(page.index(below), last_chart, below)
+            # The pre-#114 URL of the same dataset still resolves: it names the old address and
+            # points at the machine's own page.
+            legacy = (ROOT / 'result' / gen_site.legacy_chart_page((dtype, order))).read_text()
+            self.assertEqual(legacy.count(f'href="{name}"'), 1)
+            self.assertIn('(moved)', legacy)
+
+    def test_every_charted_profile_gets_its_own_pages_and_nav(self):
+        # #114's axis: the chart pages were one set for the one profile the charts were drawn
+        # from. Two profiles here, both synthetic, so the assertion is about the code and not
+        # about which machines happen to have current runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            generated = []
+            for profile in ('host-a', 'host-b'):
+                for dtype, order in self.PAGES:
+                    filed = tmp / 'figures' / 'throughput' / profile / f'{dtype}-{order}'
+                    filed.mkdir(parents=True)
+                    svg, data = filed / 'throughput-gemm-v2.svg', filed / 'throughput-gemm-v2.md'
+                    svg.write_text('<svg/>')
+                    data.write_text('| a |\n')
+                    generated.append(dict(
+                        kind='throughput', dtype=dtype, order=order, revisions='Revisions: two runs.',
+                        title=f'{profile} gemm ({dtype}, {order.upper()} order): nominal GFLOP/s vs n',
+                        svg=svg, data=data))
+            pages = gen_site.write_throughput_pages(generated, {}, site_root=tmp)
+            self.assertEqual(len(pages), 8)
+            page = (tmp / self.page_name(('f64', 'c'), 'host-b')).read_text()
+            self.assertIn('Throughput charts: f64 / C order on host-b', page)
+            # the machine nav switches profile, the dataset nav stays on this machine
+            self.assertIn(f'<a href="{self.page_name(("f64", "f"), "host-a")}">host-a</a>', page)
+            self.assertIn(f'<a href="{self.page_name(("f64", "f"), "host-b")}">f64 / F order</a>', page)
+            dataset_nav = page.split('dataset:', 1)[1].split('</nav>', 1)[0]
+            self.assertNotIn('host-a', dataset_nav)
+            # each page shows only its own profile's chart
+            self.assertIn('figures/throughput/host-b/f64-c/', page)
+            self.assertNotIn('host-a/f64-c', page)
+            # the pre-#114 URL points at the publication's page, not at another machine's
+            gen_site.write_legacy_chart_pages(pages, 'host-b', site_root=tmp)
+            legacy = (tmp / 'throughput-f64-c.html').read_text()
+            self.assertIn(f'href="{self.page_name(("f64", "c"), "host-b")}"', legacy)
+            self.assertNotIn(self.page_name(('f64', 'c'), 'host-a'), legacy)
 
     def test_the_c64_charts_come_from_the_recorded_c64_cells(self):
         # The c64 page is not the f64 page under another name: its plotted numbers are the
@@ -710,13 +834,14 @@ class LandingPageTest(unittest.TestCase):
             self.assertIn(f'win {win}% / tie {tie}% / lose {lose}%', cli)
             self.assertIn(f'aria-label="win {win}%, tie {tie}%, lose {lose}%"', self.index)
 
-    def test_only_the_machine_the_charts_were_drawn_from_links_to_them(self):
-        # a tile is one line of the page; only the machine the charts were drawn from links them
+    def test_only_the_machines_the_charts_were_drawn_from_link_to_them(self):
+        # a tile is one line of the page; only a machine the charts were drawn from links them, and
+        # it links its own pages (#114), not another machine's
         for profile in ('zen5-cpu', 'evo2-zen5-16c', 'keyaki-64', 'ohtaka-fat'):
             tile = self.index.split(f'<div class="tile" id="{profile}">', 1)[1].split('\n', 1)[0]
             self.assertNotIn('throughput-', tile, profile)
         published = self.index.split(f'<div class="tile" id="{PUBLISHED}">', 1)[1].split('\n', 1)[0]
-        self.assertIn('throughput-f64-f.html', published)
+        self.assertIn(gen_site.chart_page_name(PUBLISHED, ('f64', 'f')), published)
 
     def test_a_machine_with_several_arms_is_counted_per_vendor(self):
         # #129: zen5-cpu measured MKL, OpenBLAS and AOCL. Each vendor's counts are `tally` over that
