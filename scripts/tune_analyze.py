@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""Analyze saved stage-1 tuning-harness data (colmat-benchmark#152).
+
+Reads ONLY the saved files (`manifest.json` + `samples.jsonl` + optional `dropped.jsonl`, or a
+standalone `samples.jsonl` file) — never re-measures anything.
+
+For each cell `(primitive, dtype, m, n, k, order, ld_pad, width_requested)`, picks the winning
+candidate under the pairing rule of `scripts/pair_feature_arms.py`:
+
+  - Per candidate, each outer set (`rep`) is reduced to one representative time (`set_statistic`,
+    default `median` of its inner samples).
+  - `spread = (max - min) / median` across the candidate's sets.
+  - Candidate A decisively beats candidate B iff:
+      1. their set ranges `[min, max]` do not overlap (`max(A) < min(B)`), AND
+      2. `median(B) / median(A) - 1 > max(spread(A), spread(B))` (and `>= min_ratio_margin`).
+  - A candidate wins a cell only if it decisively beats every other surviving candidate in that cell;
+    otherwise the cell is `flat` (or `single` / `insufficient` / `all_dropped`).
+
+Then scans each axis (`square_n`, `m`, `n`, `k`, `width_requested`, `order`) and prints every
+crossover together with its deciding cells.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import math
+import pathlib
+import statistics
+import sys
+from typing import Any
+
+
+def _reduce_samples(values: list[float], stat: str) -> float:
+    if not values:
+        raise ValueError("cannot reduce an empty sample list")
+    if stat == "median":
+        return float(statistics.median(values))
+    if stat == "min":
+        return float(min(values))
+    raise ValueError(f"unsupported set_statistic {stat!r}; expected 'median' or 'min'")
+
+
+def compare_pair(
+    xs: list[float],
+    ys: list[float],
+    *,
+    min_sets: int = 2,
+    require_non_overlapping: bool = True,
+    min_ratio_margin: float = 0.0,
+) -> dict[str, Any]:
+    """Compare two candidates' per-set timings under the `pair_feature_arms.py` rule.
+
+    Lower time is faster.
+    - `ratio = median(xs) / median(ys)` (> 1 means B/`ys` is faster; < 1 means A/`xs` is faster).
+    - `winner` is `"a"` when A decisively beats B, `"b"` when B decisively beats A, else `None`.
+    """
+    if len(xs) < min_sets or len(ys) < min_sets:
+        return {
+            "n_a": len(xs),
+            "n_b": len(ys),
+            "median_a": float(statistics.median(xs)) if xs else None,
+            "median_b": float(statistics.median(ys)) if ys else None,
+            "range_a": [min(xs), max(xs)] if xs else None,
+            "range_b": [min(ys), max(ys)] if ys else None,
+            "spread_a": None,
+            "spread_b": None,
+            "max_spread": None,
+            "ratio": None,
+            "ranges_overlap": None,
+            "verdict": "insufficient",
+            "winner": None,
+        }
+
+    mx = float(statistics.median(xs))
+    my = float(statistics.median(ys))
+    lo_x, hi_x = float(min(xs)), float(max(xs))
+    lo_y, hi_y = float(min(ys)), float(max(ys))
+    sx = (hi_x - lo_x) / mx if mx > 0 else math.inf
+    sy = (hi_y - lo_y) / my if my > 0 else math.inf
+    max_spread = max(sx, sy)
+    ranges_overlap = not (lo_y > hi_x or hi_y < lo_x)
+    ratio = (mx / my) if my > 0 else math.inf
+
+    verdict = "flat"
+    winner: str | None = None
+    sep_ok = (not require_non_overlapping) or (not ranges_overlap)
+
+    if sep_ok and mx > 0 and my > 0:
+        if my < mx:
+            gain = ratio - 1.0
+            if gain > max_spread and gain >= min_ratio_margin:
+                verdict = "b_wins"
+                winner = "b"
+        elif mx < my:
+            gain = (my / mx) - 1.0
+            if gain > max_spread and gain >= min_ratio_margin:
+                verdict = "a_wins"
+                winner = "a"
+
+    return {
+        "n_a": len(xs),
+        "n_b": len(ys),
+        "median_a": mx,
+        "median_b": my,
+        "range_a": [lo_x, hi_x],
+        "range_b": [lo_y, hi_y],
+        "spread_a": sx,
+        "spread_b": sy,
+        "max_spread": max_spread,
+        "ratio": ratio,
+        "ranges_overlap": ranges_overlap,
+        "verdict": verdict,
+        "winner": winner,
+    }
+
+
+def cell_key_from_record(rec: dict[str, Any]) -> tuple[Any, ...]:
+    """Canonical cell identity key from a sample or drop record."""
+    flags = rec.get("flags") or {}
+    order = flags.get("order", "f")
+    ld_pad = int(flags.get("ld_pad", 0))
+    return (
+        rec["primitive"],
+        rec["dtype"],
+        int(rec["m"]),
+        int(rec["n"]),
+        int(rec["k"]),
+        order,
+        ld_pad,
+        int(rec["width_requested"]),
+    )
+
+
+def format_cell_id(cell: dict[str, Any]) -> str:
+    pad = f"+pad{cell['ld_pad']}" if cell["ld_pad"] else ""
+    return (
+        f"{cell['primitive']}/{cell['dtype']} "
+        f"{cell['m']}x{cell['n']}x{cell['k']} "
+        f"{cell['order']}{pad} @{cell['width_requested']}T"
+    )
+
+
+def load_run_data(path: pathlib.Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load `(manifest, sample_records, dropped_records)` from a run directory or JSONL file."""
+    path = pathlib.Path(path)
+    manifest: dict[str, Any] | None = None
+    dropped: list[dict[str, Any]] = []
+
+    if path.is_dir():
+        mpath = path / "manifest.json"
+        if mpath.exists():
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            dropped.extend(manifest.get("dropped_candidates") or [])
+        dpath = path / "dropped.jsonl"
+        if dpath.exists() and not dropped:
+            for line in dpath.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    dropped.append(json.loads(line))
+        samples_path = path / "samples.jsonl"
+    else:
+        samples_path = path
+        sibling_manifest = path.parent / "manifest.json"
+        if sibling_manifest.exists():
+            manifest = json.loads(sibling_manifest.read_text(encoding="utf-8"))
+        sibling_dropped = path.parent / "dropped.jsonl"
+        if sibling_dropped.exists():
+            for line in sibling_dropped.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    dropped.append(json.loads(line))
+
+    if not samples_path.exists():
+        raise FileNotFoundError(f"samples file not found: {samples_path}")
+
+    samples = [
+        json.loads(line)
+        for line in samples_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    return manifest, samples, dropped
+
+
+def judge_cell(
+    cell_meta: dict[str, Any],
+    by_candidate: dict[str, dict[int, list[float]]],
+    candidate_widths: dict[str, int],
+    *,
+    dropped_candidates: list[str] | None = None,
+    set_statistic: str = "median",
+    min_sets: int = 2,
+    require_non_overlapping: bool = True,
+    min_ratio_margin: float = 0.0,
+) -> dict[str, Any]:
+    """Judge one cell across all surviving candidates under the pairing rule."""
+    dropped_set = set(dropped_candidates or ())
+    cand_stats: dict[str, dict[str, Any]] = {}
+    for cand, by_rep in sorted(by_candidate.items()):
+        if cand in dropped_set:
+            continue
+        set_values = [
+            _reduce_samples(by_rep[rep], set_statistic)
+            for rep in sorted(by_rep)
+            if by_rep[rep]
+        ]
+        if not set_values:
+            continue
+        med = float(statistics.median(set_values))
+        lo, hi = float(min(set_values)), float(max(set_values))
+        spread = (hi - lo) / med if med > 0 else math.inf
+        cand_stats[cand] = {
+            "candidate": cand,
+            "width_effective": candidate_widths.get(cand),
+            "n_sets": len(set_values),
+            "n_samples": sum(len(v) for v in by_rep.values()),
+            "median_ns": med,
+            "min_set_ns": lo,
+            "max_set_ns": hi,
+            "spread": spread,
+            "set_values_ns": set_values,
+        }
+
+    result: dict[str, Any] = {
+        **cell_meta,
+        "dropped_candidates": sorted(dropped_set),
+        "candidates": cand_stats,
+        "status": "all_dropped",
+        "winner": None,
+        "sole_candidate": None,
+        "runner_up": None,
+        "runner_up_ratio": None,
+        "contenders": [],
+        "pairwise_vs_fastest": {},
+    }
+
+    if not cand_stats:
+        return result
+
+    ranked = sorted(cand_stats.values(), key=lambda c: (c["median_ns"], c["candidate"]))
+    if len(ranked) == 1:
+        result["status"] = "single"
+        result["sole_candidate"] = ranked[0]["candidate"]
+        return result
+
+    best = ranked[0]
+    pairwise: dict[str, dict[str, Any]] = {}
+    insufficient = False
+    non_beaten: list[str] = []
+
+    for rival in ranked[1:]:
+        cmp = compare_pair(
+            best["set_values_ns"],
+            rival["set_values_ns"],
+            min_sets=min_sets,
+            require_non_overlapping=require_non_overlapping,
+            min_ratio_margin=min_ratio_margin,
+        )
+        pairwise[rival["candidate"]] = cmp
+        if cmp["verdict"] == "insufficient":
+            insufficient = True
+        elif cmp["winner"] != "a":
+            non_beaten.append(rival["candidate"])
+
+    result["pairwise_vs_fastest"] = pairwise
+    result["runner_up"] = ranked[1]["candidate"]
+    result["runner_up_ratio"] = (
+        ranked[1]["median_ns"] / best["median_ns"] if best["median_ns"] > 0 else math.inf
+    )
+
+    if insufficient:
+        result["status"] = "insufficient"
+        result["contenders"] = [best["candidate"]] + non_beaten
+    elif not non_beaten:
+        result["status"] = "win"
+        result["winner"] = best["candidate"]
+        result["contenders"] = [best["candidate"]]
+    else:
+        result["status"] = "flat"
+        result["contenders"] = [best["candidate"]] + non_beaten
+
+    return result
+
+
+def _compact_cell(cell: dict[str, Any]) -> dict[str, Any]:
+    winner = cell["winner"]
+    w_info = cell["candidates"].get(winner) if winner else None
+    r_name = cell["runner_up"]
+    r_info = cell["candidates"].get(r_name) if r_name else None
+    return {
+        "cell_id": format_cell_id(cell),
+        "m": cell["m"],
+        "n": cell["n"],
+        "k": cell["k"],
+        "order": cell["order"],
+        "ld_pad": cell["ld_pad"],
+        "width_requested": cell["width_requested"],
+        "status": cell["status"],
+        "winner": winner,
+        "winner_median_ns": w_info["median_ns"] if w_info else None,
+        "winner_spread": w_info["spread"] if w_info else None,
+        "runner_up": r_name,
+        "runner_up_median_ns": r_info["median_ns"] if r_info else None,
+        "runner_up_spread": r_info["spread"] if r_info else None,
+        "runner_up_ratio": cell["runner_up_ratio"],
+        "contenders": cell["contenders"],
+    }
+
+
+def _scan_ordered_axis(
+    axis_name: str,
+    slice_meta: dict[str, Any],
+    ordered_points: list[tuple[Any, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Detect decisive-winner transitions along an ordered 1D slice."""
+    crossovers: list[dict[str, Any]] = []
+    last_val: Any = None
+    last_cell: dict[str, Any] | None = None
+    gap: list[dict[str, Any]] = []
+
+    for val, cell in ordered_points:
+        if cell["status"] == "win":
+            if last_cell is not None and cell["winner"] != last_cell["winner"]:
+                crossovers.append(
+                    {
+                        "axis": axis_name,
+                        "slice": slice_meta,
+                        "from_candidate": last_cell["winner"],
+                        "to_candidate": cell["winner"],
+                        "from_value": last_val,
+                        "to_value": val,
+                        "deciding_cells": [_compact_cell(last_cell), _compact_cell(cell)],
+                        "intervening_cells": [_compact_cell(g) for g in gap],
+                    }
+                )
+            last_val = val
+            last_cell = cell
+            gap = []
+        elif last_cell is not None:
+            gap.append(cell)
+    return crossovers
+
+
+def find_crossovers(cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Find winner crossovers across all axes: square_n, m, n, k, width_requested, and order."""
+    crossovers: list[dict[str, Any]] = []
+
+    # 1. Square-size axis (m == n == k).
+    sq_slices: dict[tuple[Any, ...], list[tuple[int, dict[str, Any]]]] = collections.defaultdict(list)
+    for c in cells:
+        if c["m"] == c["n"] == c["k"]:
+            key = (c["primitive"], c["dtype"], c["order"], c["ld_pad"], c["width_requested"])
+            sq_slices[key].append((c["n"], c))
+    for key, pts in sorted(sq_slices.items()):
+        pts.sort(key=lambda x: x[0])
+        if len(pts) >= 2:
+            slice_meta = {
+                "primitive": key[0],
+                "dtype": key[1],
+                "order": key[2],
+                "ld_pad": key[3],
+                "width_requested": key[4],
+            }
+            crossovers.extend(_scan_ordered_axis("square_n", slice_meta, pts))
+
+    # 2. Individual rectangular dimension axes (m, n, k), excluding slices that are purely square.
+    for dim, fixed_dims in (("m", ("n", "k")), ("n", ("m", "k")), ("k", ("m", "n"))):
+        dim_slices: dict[tuple[Any, ...], list[tuple[int, dict[str, Any]]]] = collections.defaultdict(list)
+        for c in cells:
+            key = (
+                c["primitive"],
+                c["dtype"],
+                c["order"],
+                c["ld_pad"],
+                c["width_requested"],
+                c[fixed_dims[0]],
+                c[fixed_dims[1]],
+            )
+            dim_slices[key].append((c[dim], c))
+        for key, pts in sorted(dim_slices.items()):
+            pts.sort(key=lambda x: x[0])
+            if len(pts) < 2:
+                continue
+            if all(p[1]["m"] == p[1]["n"] == p[1]["k"] for p in pts):
+                continue
+            slice_meta = {
+                "primitive": key[0],
+                "dtype": key[1],
+                "order": key[2],
+                "ld_pad": key[3],
+                "width_requested": key[4],
+                fixed_dims[0]: key[5],
+                fixed_dims[1]: key[6],
+            }
+            crossovers.extend(_scan_ordered_axis(dim, slice_meta, pts))
+
+    # 3. Requested team-width axis (fixed shape & order).
+    w_slices: dict[tuple[Any, ...], list[tuple[int, dict[str, Any]]]] = collections.defaultdict(list)
+    for c in cells:
+        key = (c["primitive"], c["dtype"], c["order"], c["ld_pad"], c["m"], c["n"], c["k"])
+        w_slices[key].append((c["width_requested"], c))
+    for key, pts in sorted(w_slices.items()):
+        pts.sort(key=lambda x: x[0])
+        if len(pts) >= 2:
+            slice_meta = {
+                "primitive": key[0],
+                "dtype": key[1],
+                "order": key[2],
+                "ld_pad": key[3],
+                "m": key[4],
+                "n": key[5],
+                "k": key[6],
+            }
+            crossovers.extend(_scan_ordered_axis("width_requested", slice_meta, pts))
+
+    # 4. Layout order axis (f vs c, fixed shape & width_requested).
+    o_slices: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = collections.defaultdict(dict)
+    for c in cells:
+        key = (c["primitive"], c["dtype"], c["ld_pad"], c["m"], c["n"], c["k"], c["width_requested"])
+        o_slices[key][c["order"]] = c
+    for key, by_order in sorted(o_slices.items()):
+        if "f" in by_order and "c" in by_order:
+            cf, cc = by_order["f"], by_order["c"]
+            if cf["status"] == "win" and cc["status"] == "win" and cf["winner"] != cc["winner"]:
+                crossovers.append(
+                    {
+                        "axis": "order",
+                        "slice": {
+                            "primitive": key[0],
+                            "dtype": key[1],
+                            "ld_pad": key[2],
+                            "m": key[3],
+                            "n": key[4],
+                            "k": key[5],
+                            "width_requested": key[6],
+                        },
+                        "from_candidate": cf["winner"],
+                        "to_candidate": cc["winner"],
+                        "from_value": "f",
+                        "to_value": "c",
+                        "deciding_cells": [_compact_cell(cf), _compact_cell(cc)],
+                        "intervening_cells": [],
+                    }
+                )
+
+    return crossovers
+
+
+def analyze_records(
+    samples: list[dict[str, Any]],
+    *,
+    dropped: list[dict[str, Any]] | None = None,
+    manifest: dict[str, Any] | None = None,
+    set_statistic: str | None = None,
+    min_sets: int | None = None,
+    require_non_overlapping: bool | None = None,
+    min_ratio_margin: float | None = None,
+) -> dict[str, Any]:
+    """Analyze saved sample/drop records and return structured cell winners + crossovers."""
+    grid_rule = ((manifest or {}).get("grid") or {}).get("noise_rule") or {}
+    eff_stat = set_statistic or grid_rule.get("set_statistic", "median")
+    eff_min_sets = min_sets if min_sets is not None else int(grid_rule.get("min_sets", 2))
+    eff_no_overlap = (
+        require_non_overlapping
+        if require_non_overlapping is not None
+        else bool(grid_rule.get("require_non_overlapping_ranges", True))
+    )
+    eff_margin = (
+        min_ratio_margin
+        if min_ratio_margin is not None
+        else float(grid_rule.get("min_ratio_margin", 0.0))
+    )
+
+    cell_metas: dict[tuple[Any, ...], dict[str, Any]] = {}
+    grouped: dict[tuple[Any, ...], dict[str, dict[int, list[float]]]] = collections.defaultdict(
+        lambda: collections.defaultdict(lambda: collections.defaultdict(list))
+    )
+    cand_widths: dict[tuple[Any, ...], dict[str, int]] = collections.defaultdict(dict)
+    dropped_by_cell: dict[tuple[Any, ...], set[str]] = collections.defaultdict(set)
+
+    for rec in dropped or []:
+        key = cell_key_from_record(rec)
+        dropped_by_cell[key].add(rec["candidate"])
+        if key not in cell_metas:
+            cell_metas[key] = {
+                "primitive": key[0],
+                "dtype": key[1],
+                "m": key[2],
+                "n": key[3],
+                "k": key[4],
+                "order": key[5],
+                "ld_pad": key[6],
+                "width_requested": key[7],
+                "shape_group": rec.get("shape_group", ""),
+            }
+
+    for rec in samples:
+        key = cell_key_from_record(rec)
+        if key not in cell_metas:
+            cell_metas[key] = {
+                "primitive": key[0],
+                "dtype": key[1],
+                "m": key[2],
+                "n": key[3],
+                "k": key[4],
+                "order": key[5],
+                "ld_pad": key[6],
+                "width_requested": key[7],
+                "shape_group": rec.get("shape_group", ""),
+            }
+        cand = rec["candidate"]
+        rep = int(rec["rep"])
+        grouped[key][cand][rep].append(float(rec["ns"]))
+        cand_widths[key][cand] = int(rec["width_effective"])
+
+    cells = []
+    for key in sorted(cell_metas):
+        cells.append(
+            judge_cell(
+                cell_metas[key],
+                grouped[key],
+                cand_widths[key],
+                dropped_candidates=sorted(dropped_by_cell[key]),
+                set_statistic=eff_stat,
+                min_sets=eff_min_sets,
+                require_non_overlapping=eff_no_overlap,
+                min_ratio_margin=eff_margin,
+            )
+        )
+
+    crossovers = find_crossovers(cells)
+    status_counts = collections.Counter(c["status"] for c in cells)
+    return {
+        "noise_rule": {
+            "rule": "pair_feature_arms_v1",
+            "set_statistic": eff_stat,
+            "min_sets": eff_min_sets,
+            "require_non_overlapping_ranges": eff_no_overlap,
+            "min_ratio_margin": eff_margin,
+        },
+        "summary": {
+            "samples": len(samples),
+            "cells": len(cells),
+            "dropped_events": len(dropped or []),
+            "status_counts": dict(status_counts),
+            "crossovers": len(crossovers),
+        },
+        "manifest_meta": _extract_manifest_meta(manifest),
+        "cells": cells,
+        "crossovers": crossovers,
+    }
+
+
+def _extract_manifest_meta(manifest: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not manifest:
+        return None
+    revs = manifest.get("revisions") or {}
+    return {
+        "grid_id": (manifest.get("grid") or {}).get("id"),
+        "profile": manifest.get("profile"),
+        "placement": manifest.get("placement"),
+        "timestamp_utc": manifest.get("timestamp_utc"),
+        "colmat_commit": (revs.get("colmat") or {}).get("commit"),
+        "harness_commit": (revs.get("harness") or {}).get("commit"),
+        "binaries": {
+            k: v.get("sha256") for k, v in (manifest.get("binaries") or {}).items()
+        },
+    }
+
+
+def _fmt_ns(ns: float | None) -> str:
+    if ns is None:
+        return "-"
+    if ns >= 1e6:
+        return f"{ns / 1e6:.3f} ms"
+    if ns >= 1e3:
+        return f"{ns / 1e3:.2f} us"
+    return f"{ns:.1f} ns"
+
+
+def format_report(analysis: dict[str, Any]) -> str:
+    """Render a concise, reproducible plain-text report of per-cell winners and crossovers."""
+    lines: list[str] = []
+    meta = analysis.get("manifest_meta")
+    rule = analysis["noise_rule"]
+    summary = analysis["summary"]
+
+    lines.append("=== Tuning Sweep Analysis ===")
+    if meta:
+        colmat_rev = (meta.get("colmat_commit") or "?")[:12]
+        harness_rev = (meta.get("harness_commit") or "?")[:12]
+        lines.append(
+            f"grid={meta.get('grid_id')} profile={meta.get('profile')} "
+            f"placement={meta.get('placement')} colmat={colmat_rev} harness={harness_rev}"
+        )
+    lines.append(
+        f"rule={rule['rule']} set_stat={rule['set_statistic']} min_sets={rule['min_sets']} "
+        f"non_overlapping={rule['require_non_overlapping_ranges']} "
+        f"min_ratio_margin={rule['min_ratio_margin']}"
+    )
+    lines.append(
+        f"samples={summary['samples']} cells={summary['cells']} "
+        f"dropped_events={summary['dropped_events']} statuses={summary['status_counts']} "
+        f"crossovers={summary['crossovers']}"
+    )
+
+    lines.append("")
+    lines.append("--- Per-cell winners ---")
+    lines.append(
+        f"{'cell':<36} {'status':<12} {'winner':<20} {'median':>11} {'spread':>7} "
+        f"{'runner_up':<10} {'ratio':>7}  candidates"
+    )
+    for cell in analysis["cells"]:
+        cid = format_cell_id(cell)
+        status = cell["status"]
+        if status == "win":
+            w = cell["winner"]
+            wi = cell["candidates"][w]
+            w_med = _fmt_ns(wi["median_ns"])
+            w_sp = f"{wi['spread'] * 100:.1f}%"
+            ru = cell["runner_up"] or "-"
+            rat = f"{cell['runner_up_ratio']:.3f}x" if cell["runner_up_ratio"] is not None else "-"
+            w_label = w
+        elif status == "single":
+            w = cell["sole_candidate"]
+            wi = cell["candidates"][w]
+            w_med = _fmt_ns(wi["median_ns"])
+            w_sp = f"{wi['spread'] * 100:.1f}%"
+            ru = "-"
+            rat = "-"
+            w_label = f"({w})"
+        else:
+            w_label = "/".join(cell["contenders"]) if cell["contenders"] else "-"
+            w_med = "-"
+            w_sp = "-"
+            ru = cell["runner_up"] or "-"
+            rat = f"{cell['runner_up_ratio']:.3f}x" if cell["runner_up_ratio"] is not None else "-"
+        cand_desc = ", ".join(
+            f"{c['candidate']}={_fmt_ns(c['median_ns'])}({c['spread']*100:.1f}%,n={c['n_sets']})"
+            for c in sorted(cell["candidates"].values(), key=lambda x: x["median_ns"])
+        )
+        if cell["dropped_candidates"]:
+            cand_desc += f" [dropped: {','.join(cell['dropped_candidates'])}]"
+        lines.append(
+            f"{cid:<36} {status:<12} {w_label:<20} {w_med:>11} {w_sp:>7} {ru:<10} {rat:>7}  {cand_desc}"
+        )
+
+    lines.append("")
+    lines.append("--- Crossovers per axis ---")
+    if not analysis["crossovers"]:
+        lines.append("(no decisive crossovers found)")
+    else:
+        by_axis: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+        for xo in analysis["crossovers"]:
+            by_axis[xo["axis"]].append(xo)
+        for axis, items in by_axis.items():
+            lines.append(f"Axis: {axis} ({len(items)} crossover(s))")
+            for xo in items:
+                sl = ", ".join(f"{k}={v}" for k, v in xo["slice"].items())
+                lines.append(
+                    f"  [{sl}] {xo['from_candidate']} -> {xo['to_candidate']} "
+                    f"between {axis}={xo['from_value']} and {axis}={xo['to_value']}"
+                )
+                before, after = xo["deciding_cells"]
+                lines.append(
+                    f"    deciding before: {before['cell_id']} -> {before['winner']} "
+                    f"({_fmt_ns(before['winner_median_ns'])}, spread={before['winner_spread']*100:.1f}%, "
+                    f"vs {before['runner_up']} {before['runner_up_ratio']:.3f}x)"
+                )
+                if xo["intervening_cells"]:
+                    mid = ", ".join(
+                        f"{g['cell_id']} ({g['status']}: {'/'.join(g['contenders']) or '-'})"
+                        for g in xo["intervening_cells"]
+                    )
+                    lines.append(f"    intervening:     {mid}")
+                lines.append(
+                    f"    deciding after:  {after['cell_id']} -> {after['winner']} "
+                    f"({_fmt_ns(after['winner_median_ns'])}, spread={after['winner_spread']*100:.1f}%, "
+                    f"vs {after['runner_up']} {after['runner_up_ratio']:.3f}x)"
+                )
+
+    return "\n".join(lines) + "\n"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("input", type=pathlib.Path, help="run directory (manifest.json + samples.jsonl) or samples.jsonl file")
+    ap.add_argument("--set-statistic", choices=("median", "min"), default=None, help="override per-set reduction")
+    ap.add_argument("--min-sets", type=int, default=None, help="override minimum outer sets required per candidate")
+    ap.add_argument("--min-ratio-margin", type=float, default=None, help="override minimum ratio-1 margin")
+    ap.add_argument("--json", dest="json_out", type=pathlib.Path, default=None, help="write full structured JSON output")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    manifest, samples, dropped = load_run_data(args.input)
+    analysis = analyze_records(
+        samples,
+        dropped=dropped,
+        manifest=manifest,
+        set_statistic=args.set_statistic,
+        min_sets=args.min_sets,
+        min_ratio_margin=args.min_ratio_margin,
+    )
+    sys.stdout.write(format_report(analysis))
+    if args.json_out:
+        args.json_out.write_text(json.dumps(analysis, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

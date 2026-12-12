@@ -26,6 +26,7 @@ measured at colmat's own API, with upstream `faer` as the baseline row. It has t
 | Reference revisions | [`pins/colmat.rev`](pins/colmat.rev), [`pins/upstream-faer.rev`](pins/upstream-faer.rev) |
 | Provenance | [`docs/provenance.md`](docs/provenance.md) |
 | colmat-next's LLT and LU drivers against colmat-rs, one thread (standalone, not a suite) | [`driver-bench/README.md`](driver-bench/README.md) (tensor4all/colmat-next-rs#83) |
+| Stage 1 tuning harness: per-primitive candidate sweep (`f64` GEMM, not a publication suite) | [`docs/tuning-harness.md`](docs/tuning-harness.md) (`benchmarks/tuning/gemm-f64.yaml`, `scripts/tune_sweep.py`, `scripts/tune_analyze.py`; #152) |
 
 It is not colmat's per-PR gate, not tlinalg/tenferro marshalling (their own benchmarks' rows), and
 not upstream's website bench page. No API change to `colmat` follows from it.
@@ -55,3 +56,16 @@ suites `colmat-kernels-regimes.yaml` (LAPACK-driver families, column-major) and
 
 The regimes `tiny` (n = 4/8/16, colmat-rs#69) and `width-regime` (colmat-rs#280, partial) reuse the families above
 at the sizes those issues name.
+
+## Tuning harness (stage 1)
+
+Separate from the publication suites above, the stage 1 tuning harness (`colmat-benchmark#152`) sweeps a single BLAS-like primitive (`colmat` `f64` GEMM) across declared forced-team-width candidates (`team-1`, `team-2`, `team-4`, `team-8`) with a held team, checks correctness against a naive reference before timing (dropping failing candidates from that cell), and derives per-axis crossovers from saved data alone.
+
+- **Declared grid YAML:** [`benchmarks/tuning/gemm-f64.yaml`](benchmarks/tuning/gemm-f64.yaml) declares `primitive`, `dtype`, `orders` (and `ld_pad` strides), `team_widths` (`1/2/4/8`), grouped `shapes`, `candidates`, `repetitions`, `noise_rule`, and `correctness`. Undeclared cells are never timed.
+- **How to run:**
+  ```bash
+  python3 scripts/tune_sweep.py --grid benchmarks/tuning/gemm-f64.yaml --profile evo2-zen5-16c --dry-run
+  python3 scripts/tune_sweep.py --grid benchmarks/tuning/gemm-f64.yaml --profile evo2-zen5-16c
+  python3 scripts/tune_analyze.py target/tuning/gemm-f64/<timestamp>
+  ```
+- **Where data goes:** `target/tuning/<grid-id>/<UTC-timestamp>/` (`manifest.json`, `samples.jsonl`, `dropped.jsonl`, guard logs), under gitignored `target/`; `data/` and `result/` are never modified. See [`docs/tuning-harness.md`](docs/tuning-harness.md) for the full schema and options.
