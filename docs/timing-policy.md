@@ -250,20 +250,23 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   agrees with `threads.frequency`.
 - **Observer placement:** `campaign_toolkit.record_run.frequency_observer` pins the sampling thread
   to the row's declared `observer` CPUs in `benchmarks/profiles.yaml` (`8-15` for `1T`/`4T`/`8T` on
-  `evo2-zen5-16c-smt-off`, off the measured cores `0`, `0-3`, `0-7`). On rows whose declared
-  `observer` is empty (`16T` = `0-15` on `evo2`, `128T` on `ohtaka-cpu`, `112T` on `ohtaka-fat`),
-  there is no free CPU on the host, so the sampler records `unobserved: true` and samples from the
-  recorder's CPUs.
+  `evo2-zen5-16c-smt-off`, off the measured cores `0`, `0-3`, `0-7`). Samples are taken by the
+  observing side off the measured CPUs — evidence about the host run, not per-thread frequency. On
+  rows whose declared `observer` is empty (`16T` = `0-15` on `evo2`, `128T` on `ohtaka-cpu`, `112T`
+  on `ohtaka-fat`), there is no free CPU on the host, so the sampler records `unobserved: true` and
+  samples from the recorder's CPUs.
 - **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
   `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below
-  2.85 GHz under the 3.0 GHz OS cap). Any row with a sample below `min_freq_khz` (or with no
-  readable frequency sample when `min_freq_khz` is declared and `cells > 0`) sets
-  `threads.frequency.ok: false`, causes `record_run.py` to exit non-zero, and is refused by
-  `scripts/publish_report.py`.
+  2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Any row with
+  a sample below `min_freq_khz` (or with no readable frequency sample when `min_freq_khz` is
+  declared and `cells > 0`) sets `threads.frequency.ok: false`, causes `record_run.py` to exit
+  non-zero, and is refused by `scripts/publish_report.py`. A profile with no floor and a host that
+  exposes no `cpufreq` sysfs (such as `ohtaka-cpu` compute nodes) stays allowed and reports
+  frequency as not observable — a floor is never inferred.
 - **Historical runs:** runs recorded under `campaign-toolkit` `0a2ff1bf` or earlier (including the
   2026-12-11 `evo2-zen5-16c-smt-off` 0.35.0 record) predate `campaign_toolkit.frequency` and carry
-  neither `<csv>.freq.csv` nor `threads.frequency`; `validate_run.py` admits an absent
-  `threads.frequency` for those runs rather than fabricating samples.
+  neither `<csv>.freq.csv` nor `threads.frequency`; they are not retrofitted, `validate_run.py`
+  admits an absent `threads.frequency`, and the generated site pages state `not recorded`.
 
 ## What a report may and may not claim
 

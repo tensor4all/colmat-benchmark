@@ -4,7 +4,15 @@ import pathlib
 import tempfile
 import unittest
 
-from campaign_toolkit import declarations, descriptor, frequency, record_run, validate_run
+from campaign_toolkit import (
+    declarations,
+    descriptor,
+    frequency,
+    publish_report,
+    record_run,
+    report_run,
+    validate_run,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 EVO2_PROFILE = "evo2-zen5-16c-smt-off"
@@ -150,6 +158,102 @@ class FrequencySamplingTest(unittest.TestCase):
             self.assertEqual(len(problems), 1)
             # A row with no successful cells (cells=0) is not flagged unmeasured.
             self.assertEqual(frequency.guard(EVO2_MIN_FREQ_KHZ, empty_stats, cells=0), ("ok", []))
+
+    def test_no_floor_profile_and_host_without_cpufreq_stay_allowed(self):
+        # A profile with no min_freq_khz (e.g. ohtaka-cpu) and a host that exposes no cpufreq
+        # sysfs must remain allowed, never infer a floor, and report frequency as unreadable.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            empty_sysfs = tmp / "no-cpufreq"
+            empty_sysfs.mkdir()
+            sampler = frequency.Sampler([0, 1], observer=range(4, 16),
+                                        root=empty_sysfs, clock=lambda: 1000.0)
+            sampler.take()
+            sidecar = tmp / "run0-gemm-small-2t.csv.freq.csv"
+            frequency.write_samples(sidecar, sampler.samples)
+            stats = frequency.summarise(sampler.samples)
+            self.assertIsNone(stats["freq_khz"])
+
+            status, problems = frequency.guard(None, stats, cells=1)
+            self.assertEqual((status, problems), ("ok", []))
+
+            manifest = {
+                "threads": {
+                    "counts": [2],
+                    "cpu_sets": {"2": "0-1"},
+                    "frequency": {
+                        "interval_s": 10.0,
+                        "source": frequency.SOURCE,
+                        "ok": True,
+                        "rows": {
+                            "2": {
+                                "cpus": "0-1",
+                                "observer_cpus": "4-15",
+                                "observer_source": "the profile's thread_rows",
+                                "unobserved": False,
+                                "min_freq_khz": None,
+                                "samples": [sidecar.name],
+                                "cells": 1,
+                                **stats,
+                                "status": status,
+                                "problems": problems,
+                            },
+                        },
+                    },
+                },
+            }
+            self.assertEqual(validate_run.frequency_errors(manifest, tmp), [])
+            lines = "\n".join(report_run.frequency_lines(manifest))
+            self.assertIn("frequency not readable (null)", lines)
+            self.assertIn("no frequency floor declared", lines)
+
+    def test_below_floor_run_is_refused_for_publication(self):
+        # A run whose threads.frequency.ok is false is recorded on disk, then refused by
+        # publish_report with the failing row and problem named.
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp) / "below-floor-run"
+            run_dir.mkdir()
+            manifest = {
+                "suite_id": "colmat-kernels",
+                "target_profile": EVO2_PROFILE,
+                "threads": {
+                    "counts": [4],
+                    "cpu_sets": {"4": "0-3"},
+                    "frequency": {
+                        "interval_s": 10.0,
+                        "source": frequency.SOURCE,
+                        "ok": False,
+                        "rows": {
+                            "4": {
+                                "cpus": "0-3",
+                                "observer_cpus": "8-15",
+                                "observer_source": "the profile's thread_rows",
+                                "unobserved": False,
+                                "min_freq_khz": EVO2_MIN_FREQ_KHZ,
+                                "samples": ["run0.csv.freq.csv"],
+                                "cells": 1,
+                                "freq_khz": {"min": 2_849_000, "mean": 2_849_000.0},
+                                "temp_max_c": 55.0,
+                                "sample_count": 1,
+                                "status": "below_min_freq",
+                                "problems": [
+                                    "the measured CPUs fell to 2849000 kHz, below the profile's "
+                                    f"min_freq_khz {EVO2_MIN_FREQ_KHZ}"
+                                ],
+                            },
+                        },
+                    },
+                },
+            }
+            (run_dir / "run.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+            descriptor.set_root(ROOT)
+            with self.assertRaises(SystemExit) as refused:
+                publish_report.publish(run_dir)
+            msg = str(refused.exception)
+            self.assertIn("min_freq_khz", msg)
+            self.assertIn("2849000", msg)
 
 
 if __name__ == "__main__":

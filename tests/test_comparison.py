@@ -674,6 +674,57 @@ class ComparisonTest(unittest.TestCase):
         self.assertIn('at 1T&ndash;8T the observer is unavailable for the whole invocation, '
                       'so the recorder shared a measured core (weaker guard evidence)', text)
 
+    def test_frequency_evidence_lines_state_not_recorded_observed_and_not_observable(self):
+        # Absence of threads.frequency is stated out loud as "not recorded"; presence states
+        # that samples came from the observing side off the measured CPUs, or "frequency not
+        # observable" when cpufreq sysfs was absent.
+        page = self.generate([cell('lu', 'colmat', 10.0), cell('lu', 'lapack-mkl', 20.0)],
+                             [cell('lu', 'colmat', 10.0), cell('lu', 'lapack-openblas', 20.0)])
+        self.assertIn('CPU frequency evidence (mkl arm): <strong>not recorded</strong>', page)
+
+        observed = gen_comparison.frequency_line({
+            'label': 'mkl',
+            'manifest': {
+                'threads': {
+                    'frequency': {
+                        'ok': True,
+                        'rows': {
+                            '4': {
+                                'freq_khz': {'min': 2_965_000, 'mean': 2_989_000.0},
+                                'observer_cpus': '8-15',
+                                'unobserved': False,
+                                'min_freq_khz': 2_850_000,
+                            },
+                        },
+                    },
+                },
+            },
+        })
+        self.assertIn('sampled by the observing side off the measured CPUs; '
+                      'evidence about the host run, not per-thread frequency', observed)
+        self.assertIn('min 2965000 kHz, mean 2989000.0 kHz', observed)
+        self.assertIn('floor 2850000 kHz', observed)
+
+        unobservable = gen_comparison.frequency_line({
+            'label': 'mkl',
+            'manifest': {
+                'threads': {
+                    'frequency': {
+                        'ok': True,
+                        'rows': {
+                            '16': {
+                                'freq_khz': None,
+                                'observer_cpus': '16-127',
+                                'unobserved': False,
+                                'min_freq_khz': None,
+                            },
+                        },
+                    },
+                },
+            },
+        })
+        self.assertIn('16T: frequency not observable', unobservable)
+
 
 if __name__ == '__main__':
     unittest.main()

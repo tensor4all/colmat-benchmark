@@ -269,6 +269,37 @@ def _observer_note(manifest):
             f'recorder affinity <code>{affinity}</code>{detail}')
 
 
+def _frequency_note(manifest):
+    """Frequency-evidence provenance item for `provenance_html` (always stated, never silent)."""
+    record = (manifest.get('threads') or {}).get('frequency')
+    if not isinstance(record, dict) or not record.get('rows'):
+        return ('frequency evidence: <strong>not recorded</strong> '
+                '(recorded before per-cell frequency sampling)')
+    parts = []
+    any_observed = False
+    for count, row in sorted(record['rows'].items(), key=gen_comparison.thread_count_key):
+        freq = row.get('freq_khz')
+        if isinstance(freq, dict) and freq.get('min') is not None:
+            reading = f"min {freq['min']} kHz, mean {freq['mean']} kHz"
+        else:
+            reading = 'frequency not observable'
+        if row.get('unobserved'):
+            where = 'unobserved (sampled from recorder CPUs)'
+        else:
+            any_observed = True
+            obs = html.escape(str(row.get('observer_cpus') or '-'))
+            where = f'observer <code>{obs}</code>'
+        floor = (f", floor {row['min_freq_khz']} kHz"
+                 if row.get('min_freq_khz') is not None else '')
+        parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor})')
+    caveat = ('sampled by the observing side off the measured CPUs '
+              '(evidence about the host run, not per-thread frequency)'
+              if any_observed else
+              'sampled from the recorder CPUs (evidence about the host run, not per-thread frequency)')
+    status = ' — <strong>below declared floor</strong>' if record.get('ok') is False else ''
+    return f'frequency evidence ({caveat}): {"; ".join(parts)}{status}'
+
+
 def commit_tags(commit, repo=None):
     """Tags naming `commit` in `extern/colmat` (or `repo`), or None when lookup cannot be made.
 
@@ -357,6 +388,7 @@ def provenance_html(arms, folded=False, repo=None):
     obs_note = _observer_note(first)
     if obs_note:
         items.append(obs_note)
+    items.append(_frequency_note(first))
     profile = html.escape(first['target_profile'])
     heading = f'Current {profile} recordings: scope and provenance'
     out = (f'<details>\n<summary>{heading}</summary>\n<ul>\n' if folded
