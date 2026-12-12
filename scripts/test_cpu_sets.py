@@ -51,8 +51,8 @@ class CpuSetsTest(unittest.TestCase):
                          {1: ('0', '8-15'), 4: ('0-3', '8-15'), 8: ('0-7', '8-15'), 16: ('0-15', '')})
         self.assertEqual(suites['colmat-kernels'], [([1, 4, 8, 16], ['0', '0-3', '0-7', '0-15'])])
         self.assertEqual(suites['colmat-kernels-large'], [([4, 8, 16], ['0-3', '0-7', '0-15'])])
-        # The regime/family rows (#219) are suites of their own, one run spec each.
-        for suite in ('colmat-kernels-regimes', 'colmat-kernels-products'):
+        # The regime/family rows (#219) and QL/RQ/LQ/QP3/polar (#84) are suites of their own, one run spec each.
+        for suite in ('colmat-kernels-regimes', 'colmat-kernels-products', 'colmat-kernels-ql-polar'):
             self.assertEqual(suites[suite], [([1, 4, 8, 16], ['0', '0-3', '0-7', '0-15'])])
 
     def test_a_suite_that_lost_a_row_is_a_mismatch(self):
