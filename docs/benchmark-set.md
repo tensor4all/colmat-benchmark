@@ -17,7 +17,13 @@ Two vendors, three hosts. The vendor arms follow the host's CPU.
 † The top thread row has no observing CPU: `ohtaka-cpu`'s 128T and `ohtaka-fat`'s 112T measure every core
 (declared in `benchmarks/profiles.yaml`); `evo2`'s 16T (`0-15`) measures every physical core with SMT off
 (declared in `benchmarks/profiles.yaml` under `evo2-zen5-16c-smt-off`, and in `campaign_toolkit/profiles/evo2-zen5-16c.yaml`).
-Each is recorded as "observer unavailable". On the landing page, the `evo2` tile counts 1–8 threads (`1–8T`), while the 16T row measures every core and is `listed, not counted` (the same rule as `ohtaka-fat`'s 112T row). Because the six `evo2-zen5-16c-smt-off` runs included 16T (`0-15`) in the same invocation, `observer_cpus` took the union `0-15`, so observer unavailability applied to the whole invocation: 1T–8T also ran unobserved (recorder sharing measured cores, weaker guard evidence) even though CPUs `8-15` were free (already stated in each page header).
+Each is recorded as "observer unavailable". On the landing page, the `evo2` tile includes `1–8T` as
+**counted (ran unobserved)**, while the `16T` row measures every core and is **listed, not counted (ran unobserved)**
+(the same landing-page rule as `ohtaka-fat`'s `112T` row). Why every `evo2-zen5-16c-smt-off` row ran unobserved:
+because the six runs included `16T` (`0-15`) in the same invocation, `observer_cpus` took the union `0-15`, leaving
+`free_cpus: ""` (`observer unavailable`, recorder affinity `0-15`) across the whole invocation — so `1–8T` also ran
+unobserved (recorder sharing measured cores, weaker guard evidence) even though CPUs `8-15` were idle (already stated
+in each page header).
 
 Not in the set: `colmat-kernels-large` on `evo2` (its pages exist at the current pin; they neither complete
 nor block the set), the four chunk suites `faer-kernels-ohtaka-fat-gemm`, `-qr`, `-factor` and `-xlarge`
@@ -57,8 +63,7 @@ declarations; this table says which of them count.
    cover the families the suite declares for each of the host's arms (`vendor_families` narrows them per arm, e.g.
    evo2's OpenBLAS arm) at every thread row the suite declares for that host (`threads`, `profile_threads`; the
    `large` and `c64` suites declare fewer rows than the ohtaka-cpu profile does). The `coverage` column of
-   `result/INDEX.md` is the same test over the suite's whole declared spec (grid, dtypes, orders and engines) per arm. Families the harness records as `skipped` for every arm (`eig`,
-   `upgrade_factor`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
+   `result/INDEX.md` is the same test over the suite's whole declared spec (grid, dtypes, orders and engines) per arm. Families the harness records as `skipped` for every arm (`upgrade_factor`; and `eig` on older pins before `7b9ad9af`) do not count. A cell is complete in one run: a page is one run, and a later 16T-only run
    would replace, not complete, an earlier 1/4/8 page in the index. Across hosts, AMD needs at least one complete
    host (`evo2` or `ohtaka-cpu`), Intel needs `ohtaka-fat`.
 5. **`evo2` is the one host where the full rotation, colmat / faer / vendor, is answerable on one machine.** All three
@@ -75,8 +80,9 @@ Seven pages, each under `result/<profile>/<suite>/` (for `evo2`, `result/evo2-ze
 `evo2` `small` counts as one page and is complete only when every arm of the table (three) has its row.
 Status of `evo2` at the pin: all three `evo2-zen5-16c-smt-off` arms ran `--engines colmat,faer,lapack-<vendor>` through
 16T (`1/4/8/16T` on `colmat-kernels`, `4/8/16T` on `colmat-kernels-large`), and `result/INDEX.md` reports `small` as
-`full`, meeting both "Done" and rule 4. (On the landing page, the `evo2` tile counts `1–8` threads; the 16T row measures
-every core and is `listed, not counted`, matching `ohtaka-fat`'s 112T row.)
+`full`, meeting both "Done" and rule 4. (On the landing page, the `evo2` tile includes `1–8T` as **counted (ran unobserved)** —
+`observer unavailable` applied across the whole `1–16T` invocation, see † above; the `16T` row measures every core and is
+**listed, not counted (ran unobserved)**, matching `ohtaka-fat`'s `112T` row.)
 
 1. `evo2` · `small` (OpenBLAS, MKL, AOCL)
 2. `ohtaka-cpu` · `small`
@@ -88,9 +94,13 @@ every core and is `listed, not counted`, matching `ohtaka-fat`'s 112T row.)
 
 ### Frequency, per cell
 
-Source: `~/work/evo2-0.35.0-r3/summary.txt` on `evo2` (read-only; not committed to this repository).
+Committed in-repo table (with per-cell run directories and manifest power state):
+[`pins/colmat-7b9ad9af-frequency.md`](../pins/colmat-7b9ad9af-frequency.md) (transcribed from
+`~/work/evo2-0.35.0-r3/summary.txt` on `evo2` when PR #245 landed).
 
-| cell | suite / vendor | samples | min | mean | max | samples below 2.85 GHz |
+Host: `evo2` (`evo2-zen5-16c-smt-off`), pin `7b9ad9af145a`, `governor=performance`, boost off (`cpufreq_boost=0`), 3.0 GHz cap (`scaling_max_freq_khz=3000000`), SMT off (`smt.active=0`).
+
+| cell | suite / vendor | samples | min (GHz) | mean (GHz) | max (GHz) | samples below 2.85 GHz |
 |---|---|---|---|---|---|---|
 | 1 | `colmat-kernels` mkl | 1625 | 2.969 | 2.988 | 3.012 | 0 |
 | 2 | `colmat-kernels` openblas | 577 | 2.965 | 2.988 | 3.012 | 0 |
@@ -101,7 +111,7 @@ Source: `~/work/evo2-0.35.0-r3/summary.txt` on `evo2` (read-only; not committed 
 
 Minimum over the six cells: 2.965 GHz, 0 samples below 2.85 GHz in any cell, max temperature 57.6 °C.
 
-All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the table above comes from the measurement host's summary rather than from committed run artifacts. Recordings taken under `requirements.txt`'s `133f42ef` emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml`.
+All six `run.yaml` manifests in this record were recorded with `campaign-toolkit` `0a2ff1bf` (before `campaign_toolkit/frequency.py` existed), so they carry neither `threads.frequency` nor `<csv>.freq.csv` sidecars; the committed table in [`pins/colmat-7b9ad9af-frequency.md`](../pins/colmat-7b9ad9af-frequency.md) reproduces the measurement host's summary. Recordings taken under `requirements.txt`'s `20a2d845` (carrying `campaign_toolkit/frequency.py`, added in `campaign-toolkit` `149dc4b`, #119/#120, and refined through `142fa57`, #134) emit `<csv>.freq.csv` sidecars and `threads.frequency` in `run.yaml` directly.
 
 ## What does not count
 
