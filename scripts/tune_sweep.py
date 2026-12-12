@@ -24,6 +24,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import pathlib
 import platform
@@ -49,9 +50,16 @@ SCHEMA_MANIFEST = "colmat-tune-manifest/1"
 
 SUPPORTED_PRIMITIVES = ("gemm",)
 SUPPORTED_DTYPES = ("f64",)
-SUPPORTED_CANDIDATE_KINDS = ("forced_width", "candidate_build")
+SUPPORTED_CANDIDATE_KINDS = ("forced_width",)
+UNSUPPORTED_STAGE1_CANDIDATE_KEYS = ("checkout", "extra_features")
 SUPPORTED_INTERLEAVE = ("rotate", "abba", "fixed")
+SUPPORTED_NOISE_RULES = ("pair_feature_arms_v1",)
 SUPPORTED_SET_STATS = ("median", "min")
+SUPPORTED_NOISE_SPREADS = ("range_over_median",)
+SUPPORTED_CORRECTNESS_REFERENCES = ("naive_f64_gemm",)
+SUPPORTED_TOLERANCE_FORMULAS = ("tol * max(m, n, k) * max(frob(c_ref), 1.0)",)
+SUPPORTED_ON_FAILURE = ("drop_candidate_from_cell",)
+UNKNOWN_REVISION = "unknown"
 
 
 class GridError(ValueError):
@@ -122,6 +130,106 @@ def parse_order(entry: Any) -> dict[str, Any]:
     if ld_pad < 0:
         raise GridError(f"order entry {name!r}: ld_pad must be >= 0, got {ld_pad}")
     return {"name": name, "order": order, "ld_pad": ld_pad}
+
+
+def _require_supported_str(
+    mapping: dict[str, Any],
+    key: str,
+    supported: tuple[str, ...],
+    *,
+    default: str,
+    ctx: str,
+) -> str:
+    """Validate a declared string key against exact supported values (surrounding whitespace only)."""
+    raw_val = mapping.get(key, default)
+    if not isinstance(raw_val, str):
+        raise GridError(f"{ctx}: {key} must be a string in {supported}, got {raw_val!r}")
+    val = raw_val.strip()
+    if val not in supported:
+        raise GridError(f"{ctx}: unsupported {key} {val!r} (supported: {supported})")
+    return val
+
+
+def _validate_noise_rule(nr_raw: Any, ctx: str) -> dict[str, Any]:
+    if not isinstance(nr_raw, dict):
+        raise GridError(f"{ctx}: 'noise_rule' must be a mapping")
+    rule = _require_supported_str(
+        nr_raw, "rule", SUPPORTED_NOISE_RULES, default=SUPPORTED_NOISE_RULES[0], ctx=ctx
+    )
+    set_stat = _require_supported_str(
+        nr_raw, "set_statistic", SUPPORTED_SET_STATS, default="median", ctx=ctx
+    )
+    spread = _require_supported_str(
+        nr_raw, "spread", SUPPORTED_NOISE_SPREADS, default=SUPPORTED_NOISE_SPREADS[0], ctx=ctx
+    )
+    raw_no_overlap = nr_raw.get("require_non_overlapping_ranges", True)
+    if not isinstance(raw_no_overlap, bool):
+        raise GridError(
+            f"{ctx}: noise_rule.require_non_overlapping_ranges must be a boolean, got {raw_no_overlap!r}"
+        )
+    raw_min_sets = nr_raw.get("min_sets", 2)
+    if isinstance(raw_min_sets, bool) or not isinstance(raw_min_sets, int) or raw_min_sets < 1:
+        raise GridError(
+            f"{ctx}: noise_rule.min_sets must be an integer >= 1, got {raw_min_sets!r}"
+        )
+    raw_margin = nr_raw.get("min_ratio_margin", 0.0)
+    if (
+        isinstance(raw_margin, bool)
+        or not isinstance(raw_margin, (int, float))
+        or not math.isfinite(float(raw_margin))
+        or float(raw_margin) < 0.0
+    ):
+        raise GridError(
+            f"{ctx}: noise_rule.min_ratio_margin must be a finite number >= 0.0, got {raw_margin!r}"
+        )
+    return {
+        "rule": rule,
+        "set_statistic": set_stat,
+        "spread": spread,
+        "require_non_overlapping_ranges": raw_no_overlap,
+        "min_sets": raw_min_sets,
+        "min_ratio_margin": float(raw_margin),
+    }
+
+
+def _validate_correctness(corr_raw: Any, ctx: str) -> dict[str, Any]:
+    if not isinstance(corr_raw, dict):
+        raise GridError(f"{ctx}: 'correctness' must be a mapping")
+    reference = _require_supported_str(
+        corr_raw,
+        "reference",
+        SUPPORTED_CORRECTNESS_REFERENCES,
+        default=SUPPORTED_CORRECTNESS_REFERENCES[0],
+        ctx=ctx,
+    )
+    tolerance_formula = _require_supported_str(
+        corr_raw,
+        "tolerance_formula",
+        SUPPORTED_TOLERANCE_FORMULAS,
+        default=SUPPORTED_TOLERANCE_FORMULAS[0],
+        ctx=ctx,
+    )
+    raw_tol = corr_raw.get("tol", -1.0)
+    if (
+        isinstance(raw_tol, bool)
+        or not isinstance(raw_tol, (int, float))
+        or not math.isfinite(float(raw_tol))
+        or float(raw_tol) <= 0.0
+    ):
+        raise GridError(f"{ctx}: correctness.tol must be a finite number > 0, got {raw_tol!r}")
+    on_failure = _require_supported_str(
+        corr_raw,
+        "on_failure",
+        SUPPORTED_ON_FAILURE,
+        default=SUPPORTED_ON_FAILURE[0],
+        ctx=ctx,
+    )
+    return {
+        "reference": reference,
+        "tolerance_formula": tolerance_formula,
+        "tol": float(raw_tol),
+        "on_failure": on_failure,
+    }
 
 
 def strides_for(m: int, n: int, k: int, order: str, ld_pad: int = 0) -> dict[str, list[int]]:
@@ -225,23 +333,33 @@ def load_grid(path: pathlib.Path) -> dict[str, Any]:
         if name in seen_cands:
             raise GridError(f"{path}: duplicate candidate name {name!r}")
         seen_cands.add(name)
-        kind = str(entry.get("kind", "forced_width")).strip()
+        raw_kind = entry.get("kind", "forced_width")
+        if not isinstance(raw_kind, str):
+            raise GridError(
+                f"{path}: candidate {name!r} has invalid kind {raw_kind!r} "
+                f"(supported: {SUPPORTED_CANDIDATE_KINDS})"
+            )
+        kind = raw_kind.strip()
         if kind not in SUPPORTED_CANDIDATE_KINDS:
-            raise GridError(f"{path}: candidate {name!r} has unknown kind {kind!r}")
+            raise GridError(
+                f"{path}: candidate {name!r} has unsupported kind {kind!r}; "
+                f"stage 1 accepts only {SUPPORTED_CANDIDATE_KINDS}"
+            )
+        bad_keys = [k for k in UNSUPPORTED_STAGE1_CANDIDATE_KEYS if k in entry]
+        if bad_keys:
+            raise GridError(
+                f"{path}: candidate {name!r} declares unsupported stage-1 key(s) {bad_keys}; "
+                f"stage 1 accepts only {SUPPORTED_CANDIDATE_KINDS}"
+            )
         fw = entry.get("forced_width")
-        if kind == "forced_width":
-            if isinstance(fw, bool) or not isinstance(fw, int) or fw <= 0:
-                raise GridError(f"{path}: forced_width candidate {name!r} must declare positive integer 'forced_width'")
-        elif fw is not None and (isinstance(fw, bool) or not isinstance(fw, int) or fw <= 0):
-            raise GridError(f"{path}: candidate {name!r} has invalid 'forced_width' {fw!r}")
+        if isinstance(fw, bool) or not isinstance(fw, int) or fw <= 0:
+            raise GridError(f"{path}: forced_width candidate {name!r} must declare positive integer 'forced_width'")
         candidates.append(
             {
                 "name": name,
                 "kind": kind,
                 "forced_width": fw,
                 "description": str(entry.get("description", "")),
-                "checkout": entry.get("checkout"),
-                "extra_features": entry.get("extra_features", ""),
             }
         )
 
@@ -273,41 +391,8 @@ def load_grid(path: pathlib.Path) -> dict[str, Any]:
         "interleave": interleave,
     }
 
-    nr_raw = raw["noise_rule"]
-    if not isinstance(nr_raw, dict):
-        raise GridError(f"{path}: 'noise_rule' must be a mapping")
-    set_stat = str(nr_raw.get("set_statistic", "median")).strip().lower()
-    if set_stat not in SUPPORTED_SET_STATS:
-        raise GridError(f"{path}: noise_rule.set_statistic {set_stat!r} not in {SUPPORTED_SET_STATS}")
-    min_sets = int(nr_raw.get("min_sets", 2))
-    if min_sets < 1:
-        raise GridError(f"{path}: noise_rule.min_sets must be >= 1")
-    min_ratio_margin = float(nr_raw.get("min_ratio_margin", 0.0))
-    if min_ratio_margin < 0.0:
-        raise GridError(f"{path}: noise_rule.min_ratio_margin must be >= 0.0")
-    noise_rule = {
-        "rule": str(nr_raw.get("rule", "pair_feature_arms_v1")),
-        "set_statistic": set_stat,
-        "spread": str(nr_raw.get("spread", "range_over_median")),
-        "require_non_overlapping_ranges": bool(nr_raw.get("require_non_overlapping_ranges", True)),
-        "min_sets": min_sets,
-        "min_ratio_margin": min_ratio_margin,
-    }
-
-    corr_raw = raw["correctness"]
-    if not isinstance(corr_raw, dict):
-        raise GridError(f"{path}: 'correctness' must be a mapping")
-    tol = float(corr_raw.get("tol", -1.0))
-    if tol <= 0.0:
-        raise GridError(f"{path}: correctness.tol must be > 0")
-    correctness = {
-        "reference": str(corr_raw.get("reference", "naive_f64_gemm")),
-        "tolerance_formula": str(
-            corr_raw.get("tolerance_formula", "tol * max(m, n, k) * max(frob(c_ref), 1.0)")
-        ),
-        "tol": tol,
-        "on_failure": str(corr_raw.get("on_failure", "drop_candidate_from_cell")),
-    }
+    noise_rule = _validate_noise_rule(raw["noise_rule"], str(path))
+    correctness = _validate_correctness(raw["correctness"], str(path))
 
     return {
         "schema_version": 1,
@@ -332,9 +417,10 @@ def eligible_candidates_for_width(candidates: list[dict[str, Any]], width_reques
     out = []
     for cand in candidates:
         fw = cand["forced_width"]
-        eff = width_requested if fw is None else fw
-        if eff <= width_requested:
-            out.append(dict(cand, width_effective=eff))
+        if isinstance(fw, bool) or not isinstance(fw, int) or fw <= 0:
+            raise GridError(f"candidate {cand.get('name')!r} must declare positive integer 'forced_width'")
+        if fw <= width_requested:
+            out.append(dict(cand, width_effective=fw))
     return out
 
 
@@ -481,6 +567,83 @@ def resolve_profile_cpu_sets(
     return resolved, placement, profile
 
 
+def _is_pos_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def _is_nonneg_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _validate_strides_and_flags(
+    rec: dict[str, Any],
+    errors: list[str],
+    *,
+    require_top_level_strides: bool,
+) -> None:
+    """Validate `flags`, `strides`, and cross-check them against `(m, n, k, order, ld_pad)`."""
+    if require_top_level_strides:
+        for key in ("row_stride", "col_stride"):
+            v = rec.get(key)
+            if not _is_pos_int(v):
+                errors.append(f"{key!r} must be a positive integer, got {v!r}")
+
+    strides = rec.get("strides")
+    strides_ok = True
+    if not isinstance(strides, dict) or not all(k in strides for k in ("a", "b", "c")):
+        errors.append("strides must be a mapping with keys 'a', 'b', 'c'")
+        strides_ok = False
+    else:
+        for mat in ("a", "b", "c"):
+            pair = strides[mat]
+            if (
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or any(not _is_pos_int(x) for x in pair)
+            ):
+                errors.append(f"strides.{mat} must be [row_stride, col_stride] of positive ints")
+                strides_ok = False
+
+    flags = rec.get("flags")
+    flags_ok = True
+    order: str | None = None
+    ld_pad: int | None = None
+    if not isinstance(flags, dict) or flags.get("order") not in ("f", "c"):
+        errors.append("flags must be a mapping with order in ('f', 'c')")
+        flags_ok = False
+    else:
+        order = flags["order"]
+        raw_pad = flags.get("ld_pad", 0)
+        if not _is_nonneg_int(raw_pad):
+            errors.append(f"flags.ld_pad must be a non-negative integer, got {raw_pad!r}")
+            flags_ok = False
+        else:
+            ld_pad = raw_pad
+
+    m, n, k = rec.get("m"), rec.get("n"), rec.get("k")
+    if flags_ok and order is not None and ld_pad is not None and _is_pos_int(m) and _is_pos_int(n) and _is_pos_int(k):
+        expected = strides_for(m, n, k, order, ld_pad)
+        if strides_ok:
+            for mat in ("a", "b", "c"):
+                if strides[mat] != expected[mat]:
+                    errors.append(
+                        f"strides.{mat}={strides[mat]} disagrees with expected {expected[mat]} "
+                        f"for m={m}, n={n}, k={k}, order={order!r}, ld_pad={ld_pad}"
+                    )
+        if require_top_level_strides:
+            rs, cs = rec.get("row_stride"), rec.get("col_stride")
+            if _is_pos_int(rs) and rs != expected["c"][0]:
+                errors.append(
+                    f"row_stride={rs} disagrees with expected {expected['c'][0]} "
+                    f"for m={m}, n={n}, k={k}, order={order!r}, ld_pad={ld_pad}"
+                )
+            if _is_pos_int(cs) and cs != expected["c"][1]:
+                errors.append(
+                    f"col_stride={cs} disagrees with expected {expected['c'][1]} "
+                    f"for m={m}, n={n}, k={k}, order={order!r}, ld_pad={ld_pad}"
+                )
+
+
 def validate_sample_record(rec: dict[str, Any]) -> list[str]:
     """Validate one JSONL sample record against the `colmat-tune/1` contract."""
     errors: list[str] = []
@@ -493,48 +656,76 @@ def validate_sample_record(rec: dict[str, Any]) -> list[str]:
             errors.append(f"{key!r} must be a non-empty string")
     for key in ("m", "n", "k", "width_requested", "width_effective"):
         v = rec.get(key)
-        if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        if not _is_pos_int(v):
             errors.append(f"{key!r} must be a positive integer, got {v!r}")
     if (
-        isinstance(rec.get("width_effective"), int)
-        and isinstance(rec.get("width_requested"), int)
+        _is_pos_int(rec.get("width_effective"))
+        and _is_pos_int(rec.get("width_requested"))
         and rec["width_effective"] > rec["width_requested"]
     ):
         errors.append(
             f"width_effective ({rec['width_effective']}) > width_requested ({rec['width_requested']})"
         )
-    for key in ("row_stride", "col_stride"):
-        v = rec.get(key)
-        if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
-            errors.append(f"{key!r} must be a positive integer, got {v!r}")
-    strides = rec.get("strides")
-    if not isinstance(strides, dict) or not all(k in strides for k in ("a", "b", "c")):
-        errors.append("strides must be a mapping with keys 'a', 'b', 'c'")
-    else:
-        for mat in ("a", "b", "c"):
-            pair = strides[mat]
-            if (
-                not isinstance(pair, list)
-                or len(pair) != 2
-                or any(isinstance(x, bool) or not isinstance(x, int) or x <= 0 for x in pair)
-            ):
-                errors.append(f"strides.{mat} must be [row_stride, col_stride] of positive ints")
-    flags = rec.get("flags")
-    if not isinstance(flags, dict) or flags.get("order") not in ("f", "c"):
-        errors.append("flags must be a mapping with order in ('f', 'c')")
+    _validate_strides_and_flags(rec, errors, require_top_level_strides=True)
     revs = rec.get("revisions")
-    if not isinstance(revs, dict) or not revs.get("colmat") or not revs.get("harness"):
-        errors.append("revisions must be a mapping naming both 'colmat' and 'harness'")
+    if (
+        not isinstance(revs, dict)
+        or not isinstance(revs.get("colmat"), str)
+        or not revs.get("colmat")
+        or not isinstance(revs.get("harness"), str)
+        or not revs.get("harness")
+    ):
+        errors.append("revisions must be a mapping naming non-empty strings 'colmat' and 'harness'")
     sb = rec.get("scratch_bytes")
-    if sb is not None and (isinstance(sb, bool) or not isinstance(sb, int) or sb < 0):
+    if sb is not None and not _is_nonneg_int(sb):
         errors.append(f"scratch_bytes must be null or non-negative int, got {sb!r}")
+    bsha = rec.get("binary_sha256")
+    if bsha is not None and (
+        not isinstance(bsha, str) or len(bsha) != 64 or any(c not in "0123456789abcdefABCDEF" for c in bsha)
+    ):
+        errors.append(f"binary_sha256 must be null or a 64-char hex sha256, got {bsha!r}")
     for key in ("rep", "sample", "ns"):
         v = rec.get(key)
-        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        if not _is_nonneg_int(v):
             errors.append(f"{key!r} must be a non-negative integer, got {v!r}")
     res = rec.get("residual")
-    if isinstance(res, bool) or not isinstance(res, (int, float)) or res < 0:
-        errors.append(f"residual must be a non-negative number, got {res!r}")
+    if isinstance(res, bool) or not isinstance(res, (int, float)) or not math.isfinite(float(res)) or res < 0:
+        errors.append(f"residual must be a finite non-negative number, got {res!r}")
+    return errors
+
+
+def validate_drop_record(rec: dict[str, Any]) -> list[str]:
+    """Validate one JSONL drop record against the `colmat-tune-drop/1` contract."""
+    errors: list[str] = []
+    if not isinstance(rec, dict):
+        return ["drop record must be a JSON object"]
+    if rec.get("schema") != SCHEMA_DROP:
+        errors.append(f"schema={rec.get('schema')!r}, expected {SCHEMA_DROP!r}")
+    for key in ("primitive", "dtype", "candidate"):
+        if not isinstance(rec.get(key), str) or not rec[key]:
+            errors.append(f"{key!r} must be a non-empty string")
+    for key in ("m", "n", "k", "width_requested", "width_effective"):
+        v = rec.get(key)
+        if not _is_pos_int(v):
+            errors.append(f"{key!r} must be a positive integer, got {v!r}")
+    if (
+        _is_pos_int(rec.get("width_effective"))
+        and _is_pos_int(rec.get("width_requested"))
+        and rec["width_effective"] > rec["width_requested"]
+    ):
+        errors.append(
+            f"width_effective ({rec['width_effective']}) > width_requested ({rec['width_requested']})"
+        )
+    _validate_strides_and_flags(rec, errors, require_top_level_strides=False)
+    bsha = rec.get("binary_sha256")
+    if bsha is not None and (
+        not isinstance(bsha, str) or len(bsha) != 64 or any(c not in "0123456789abcdefABCDEF" for c in bsha)
+    ):
+        errors.append(f"binary_sha256 must be null or a 64-char hex sha256, got {bsha!r}")
+    if not _is_nonneg_int(rec.get("rep")):
+        errors.append(f"'rep' must be a non-negative integer, got {rec.get('rep')!r}")
+    if not isinstance(rec.get("reason"), str) or not rec["reason"]:
+        errors.append("'reason' must be a non-empty string")
     return errors
 
 
@@ -548,6 +739,11 @@ def validate_manifest(manifest: dict[str, Any]) -> list[str]:
     for key in ("timestamp_utc", "grid", "grid_sha256", "host", "binaries", "revisions", "counts"):
         if key not in manifest:
             errors.append(f"manifest missing required field {key!r}")
+    if "host" in manifest and not isinstance(manifest.get("host"), dict):
+        errors.append("manifest.host must be a mapping")
+    gsha = manifest.get("grid_sha256")
+    if "grid_sha256" in manifest and (not isinstance(gsha, str) or len(gsha) != 64):
+        errors.append("manifest.grid_sha256 must be a 64-char hex sha256")
     bins = manifest.get("binaries")
     if not isinstance(bins, dict) or not bins:
         errors.append("manifest.binaries must be a non-empty mapping of build_id -> binary info")
@@ -557,10 +753,49 @@ def validate_manifest(manifest: dict[str, Any]) -> list[str]:
             if not isinstance(sha, str) or len(sha) != 64:
                 errors.append(f"manifest.binaries[{bid!r}].sha256 must be a 64-char hex sha256")
     revs = manifest.get("revisions") or {}
-    if not (revs.get("colmat") or {}).get("commit"):
+    colmat_rev_info = revs.get("colmat") if isinstance(revs, dict) else None
+    harness_rev_info = revs.get("harness") if isinstance(revs, dict) else None
+    colmat_commit = (colmat_rev_info or {}).get("commit") if isinstance(colmat_rev_info, dict) else None
+    harness_commit = (harness_rev_info or {}).get("commit") if isinstance(harness_rev_info, dict) else None
+    if not isinstance(colmat_commit, str) or not colmat_commit:
         errors.append("manifest.revisions.colmat.commit is required")
-    if not (revs.get("harness") or {}).get("commit"):
+    elif colmat_commit == UNKNOWN_REVISION and (colmat_rev_info or {}).get("matches_pin") is True:
+        errors.append("manifest.revisions.colmat.matches_pin cannot be true when commit is 'unknown'")
+    if not isinstance(harness_commit, str) or not harness_commit:
         errors.append("manifest.revisions.harness.commit is required")
+    grid = manifest.get("grid")
+    if isinstance(grid, dict):
+        if "noise_rule" in grid:
+            try:
+                _validate_noise_rule(grid["noise_rule"], "manifest.grid")
+            except GridError as exc:
+                errors.append(str(exc))
+        if "correctness" in grid:
+            try:
+                _validate_correctness(grid["correctness"], "manifest.grid")
+            except GridError as exc:
+                errors.append(str(exc))
+    cands = manifest.get("candidates")
+    if cands is not None:
+        if not isinstance(cands, list):
+            errors.append("manifest.candidates must be a list")
+        else:
+            for c in cands:
+                if not isinstance(c, dict):
+                    errors.append("manifest.candidates entries must be mappings")
+                    continue
+                if c.get("kind") not in SUPPORTED_CANDIDATE_KINDS:
+                    errors.append(
+                        f"manifest.candidates[{c.get('name')!r}] has unsupported kind {c.get('kind')!r} "
+                        f"(supported: {SUPPORTED_CANDIDATE_KINDS})"
+                    )
+                if c.get("build_id") != "pinned":
+                    errors.append(
+                        f"manifest.candidates[{c.get('name')!r}] has build_id={c.get('build_id')!r}; "
+                        f"stage 1 supports only 'pinned'"
+                    )
+                elif isinstance(bins, dict) and "pinned" not in bins:
+                    errors.append("manifest.binaries must contain 'pinned'")
     return errors
 
 
@@ -570,9 +805,13 @@ def validate_run_dir(run_dir: pathlib.Path, *, check_git: bool = False, root: pa
     errors: list[str] = []
     mpath = run_dir / "manifest.json"
     spath = run_dir / "samples.jsonl"
+    dpath = run_dir / "dropped.jsonl"
     if not mpath.exists():
         return [f"missing {mpath}"]
-    manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"invalid JSON in {mpath}: {exc}"]
     errors.extend(validate_manifest(manifest))
     if not spath.exists():
         errors.append(f"missing {spath}")
@@ -595,6 +834,26 @@ def validate_run_dir(run_dir: pathlib.Path, *, check_git: bool = False, root: pa
         if recorded_count is not None and recorded_count != count:
             errors.append(
                 f"manifest.counts.samples_written={recorded_count} disagrees with {count} records in samples.jsonl"
+            )
+    if dpath.exists():
+        drop_count = 0
+        with open(dpath, encoding="utf-8") as fh:
+            for lineno, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                drop_count += 1
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    errors.append(f"dropped.jsonl:{lineno}: invalid JSON: {exc}")
+                    continue
+                for err in validate_drop_record(rec):
+                    errors.append(f"dropped.jsonl:{lineno}: {err}")
+        recorded_drops = (manifest.get("counts") or {}).get("dropped_events")
+        if recorded_drops is not None and recorded_drops != drop_count:
+            errors.append(
+                f"manifest.counts.dropped_events={recorded_drops} disagrees with {drop_count} records in dropped.jsonl"
             )
     if check_git:
         from campaign_toolkit import descriptor, validate_run
@@ -678,7 +937,6 @@ def build_tune_binary(
     profile_name: str,
     target_cpu: str | None = None,
     target_features: str | None = None,
-    extra_features: str = "",
     build_profile: str = "release",
     root: pathlib.Path = ROOT,
 ) -> dict[str, Any]:
@@ -711,8 +969,6 @@ def build_tune_binary(
             cmd += ["--target-features", target_features]
         env = dict(os.environ)
         env["FBENCH_PYTHON"] = sys.executable
-        if extra_features:
-            env["FBENCH_FORK_EXTRA_FEATURES"] = extra_features
         subprocess.run(cmd, check=True, env=env)
         v = _parse_shell_vars(vars_path)
     finally:
@@ -816,7 +1072,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             colmat_commit, colmat_dirty = _git_rev_and_dirty(pathlib.Path(args.colmat_checkout))
             colmat_checkout_str = str(pathlib.Path(args.colmat_checkout).resolve())
         else:
-            colmat_commit = args.colmat_rev or pin_commit
+            rev_arg = (args.colmat_rev or "").strip()
+            colmat_commit = rev_arg if rev_arg else UNKNOWN_REVISION
             colmat_dirty = False
             colmat_checkout_str = str(args.colmat_checkout or "")
         build_info = {
@@ -908,6 +1165,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 "true" if harness_dirty else "false",
                 "--toolchain",
                 toolchain,
+                "--binary-sha256",
+                build_info["sha256"],
                 "--out",
                 str(samples_path),
                 "--dropped-out",
@@ -991,7 +1250,10 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 "features": build_info["colmat_features"],
                 "checkout": build_info["colmat_checkout"],
                 "pin_commit": pin_commit,
-                "matches_pin": build_info["colmat_commit"] == pin_commit,
+                "matches_pin": (
+                    build_info["colmat_commit"] != UNKNOWN_REVISION
+                    and build_info["colmat_commit"] == pin_commit
+                ),
             },
             "harness": {
                 "commit": harness_commit,
@@ -1059,7 +1321,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--checkout", dest="colmat_checkout", default=None, help="colmat-rs checkout (default: extern/colmat)")
     ap.add_argument("--upstream", dest="upstream_checkout", default=None, help="upstream faer checkout (default: extern/upstream-faer)")
     ap.add_argument("--binary", default=None, help="use an already-built tune_gemm binary instead of building")
-    ap.add_argument("--colmat-rev", default=None, help="colmat revision label when --binary is used without --checkout")
+    ap.add_argument(
+        "--colmat-rev",
+        default=None,
+        help="colmat revision label when --binary is used without --checkout (defaults to 'unknown', never the pin)",
+    )
     ap.add_argument("--build-profile", default="release", choices=("release", "debug"))
     ap.add_argument("--target-cpu", default=None, help="override compiler -C target-cpu (passed to build_for_faer_rev.sh)")
     ap.add_argument("--target-features", default=None, help="override compiler -C target-feature")
