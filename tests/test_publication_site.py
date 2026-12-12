@@ -298,7 +298,7 @@ class ThroughputPagesTest(unittest.TestCase):
         self.assertEqual(gen_site.machine_link('a-stray-machine', {}, {'a-stray-machine': []}),
                          'a-stray-machine')
         available = {PUBLISHED: [(('f64', 'f'), [{'svg': 'x'}])]}
-        self.assertIn('href="throughput-evo2-zen5-16c-f64-f.html"',
+        self.assertIn(f'href="throughput-{PUBLISHED}-f64-f.html"',
                       gen_site.machine_link(PUBLISHED, {}, available))
 
     def test_four_dataset_pages_and_a_short_landing_index(self):
@@ -552,8 +552,10 @@ class LandingPageTest(unittest.TestCase):
         published = self.index.split(f'<div class="tile" id="{PUBLISHED}">', 1)[1].split('<div class="tile"', 1)[0]
         self.assertIn('AMD Zen 5', published)
         self.assertIn('Ryzen AI MAX+ 395 &middot; 16 cores', published)
+        # the 16T row measures every core: it is listed with the machine and never counted
         self.assertRegex(published, r'<b>\d+ of 13 families compared</b> &middot; 1&ndash;8 threads &middot; '
                                     r'[0-9-]+ &middot; current pin')
+        self.assertIn('16T row measures every core (no observing CPU left); listed, not counted', published)
         # the os-shared 64T run is listed with its machine and never counted
         self.assertIn('64T os-shared run listed, not counted', tile)
         self.assertEqual(sorted({t for a in m['arms'] for t in a.manifest['threads']['counts']}), [16, 32, 60])
@@ -577,6 +579,12 @@ class LandingPageTest(unittest.TestCase):
         self.assertTrue(all(c['at'][3] != 112 for c in counted))
         self.assertEqual(sum(c['win'] + c['tie'] + c['lose'] for c in m['families'].values()),
                          len(counted))
+        evo2 = self.machines[PUBLISHED]
+        self.assertEqual(evo2['os_shared'], [16])
+        self.assertNotIn(16, evo2['threads'])
+        evo2_counted = [c for f in evo2['families'].values() for c in f['cells']]
+        self.assertTrue(evo2_counted)
+        self.assertTrue(all(c['at'][3] != 16 for c in evo2_counted))
 
     def test_a_below_baseline_run_applies_the_campaign_margin(self):
         fm = gen_site.family_matrix
