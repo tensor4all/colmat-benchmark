@@ -99,19 +99,17 @@ post-measurement power drift occurs, which exits `2`):
   is built with `CARGO_BUILD_JOBS=$(nproc)`, and `PINNED_EVIDENCE_DIR` is created per `SLURM_JOB_ID`
   (retaining failure/rejection evidence on disk, #192).
 
-## Profile placement status and unverified items
+## Profile placement status and output location
 
-- **`PINNED_PLACEMENT=allocated` vs current profile declarations**: `benchmarks/scripts/pinned.sh`,
-  `fbench` (`FBENCH_PLACEMENT=allocated` -> `<csv>.affinity` `placement: allocated`), and
-  `campaign_toolkit.allocation` already support `allocated` placement. However, both existing evo2
-  profiles (`evo2-zen5-16c` in pinned `campaign-toolkit` and `evo2-zen5-16c-smt-off` in
-  `benchmarks/profiles.yaml`) currently declare `placement: declared`, so `scripts/record_run.py`
-  will fail closed (`PINNED_PLACEMENT=allocated in the environment contradicts profile ...`) until an
-  `allocated` evo2 profile declaration is enabled once Slurm is live on `evo2`. Nothing silently
-  records `declared` / `pinned`.
-- **Not yet verified on live `evo2`**:
-  - actual `slurm.conf` (`MaxTime`, `PriorityTier` for `perf` vs `bench`, `--cpus-per-task=16` vs
-    SMT-on 32 CPUs if `slurm.conf` exposes 32 logical CPUs, `--exclusive`),
-  - live sysfs paths under Slurm cgroups and whether `scaling_max_freq=3000000` (from
-    `benchmarks/profiles.yaml:64-78`) still holds under the Slurm-managed `evo2` configuration,
-  - host-side paths for MKL, AOCL, and the Python venv.
+- **`placement: allocated` on `evo2-zen5-16c-smt-off` (#246)**: `evo2-zen5-16c-smt-off` in
+  `benchmarks/profiles.yaml` now declares `placement: allocated`, matching `scripts/evo2/common.sh`'s
+  unconditional `PINNED_PLACEMENT=allocated` export. `benchmarks/scripts/pinned.sh` launches each
+  thread row as `srun --ntasks=1 --cpus-per-task=<N> --exact` and `fbench` writes
+  `placement: allocated` into `<csv>.affinity`.
+- **Per-job output directory (`EVO2_OUTPUT_ROOT`)**: passing `EVO2_OUTPUT_ROOT=/bench-ram` mirrors
+  each job's newly recorded run directory to `/bench-ram/<job id>/data/results/...` and defaults
+  `PINNED_EVIDENCE_DIR` to `/bench-ram/<job id>/failed-evidence`.
+- **Stage 1 tuning sweep (`scripts/evo2/tune.sbatch`, #152)**: submits `scripts/tune_sweep.py`
+  under the same Slurm/host/power/idle/allocated-placement gates, writing output directly to
+  `/bench-ram/<job id>/tuning/gemm-f64` with per-row CPU frequency sampling and running
+  `scripts/tune_analyze.py` on the saved data.

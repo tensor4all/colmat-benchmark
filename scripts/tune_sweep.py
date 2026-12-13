@@ -29,6 +29,7 @@ import os
 import pathlib
 import platform
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -691,6 +692,15 @@ def validate_sample_record(rec: dict[str, Any]) -> list[str]:
     res = rec.get("residual")
     if isinstance(res, bool) or not isinstance(res, (int, float)) or not math.isfinite(float(res)) or res < 0:
         errors.append(f"residual must be a finite non-negative number, got {res!r}")
+    for fkey in ("freq_khz_min", "freq_khz_mean"):
+        if fkey in rec and rec[fkey] is not None:
+            fv = rec[fkey]
+            if isinstance(fv, bool) or not isinstance(fv, (int, float)) or not math.isfinite(float(fv)) or float(fv) <= 0:
+                errors.append(f"{fkey!r} must be null or a positive finite number, got {fv!r}")
+    if "temp_max_c" in rec and rec["temp_max_c"] is not None:
+        tv = rec["temp_max_c"]
+        if isinstance(tv, bool) or not isinstance(tv, (int, float)) or not math.isfinite(float(tv)):
+            errors.append(f"'temp_max_c' must be null or a finite number, got {tv!r}")
     return errors
 
 
@@ -862,6 +872,16 @@ def validate_run_dir(run_dir: pathlib.Path, *, check_git: bool = False, root: pa
         colmat_info = (manifest.get("revisions") or {}).get("colmat") or {}
         if colmat_info.get("commit"):
             validate_run.check_commit("library", colmat_info, errors)
+    freq = manifest.get("frequency")
+    if isinstance(freq, dict):
+        rows = freq.get("rows")
+        if isinstance(rows, dict):
+            for wkey, frow in rows.items():
+                if not isinstance(frow, dict):
+                    continue
+                for sfile in frow.get("samples") or []:
+                    if not (run_dir / sfile).exists():
+                        errors.append(f"frequency sidecar {sfile!r} for {wkey}T not in {run_dir}")
     return errors
 
 
@@ -1051,7 +1071,15 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
 
         record_run.require_host(profile_obj)
 
-    from campaign_toolkit import hostinfo
+    from campaign_toolkit import frequency, hostinfo
+
+    if effective_placement == "allocated":
+        if not (os.environ.get("SLURM_JOB_ID") and shutil.which("srun")):
+            raise SystemExit(
+                f"ERROR: profile {profile_name!r} has placement: allocated, which launches each "
+                "width pass with srun inside a Slurm job; SLURM_JOB_ID or srun is missing here. "
+                "Run inside a Slurm allocation or pass --unpinned for local smoke testing."
+            )
 
     boost = hostinfo.boost_decision(host_record.get("power"))
     if boost["disabled"] is False and not args.allow_boost:
@@ -1115,6 +1143,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
     env = _clean_measured_env(root, effective_placement, args.pinned_idle_seconds)
 
     observed_affinity: dict[str, dict[str, str]] = {}
+    frequency_rows: dict[str, dict[str, Any]] = {}
+    sampling_interval: float | None = None
     cells_by_width: dict[int, list[dict[str, Any]]] = {}
     for cell in cells:
         cells_by_width.setdefault(cell["width_requested"], []).append(cell)
@@ -1133,6 +1163,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             ]
             cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             affinity_file = out_dir / f"affinity-{width}T-rep{rep}.txt"
+            freq_file = out_dir / f"freq-{width}T-rep{rep}.csv"
+            prior_sample_lines = len(samples_path.read_text(encoding="utf-8").splitlines())
 
             inner_cmd = [
                 build_info["path"],
@@ -1176,13 +1208,28 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             ]
 
             guard_log = out_dir / f"guard-{width}T-rep{rep}.log"
+            cpus_spec = resolved_cpu_sets[str(width)]["measured"]
+            obs_spec = resolved_cpu_sets[str(width)]["observer"]
+            measured_cpu_ids = cpu_sets.parse_cpu_list(cpus_spec)
+            observer_cpu_ids = cpu_sets.parse_cpu_list(obs_spec) if obs_spec else []
             if args.unpinned:
                 cmd = inner_cmd
             else:
-                cpus = resolved_cpu_sets[str(width)]["measured"]
-                cmd = ["bash", str(pinned_sh), cpus, "--", *inner_cmd]
+                cmd = ["bash", str(pinned_sh), cpus_spec, "--", *inner_cmd]
 
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            sampler = frequency.Sampler(
+                measured_cpu_ids,
+                observer=observer_cpu_ids if not args.unpinned else (),
+            )
+            sampling_interval = sampler.interval
+            try:
+                sampler.start()
+                proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            finally:
+                sampler.stop()
+            frequency.write_samples(freq_file, sampler.samples)
+            cell_freq = frequency.summarise(sampler.samples)
+
             guard_log.write_text(proc.stderr, encoding="utf-8")
             cells_file.unlink(missing_ok=True)
             if proc.returncode != 0:
@@ -1192,6 +1239,58 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 )
             if str(width) not in observed_affinity:
                 observed_affinity[str(width)] = _parse_affinity_file(affinity_file)
+
+            # Annotate every JSONL sample row written in this (width, rep) pass with its
+            # sampled CPU frequency and temperature so every row carries frequency evidence.
+            all_lines = samples_path.read_text(encoding="utf-8").splitlines()
+            if len(all_lines) > prior_sample_lines:
+                freq_min = cell_freq["freq_khz"]["min"] if cell_freq.get("freq_khz") else None
+                freq_mean = cell_freq["freq_khz"]["mean"] if cell_freq.get("freq_khz") else None
+                temp_max = cell_freq.get("temp_max_c")
+                updated_lines = list(all_lines[:prior_sample_lines])
+                for raw_line in all_lines[prior_sample_lines:]:
+                    if not raw_line.strip():
+                        continue
+                    rec = json.loads(raw_line)
+                    rec["freq_khz_min"] = freq_min
+                    rec["freq_khz_mean"] = freq_mean
+                    rec["temp_max_c"] = temp_max
+                    updated_lines.append(json.dumps(rec, separators=(",", ":")))
+                samples_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+
+            frow = frequency_rows.setdefault(
+                str(width),
+                {
+                    "cpus": cpus_spec,
+                    "observer_cpus": obs_spec or None,
+                    "observer_source": resolved_cpu_sets[str(width)]["source"],
+                    "unobserved": (not obs_spec) or bool(args.unpinned),
+                    "min_freq_khz": profile_obj.get("min_freq_khz"),
+                    "samples": [],
+                    "cells": 0,
+                    "_samples": [],
+                },
+            )
+            frow["cells"] += 1
+            frow["samples"].append(freq_file.name)
+            frow["_samples"].extend(sampler.samples)
+
+    frequency_record: dict[str, Any] | None = None
+    if sampling_interval is not None and frequency_rows:
+        freq_summary_rows: dict[str, Any] = {}
+        for wkey, frow in frequency_rows.items():
+            raw_samples = frow.pop("_samples")
+            stats = frequency.summarise(raw_samples)
+            frow.update(stats)
+            floor = None if args.unpinned else frow["min_freq_khz"]
+            frow["status"], frow["problems"] = frequency.guard(floor, stats, cells=frow["cells"])
+            freq_summary_rows[wkey] = frow
+        frequency_record = {
+            "interval_s": sampling_interval,
+            "source": frequency.SOURCE,
+            "ok": all(not r["problems"] for r in freq_summary_rows.values()),
+            "rows": freq_summary_rows,
+        }
 
     dropped_records = [
         json.loads(line)
@@ -1234,6 +1333,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
         "placement": effective_placement,
         "cpu_sets": resolved_cpu_sets,
         "observed_affinity": observed_affinity,
+        **({"frequency": frequency_record} if frequency_record is not None else {}),
         "host": host_record,
         "boost_decision": boost,
         "toolchain": {
@@ -1305,6 +1405,16 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
         print(
             f"WARNING: {len(dropped_records)} candidate drop event(s) recorded in {dropped_path}",
             file=sys.stderr,
+        )
+    if frequency_record is not None and not frequency_record["ok"]:
+        details = [
+            f"{w}T: {p}"
+            for w, row in frequency_record["rows"].items()
+            for p in row.get("problems") or []
+        ]
+        raise SystemExit(
+            "ERROR: measured CPUs did not hold the profile's frequency floor:\n  "
+            + "\n  ".join(details)
         )
     return 0
 

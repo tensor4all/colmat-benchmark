@@ -977,6 +977,61 @@ with open(opts["--out"], "a") as fout:
                     samples, _ = tune_analyze.load_run_data(run_dir)
                     self.assertTrue(all(r["revisions"]["colmat"] == expected_commit for r in samples))
 
+    def test_runner_records_frequency_sidecar_manifest_and_per_row_fields(self):
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: unpinned\\n")
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 32, "n": 32, "k": 32, "shape_group": "square-small",
+        "row_stride": 1, "col_stride": 32, "strides": {{"a": [1, 32], "b": [1, 32], "c": [1, 32]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_freq.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            run_dir = tmp_path / "freq_run"
+            rc = tune_sweep.main(
+                [
+                    "--grid", str(GRID_PATH), "--profile", "evo2-zen5-16c", "--binary", str(stub),
+                    "--widths", "1", "--groups", "square-small", "--orders", "f",
+                    "--sets", "1", "--samples", "1", "--prime-ms", "0",
+                    "--unpinned", "--allow-host-mismatch", "--allow-boost",
+                    "--out", str(run_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue((run_dir / "freq-1T-rep0.csv").exists())
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("frequency", manifest)
+            self.assertIn("1", manifest["frequency"]["rows"])
+            self.assertEqual(manifest["frequency"]["rows"]["1"]["samples"], ["freq-1T-rep0.csv"])
+            samples, _ = tune_analyze.load_run_data(run_dir)
+            self.assertEqual(len(samples), 1)
+            self.assertIn("freq_khz_min", samples[0])
+            self.assertIn("freq_khz_mean", samples[0])
+            self.assertIn("temp_max_c", samples[0])
+            prov = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov.status, "valid")
+            self.assertIsNotNone(prov.frequency)
+            analysis = tune_analyze.analyze_records(samples, provenance=prov)
+            report = tune_analyze.format_report(analysis)
+            self.assertIn("frequency ok=", report)
+
 
 if __name__ == "__main__":
     unittest.main()

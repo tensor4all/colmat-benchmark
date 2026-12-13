@@ -60,6 +60,7 @@ class RunProvenance:
     binaries: dict[str, Any] | None = None
     noise_rule: dict[str, Any] | None = None
     correctness: dict[str, Any] | None = None
+    frequency: dict[str, Any] | None = None
     dropped_candidates: tuple[dict[str, Any], ...] = ()
 
     @property
@@ -80,6 +81,7 @@ class RunProvenance:
             "revisions": self.revisions,
             "toolchain": self.toolchain,
             "binaries": self.binaries,
+            "frequency": self.frequency,
             "dropped_candidates": list(self.dropped_candidates),
             "dropped_candidates_count": len(self.dropped_candidates),
         }
@@ -329,6 +331,7 @@ def load_run_provenance(path: pathlib.Path) -> RunProvenance:
         binaries=binaries,
         noise_rule=grid.get("noise_rule"),
         correctness=grid.get("correctness"),
+        frequency=manifest.get("frequency"),
         dropped_candidates=dropped_candidates,
     )
 
@@ -897,6 +900,20 @@ def format_report(analysis: dict[str, Any]) -> str:
             f"provenance=valid grid={prov.get('grid_id')} profile={prov.get('profile')} "
             f"placement={prov.get('placement')} colmat={colmat_rev} harness={harness_rev}"
         )
+        freq = prov.get("frequency")
+        if isinstance(freq, dict) and isinstance(freq.get("rows"), dict):
+            parts = []
+            for wkey in sorted(freq["rows"], key=lambda x: int(x) if str(x).isdigit() else 0):
+                frow = freq["rows"][wkey]
+                fk = frow.get("freq_khz")
+                if isinstance(fk, dict) and fk.get("min") is not None:
+                    parts.append(
+                        f"{wkey}T:min={fk['min']/1e6:.3f}GHz/mean={fk['mean']/1e6:.3f}GHz"
+                        f"({frow.get('status', '?')})"
+                    )
+                else:
+                    parts.append(f"{wkey}T:unreadable({frow.get('status', '?')})")
+            lines.append(f"frequency ok={freq.get('ok')} " + " ".join(parts))
     else:
         reason = "; ".join(prov.get("errors") or []) or prov["status"]
         lines.append(f"provenance={prov['status']} ({reason})")

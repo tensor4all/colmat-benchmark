@@ -52,10 +52,10 @@ profiles:
   # `campaign-toolkit` revision in `requirements.txt`.
   - name: evo2-zen5-16c-smt-off
     role: measurement
-    # placement (#176): `declared` = pinned.sh taskset-pins each row to its list; the page says
-    # "declared set". This host is not scheduled by Slurm, so an absent placement (which resolves
-    # to `allocated`) would be refused outside a Slurm job.
-    placement: declared
+    # placement (#176, #246): `allocated` = pinned.sh launches each row as
+    # `srun --ntasks=1 --cpus-per-task=<threads> --exact` inside an evo2 Slurm job
+    # (scripts/evo2/run.sbatch) and the sidecar reads the scheduler's CPU set back.
+    placement: allocated
     description: >-
       AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical / 16 logical
       cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`, every CPU's
