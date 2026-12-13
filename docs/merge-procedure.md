@@ -12,8 +12,9 @@ published afterwards. A merge is not an adoption claim about cells nobody measur
 
 ## Preconditions
 
-1. **The branch is a descendant of `main`** - `git rev-list --count <branch>..main` is 0. If it is
-   not, rebase first; never merge a branch whose base predates `main`.
+1. **Update a PR branch from `main` only when GitHub reports a conflict.** Do not merge or rebase
+   `main` into a green, approved PR merely because `main` has advanced. A new head requires CI
+   and review again.
 2. **The correctness gate passes** - `cargo test -p colmat --lib` in the branch checkout, with the
    same pass/ignore count as `main` plus the tests the change adds. The change's own focused tests
    are part of this gate, not a substitute for it.
