@@ -18,8 +18,10 @@ nobody measured.
    protection `strict` is `false` (off) on every branch, so a PR branch carries no obligation to
    carry `main`'s head and does not need to be a descendant of `main` before merging. Do not merge
    or rebase `main` into a green, approved PR: a new head needs CI and a review again. Instead,
-   `main` is guarded **after** the merge — a new head is not forced before the merge, and post-merge
-   CI together with the post-merge tree-hash check in precondition 3 guard `main` once the PR lands.
+   `main` is guarded **after** the merge — a new head is not forced before the merge: the lead that
+   merged the PR watches the push CI on `main` for the merge commit, reports a red `main` in the
+   lead's own room with the run id and the PR it came from, and reverts the PR if `main` is not
+   green again within one hour (alongside the post-merge tree-hash check in precondition 3).
 2. **The correctness gate passes** - `cargo test -p colmat --lib` in the branch checkout, with the
    same pass/ignore count as `main` plus the tests the change adds. The change's own focused tests
    are part of this gate, not a substitute for it.
@@ -76,11 +78,13 @@ three collateral cells of families the change cannot reach.
   (precondition 1). When the branch happens to be a descendant of `main`, a fast-forward makes the
   measured tree identical to the merged tree; when `main` has advanced without conflict, merging
   produces a merge commit on `main` instead — do not rebase or merge `main` into the PR branch
-  beforehand just to get a fast-forward. Either way, `main` is guarded **after** the merge: confirm
-  the merged commit's measured-path tree hashes with `scripts/candidate_compare.py --merged-commit
-  <merged-rev>` (precondition 3) and let post-merge CI verify `main`; if `main` moved on a measured
-  path, precondition 3 refuses the comparison and only the cells depending on that path are
-  re-measured on `main` rather than assumed.
+  beforehand just to get a fast-forward. Either way, `main` is guarded **after** the merge: the lead
+  that merged the PR watches the push CI on `main` for the merge commit, reports a red `main` in the
+  lead's own room with the run id and the PR it came from, and reverts the PR if `main` is not green
+  again within one hour; confirm the merged commit's measured-path tree hashes with
+  `scripts/candidate_compare.py --merged-commit <merged-rev>` (precondition 3), and if `main` moved
+  on a measured path, precondition 3 refuses the comparison and only the cells depending on that
+  path are re-measured on `main` rather than assumed.
 - Record in `PATCHSET.md` and the campaign worklog: the measured commit (and the merged commit on
   `main` when the merge is not a fast-forward), the tree hashes, the target and guard results, the
   run directories that carry them, and the date. An entry without its run directory is not a record.
