@@ -98,6 +98,32 @@ decision, and removing a family from the exclusion is an edit to `vendor_familie
 The 276 / 27 figures are recomputed from the two run directories above with `scripts/gen_comparison.py`'s
 loader (`vendor_arm`); they are not asserted by any test.
 
+**Exception: `colmat-sylvester` keeps every family on the OpenBLAS arm.** Its suite declares no
+`vendor_families`, so OpenBLAS measures `trsyl`, `sylvester` and `continuous_lyapunov` like MKL and AOCL.
+OpenBLAS is the intended yardstick there: colmat's `?trsyl3` is a port of the reference `dtrsyl3.f`
+as shipped in OpenBLAS's `lapack-netlib` (colmat-rs `trsyl3.rs` provenance: LAPACK 3.12.0, OpenBLAS
+`791b02a1`), so OpenBLAS runs the algorithm itself and not just a tuned vendor's. The
+`openblas-src` crate (0.10.16 in `Cargo.lock`) bundles OpenBLAS 0.3.32, whose built archive defines both
+`LAPACKE_?trsyl3_work`; `xTRSYL3` and its LAPACKE wrappers are in LAPACK since 3.11.0. The #111 argument (a slower baseline costing run time) is made for the dense kernels and
+does not carry over; the suite is small (kernel sizes to 1024, drivers to 512, f64/c64, column-major).
+The suite is outside the seven required pages (`benchmark-set.md`), so the exception changes no page that
+counts. **A `colmat-sylvester` OpenBLAS build needs `VENDOR_TRSYL3=yes`** (the build script defaults OpenBLAS to `no`, because it cannot probe an archive it has not built; run `nm` on the built archive for `LAPACKE_dtrsyl3_work` and `LAPACKE_ztrsyl3_work` first). **The operator checks `binding.trsyl3=bound` in the run's `binary-info.txt`**: a probe that wrongly said `no` on MKL or AOCL drops the vendor `blocked` row silently (absent, not `skipped`). `?trsyl3` is bound per arm only where the linked library defines it (`fbench info`,
+`binding.trsyl3`; `scripts/build_for_faer_rev.sh` probes it for MKL and AOCL, OpenBLAS is set by hand as above), and a vendor `blocked` cell is absent where
+it does not.
+Each vendor `blocked` cell records what `?trsyl3`'s own `LDSWORK = -1` query returned for its `(m, n)` in the
+CSV's last column, `vendor_workspace` (`ldswork=…;swork_cols=…`, plus `;iwork=…` for `dtrsyl3`), so a reader sees
+the vendor's tile counts instead of inferring them. The column is empty on every other cell, and the note stays
+`blocked`: the note is part of the join key (`KEY` in `scripts/gen_comparison.py`), so a widened note would drop the
+pair from the page. It is not in `csv_columns` (`benchmarks/campaign.yaml`), which lists required columns and would
+then refuse every run recorded before it.
+Runs recorded before the column have none, and every reader treats a missing `vendor_workspace` as empty: the
+comparison page reads its columns by name and never reads this one, and the pinned toolkit refuses only a missing
+*required* column (`tests/test_comparison.py` pins both: old and new CSVs load to the same cells, and a page joining
+an old arm with a new one is byte-identical to the page of two old arms). `fbench/tests/child_cells.rs` pins the writer:
+the real binary's CSV ends in `vendor_workspace`, every row is as wide as the header, and a workspace a variant
+reports lands on that variant's row only. The non-empty value from a *real* vendor `?trsyl3` op needs a vendor build,
+so it is first seen on the recording host.
+
 The regime/family rows for the colmat perf issues are two suites of their own, not runs of
 `colmat-kernels` (the toolkit reads one run spec per suite, `runs[0]`, so a second `runs:` entry
 would never be recorded): `colmat-kernels-regimes` (`svd-full`, `svd-thin-small`, `eig-schur`,

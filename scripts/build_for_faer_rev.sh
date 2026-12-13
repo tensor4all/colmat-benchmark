@@ -338,6 +338,44 @@ PC
     echo "ERROR: unknown --vendor '$VENDOR'; this harness knows openblas, mkl, aocl and none" >&2; exit 1 ;;
 esac
 
+# ------------------------------------------------------- vendor ?trsyl3 (in LAPACK since 3.11.0)
+# The harness binds the vendor's `LAPACKE_?trsyl3_work` only when the library defines it
+# (`fbench` feature `vendor-trsyl3`): a symbol the library lacks fails the link of the whole binary,
+# not one cell, so it is probed here and not skipped at run time. MKL and AOCL are probed in the
+# shared objects the harness links; the OpenBLAS arm is built from source (`openblas-src`) and is
+# not probed: it defaults to `no` and `VENDOR_TRSYL3=yes` opts in (an OpenBLAS that lacks the symbol
+# fails the link loudly with the undefined `LAPACKE_dtrsyl3_work`, it does not measure something else). `VENDOR_TRSYL3=yes|no` overrides the probe; the result is recorded in `BUILD_ENV`.
+VENDOR_TRSYL3="${VENDOR_TRSYL3:-}"
+probe_trsyl3() {
+    # $@: shared objects; succeeds when any defines the symbol
+    local lib
+    for lib in "$@"; do
+        [[ -f "$lib" ]] || continue
+        local syms; syms="$(nm -D --defined-only "$lib" 2>/dev/null)"
+        # both are bound by the `vendor-trsyl3` feature
+        if grep -q ' T LAPACKE_dtrsyl3_work$' <<<"$syms" && grep -q ' T LAPACKE_ztrsyl3_work$' <<<"$syms"; then return 0; fi
+    done
+    return 1
+}
+if [[ -z "$VENDOR_TRSYL3" ]]; then
+    case "$VENDOR" in
+      mkl)     probe_trsyl3 "$MKLROOT"/lib/libmkl_intel_lp64.so* "$MKLROOT"/lib/libmkl_core.so* \
+                   && VENDOR_TRSYL3=yes || VENDOR_TRSYL3=no ;;
+      aocl)    probe_trsyl3 "$AOCL_ROOT"/lib_LP64/libflame.so* && VENDOR_TRSYL3=yes || VENDOR_TRSYL3=no ;;
+      # the bundled OpenBLAS is not probeable before it is built, and this script serves every suite: a
+      # guess of `yes` that is wrong would stop the colmat-kernels OpenBLAS build from linking. So the
+      # default is `no`; set VENDOR_TRSYL3=yes for a colmat-sylvester build after `nm` on the built
+      # archive shows both LAPACKE_?trsyl3_work (openblas-src 0.10.16 in Cargo.lock).
+      openblas) VENDOR_TRSYL3=no ;;
+      *)       VENDOR_TRSYL3=no ;;
+    esac
+fi
+if [[ "$VENDOR_TRSYL3" == "yes" && "$VENDOR" != "none" ]]; then
+    FEATURES="${FEATURES:+$FEATURES,}fbench/vendor-trsyl3"
+fi
+VENDOR_BUILD_ENV="$VENDOR_BUILD_ENV vendor_trsyl3=$VENDOR_TRSYL3"
+# ------------------------------------------------------------------------------
+
 # ------------------------------------------------------------ fork API generation
 # Only the current generation is buildable (colmat-benchmark#61): `ParShape` workspace queries and
 # the threadteam team route, which are the harness's default features. A checkout from before that
@@ -347,6 +385,17 @@ bash "$(dirname "${BASH_SOURCE[0]}")/check_fork_generation.sh" "$FORK_DIR" || ex
 FORK_API="parshape"
 TEAM_API="threadteam"
 FEATURES="${FEATURES:+$FEATURES,}fbench/fork-par-shape,fbench/fork-team"
+# The Sylvester solvers (colmat-rs#325). Read from the checkout like the generations above: a
+# checkout that has `sylvester_from_schur_real` turns on `fork-sylvester`, so the `trsyl`,
+# `sylvester` and `continuous_lyapunov` families have a colmat row; an earlier checkout (the
+# `pins/colmat.rev` revision among them) leaves it off, builds exactly as before, and the colmat
+# cells of those families are `skipped` in the run's own CSV.
+if grep -rq 'pub fn sylvester_from_schur_real' "$FORK_DIR/faer/src/linalg/evd/" 2>/dev/null; then
+    SYLVESTER_API="present"
+    FEATURES="${FEATURES:+$FEATURES,}fbench/fork-sylvester"
+else
+    SYLVESTER_API="absent"
+fi
 if [[ -n "$FORK_EXTRA" ]]; then
     IFS=, read -ra extra_list <<< "$FORK_EXTRA"
     for f in "${extra_list[@]}"; do FEATURES="${FEATURES:+$FEATURES,}colmat/$f"; done
@@ -424,6 +473,7 @@ lock_sha="$(sha256sum "$target/Cargo.lock.resolved" | cut -d' ' -f1)"
     printf 'BUILD_VENDOR=%q\n' "$VENDOR"
     printf 'BUILD_FORK_API=%q\n' "$FORK_API"
     printf 'BUILD_TEAM_API=%q\n' "$TEAM_API"
+    printf 'BUILD_SYLVESTER_API=%q\n' "$SYLVESTER_API"
     printf 'BUILD_LOCK_SHA256=%q\n' "$lock_sha"
     printf 'BUILD_TARGET_CPU=%q\n' "$BUILD_TARGET_CPU"
     printf 'BUILD_TARGET_FEATURES=%q\n' "$BUILD_TARGET_FEATURES"
