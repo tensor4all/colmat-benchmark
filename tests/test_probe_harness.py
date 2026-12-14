@@ -714,6 +714,33 @@ class TestProbeRecordSchema(unittest.TestCase):
         self.assertEqual(probe_record.validate_probe_record(good_rm), [])
         self.assertEqual(probe_grid.check_record_against_grid(good_rm, t3_grid), [])
 
+        # String transpose flag ("T") on col-major order flips effective order to row-major consistently.
+        good_trans_str = _base_t3_record(
+            m=64,
+            n=64,
+            k=64,
+            row_stride=64,
+            col_stride=1,
+            strides={"a": [64, 1], "b": [64, 1], "c": [64, 1]},
+            layout_class="row-major",
+            flags={"order": "f", "ld_pad": 0, "transpose": "T"},
+        )
+        self.assertEqual(probe_record.validate_probe_record(good_trans_str), [])
+
+        # Single-sided col_stride mismatch (row_stride=None) is also rejected.
+        bad_half_stride = _base_t3_record(
+            m=64,
+            n=64,
+            k=64,
+            row_stride=None,
+            col_stride=72,
+            strides={"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+            layout_class="col-major",
+            flags={},
+        )
+        errs_half = probe_record.validate_probe_record(bad_half_stride)
+        self.assertTrue(any("col_stride" in e for e in errs_half), errs_half)
+
         # Consistent padded & pow2 layouts pass schema validation.
         good_padded = _base_timing_record(
             m=512,

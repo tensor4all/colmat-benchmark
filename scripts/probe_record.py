@@ -603,10 +603,13 @@ def _validate_layout_consistency(
     cs: Any,
     flags: Any,
     errors: list[str],
-) -> None:
-    """Cross-check declared `layout_class` against `strides`, `row_stride`/`col_stride`, and `flags`."""
+) -> bool | None:
+    """Cross-check declared `layout_class` against `strides`, `row_stride`/`col_stride`, and `flags`.
+
+    Returns the parsed transpose flag (`True`/`False`/`None`) when `flags` is a mapping.
+    """
     if lc not in LAYOUT_CLASSES:
-        return
+        return None
 
     col_classes = ("col-major", "col-major-padded", "col-major-pow2")
     row_classes = ("row-major", "row-major-padded", "row-major-pow2")
@@ -616,7 +619,7 @@ def _validate_layout_consistency(
     if lc == "none":
         if (isinstance(strides, dict) and bool(strides)) or rs is not None or cs is not None:
             errors.append("layout_class='none' contradicts non-null matrix strides")
-        return
+        return None
 
     m, n = rec.get("m"), rec.get("n")
     op_shapes = operand_shapes_for_record(rec) if strides_valid else {}
@@ -758,10 +761,10 @@ def _validate_layout_consistency(
 
     # 2. Cross-check layout_class against flags (order, layout, ld_pad, contiguous, transpose).
     if flags is None:
-        return
+        return None
     if not isinstance(flags, dict):
         errors.append(f"flags must be null or a mapping, got {type(flags).__name__}")
-        return
+        return None
 
     if "ld_pad" in flags and flags["ld_pad"] is not None:
         ld_pad_val = flags["ld_pad"]
@@ -838,6 +841,8 @@ def _validate_layout_consistency(
             else:
                 errors.append(f"unsupported flags.layout={raw_layout!r}")
 
+    return is_transposed
+
 
 def _validate_matrix_fields(rec: dict[str, Any], rule: ClassRule, errors: list[str]) -> None:
     dtype = rec.get("dtype")
@@ -898,30 +903,43 @@ def _validate_matrix_fields(rec: dict[str, Any], rule: ClassRule, errors: list[s
         errors.append(f"row_stride must be null or a positive integer, got {rs!r}")
     if cs is not None and not _is_pos_int(cs):
         errors.append(f"col_stride must be null or a positive integer, got {cs!r}")
-    if strides_valid and isinstance(strides, dict) and _is_pos_int(rs) and _is_pos_int(cs):
-        ref_pair = strides.get("c") if "c" in strides else (strides.get("a") if len(strides) == 1 else None)
-        if ref_pair is not None and [rs, cs] != ref_pair:
-            errors.append(f"(row_stride, col_stride)=({rs}, {cs}) disagrees with strides {ref_pair}")
+    if strides_valid and isinstance(strides, dict):
+        ref_pair = (
+            strides.get("c")
+            if "c" in strides
+            else (next(iter(strides.values())) if len(strides) == 1 else None)
+        )
+        if ref_pair is not None:
+            if _is_pos_int(rs) and _is_pos_int(cs) and [rs, cs] != ref_pair:
+                errors.append(f"(row_stride, col_stride)=({rs}, {cs}) disagrees with strides {ref_pair}")
+            elif _is_pos_int(rs) and not _is_pos_int(cs) and rs != ref_pair[0]:
+                errors.append(f"row_stride ({rs}) disagrees with strides {ref_pair}")
+            elif _is_pos_int(cs) and not _is_pos_int(rs) and cs != ref_pair[1]:
+                errors.append(f"col_stride ({cs}) disagrees with strides {ref_pair}")
 
     # Cross-check GEMM strides when colmat-tune/1 flags.{order, ld_pad} are present.
     flags = rec.get("flags")
-    _validate_layout_consistency(rec, lc, strides, strides_valid, rs, cs, flags, errors)
+    is_transposed = _validate_layout_consistency(rec, lc, strides, strides_valid, rs, cs, flags, errors)
 
     if (
         strides_valid
         and isinstance(strides, dict)
         and all(op in strides for op in ("a", "b", "c"))
         and isinstance(flags, dict)
-        and flags.get("order") in ("f", "c")
+        and isinstance(flags.get("order"), str)
         and _is_pos_int(m)
         and _is_pos_int(n)
         and _is_pos_int(k)
     ):
+        ord_norm = flags["order"].strip().lower()
+        base_order = (
+            "f"
+            if ord_norm in ("f", "col", "col-major")
+            else ("c" if ord_norm in ("c", "row", "row-major") else None)
+        )
         ld_pad = flags.get("ld_pad", 0)
-        if _is_nonneg_int(ld_pad):
-            eff_order = flags["order"]
-            if flags.get("transpose") is True or flags.get("transposed") is True:
-                eff_order = "c" if eff_order == "f" else "f"
+        if base_order is not None and _is_nonneg_int(ld_pad):
+            eff_order = ("c" if base_order == "f" else "f") if is_transposed is True else base_order
             expected = tune_sweep.strides_for(m, n, k, eff_order, ld_pad)
             for op in ("a", "b", "c"):
                 if strides[op] != expected[op]:
