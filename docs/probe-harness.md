@@ -34,8 +34,10 @@ One flat JSON object per record (no per-class schema forks; class-specific requi
   (mandatory canonical lowercase slug on every record; never absent, `"unknown"`, or `"native"`),
   `isa`, `kernel` (required for `K1`–`K3`, `S1`, `S2`), `revisions` (`harness` plus `colmat` or
   paired `base` and `candidate`, all 40-character lowercase hex SHAs; short SHAs, `"unknown"`,
-  uppercase hex, and missing keys are refused), `toolchain` (`-C target-cpu=native` is refused),
-  `binary_sha256` (64-char hex or `null` for legacy imports; non-null enforced with `--strict-sha`).
+  uppercase hex, `*_dirty: true` on native records, and missing keys are refused), `toolchain`
+  (`-C target-cpu=native` in `rustc`, `target_cpu`, `rustflags`, etc. is refused),
+  `binary_sha256` (required 64-char hex on native records; `null` is only permitted on legacy
+  imports unless `--strict-sha` is set).
 - **Measurement gate evidence (fail closed on timing records):**
   - `slurm_job_id` (or `slurm.job_id`): required positive Slurm job id (e.g. `"4242"` or `"4242_1"`)
     naming the `sbatch` allocation that produced the measurement.

@@ -202,6 +202,10 @@ def _is_nonneg_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) >= 0.0
 
 
+def _is_pos_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) > 0.0
+
+
 def _is_nonempty_str(v: Any) -> bool:
     return isinstance(v, str) and bool(v.strip())
 
@@ -341,27 +345,50 @@ def summarize_timing(
     return timing
 
 
+def _has_native_target_flag(val: Any) -> bool:
+    """Return True if a flag string or list of flag tokens specifies `-C target-cpu=native`."""
+    if isinstance(val, str):
+        return bool(NATIVE_CPU_RE.search(val.replace("\x1f", " ")))
+    if isinstance(val, (list, tuple)):
+        parts = [x.replace("\x1f", " ") for x in val if isinstance(x, str)]
+        return bool(parts and NATIVE_CPU_RE.search(" ".join(parts)))
+    return False
+
+
 def _check_no_native_target(rec: dict[str, Any], errors: list[str]) -> None:
     """Refuse records produced by `-C target-cpu=native` builds."""
     tc = rec.get("toolchain")
     if isinstance(tc, str):
-        if NATIVE_CPU_RE.search(tc):
+        if _has_native_target_flag(tc):
             errors.append("toolchain names target-cpu=native; numbers from -C target-cpu=native builds are forbidden")
     elif isinstance(tc, dict):
         tcpu = tc.get("target_cpu")
         if isinstance(tcpu, str) and tcpu.strip().lower() == "native":
             errors.append("toolchain.target_cpu='native'; numbers from -C target-cpu=native builds are forbidden")
-        rustc = tc.get("rustc")
-        if isinstance(rustc, str) and NATIVE_CPU_RE.search(rustc):
-            errors.append("toolchain.rustc names target-cpu=native; numbers from -C target-cpu=native builds are forbidden")
+        for key, val in tc.items():
+            if key == "target_cpu":
+                continue
+            if _has_native_target_flag(val):
+                errors.append(
+                    f"toolchain.{key} names target-cpu=native; numbers from -C target-cpu=native builds are forbidden"
+                )
     top_tcpu = rec.get("target_cpu")
     if isinstance(top_tcpu, str) and top_tcpu.strip().lower() == "native":
         errors.append("target_cpu='native'; numbers from -C target-cpu=native builds are forbidden")
+    if _has_native_target_flag(rec.get("rustflags")):
+        errors.append("rustflags names target-cpu=native; numbers from -C target-cpu=native builds are forbidden")
     flags = rec.get("flags")
     if isinstance(flags, dict):
         ftcpu = flags.get("target_cpu")
         if isinstance(ftcpu, str) and ftcpu.strip().lower() == "native":
             errors.append("flags.target_cpu='native'; numbers from -C target-cpu=native builds are forbidden")
+        for key, val in flags.items():
+            if key == "target_cpu":
+                continue
+            if _has_native_target_flag(val):
+                errors.append(
+                    f"flags.{key} names target-cpu=native; numbers from -C target-cpu=native builds are forbidden"
+                )
 
 
 def _validate_placement(placement: Any, rule: ClassRule, errors: list[str]) -> None:
@@ -400,24 +427,54 @@ def _validate_timing(timing: Any, rule: ClassRule, errors: list[str]) -> None:
     if not isinstance(timing, dict):
         errors.append(f"timing class {rule.probe_class!r} requires a 'timing' mapping")
         return
-    for key in ("median_ns", "iqr_ns", "min_ns"):
-        if not _is_nonneg_num(timing.get(key)):
-            errors.append(f"timing.{key} must be a finite non-negative number, got {timing.get(key)!r}")
-    if _is_nonneg_num(timing.get("min_ns")) and _is_nonneg_num(timing.get("median_ns")):
-        if float(timing["min_ns"]) > float(timing["median_ns"]) + 1e-9:
-            errors.append(
-                f"timing.min_ns ({timing['min_ns']}) exceeds timing.median_ns ({timing['median_ns']})"
-            )
+    for key in ("median_ns", "min_ns"):
+        if not _is_pos_num(timing.get(key)):
+            errors.append(f"timing.{key} must be a finite positive number (> 0), got {timing.get(key)!r}")
+    if not _is_nonneg_num(timing.get("iqr_ns")):
+        errors.append(f"timing.iqr_ns must be a finite non-negative number, got {timing.get('iqr_ns')!r}")
+
+    has_min = _is_pos_num(timing.get("min_ns"))
+    has_med = _is_pos_num(timing.get("median_ns"))
+    has_iqr = _is_nonneg_num(timing.get("iqr_ns"))
+    if has_min and has_med and float(timing["min_ns"]) > float(timing["median_ns"]) + 1e-9:
+        errors.append(
+            f"timing.min_ns ({timing['min_ns']}) exceeds timing.median_ns ({timing['median_ns']})"
+        )
+
     q25, q75 = timing.get("q25_ns"), timing.get("q75_ns")
-    if q25 is not None and not _is_nonneg_num(q25):
-        errors.append(f"timing.q25_ns must be a finite non-negative number, got {q25!r}")
-    if q75 is not None and not _is_nonneg_num(q75):
-        errors.append(f"timing.q75_ns must be a finite non-negative number, got {q75!r}")
-    if _is_nonneg_num(q25) and _is_nonneg_num(q75) and float(q25) > float(q75) + 1e-9:
-        errors.append(f"timing.q25_ns ({q25}) exceeds timing.q75_ns ({q75})")
+    has_q25 = False
+    has_q75 = False
+    if q25 is not None:
+        if not _is_pos_num(q25):
+            errors.append(f"timing.q25_ns must be a finite positive number (> 0), got {q25!r}")
+        else:
+            has_q25 = True
+    if q75 is not None:
+        if not _is_pos_num(q75):
+            errors.append(f"timing.q75_ns must be a finite positive number (> 0), got {q75!r}")
+        else:
+            has_q75 = True
+    if has_min and has_q25 and float(timing["min_ns"]) > float(q25) + 1e-9:
+        errors.append(f"timing.min_ns ({timing['min_ns']}) exceeds timing.q25_ns ({q25})")
+    if has_q25 and has_med and float(q25) > float(timing["median_ns"]) + 1e-9:
+        errors.append(f"timing.q25_ns ({q25}) exceeds timing.median_ns ({timing['median_ns']})")
+    if has_med and has_q75 and float(timing["median_ns"]) > float(q75) + 1e-9:
+        errors.append(f"timing.median_ns ({timing['median_ns']}) exceeds timing.q75_ns ({q75})")
+    if has_q25 and has_q75:
+        if float(q25) > float(q75) + 1e-9:
+            errors.append(f"timing.q25_ns ({q25}) exceeds timing.q75_ns ({q75})")
+        elif has_iqr:
+            expected_iqr = float(q75) - float(q25)
+            iqr_val = float(timing["iqr_ns"])
+            iqr_tol = max(1e-6, 1e-6 * max(abs(expected_iqr), abs(iqr_val)))
+            if abs(iqr_val - expected_iqr) > iqr_tol:
+                errors.append(
+                    f"timing.iqr_ns ({timing['iqr_ns']}) disagrees with timing.q75_ns - timing.q25_ns ({expected_iqr})"
+                )
+
     rep_meds = timing.get("rep_medians_ns")
-    if not isinstance(rep_meds, list) or not rep_meds or any(not _is_nonneg_num(x) for x in rep_meds):
-        errors.append("timing.rep_medians_ns must be a non-empty list of finite non-negative numbers")
+    if not isinstance(rep_meds, list) or not rep_meds or any(not _is_pos_num(x) for x in rep_meds):
+        errors.append("timing.rep_medians_ns must be a non-empty list of finite positive numbers (> 0)")
     sc = timing.get("sample_count")
     if sc is not None and not _is_pos_int(sc):
         errors.append(f"timing.sample_count must be null or a positive integer, got {sc!r}")
@@ -675,6 +732,10 @@ def _validate_revisions(
         if k.endswith("_dirty"):
             if not isinstance(v, bool):
                 errors.append(f"revisions.{k} must be a boolean, got {v!r}")
+            elif not legacy and v is True:
+                errors.append(
+                    f"revisions.{k}=true is refused on native records (dirty worktrees are not valid evidence)"
+                )
             continue
         if legacy_driver and k not in ("colmat", "base", "candidate"):
             if not isinstance(v, str) or not LEGACY_DRIVER_HEX_RE.match(v):
@@ -852,8 +913,11 @@ def validate_probe_record(
     else:
         bsha = rec["binary_sha256"]
         if bsha is None:
-            if strict_binary_sha256:
-                errors.append("binary_sha256 must be a 64-char hex sha256 (null refused in strict mode)")
+            if strict_binary_sha256 or not legacy:
+                errors.append(
+                    "binary_sha256 must be a 64-char hex sha256 on native records "
+                    "(null is only permitted for legacy imports)"
+                )
         elif not isinstance(bsha, str) or not HEX64_RE.match(bsha):
             errors.append(f"binary_sha256 must be null or a 64-char hex sha256, got {bsha!r}")
 
@@ -1001,8 +1065,11 @@ def _colmat_tune_group_to_probe(
         out["ns"] = first["ns"]
     if isinstance(manifest, dict):
         tc_meta = manifest.get("toolchain")
-        if isinstance(tc_meta, dict) and tc_meta.get("target_cpu") is not None:
-            out["target_cpu"] = tc_meta["target_cpu"]
+        if isinstance(tc_meta, dict):
+            if tc_meta.get("target_cpu") is not None:
+                out["target_cpu"] = tc_meta["target_cpu"]
+            if tc_meta.get("rustflags") is not None:
+                out["rustflags"] = tc_meta["rustflags"]
         _propagate_manifest_gate_fields(manifest, out)
     return out
 
@@ -1522,13 +1589,7 @@ def detect_probe_source_schema(path: pathlib.Path) -> str | None:
 def _check_run_manifest_status(path: pathlib.Path) -> list[str]:
     """Check sibling/directory `manifest.json` or `run.yaml` for failed/superseded status or failed_cells."""
     errors: list[str] = []
-    run_dir: pathlib.Path | None = None
-    if path.is_dir():
-        run_dir = path
-    elif path.name in ("records.jsonl", "samples.jsonl", "manifest.json", "summary.md"):
-        run_dir = path.parent
-    if run_dir is None:
-        return errors
+    run_dir = path if path.is_dir() else path.parent
 
     mpath = run_dir / "manifest.json"
     if mpath.is_file():
@@ -1579,7 +1640,7 @@ def validate_probe_path(
     for idx, rec in enumerate(records, 1):
         for err in validate_probe_record(
             rec,
-            strict_binary_sha256=strict_binary_sha256,
+            strict_binary_sha256=strict_binary_sha256 or not is_legacy,
             legacy=is_legacy,
         ):
             errors.append(f"{path}[{idx}]: {err}")

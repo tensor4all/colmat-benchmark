@@ -484,6 +484,117 @@ class TestProbeRecordSchema(unittest.TestCase):
                 _, path_errs = probe_record.validate_probe_path(run_dir)
                 self.assertTrue(path_errs, (label, path_errs))
 
+    def test_native_null_binary_sha256_is_refused(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        rec_null = _base_t3_record(binary_sha256=None)
+
+        errs_rec = probe_record.validate_probe_record(rec_null)
+        self.assertTrue(any("binary_sha256" in e for e in errs_rec), errs_rec)
+
+        errs_grid = probe_grid.check_record_against_grid(rec_null, t3_grid)
+        self.assertTrue(any("binary_sha256" in e for e in errs_grid), errs_grid)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "native_null_sha.jsonl"
+            p.write_text(json.dumps(rec_null) + "\n", encoding="utf-8")
+            _, path_errs = probe_record.validate_probe_path(p)
+            self.assertTrue(any("binary_sha256" in e for e in path_errs), path_errs)
+
+        # Legacy records remain permitted to have null binary_sha256 unless strict_binary_sha256=True.
+        self.assertEqual(probe_record.validate_probe_record(rec_null, legacy=True), [])
+        strict_legacy_errs = probe_record.validate_probe_record(
+            rec_null, legacy=True, strict_binary_sha256=True
+        )
+        self.assertTrue(any("binary_sha256" in e for e in strict_legacy_errs), strict_legacy_errs)
+
+    def test_toolchain_rustflags_native_is_refused(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        bad_cases = [
+            ("toolchain_rustflags_eq", _base_t3_record(toolchain={"rustc": "rustc 1.90.0", "rustflags": "-C target-cpu=native"})),
+            ("toolchain_rustflags_space", _base_t3_record(toolchain={"rustc": "rustc 1.90.0", "rustflags": "-C target-cpu native"})),
+            ("toolchain_rustflags_list", _base_t3_record(toolchain={"rustc": "rustc 1.90.0", "rustflags": ["-C", "target-cpu=native"]})),
+            ("toolchain_encoded_rustflags", _base_t3_record(toolchain={"rustc": "rustc 1.90.0", "encoded_rustflags": "-C\x1ftarget-cpu=native"})),
+            ("top_rustflags", _base_t3_record(rustflags="-C target-cpu=native")),
+            ("flags_rustflags", _base_t3_record(flags={"order": "f", "ld_pad": 0, "rustflags": "-C target-cpu=native"})),
+        ]
+        for label, rec in bad_cases:
+            with self.subTest(label=label):
+                errs_rec = probe_record.validate_probe_record(rec)
+                self.assertTrue(any("target-cpu=native" in e for e in errs_rec), (label, errs_rec))
+                errs_grid = probe_grid.check_record_against_grid(rec, t3_grid)
+                self.assertTrue(any("target-cpu=native" in e for e in errs_grid), (label, errs_grid))
+
+        # Explicit non-native target-cpu in toolchain.rustflags is accepted.
+        good = _base_t3_record(toolchain={"rustc": "rustc 1.90.0", "rustflags": "-C target-cpu=znver5"})
+        self.assertEqual(probe_record.validate_probe_record(good), [])
+        self.assertEqual(probe_grid.check_record_against_grid(good, t3_grid), [])
+
+    def test_timing_positive_bounds_quantile_order_and_iqr_consistency(self):
+        base_timing = {
+            "median_ns": 120000.0,
+            "iqr_ns": 1000.0,
+            "q25_ns": 119500.0,
+            "q75_ns": 120500.0,
+            "min_ns": 119000.0,
+            "rep_medians_ns": [119800.0, 120000.0, 120200.0],
+            "sample_count": 33,
+            "order": "rotate",
+        }
+        self.assertEqual(probe_record.validate_probe_record(_base_timing_record(timing=base_timing)), [])
+
+        # Zero IQR with identical positive samples is valid.
+        zero_iqr = dict(base_timing, min_ns=1000.0, q25_ns=1000.0, median_ns=1000.0, q75_ns=1000.0, iqr_ns=0.0, rep_medians_ns=[1000.0])
+        self.assertEqual(probe_record.validate_probe_record(_base_timing_record(timing=zero_iqr)), [])
+
+        bad_cases = [
+            ("median_and_min_zero", dict(base_timing, median_ns=0.0, min_ns=0.0, iqr_ns=0.0, q25_ns=None, q75_ns=None), "median_ns"),
+            ("min_zero", dict(base_timing, min_ns=0.0, q25_ns=None, q75_ns=None), "min_ns"),
+            ("rep_median_zero", dict(base_timing, rep_medians_ns=[0.0, 120000.0]), "rep_medians_ns"),
+            ("min_gt_q25", dict(base_timing, min_ns=119600.0), "q25_ns"),
+            ("q25_gt_median", dict(base_timing, q25_ns=120100.0, iqr_ns=400.0), "q25_ns"),
+            ("median_gt_q75", dict(base_timing, q75_ns=119900.0, iqr_ns=400.0), "q75_ns"),
+            ("iqr_inconsistent", dict(base_timing, iqr_ns=500.0), "iqr_ns"),
+        ]
+        for label, bad_timing, expected_substr in bad_cases:
+            with self.subTest(label=label):
+                errs = probe_record.validate_probe_record(_base_timing_record(timing=bad_timing))
+                self.assertTrue(any(expected_substr in e for e in errs), (label, errs))
+
+    def test_sibling_manifest_status_checked_for_arbitrary_filename(self):
+        for label, fname, content in (
+            ("manifest_json_failed", "manifest.json", json.dumps({"status": "failed"})),
+            ("run_yaml_failed_cells", "run.yaml", yaml.safe_dump({"failed_cells": ["gemm-f64-512-8t"]})),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                run_dir = pathlib.Path(tmp)
+                rec_file = run_dir / "custom_probe_output.jsonl"
+                rec_file.write_text(json.dumps(_base_t3_record()) + "\n", encoding="utf-8")
+                (run_dir / fname).write_text(content, encoding="utf-8")
+                _, errs = probe_record.validate_probe_path(rec_file)
+                self.assertTrue(errs, (label, errs))
+
+    def test_native_dirty_revisions_are_refused(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        valid_hex = "0123456789abcdef" * 2 + "01234567"
+        for label, revs in (
+            ("colmat_dirty", {"colmat": valid_hex, "colmat_dirty": True, "harness": "a" * 40, "harness_dirty": False}),
+            ("harness_dirty", {"colmat": valid_hex, "colmat_dirty": False, "harness": "a" * 40, "harness_dirty": True}),
+        ):
+            with self.subTest(label=label):
+                rec = _base_t3_record(revisions=revs)
+                errs_rec = probe_record.validate_probe_record(rec)
+                self.assertTrue(any("dirty" in e for e in errs_rec), (label, errs_rec))
+                errs_grid = probe_grid.check_record_against_grid(rec, t3_grid)
+                self.assertTrue(any("dirty" in e for e in errs_grid), (label, errs_grid))
+                # Legacy imports keep read-only compatibility.
+                self.assertEqual(probe_record.validate_probe_record(rec, legacy=True), [])
+
+        clean = _base_t3_record(
+            revisions={"colmat": valid_hex, "colmat_dirty": False, "harness": "a" * 40, "harness_dirty": False}
+        )
+        self.assertEqual(probe_record.validate_probe_record(clean), [])
+        self.assertEqual(probe_grid.check_record_against_grid(clean, t3_grid), [])
+
 
 class TestLegacyReaders(unittest.TestCase):
     def test_existing_152_colmat_tune_fixture_validates_as_t3_and_b1(self):
@@ -828,6 +939,183 @@ class TestDeclaredProbeGrids(unittest.TestCase):
         self.assertEqual(probe_grid.check_record_against_grid(_base_counting_record("F1"), f1_wired), [])
         undeclared_drv = _base_counting_record("F1", driver="svd")
         self.assertTrue(any("undeclared driver" in e for e in probe_grid.check_record_against_grid(undeclared_drv, f1_wired)))
+
+    def test_f3_scratch_bounds_gemm_cells_have_positive_k_and_validate(self):
+        f3_grid = probe_grid.load_probe_grid(PROBES_DIR / "F3-scratch-bounds.yaml")
+        cells = probe_grid.expand_probe_cells(f3_grid)
+        gemm_cells = [c for c in cells if c["primitive"] == "gemm"]
+        self.assertEqual(len(gemm_cells), 12)
+        for c in gemm_cells:
+            self.assertIsInstance(c["k"], int)
+            self.assertGreater(c["k"], 0)
+
+        # Wired copy of F3 accepts a valid gemm record with real positive k; gemm with k=None is still refused.
+        f3_wired = copy.deepcopy(f3_grid)
+        f3_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
+        rec_f3_gemm = _base_timing_record(
+            **{
+                "class": "F3",
+                "probe": "scratch-bounds",
+                "knob": "scratch_policy",
+                "knob_value": "default",
+                "primitive": "gemm",
+                "driver": None,
+                "dtype": "f64",
+                "m": 64,
+                "n": 64,
+                "k": 64,
+                "row_stride": 1,
+                "col_stride": 64,
+                "strides": {"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+                "candidate": "default",
+                "counters": {"scratch_bytes": 65536, "scratch_high_water_bytes": 32768},
+                "timing": {
+                    "median_ns": 12000.0,
+                    "iqr_ns": 200.0,
+                    "min_ns": 11800.0,
+                    "rep_medians_ns": [11900.0, 12000.0, 12100.0],
+                    "sample_count": 33,
+                    "order": "fixed",
+                },
+            }
+        )
+        self.assertEqual(probe_record.validate_probe_record(rec_f3_gemm), [])
+        self.assertEqual(probe_grid.check_record_against_grid(rec_f3_gemm, f3_wired), [])
+
+        rec_f3_null_k = copy.deepcopy(rec_f3_gemm)
+        rec_f3_null_k["k"] = None
+        self.assertTrue(any("'k'" in e for e in probe_record.validate_probe_record(rec_f3_null_k)))
+
+        # A mixed-target grid declaring primitive 'gemm' alongside 2D (k=None) shapes must be refused at load time.
+        f3_bad = yaml.safe_load((PROBES_DIR / "F3-scratch-bounds.yaml").read_text(encoding="utf-8"))
+        f3_bad["shapes"] = {"scratch-sizes": [{"m": 64, "n": 64}, {"m": 256, "n": 256}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "F3-bad.yaml"
+            p.write_text(yaml.safe_dump(f3_bad), encoding="utf-8")
+            with self.assertRaises(probe_grid.ProbeGridError):
+                probe_grid.load_probe_grid(p)
+
+    def test_check_record_cross_checks_candidate_kernel_and_placement_policy(self):
+        # 1. T3: rec["candidate"] contradicts declared candidate name for knob_value
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        bad_cand = _base_t3_record(knob_value=1, candidate="team-8")
+        errs_cand = probe_grid.check_record_against_grid(bad_cand, t3_grid)
+        self.assertTrue(any("candidate" in e for e in errs_cand), errs_cand)
+
+        # 2. S2: rec["kernel"] (and rec["candidate"]) contradicts declared candidate kernel
+        s2_wired = copy.deepcopy(probe_grid.load_probe_grid(PROBES_DIR / "S2-kernel-ab.yaml"))
+        s2_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
+        s2_good = _base_timing_record(
+            **{
+                "class": "S2",
+                "probe": "gemm-force-kernel",
+                "knob": "kernel",
+                "knob_value": "gemm:avx2",
+                "candidate": "avx2",
+                "kernel": "avx2",
+                "timing": {
+                    "median_ns": 120000.0,
+                    "iqr_ns": 800.0,
+                    "min_ns": 119000.0,
+                    "rep_medians_ns": [119800.0, 120000.0, 120200.0],
+                    "sample_count": 33,
+                    "order": "abba",
+                },
+            }
+        )
+        self.assertEqual(probe_grid.check_record_against_grid(s2_good, s2_wired), [])
+        s2_bad_kernel = copy.deepcopy(s2_good)
+        s2_bad_kernel["kernel"] = "avx512"
+        errs_s2 = probe_grid.check_record_against_grid(s2_bad_kernel, s2_wired)
+        self.assertTrue(any("kernel" in e for e in errs_s2), errs_s2)
+
+        # 3. T4p: rec["placement"]["policy"] contradicts declared candidate placement_policy
+        t4p_wired = copy.deepcopy(probe_grid.load_probe_grid(PROBES_DIR / "T4p-placement-policy.yaml"))
+        t4p_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
+        t4p_good = _base_timing_record(
+            **{
+                "class": "T4p",
+                "probe": "team-placement-policy",
+                "knob": "placement_policy",
+                "knob_value": "close",
+                "candidate": "close",
+                "width_requested": 8,
+                "width_effective": 8,
+                "placement": {"mode": "declared", "cpus": "0-7", "l3_domain": "0", "node": "0", "policy": "close"},
+            }
+        )
+        self.assertEqual(probe_grid.check_record_against_grid(t4p_good, t4p_wired), [])
+        t4p_bad_policy = copy.deepcopy(t4p_good)
+        t4p_bad_policy["placement"]["policy"] = "spread"
+        errs_t4p = probe_grid.check_record_against_grid(t4p_bad_policy, t4p_wired)
+        self.assertTrue(any("placement.policy" in e for e in errs_t4p), errs_t4p)
+
+    def test_native_timing_order_single_or_unknown_is_refused(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        for bad_order in ("single", "unknown"):
+            with self.subTest(order=bad_order):
+                rec = _base_t3_record()
+                rec["timing"] = dict(rec["timing"], order=bad_order)
+                errs = probe_grid.check_record_against_grid(rec, t3_grid, legacy=False)
+                self.assertTrue(any("timing.order" in e for e in errs), (bad_order, errs))
+                # Legacy records remain exempt.
+                self.assertEqual(probe_grid.check_record_against_grid(rec, t3_grid, legacy=True), [])
+
+    def test_native_timing_grids_refuse_unpinned_or_unknown_placement(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        v_grid = probe_grid.load_probe_grid(PROBES_DIR / "V-driver-validation.yaml")
+
+        v_base = _base_timing_record(
+            **{
+                "class": "V",
+                "probe": "driver-bench",
+                "knob": "candidate",
+                "knob_value": "colmat-next",
+                "candidate": "colmat-next",
+                "primitive": None,
+                "driver": "llt",
+                "dtype": "f64",
+                "m": 64,
+                "n": 64,
+                "k": None,
+                "row_stride": 1,
+                "col_stride": 64,
+                "strides": {"a": [1, 64]},
+                "width_requested": 1,
+                "width_effective": 1,
+                "kernel": None,
+                "timing": {
+                    "median_ns": 20000.0,
+                    "iqr_ns": 200.0,
+                    "min_ns": 19800.0,
+                    "rep_medians_ns": [19900.0, 20100.0],
+                    "sample_count": 22,
+                    "order": "abba",
+                },
+            }
+        )
+
+        for grid_label, grid, make_rec in (
+            ("T3", t3_grid, _base_t3_record),
+            ("V", v_grid, lambda **kw: {**copy.deepcopy(v_base), **kw}),
+        ):
+            for bad_mode in ("unpinned", "unknown"):
+                with self.subTest(grid=grid_label, mode=bad_mode):
+                    rec = make_rec(placement={"mode": bad_mode, "cpus": None, "l3_domain": None, "node": None})
+                    errs = probe_grid.check_record_against_grid(rec, grid, legacy=False)
+                    self.assertTrue(any("placement.mode" in e for e in errs), (grid_label, bad_mode, errs))
+                    # Legacy imports remain accepted.
+                    self.assertEqual(probe_grid.check_record_against_grid(rec, grid, legacy=True), [])
+
+            for good_mode in ("declared", "allocated"):
+                with self.subTest(grid=grid_label, mode=good_mode):
+                    rec = make_rec(placement={"mode": good_mode, "cpus": "0", "l3_domain": "0", "node": "0"})
+                    self.assertEqual(probe_grid.check_record_against_grid(rec, grid, legacy=False), [])
+
+        # Counting grids do not require pinning, so unpinned remains valid on native F1.
+        f1_wired = copy.deepcopy(probe_grid.load_probe_grid(PROBES_DIR / "F1-call-counts.yaml"))
+        f1_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
+        self.assertEqual(probe_grid.check_record_against_grid(_base_counting_record("F1"), f1_wired, legacy=False), [])
 
 
 class TestProbeCLI(unittest.TestCase):

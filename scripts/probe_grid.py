@@ -381,7 +381,7 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
         raise ProbeGridError(f"{ctx}: duplicate values in 'team_widths': {widths}")
 
     # Shapes
-    allow_null_k = not (target["primitives"] == ["gemm"] and not target["drivers"])
+    allow_null_k = "gemm" not in target["primitives"]
     raw_shapes = raw.get("shapes")
     shapes: list[dict[str, Any]] = []
     if raw_shapes is not None:
@@ -509,6 +509,11 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
 def requires_idle_gate(grid: dict[str, Any]) -> bool:
     """Return False for counting probes (`S1`, `F1`, `C`) and contention (`T1c`), True otherwise."""
     return grid["idle_gate"] == "required" and not probe_record.skips_idle_gate(grid["class"])
+
+
+def requires_pinning(grid: dict[str, Any]) -> bool:
+    """Return False for counting probes (`S1`, `F1`, `C`), True for timing probes."""
+    return not probe_record.is_counting_class(grid["class"])
 
 
 def eligible_probe_candidates(candidates: list[dict[str, Any]], width_requested: int) -> list[dict[str, Any]]:
@@ -750,7 +755,7 @@ def plan_probe_run(
         "mode": "timing",
         "ci_eligible": False,
         "requires_idle_gate": idle_gate,
-        "requires_pinning": True,
+        "requires_pinning": requires_pinning(grid),
         "pinned_sh": str(root / "benchmarks" / "scripts" / "pinned.sh") if idle_gate else None,
         "profile": eff_profile,
         "placement": placement,
@@ -786,7 +791,11 @@ def check_record_against_grid(
             f"tracking={tracking}); refusing records until a producer is wired"
         )
 
-    rec_errors = probe_record.validate_probe_record(rec, legacy=legacy)
+    rec_errors = probe_record.validate_probe_record(
+        rec,
+        strict_binary_sha256=not legacy,
+        legacy=legacy,
+    )
     if rec_errors:
         errors.extend(rec_errors)
         return errors
@@ -798,7 +807,7 @@ def check_record_against_grid(
     if rec["knob"] != grid["knob"]:
         errors.append(f"record knob {rec['knob']!r} != declared grid knob {grid['knob']!r}")
 
-    # Check knob_value against declared candidates.
+    # Check knob_value against declared candidates and cross-check candidate/kernel/placement_policy.
     matching_cands = [
         c
         for c in grid["candidates"]
@@ -810,6 +819,41 @@ def check_record_against_grid(
             f"undeclared knob_value {rec['knob_value']!r} for knob {rec['knob']!r} "
             f"(declared: {declared_vals})"
         )
+    else:
+        if rec.get("candidate") is not None:
+            rec_cand = rec["candidate"]
+            by_name = [c for c in matching_cands if c["name"] == rec_cand]
+            if not by_name:
+                decl_names = [c["name"] for c in matching_cands]
+                errors.append(
+                    f"record candidate {rec_cand!r} disagrees with declared candidate(s) {decl_names} "
+                    f"for knob_value={rec['knob_value']!r}"
+                )
+            else:
+                matching_cands = by_name
+
+        decl_kernels = [c["kernel"] for c in matching_cands if c.get("kernel") is not None]
+        if decl_kernels:
+            rec_kernel = rec.get("kernel")
+            if rec_kernel not in decl_kernels:
+                errors.append(
+                    f"record kernel {rec_kernel!r} disagrees with declared candidate kernel(s) {decl_kernels} "
+                    f"for knob_value={rec['knob_value']!r}"
+                )
+            else:
+                matching_cands = [c for c in matching_cands if c.get("kernel") == rec_kernel]
+
+        decl_policies = [c["placement_policy"] for c in matching_cands if c.get("placement_policy") is not None]
+        if decl_policies:
+            placement = rec.get("placement")
+            rec_policy = placement.get("policy") if isinstance(placement, dict) else None
+            if rec_policy not in decl_policies:
+                errors.append(
+                    f"record placement.policy {rec_policy!r} disagrees with declared candidate "
+                    f"placement_policy {decl_policies} for knob_value={rec['knob_value']!r}"
+                )
+            else:
+                matching_cands = [c for c in matching_cands if c.get("placement_policy") == rec_policy]
 
     # Check target.
     if rec.get("primitive") is not None and rec["primitive"] not in grid["target"]["primitives"]:
@@ -889,11 +933,22 @@ def check_record_against_grid(
             if counters.get(key) is None:
                 errors.append(f"grid {grid['id']!r} requires counters.{key}")
 
-    # Check timing order matches declared interleave (when not single/unknown).
+    # Check pinned placement on non-legacy timing grids.
+    if not legacy and requires_pinning(grid):
+        placement = rec.get("placement")
+        mode = placement.get("mode") if isinstance(placement, dict) else None
+        if mode not in ("declared", "allocated"):
+            errors.append(
+                f"grid {grid['id']!r} requires pinned placement ('declared' or 'allocated'), "
+                f"got placement.mode={mode!r}"
+            )
+
+    # Check timing order matches declared interleave (only legacy imports may be single/unknown).
     if grid["repetitions"] is not None and isinstance(rec.get("timing"), dict):
         rec_order = rec["timing"].get("order")
         decl_order = grid["repetitions"]["interleave"]
-        if rec_order not in ("single", "unknown") and rec_order != decl_order:
+        legacy_exempt = legacy and rec_order in ("single", "unknown")
+        if not legacy_exempt and rec_order != decl_order:
             errors.append(
                 f"timing.order {rec_order!r} disagrees with declared repetitions.interleave {decl_order!r}"
             )
