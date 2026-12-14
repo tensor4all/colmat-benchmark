@@ -20,12 +20,16 @@ fraction over a few seconds. This script implements that observation on
 Linux with the standard library only.
 
     idle_cpus.py pick N [--seconds S] [--max-busy F]   # prints e.g. 8,9,10,11
-    idle_cpus.py check CPUS [--seconds S] [--max-busy F] [--own PID ...]
+    idle_cpus.py check CPUS [--seconds S] [--max-busy F] [--own PID ...] [--dry-run]
+    idle_cpus.py resolve CPUS [--json]                 # print measured, checked and observer CPUs
     idle_cpus.py who CPUS --own PID [--own PID ...]   # running threads on CPUS: own tree vs foreign
 
 `pick` exits 2 when no L3 domain has N idle CPUs; `check` exits 1 when a CPU
 or one of its siblings is busy. Both exit 3 off Linux (CPU affinity is
-Linux-only): record that pinning was unavailable instead.
+Linux-only): record that pinning was unavailable instead. `resolve` and
+`check --dry-run` only print what would be measured, checked and left to the
+observer from live topology, and read neither /proc/stat nor anything that
+needs Linux.
 
 `check --own` takes this run's own process tree - the pids given, and every process below them: the
 recorder, the wrapper, this checker - out of the time it judges (#231). A row whose measured set is
@@ -38,6 +42,7 @@ still busy and still rejects it.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -95,6 +100,50 @@ def l3_domains(root: Path, cpus: list[int]) -> list[list[int]]:
         dom = tuple(parse_cpu_list(p.read_text())) if p.exists() else (cpu,)
         seen.setdefault(dom, None)
     return sorted((list(d) for d in seen), key=lambda d: d[0])
+
+
+def format_cpu_list(cpus) -> str:
+    """[0, 1, 2, 3, 12] -> `0-3,12`."""
+    out: list[list[int]] = []
+    for cpu in sorted(set(cpus)):
+        if out and cpu == out[-1][1] + 1:
+            out[-1][1] = cpu
+        else:
+            out.append([cpu, cpu])
+    return ",".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in out)
+
+
+def online_cpus(root: Path) -> list[int]:
+    p = root / "sys/devices/system/cpu/online"
+    return parse_cpu_list(p.read_text()) if p.exists() else []
+
+
+def live_observer(root: Path, measured: list[int]) -> list[int]:
+    """Every online CPU outside the L3 domains (and SMT siblings) the measured CPUs touch."""
+    touched: set[int] = set(with_cache_peers(root, measured))
+    for cpu in measured:
+        touched.update(siblings(root, cpu))
+    for dom in l3_domains(root, measured):
+        touched.update(dom)
+    return [c for c in online_cpus(root) if c not in touched]
+
+
+def resolve(root: Path, cpus: list[int]) -> dict:
+    """What a pinned run measures, what its idle gate checks and where the observer belongs."""
+    observer = live_observer(root, cpus)
+    checked = with_cache_peers(root, cpus)
+    return {"measured": cpus, "peers_checked": [c for c in checked if c not in cpus],
+            "idle_gate": checked, "observer": observer,
+            "source": "live topology"}
+
+
+def print_resolution(res: dict, out=None) -> None:
+    out = sys.stdout if out is None else out
+    print(f"measured cpus:   {format_cpu_list(res['measured'])}", file=out)
+    print(f"idle gate:       {format_cpu_list(res['idle_gate'])} "
+          f"(cache peers checked: {format_cpu_list(res['peers_checked']) or 'none'})", file=out)
+    print(f"observer cpus:   {format_cpu_list(res['observer']) or '(none on this host)'}", file=out)
+    print(f"derived from:    {res['source']}", file=out)
 
 
 def siblings(root: Path, cpu: int) -> list[int]:
@@ -290,7 +339,21 @@ def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep
         if name == "check":
             p.add_argument("--own", type=int, action="append", default=[],
                            help="a pid whose subtree is this run's own, not foreign load (#231)")
+            p.add_argument("--dry-run", action="store_true", help="only print what would be checked")
+    r = sub.add_parser("resolve", help="print the measured, checked and observer CPU sets without measuring")
+    r.add_argument("arg", help="a CPU list (live topology)")
+    r.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "resolve":
+        res = resolve(root, parse_cpu_list(a.arg))
+        if a.json:
+            print(json.dumps({k: (format_cpu_list(v) if isinstance(v, list) else v) for k, v in res.items()}))
+        else:
+            print_resolution(res)
+        return 0
+    if a.cmd == "check" and a.dry_run:
+        print_resolution(resolve(root, parse_cpu_list(a.arg)))
+        return 0
     if not (root / "proc/stat").exists() or (root == Path("/") and not sys.platform.startswith("linux")):
         print("idle_cpus: not Linux; CPU pinning is unavailable on this host", file=sys.stderr)
         return 3

@@ -11,6 +11,7 @@ process. Nothing about the host is read, so the test says the same thing on any 
 """
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -144,6 +145,37 @@ class CheckTest(unittest.TestCase):
                                  '--own', '100'], root=self.root, sleep=sleep)
         self.assertEqual(rc, 1, err.getvalue())
         self.assertIn('cpu5 busy=0.200 (cache peer)', err.getvalue())
+
+    def test_dry_run_and_resolve_work_without_proc_stat(self):
+        # Dry-run reads live topology only and never needs /proc/stat.
+        (self.root / 'sys/devices/system/cpu').mkdir(parents=True)
+        (self.root / 'sys/devices/system/cpu/online').write_text('0-7\n')
+        for cpu, dom in ((0, '0-3'), (1, '0-3'), (2, '0-3'), (3, '0-3'),
+                         (4, '4-7'), (5, '4-7'), (6, '4-7'), (7, '4-7')):
+            cdir = self.root / f'sys/devices/system/cpu/cpu{cpu}/cache/index3'
+            cdir.mkdir(parents=True)
+            (cdir / 'shared_cpu_list').write_text(f'{dom}\n')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = idle_cpus.main(['check', '0', '--dry-run'], root=self.root)
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn('measured cpus:   0\n', text)
+        self.assertIn('idle gate:       0-3 (cache peers checked: 1-3)\n', text)
+        self.assertIn('observer cpus:   4-7\n', text)
+        self.assertIn('derived from:    live topology\n', text)
+
+        jout = io.StringIO()
+        with contextlib.redirect_stdout(jout):
+            rc = idle_cpus.main(['resolve', '0', '--json'], root=self.root)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(jout.getvalue()), {
+            'measured': '0',
+            'peers_checked': '1-3',
+            'idle_gate': '0-3',
+            'observer': '4-7',
+            'source': 'live topology',
+        })
 
 
 if __name__ == '__main__':

@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -17,15 +19,28 @@ from pathlib import Path
 import sys
 name = Path(sys.argv[0]).name
 root = Path(os.environ['SIM_ROOT'])
+def check_no_boundary_fd():
+    forbidden = os.environ.get('FORBIDDEN_BOUNDARY_FD')
+    if not forbidden:
+        return
+    if 'PINNED_BOUNDARY_FD' in os.environ:
+        raise SystemExit(f'{name}: PINNED_BOUNDARY_FD leaked in env')
+    try:
+        os.fstat(int(forbidden))
+    except OSError:
+        return
+    raise SystemExit(f'{name}: boundary fd {forbidden} still open')
 def count(kind):
     path = root / kind
     value = int(path.read_text())+1 if path.exists() else 1
     path.write_text(str(value))
     return value
 if name == 'python3' and sys.argv[2:3] == ['who']:
+    check_no_boundary_fd()
     print('idle_cpus: running on cpus ' + sys.argv[3] + ': FAKE-WHO ' + ' '.join(sys.argv[4:]), file=sys.stderr)
     sys.exit(0)
 if name == 'python3':
+    check_no_boundary_fd()
     n = count('checks')
     (root / ('check%d.argv' % n)).write_text(' '.join(sys.argv[1:]))
     bad = str(n) in os.environ.get('FAIL_CHECKS','').split(',')
@@ -54,6 +69,7 @@ if name == 'dmesg':
     print(os.environ.get('DMESG_OUT', ''))
     sys.exit(int(os.environ.get('DMESG_RC', '1')))
 if name == 'writer':
+    check_no_boundary_fd()
     n = count('commands')
     if os.environ.get('BUMP_EVENTS'):
         Path(os.environ['BUMP_EVENTS']).write_text('oom 1\noom_kill 3\n')
@@ -472,6 +488,128 @@ class PinnedTest(unittest.TestCase):
                 self.assertIn('sample=1', out_f.read_text())
                 self.assertIn('in-flight stderr', err_f.read_text())
                 self.assertIn('cpu16 busy=0.00', guard_f.read_text())
+
+    def _run_with_boundary(self, status, replies=None, **extra_env):
+        """Run pinned.sh with a b1 duplex socketpair; returns (root, result, markers)."""
+        root, _, cmd, env = prepare_evidence_env(self.addCleanup, status, **extra_env)
+        parent, child = socket.socketpair()
+        markers = []
+        reply_iter = iter(replies) if replies is not None else None
+
+        def peer():
+            try:
+                with parent.makefile('rb') as incoming:
+                    for raw in incoming:
+                        markers.append(raw.decode().strip())
+                        reply = next(reply_iter, b'ok\n') if reply_iter is not None else b'ok\n'
+                        if reply is None:
+                            parent.shutdown(socket.SHUT_RDWR)
+                            break
+                        parent.sendall(reply)
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=peer, daemon=True)
+        thread.start()
+        try:
+            fd = child.fileno()
+            env['PINNED_BOUNDARY_FD'] = str(fd)
+            env['FORBIDDEN_BOUNDARY_FD'] = str(fd)
+            result = subprocess.run(cmd, env=env, pass_fds=(fd,), text=True,
+                                    capture_output=True, cwd=root)
+        finally:
+            child.close()
+            try:
+                parent.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            thread.join(timeout=5)
+            parent.close()
+        return root, result, markers
+
+    def test_b1_header_is_present(self):
+        lines = PINNED.read_bytes().splitlines()
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertEqual(lines[1], b'# boundary-protocol: b1')
+
+    def test_b1_happy_path_sends_start_stop_accept_and_hides_fd(self):
+        _, result, markers = self._run_with_boundary(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(markers, ['start', 'stop', 'accept'])
+        self.assertEqual(result.stdout.strip(), 'sample=1')
+
+    def test_b1_retry_discards_spoiled_attempt_then_accepts(self):
+        root, result, markers = self._run_with_boundary(0, FAIL_CHECKS='2', PINNED_RETRIES='2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(markers, ['start', 'stop', 'discard', 'start', 'stop', 'accept'])
+        self.assertEqual(result.stdout.strip(), 'sample=2')
+        self.assertEqual(len(list(root.rglob('*.rejected.*'))), 1)
+
+    def test_b1_failed_cell_sends_stop_and_discard_before_exit_76(self):
+        shared = tempfile.TemporaryDirectory(prefix='b1 failed ')
+        self.addCleanup(shared.cleanup)
+        where = Path(shared.name)/'ev'
+        _, result, markers = self._run_with_boundary(42, PINNED_EVIDENCE_DIR=str(where))
+        self.assertEqual(result.returncode, 76, result.stderr)
+        self.assertEqual(markers, ['start', 'stop', 'discard'])
+        (archive,) = where.glob('pinned.failed.*')
+        self.assertEqual(json.loads((archive/'failure.json').read_text())['status'], 42)
+        self.assertTrue((archive/'exit-path.txt').exists())
+
+    def test_b1_protocol_ack_failure_exits_74(self):
+        cases = (
+            ('bad_start_ack', [b'nope\n'], ['start'], False),
+            ('eof_on_start', [None], ['start'], False),
+            ('bad_accept_ack', [b'ok\n', b'ok\n', b'nope\n'], ['start', 'stop', 'accept'], True),
+        )
+        for label, replies, expected_markers, ran in cases:
+            with self.subTest(label=label):
+                root, result, markers = self._run_with_boundary(0, replies=replies)
+                self.assertEqual(result.returncode, 74, result.stderr)
+                self.assertEqual(markers, expected_markers)
+                self.assertIn('boundary protocol b1 acknowledgement failed', result.stderr)
+                self.assertEqual((root/'commands').exists(), ran)
+                self.assertEqual(result.stdout, '')
+
+    def test_b1_refuses_unpinned_fallback_with_exit_74(self):
+        root, _, cmd, env = prepare_evidence_env(self.addCleanup, 0)
+        uname = root/'bin'/'uname'
+        uname.write_text('#!/bin/sh\necho Darwin\n')
+        uname.chmod(0o755)
+        # Standalone keeps unpinned fallback; b1 fails closed with exit 74.
+        standalone = subprocess.run(cmd, env=env, text=True, capture_output=True, cwd=root)
+        self.assertEqual(standalone.returncode, 0, standalone.stderr)
+        self.assertIn('running unpinned', standalone.stderr)
+        (root/'commands').unlink()
+        parent, child = socket.socketpair()
+        try:
+            fd = child.fileno()
+            env['PINNED_BOUNDARY_FD'] = str(fd)
+            b1 = subprocess.run(cmd, env=env, pass_fds=(fd,), text=True, capture_output=True, cwd=root)
+        finally:
+            child.close()
+            parent.close()
+        self.assertEqual(b1.returncode, 74, b1.stderr)
+        self.assertIn('boundary protocol b1 requires CPU pinning', b1.stderr)
+        self.assertFalse((root/'commands').exists())
+
+    def test_dry_run_and_unknown_option(self):
+        res = subprocess.run(['bash', str(PINNED), '--dry-run', '0', '--', 'echo', 'SHOULD_NOT_RUN'],
+                             text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('measured cpus:   0\n', res.stdout)
+        self.assertIn('idle gate:', res.stdout)
+        self.assertIn('observer cpus:', res.stdout)
+        self.assertIn('derived from:    live topology\n', res.stdout)
+        self.assertIn('taskset:         taskset -c 0 echo SHOULD_NOT_RUN\n', res.stdout)
+        res_no_cmd = subprocess.run(['bash', str(PINNED), '--dry-run', '0'],
+                                    text=True, capture_output=True)
+        self.assertEqual(res_no_cmd.returncode, 0, res_no_cmd.stderr)
+        self.assertIn('taskset:         taskset -c 0 COMMAND\n', res_no_cmd.stdout)
+        bad = subprocess.run(['bash', str(PINNED), '--profile', 'evo2', '0', '--', 'true'],
+                             text=True, capture_output=True)
+        self.assertEqual(bad.returncode, 64, bad.stderr)
+        self.assertIn('unknown option --profile', bad.stderr)
 
 
 if __name__ == '__main__':
