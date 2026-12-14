@@ -6,14 +6,22 @@ this file is the order of operations.
 
 ## What a merge means
 
-A merge moves `colmat` `main` to a revision that has already been measured at *that* revision. The
-full declared suite is not part of a merge; it is recorded once at the final frozen candidate and
-published afterwards. A merge is not an adoption claim about cells nobody measured.
+A merge moves `colmat` `main` to a revision carrying code that has already been measured (at the
+branch head itself on a fast-forward, or confirmed after the merge by comparing the merged commit's
+measured-path tree hashes). The full declared suite is not part of a merge; it is recorded once at
+the final frozen candidate and published afterwards. A merge is not an adoption claim about cells
+nobody measured.
 
 ## Preconditions
 
-1. **The branch is a descendant of `main`** - `git rev-list --count <branch>..main` is 0. If it is
-   not, rebase first; never merge a branch whose base predates `main`.
+1. **A PR branch is updated only when GitHub reports a conflict (owner, 2026-12-12).** Branch
+   protection `strict` is `false` (off) on every branch, so a PR branch carries no obligation to
+   carry `main`'s head and does not need to be a descendant of `main` before merging. Do not merge
+   or rebase `main` into a green, approved PR: a new head needs CI and a review again. Instead,
+   `main` is guarded **after** the merge — a new head is not forced before the merge: the lead that
+   merged the PR watches the push CI on `main` for the merge commit, reports a red `main` in the
+   lead's own room with the run id and the PR it came from, and reverts the PR if `main` is not
+   green again within one hour (alongside the post-merge tree-hash check in precondition 3).
 2. **The correctness gate passes** - `cargo test -p colmat --lib` in the branch checkout, with the
    same pass/ignore count as `main` plus the tests the change adds. The change's own focused tests
    are part of this gate, not a substitute for it.
@@ -66,11 +74,20 @@ three collateral cells of families the change cannot reach.
 
 ## The merge and the record
 
-- Merge the measured revision (fast-forward when the branch is a descendant, so the measured tree is
-  the merged tree), then confirm the tree hashes again.
-- Record in `PATCHSET.md` and the campaign worklog: the measured commit, the tree hashes, the target
-  and guard results, the run directories that carry them, and the date. An entry without its run
-  directory is not a record.
+- Merge the PR as-is without bringing it up to date with `main` unless GitHub reports a conflict
+  (precondition 1). When the branch happens to be a descendant of `main`, a fast-forward makes the
+  measured tree identical to the merged tree; when `main` has advanced without conflict, merging
+  produces a merge commit on `main` instead — do not rebase or merge `main` into the PR branch
+  beforehand just to get a fast-forward. Either way, `main` is guarded **after** the merge: the lead
+  that merged the PR watches the push CI on `main` for the merge commit, reports a red `main` in the
+  lead's own room with the run id and the PR it came from, and reverts the PR if `main` is not green
+  again within one hour; confirm the merged commit's measured-path tree hashes with
+  `scripts/candidate_compare.py --merged-commit <merged-rev>` (precondition 3), and if `main` moved
+  on a measured path, precondition 3 refuses the comparison and only the cells depending on that
+  path are re-measured on `main` rather than assumed.
+- Record in `PATCHSET.md` and the campaign worklog: the measured commit (and the merged commit on
+  `main` when the merge is not a fast-forward), the tree hashes, the target and guard results, the
+  run directories that carry them, and the date. An entry without its run directory is not a record.
 - Move `pins/colmat.rev` to the measured revision when the candidate is adopted: the pin names the
   revision the campaign materialises and the pages quote, so it follows the adoption, not `main`.
   It moved to `2870062` when `0c71ca2` was merged. Re-recording the declared suite at that revision
