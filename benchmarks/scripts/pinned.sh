@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# boundary-protocol: b1
 # Run one measurement pinned to CPUS, valid only if CPUS were idle right
 # before and right after it. The command's stdout is printed only for a valid
 # run; a run spoiled by other load is retried up to PINNED_RETRIES times
@@ -9,8 +10,15 @@
 # generic wrapper does not guess a program's argument grammar.
 #
 #   pinned.sh CPUS -- COMMAND [ARGS...]
+#   pinned.sh --dry-run CPUS [-- COMMAND [ARGS...]]
+#
+# --dry-run prints the taskset line, the measured CPUs, the CPUs the idle gate checks
+# (cache peers / SMT siblings included) and the observer's CPUs from live topology, and
+# runs nothing: it reads neither /proc/stat nor the load, so it works on any host.
 #
 # Exits 75 when no valid run was obtained, and 76 when the command itself failed (#163).
+# With PINNED_BOUNDARY_FD, b1 start/stop/accept/discard markers require an ok ACK;
+# protocol failure (or unavailable pinning) exits 74. No unpinned fallback in b1.
 #
 # A failed command (#163) is a *failed cell*, not a reason to lose the run: its stdout, its stderr
 # (kept apart, and still echoed on this script's stderr), its exit status, a signal reading of that
@@ -62,9 +70,21 @@
 # so the guard log of a run records the policy that was actually in force
 # rather than the one the manifest assumes.
 set -euo pipefail
-cpus=$1; shift
-[[ ${1:-} == -- ]] && shift
 here=$(cd "$(dirname "$0")" && pwd)
+dry=0
+while [[ ${1:-} == --* && ${1:-} != -- ]]; do
+    case $1 in
+        --dry-run) dry=1; shift ;;
+        *) echo "pinned.sh: unknown option $1" >&2; exit 64 ;;
+    esac
+done
+cpus=${1:?pinned.sh: CPUS required}; shift
+[[ ${1:-} == -- ]] && shift
+if (( dry )); then
+    python3 "$here/idle_cpus.py" check "$cpus" --dry-run
+    echo "taskset:         taskset -c $cpus ${*:-COMMAND}"
+    exit 0
+fi
 seconds=${PINNED_IDLE_SECONDS:-3}
 max_busy=${PINNED_MAX_BUSY:-0.05}
 retries=${PINNED_RETRIES:-3}
@@ -74,8 +94,25 @@ wait=${PINNED_WAIT:-30}
 # otherwise reject the cell they are there to observe. `$$` is this script, `$PPID` the launcher
 # that started it (the recorder); a thread of either, or below either, is ours. A foreign process on
 # a measured CPU is still busy - its time is not ours to subtract - and still rejects the run.
-check() { python3 "$here/idle_cpus.py" check "$cpus" --seconds "$seconds" --max-busy "$max_busy" \
-    --own "$$" --own "$PPID" 2> "$guard"; }
+check() (
+    if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
+        exec {PINNED_BOUNDARY_FD}>&-
+        unset PINNED_BOUNDARY_FD
+    fi
+    python3 "$here/idle_cpus.py" check "$cpus" --seconds "$seconds" --max-busy "$max_busy" \
+        --own "$$" --own "$PPID" 2> "$guard"
+)
+# The recorder owns sampling; this script owns the measurement/retry boundaries.
+boundary() {
+    [[ -n ${PINNED_BOUNDARY_FD:-} ]] || return 0
+    local reply
+    if ! printf '%s\n' "$1" >&"$PINNED_BOUNDARY_FD" 2>/dev/null \
+            || ! IFS= read -r -t 30 -u "$PINNED_BOUNDARY_FD" reply \
+            || [[ $reply != ok ]]; then
+        echo "pinned.sh: boundary protocol b1 acknowledgement failed" >&2
+        exit 74
+    fi
+}
 placement=${PINNED_PLACEMENT:-declared}
 count_cpus() {  # "0-3,8" -> 5
     local n=0 part
@@ -103,6 +140,10 @@ if [[ -n ${BENCH_CONTAINER:-} ]]; then
     echo "pinned.sh: measured in container $BENCH_CONTAINER: $(docker inspect -f 'image={{.Config.Image}} image_id={{.Image}} cpuset={{.HostConfig.CpusetCpus}}' "$BENCH_CONTAINER")" >&2
 fi
 if [[ $(uname -s) != Linux ]] || [[ ! -r /proc/stat ]] || ! command -v taskset >/dev/null; then
+    if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
+        echo "pinned.sh: boundary protocol b1 requires CPU pinning; nothing measured" >&2
+        exit 74
+    fi
     echo "pinned.sh: CPU pinning unavailable on this host (Linux only); running unpinned" >&2
     exec "$@"
 fi
@@ -221,23 +262,37 @@ for attempt in $(seq 1 "$retries"); do
     if ! check; then
         echo "pinned.sh: cpus $cpus busy before run (attempt $attempt); waiting" >&2
         cat "$guard" >&2
-        sleep "$wait" &
+        (
+            if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
+                exec {PINNED_BOUNDARY_FD}>&-
+                unset PINNED_BOUNDARY_FD
+            fi
+            exec sleep "$wait"
+        ) &
         child_pid=$!
         wait "$child_pid" || true
         child_pid=
         continue
     fi
     events_before=$(events_snapshot); started=$(date +%s)
+    boundary start
     keep=1  # Retain through command execution, post-check and fallible archival.
-    ${runner[@]+"${runner[@]}"} "$@" > "$tmp" 2> "$errf" &
+    # Never expose the guard channel to the measured command.
+    (
+        if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
+            exec {PINNED_BOUNDARY_FD}>&-
+            unset PINNED_BOUNDARY_FD
+        fi
+        exec ${runner[@]+"${runner[@]}"} "$@"
+    ) > "$tmp" 2> "$errf" &
     child_pid=$!
-    if wait "$child_pid"; then
-        child_pid=
-        cat "$errf" >&2
-    else
-        status=$?
-        child_pid=
-        cat "$errf" >&2
+    status=0
+    if wait "$child_pid"; then :; else status=$?; fi
+    child_pid=
+    boundary stop
+    cat "$errf" >&2
+    if (( status != 0 )); then
+        boundary discard
         # Failed cell (#163): archive both streams, the status and the pre-run guard snapshot, then
         # report it with a distinct status. No post-check (the load is not ours to judge after a
         # crash) and no retry.
@@ -264,11 +319,13 @@ for attempt in $(seq 1 "$retries"); do
         exit "$status"
     fi
     if check; then
+        boundary accept
         cat "$tmp"
         keep=0
         echo "pinned.sh: cpus $cpus idle before and after (attempt $attempt)" >&2
         exit 0
     fi
+    boundary discard
     echo "pinned.sh: cpus $cpus busy after run (attempt $attempt); rejecting it" >&2
     archive_base=${PINNED_CSV:-}
     if [[ -z $archive_base ]]; then archive_base=${evidence:+$evidence/pinned}; fi
@@ -285,6 +342,12 @@ done
 # threads in state R), own tree (this script and its parent launcher, with all their descendants - the
 # same two pids `check` excludes from the verdict, #231) vs foreign. It is the line a reader of the
 # exit-75 verdict gets, so it comes last.
-who=$(python3 "$here/idle_cpus.py" who "$cpus" --own "$$" --own "$PPID" 2>&1) || who="idle_cpus: who unavailable"
+who=$(
+    if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
+        exec {PINNED_BOUNDARY_FD}>&-
+        unset PINNED_BOUNDARY_FD
+    fi
+    python3 "$here/idle_cpus.py" who "$cpus" --own "$$" --own "$PPID" 2>&1
+) || who="idle_cpus: who unavailable"
 echo "pinned.sh: no valid run on cpus $cpus after $retries attempts of ${seconds}s (exit 75 is the guard's verdict, not a failed cell); $who" >&2
 exit 75
