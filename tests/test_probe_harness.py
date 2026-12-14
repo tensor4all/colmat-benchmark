@@ -595,6 +595,256 @@ class TestProbeRecordSchema(unittest.TestCase):
         self.assertEqual(probe_record.validate_probe_record(clean), [])
         self.assertEqual(probe_grid.check_record_against_grid(clean, t3_grid), [])
 
+    def test_layout_class_contradicting_strides_or_flags_is_refused(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+
+        # Exact review regression case: row-major 3-operand GEMM mislabelled col-major (with and without flags).
+        for label, flags in (
+            ("row_major_with_flags", {"order": "c", "ld_pad": 0}),
+            ("row_major_empty_flags", {}),
+        ):
+            with self.subTest(label=label):
+                bad = _base_t3_record(
+                    m=64,
+                    n=64,
+                    k=64,
+                    row_stride=64,
+                    col_stride=1,
+                    strides={"a": [64, 1], "b": [64, 1], "c": [64, 1]},
+                    layout_class="col-major",
+                    flags=flags,
+                )
+                errs_rec = probe_record.validate_probe_record(bad)
+                self.assertTrue(any("layout_class" in e for e in errs_rec), (label, errs_rec))
+                errs_grid = probe_grid.check_record_against_grid(bad, t3_grid)
+                self.assertTrue(any("layout_class" in e for e in errs_grid), (label, errs_grid))
+
+        # Additional stride & flag contradictions.
+        more_bad = [
+            (
+                "col_strides_labelled_row_major",
+                _base_t3_record(
+                    m=64,
+                    n=64,
+                    k=64,
+                    row_stride=1,
+                    col_stride=64,
+                    strides={"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+                    layout_class="row-major",
+                    flags={},
+                ),
+            ),
+            (
+                "padded_strides_labelled_unpadded",
+                _base_t3_record(
+                    m=64,
+                    n=64,
+                    k=64,
+                    row_stride=1,
+                    col_stride=72,
+                    strides={"a": [1, 72], "b": [1, 72], "c": [1, 72]},
+                    layout_class="col-major",
+                    flags={},
+                ),
+            ),
+            (
+                "unpadded_strides_labelled_padded",
+                _base_t3_record(
+                    m=64,
+                    n=64,
+                    k=64,
+                    row_stride=1,
+                    col_stride=64,
+                    strides={"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+                    layout_class="col-major-padded",
+                    flags={},
+                ),
+            ),
+            (
+                "non_pow2_labelled_pow2",
+                _base_t3_record(
+                    m=96,
+                    n=96,
+                    k=96,
+                    row_stride=1,
+                    col_stride=96,
+                    strides={"a": [1, 96], "b": [1, 96], "c": [1, 96]},
+                    layout_class="col-major-pow2",
+                    flags={},
+                ),
+            ),
+            (
+                "contiguous_false_with_col_major",
+                _base_t3_record(flags={"order": "f", "ld_pad": 0, "contiguous": False}),
+            ),
+            (
+                "contiguous_true_with_padded",
+                _base_timing_record(
+                    m=64,
+                    n=64,
+                    k=64,
+                    row_stride=1,
+                    col_stride=72,
+                    strides={"a": [1, 72], "b": [1, 72], "c": [1, 72]},
+                    layout_class="col-major-padded",
+                    flags={"order": "f", "ld_pad": 8, "contiguous": True},
+                ),
+            ),
+            (
+                "transpose_true_with_col_major",
+                _base_t3_record(flags={"order": "f", "ld_pad": 0, "transpose": True}),
+            ),
+        ]
+        for label, rec in more_bad:
+            with self.subTest(label=label):
+                errs = probe_record.validate_probe_record(rec)
+                self.assertTrue(any("layout_class" in e for e in errs), (label, errs))
+
+        # Consistent row-major GEMM passes both schema and T3 grid validation.
+        good_rm = _base_t3_record(
+            m=64,
+            n=64,
+            k=64,
+            row_stride=64,
+            col_stride=1,
+            strides={"a": [64, 1], "b": [64, 1], "c": [64, 1]},
+            layout_class="row-major",
+            flags={"order": "c", "ld_pad": 0},
+        )
+        self.assertEqual(probe_record.validate_probe_record(good_rm), [])
+        self.assertEqual(probe_grid.check_record_against_grid(good_rm, t3_grid), [])
+
+        # Consistent padded & pow2 layouts pass schema validation.
+        good_padded = _base_timing_record(
+            m=512,
+            n=512,
+            k=512,
+            row_stride=1,
+            col_stride=520,
+            strides={"a": [1, 520], "b": [1, 520], "c": [1, 520]},
+            layout_class="col-major-padded",
+            flags={"order": "f", "ld_pad": 8, "contiguous": False},
+        )
+        self.assertEqual(probe_record.validate_probe_record(good_padded), [])
+
+        good_pow2 = _base_timing_record(
+            m=512,
+            n=512,
+            k=512,
+            row_stride=1,
+            col_stride=512,
+            strides={"a": [1, 512], "b": [1, 512], "c": [1, 512]},
+            layout_class="col-major-pow2",
+            flags={"order": "f", "ld_pad": 0, "contiguous": True},
+        )
+        self.assertEqual(probe_record.validate_probe_record(good_pow2), [])
+
+        # Grid-level ld_pad check catches stride pad mismatch even with empty flags={}.
+        b2_wired = copy.deepcopy(probe_grid.load_probe_grid(PROBES_DIR / "B2-stride-sensitivity.yaml"))
+        b2_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
+        b2_wrong_pad = _base_timing_record(
+            **{
+                "class": "B2",
+                "probe": "trsm-gemm-stride-aliasing",
+                "knob": "ld_pad",
+                "knob_value": 8,
+                "candidate": "pad-8",
+                "m": 512,
+                "n": 512,
+                "k": 512,
+                "row_stride": 1,
+                "col_stride": 516,
+                "strides": {"a": [1, 516], "b": [1, 516], "c": [1, 516]},
+                "layout_class": "col-major-padded",
+                "flags": {},
+                "timing": {
+                    "median_ns": 120000.0,
+                    "iqr_ns": 800.0,
+                    "min_ns": 119000.0,
+                    "rep_medians_ns": [119800.0, 120000.0, 120200.0],
+                    "sample_count": 33,
+                    "order": "abba",
+                },
+            }
+        )
+        errs_b2 = probe_grid.check_record_against_grid(b2_wrong_pad, b2_wired)
+        self.assertTrue(any("ld_pad=4" in e for e in errs_b2), errs_b2)
+
+    def test_primitive_and_driver_are_mutually_exclusive(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        f3_wired = copy.deepcopy(probe_grid.load_probe_grid(PROBES_DIR / "F3-scratch-bounds.yaml"))
+        f3_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
+
+        # Primitive-only class (T3) with both primitive and driver -> rejected.
+        t3_both = _base_t3_record(primitive="gemm", driver="llt")
+        for errs in (
+            probe_record.validate_probe_record(t3_both),
+            probe_grid.check_record_against_grid(t3_both, t3_grid),
+        ):
+            self.assertTrue(any("mutually exclusive" in e for e in errs), errs)
+
+        # Driver-only class (F1) with both primitive and driver -> rejected.
+        f1_both = _base_counting_record("F1", primitive="gemm", driver="llt")
+        errs_f1 = probe_record.validate_probe_record(f1_both)
+        self.assertTrue(any("mutually exclusive" in e for e in errs_f1), errs_f1)
+
+        # Mixed-target class (F3, target_kind="either") with both primitive and driver -> rejected.
+        f3_both = _base_timing_record(
+            **{
+                "class": "F3",
+                "probe": "scratch-bounds",
+                "knob": "scratch_policy",
+                "knob_value": "default",
+                "primitive": "gemm",
+                "driver": "llt",
+                "dtype": "f64",
+                "m": 64,
+                "n": 64,
+                "k": 64,
+                "row_stride": 1,
+                "col_stride": 64,
+                "strides": {"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+                "candidate": "default",
+                "counters": {"scratch_bytes": 65536, "scratch_high_water_bytes": 32768},
+                "timing": {
+                    "median_ns": 12000.0,
+                    "iqr_ns": 200.0,
+                    "min_ns": 11800.0,
+                    "rep_medians_ns": [11900.0, 12000.0, 12100.0],
+                    "sample_count": 33,
+                    "order": "fixed",
+                },
+            }
+        )
+        for errs in (
+            probe_record.validate_probe_record(f3_both),
+            probe_grid.check_record_against_grid(f3_both, f3_wired),
+        ):
+            self.assertTrue(any("mutually exclusive" in e for e in errs), errs)
+
+        # Neither primitive nor driver on mixed-target class (F3) -> rejected.
+        f3_neither = copy.deepcopy(f3_both)
+        f3_neither["primitive"] = None
+        f3_neither["driver"] = None
+        errs_neither = probe_record.validate_probe_record(f3_neither)
+        self.assertTrue(any("exactly one" in e for e in errs_neither), errs_neither)
+
+    def test_scratch_bytes_validated_when_counters_is_none(self):
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+        for bad_sb in (-1, "bad", True, 1.5):
+            with self.subTest(scratch_bytes=bad_sb):
+                rec = _base_t3_record(counters=None, scratch_bytes=bad_sb)
+                errs_rec = probe_record.validate_probe_record(rec)
+                self.assertTrue(any("scratch_bytes" in e for e in errs_rec), (bad_sb, errs_rec))
+                errs_grid = probe_grid.check_record_against_grid(rec, t3_grid)
+                self.assertTrue(any("scratch_bytes" in e for e in errs_grid), (bad_sb, errs_grid))
+
+        for good_sb in (None, 0, 4096):
+            with self.subTest(scratch_bytes=good_sb):
+                rec = _base_t3_record(counters=None, scratch_bytes=good_sb)
+                self.assertEqual(probe_record.validate_probe_record(rec), [])
+                self.assertEqual(probe_grid.check_record_against_grid(rec, t3_grid), [])
+
 
 class TestLegacyReaders(unittest.TestCase):
     def test_existing_152_colmat_tune_fixture_validates_as_t3_and_b1(self):
@@ -661,8 +911,27 @@ class TestLegacyReaders(unittest.TestCase):
             self.assertEqual(len(records), 25)
             for rec in records:
                 self.assertEqual(rec["probe"], "gemm-f64")
-                # Even without legacy=True, a complete #152 run with Slurm + frequency passes strict validation.
-                self.assertEqual(probe_grid.check_record_against_grid(rec, t3_grid), [])
+                # Legacy 1-sample-per-rep fixture validates with legacy=True (matching check-records CLI).
+                self.assertEqual(probe_grid.check_record_against_grid(rec, t3_grid, legacy=True), [])
+
+        # A complete #152 run with >= repetitions.samples (11) per set also passes strict native validation.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            base_sample = json.loads(TUNE_FIXTURE.read_text(encoding="utf-8").splitlines()[0])
+            full_lines = []
+            for rep in range(3):
+                for sample_idx in range(11):
+                    row = copy.deepcopy(base_sample)
+                    row["rep"] = rep
+                    row["sample"] = sample_idx
+                    row["ns"] = 1000 + rep * 10 + sample_idx
+                    full_lines.append(json.dumps(row))
+            (run_dir / "samples.jsonl").write_text("\n".join(full_lines) + "\n", encoding="utf-8")
+            (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(len(records), 1)
+            self.assertEqual(probe_grid.check_record_against_grid(records[0], t3_grid, legacy=False), [])
 
     def test_existing_224_driver_bench_run_validates_as_v(self):
         manifest_bytes = (DRIVER_BENCH_RUN / "manifest.json").read_bytes()
@@ -1116,6 +1385,67 @@ class TestDeclaredProbeGrids(unittest.TestCase):
         f1_wired = copy.deepcopy(probe_grid.load_probe_grid(PROBES_DIR / "F1-call-counts.yaml"))
         f1_wired["producer"] = {"status": "wired", "entrypoint": "scripts/probe_grid.py"}
         self.assertEqual(probe_grid.check_record_against_grid(_base_counting_record("F1"), f1_wired, legacy=False), [])
+
+    def test_rep_medians_and_sample_count_checked_against_min_sets_and_repetitions(self):
+        # T3 grid declares noise_rule.min_sets=2, repetitions={sets: 5, samples: 11, max_samples: 201}.
+        t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
+
+        # Exact review regression case: 1 rep median and sample_count=1 on native T3 must be rejected.
+        rec_one = _base_t3_record()
+        rec_one["timing"] = dict(rec_one["timing"], rep_medians_ns=[120000.0], sample_count=1)
+        errs_one = probe_grid.check_record_against_grid(rec_one, t3_grid, legacy=False)
+        self.assertTrue(any("min_sets" in e for e in errs_one), errs_one)
+        self.assertTrue(any("sample_count" in e for e in errs_one), errs_one)
+
+        bad_cases = [
+            (
+                "too_many_sets",
+                [120000.0] * 6,
+                66,
+                "repetitions.sets",
+            ),
+            (
+                "too_few_samples_for_sets",
+                [119800.0, 120000.0, 120200.0],
+                32,
+                "repetitions.samples",
+            ),
+            (
+                "too_many_samples_for_sets",
+                [119800.0, 120000.0, 120200.0],
+                604,
+                "repetitions.max_samples",
+            ),
+            (
+                "sample_count_less_than_rep_medians",
+                [119800.0, 120000.0, 120200.0],
+                2,
+                "rep_medians_ns",
+            ),
+            (
+                "native_null_sample_count",
+                [119800.0, 120000.0, 120200.0],
+                None,
+                "sample_count",
+            ),
+        ]
+        for label, rep_meds, sc, expected_substr in bad_cases:
+            with self.subTest(label=label):
+                rec = _base_t3_record()
+                rec["timing"] = dict(rec["timing"], rep_medians_ns=rep_meds, sample_count=sc)
+                errs = probe_grid.check_record_against_grid(rec, t3_grid, legacy=False)
+                self.assertTrue(any(expected_substr in e for e in errs), (label, errs))
+
+        # Valid boundary cases on native T3 pass.
+        for label, rep_meds, sc in (
+            ("at_min_sets_min_samples", [119900.0, 120100.0], 22),
+            ("at_max_sets_min_samples", [119800.0, 119900.0, 120000.0, 120100.0, 120200.0], 55),
+            ("at_max_sets_max_samples", [119800.0, 119900.0, 120000.0, 120100.0, 120200.0], 1005),
+        ):
+            with self.subTest(label=label):
+                rec = _base_t3_record()
+                rec["timing"] = dict(rec["timing"], rep_medians_ns=rep_meds, sample_count=sc)
+                self.assertEqual(probe_grid.check_record_against_grid(rec, t3_grid, legacy=False), [])
 
 
 class TestProbeCLI(unittest.TestCase):

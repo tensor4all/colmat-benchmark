@@ -318,6 +318,10 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
             raise ProbeGridError(f"{ctx}: timing class {cls!r} requires 'noise_rule'")
         repetitions = _validate_probe_repetitions(raw["repetitions"], ctx)
         noise_rule = tune_sweep._validate_noise_rule(raw["noise_rule"], ctx)
+        if noise_rule["min_sets"] > repetitions["sets"]:
+            raise ProbeGridError(
+                f"{ctx}: noise_rule.min_sets ({noise_rule['min_sets']}) exceeds repetitions.sets ({repetitions['sets']})"
+            )
 
     default_profile = raw.get("default_profile")
     if not rule.counting and not _is_nonempty_str(default_profile):
@@ -890,11 +894,31 @@ def check_record_against_grid(
 
     if grid["orders"]:
         flags = rec.get("flags")
+        lc = rec.get("layout_class")
+        op_shapes = probe_record.operand_shapes_for_record(rec)
+        strides = rec.get("strides") if isinstance(rec.get("strides"), dict) else {}
+
+        def _observed_ld_pads() -> list[tuple[str, int]]:
+            pads: list[tuple[str, int]] = []
+            for op, pair in strides.items():
+                exp_rows, exp_cols = op_shapes.get(op, (None, None))
+                if lc in ("col-major", "col-major-padded", "col-major-pow2") and exp_rows is not None:
+                    pads.append((op, pair[1] - exp_rows))
+                elif lc in ("row-major", "row-major-padded", "row-major-pow2") and exp_cols is not None:
+                    pads.append((op, pair[0] - exp_cols))
+            return pads
+
         if grid["knob"] == "ld_pad":
             if isinstance(flags, dict) and "ld_pad" in flags and flags["ld_pad"] != rec["knob_value"]:
                 errors.append(
                     f"flags.ld_pad ({flags['ld_pad']!r}) disagrees with knob_value ({rec['knob_value']!r})"
                 )
+            if _is_nonneg_int(rec.get("knob_value")):
+                for op, obs_pad in _observed_ld_pads():
+                    if obs_pad != rec["knob_value"]:
+                        errors.append(
+                            f"strides.{op} implies ld_pad={obs_pad}, which disagrees with knob_value={rec['knob_value']!r}"
+                        )
             allowed_layouts: set[str] = set()
             for c in matching_cands:
                 if c.get("layout_class"):
@@ -907,23 +931,29 @@ def check_record_against_grid(
                             o["order"], rec["knob_value"], leading_dim=rec.get("col_stride") or rec.get("m"), mark_pow2=True
                         )
                     )
-            if allowed_layouts and rec.get("layout_class") not in allowed_layouts:
+            if allowed_layouts and lc not in allowed_layouts:
                 errors.append(
-                    f"undeclared layout_class {rec.get('layout_class')!r} for ld_pad={rec['knob_value']!r} "
+                    f"undeclared layout_class {lc!r} for ld_pad={rec['knob_value']!r} "
                     f"(allowed: {sorted(allowed_layouts)})"
                 )
         else:
             declared_layouts = {o["layout_class"] for o in grid["orders"]}
-            if rec.get("layout_class") not in declared_layouts:
+            if lc not in declared_layouts:
                 errors.append(
-                    f"undeclared layout_class {rec.get('layout_class')!r} (declared: {sorted(declared_layouts)})"
+                    f"undeclared layout_class {lc!r} (declared: {sorted(declared_layouts)})"
                 )
+            declared_pairs = {(o["layout_class"], o["ld_pad"]) for o in grid["orders"]}
             if isinstance(flags, dict) and "ld_pad" in flags:
-                declared_pairs = {(o["layout_class"], o["ld_pad"]) for o in grid["orders"]}
-                pair = (rec.get("layout_class"), flags.get("ld_pad", 0))
+                pair = (lc, flags.get("ld_pad", 0))
                 if pair not in declared_pairs:
                     errors.append(
                         f"undeclared (layout_class, ld_pad)={pair!r} (declared: {sorted(declared_pairs)})"
+                    )
+            for op, obs_pad in _observed_ld_pads():
+                if (lc, obs_pad) not in declared_pairs:
+                    errors.append(
+                        f"strides.{op} implies (layout_class, ld_pad)={(lc, obs_pad)!r} "
+                        f"which is not declared (declared: {sorted(declared_pairs)})"
                     )
 
     # Check required counters from grid.
@@ -943,15 +973,50 @@ def check_record_against_grid(
                 f"got placement.mode={mode!r}"
             )
 
-    # Check timing order matches declared interleave (only legacy imports may be single/unknown).
+    # Check timing order, repetition sets, and sample count against declared repetitions & noise_rule.
     if grid["repetitions"] is not None and isinstance(rec.get("timing"), dict):
-        rec_order = rec["timing"].get("order")
-        decl_order = grid["repetitions"]["interleave"]
+        timing = rec["timing"]
+        reps = grid["repetitions"]
+        noise_rule = grid.get("noise_rule") or {}
+        rec_order = timing.get("order")
+        decl_order = reps["interleave"]
         legacy_exempt = legacy and rec_order in ("single", "unknown")
         if not legacy_exempt and rec_order != decl_order:
             errors.append(
                 f"timing.order {rec_order!r} disagrees with declared repetitions.interleave {decl_order!r}"
             )
+        if not legacy:
+            rep_meds = timing.get("rep_medians_ns")
+            if isinstance(rep_meds, list):
+                n_sets = len(rep_meds)
+                min_sets = noise_rule.get("min_sets")
+                decl_sets = reps["sets"]
+                if isinstance(min_sets, int) and n_sets < min_sets:
+                    errors.append(
+                        f"len(timing.rep_medians_ns) ({n_sets}) is below declared noise_rule.min_sets ({min_sets})"
+                    )
+                if n_sets > decl_sets:
+                    errors.append(
+                        f"len(timing.rep_medians_ns) ({n_sets}) exceeds declared repetitions.sets ({decl_sets})"
+                    )
+                sc = timing.get("sample_count")
+                if sc is None or not _is_pos_int(sc):
+                    errors.append(
+                        f"timing.sample_count must be a positive integer on native records, got {sc!r}"
+                    )
+                else:
+                    min_samples = n_sets * reps["samples"]
+                    max_samples = n_sets * reps["max_samples"]
+                    if sc < min_samples:
+                        errors.append(
+                            f"timing.sample_count ({sc}) is below {n_sets} set(s) * "
+                            f"repetitions.samples ({reps['samples']}) = {min_samples}"
+                        )
+                    if sc > max_samples:
+                        errors.append(
+                            f"timing.sample_count ({sc}) exceeds {n_sets} set(s) * "
+                            f"repetitions.max_samples ({reps['max_samples']}) = {max_samples}"
+                        )
 
     return errors
 

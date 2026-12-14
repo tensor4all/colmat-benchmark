@@ -417,7 +417,7 @@ def _validate_placement(placement: Any, rule: ClassRule, errors: list[str]) -> N
             errors.append(f"class {rule.probe_class!r} requires non-empty string placement.policy")
 
 
-def _validate_timing(timing: Any, rule: ClassRule, errors: list[str]) -> None:
+def _validate_timing(timing: Any, rule: ClassRule, *, legacy: bool, errors: list[str]) -> None:
     if rule.counting:
         if timing is not None:
             errors.append(
@@ -473,11 +473,22 @@ def _validate_timing(timing: Any, rule: ClassRule, errors: list[str]) -> None:
                 )
 
     rep_meds = timing.get("rep_medians_ns")
-    if not isinstance(rep_meds, list) or not rep_meds or any(not _is_pos_num(x) for x in rep_meds):
+    rep_meds_valid = isinstance(rep_meds, list) and bool(rep_meds) and all(_is_pos_num(x) for x in rep_meds)
+    if not rep_meds_valid:
         errors.append("timing.rep_medians_ns must be a non-empty list of finite positive numbers (> 0)")
     sc = timing.get("sample_count")
-    if sc is not None and not _is_pos_int(sc):
+    if sc is None:
+        if not legacy:
+            errors.append(
+                "timing.sample_count must be a positive integer on native records "
+                "(null is only permitted for legacy imports)"
+            )
+    elif not _is_pos_int(sc):
         errors.append(f"timing.sample_count must be null or a positive integer, got {sc!r}")
+    elif rep_meds_valid and sc < len(rep_meds):
+        errors.append(
+            f"timing.sample_count ({sc}) is less than len(timing.rep_medians_ns) ({len(rep_meds)})"
+        )
     order = timing.get("order")
     if order not in TIMING_ORDERS:
         errors.append(f"timing.order={order!r} not in {TIMING_ORDERS}")
@@ -494,6 +505,14 @@ def _validate_timing(timing: Any, rule: ClassRule, errors: list[str]) -> None:
 
 
 def _validate_counters(rec: dict[str, Any], rule: ClassRule, errors: list[str]) -> None:
+    top_sb = rec.get("scratch_bytes")
+    top_sb_valid = False
+    if top_sb is not None:
+        if not _is_nonneg_int(top_sb):
+            errors.append(f"scratch_bytes must be null or non-negative integer, got {top_sb!r}")
+        else:
+            top_sb_valid = True
+
     counters = rec.get("counters")
     needs_counters = rule.counting or bool(rule.required_counters)
     if counters is None:
@@ -523,14 +542,301 @@ def _validate_counters(rec: dict[str, Any], rule: ClassRule, errors: list[str]) 
     for key in rule.required_counters:
         if key not in counters or not _is_nonneg_int(counters.get(key)):
             errors.append(f"class {rule.probe_class!r} requires non-negative integer counters.{key}")
-    top_sb = rec.get("scratch_bytes")
-    if top_sb is not None:
-        if not _is_nonneg_int(top_sb):
-            errors.append(f"scratch_bytes must be null or non-negative integer, got {top_sb!r}")
-        elif counters.get("scratch_bytes") is not None and counters["scratch_bytes"] != top_sb:
+    if top_sb_valid and counters.get("scratch_bytes") is not None and counters["scratch_bytes"] != top_sb:
+        errors.append(
+            f"scratch_bytes ({top_sb}) disagrees with counters.scratch_bytes ({counters['scratch_bytes']})"
+        )
+
+
+def operand_shapes_for_record(rec: dict[str, Any]) -> dict[str, tuple[int | None, int | None]]:
+    """Return `{operand: (rows, cols)}` for operands whose logical dimensions are known."""
+    strides = rec.get("strides")
+    if not isinstance(strides, dict) or not strides:
+        return {}
+    m, n, k = rec.get("m"), rec.get("n"), rec.get("k")
+    has_mn = _is_pos_int(m) and _is_pos_int(n)
+    has_k = _is_pos_int(k)
+    shapes: dict[str, tuple[int | None, int | None]] = {}
+    if all(op in strides for op in ("a", "b", "c")) and has_mn and has_k:
+        for op in strides:
+            if op == "a":
+                shapes[op] = (m, k)
+            elif op == "b":
+                shapes[op] = (k, n)
+            elif op == "c":
+                shapes[op] = (m, n)
+            else:
+                shapes[op] = (None, None)
+    elif len(strides) == 1 and has_mn:
+        only_op = next(iter(strides))
+        shapes[only_op] = (m, n)
+    else:
+        for op in strides:
+            if op == "c" and has_mn:
+                shapes[op] = (m, n)
+            else:
+                shapes[op] = (None, None)
+    return shapes
+
+
+def _parse_transpose_flag(val: Any, key: str, errors: list[str]) -> bool | None:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        norm = val.strip().lower()
+        if norm in ("t", "trans", "transpose", "transposed", "c", "conjtrans", "yes", "true"):
+            return True
+        if norm in ("n", "no", "none", "notrans", "normal", "false"):
+            return False
+    errors.append(f"flags.{key} must be a boolean or transpose flag string, got {val!r}")
+    return None
+
+
+def _validate_layout_consistency(
+    rec: dict[str, Any],
+    lc: Any,
+    strides: Any,
+    strides_valid: bool,
+    rs: Any,
+    cs: Any,
+    flags: Any,
+    errors: list[str],
+) -> None:
+    """Cross-check declared `layout_class` against `strides`, `row_stride`/`col_stride`, and `flags`."""
+    if lc not in LAYOUT_CLASSES:
+        return
+
+    col_classes = ("col-major", "col-major-padded", "col-major-pow2")
+    row_classes = ("row-major", "row-major-padded", "row-major-pow2")
+    unpadded_classes = ("col-major", "row-major", "col-major-pow2", "row-major-pow2")
+    padded_classes = ("col-major-padded", "row-major-padded")
+
+    if lc == "none":
+        if (isinstance(strides, dict) and bool(strides)) or rs is not None or cs is not None:
+            errors.append("layout_class='none' contradicts non-null matrix strides")
+        return
+
+    m, n = rec.get("m"), rec.get("n")
+    op_shapes = operand_shapes_for_record(rec) if strides_valid else {}
+
+    # 1. Cross-check layout_class against strides and top-level row_stride/col_stride.
+    if lc in col_classes:
+        if _is_pos_int(rs) and rs != 1:
             errors.append(
-                f"scratch_bytes ({top_sb}) disagrees with counters.scratch_bytes ({counters['scratch_bytes']})"
+                f"layout_class={lc!r} contradicts row_stride={rs} (column-major requires row_stride == 1)"
             )
+        if strides_valid and isinstance(strides, dict):
+            known_count = 0
+            padded_count = 0
+            pow2_count = 0
+            for op, pair in strides.items():
+                op_rs, op_cs = pair
+                exp_rows, _ = op_shapes.get(op, (None, None))
+                if op_rs != 1:
+                    errors.append(
+                        f"layout_class={lc!r} contradicts strides.{op}={pair} "
+                        f"(column-major requires row_stride == 1)"
+                    )
+                    continue
+                if _is_power_of_two(op_cs) and op_cs >= 2:
+                    pow2_count += 1
+                if exp_rows is not None:
+                    known_count += 1
+                    if op_cs < exp_rows:
+                        errors.append(
+                            f"layout_class={lc!r} contradicts strides.{op}={pair} "
+                            f"(col_stride {op_cs} < rows {exp_rows})"
+                        )
+                    elif lc == "col-major" and op_cs != exp_rows:
+                        errors.append(
+                            f"layout_class='col-major' contradicts padded strides.{op}={pair} "
+                            f"(expected col_stride == {exp_rows}; use 'col-major-padded')"
+                        )
+                    elif lc == "col-major-pow2" and op_cs != exp_rows:
+                        errors.append(
+                            f"layout_class='col-major-pow2' contradicts padded strides.{op}={pair} "
+                            f"(expected col_stride == {exp_rows})"
+                        )
+                    elif op_cs > exp_rows:
+                        padded_count += 1
+            if lc == "col-major-padded" and known_count > 0 and padded_count == 0:
+                errors.append(
+                    "layout_class='col-major-padded' contradicts unpadded strides "
+                    "(no operand has col_stride > rows)"
+                )
+            if lc == "col-major-pow2" and pow2_count == 0:
+                errors.append(
+                    "layout_class='col-major-pow2' contradicts non-power-of-two leading dimensions in strides"
+                )
+        elif not strides_valid and _is_pos_int(cs) and _is_pos_int(m):
+            if cs < m:
+                errors.append(f"layout_class={lc!r} contradicts col_stride={cs} (< m={m})")
+            elif lc in ("col-major", "col-major-pow2") and cs != m:
+                errors.append(f"layout_class={lc!r} contradicts padded col_stride={cs} (expected {m})")
+            elif lc == "col-major-padded" and cs == m:
+                errors.append(f"layout_class='col-major-padded' contradicts unpadded col_stride={cs} (== m={m})")
+            if lc == "col-major-pow2" and not (_is_power_of_two(cs) and cs >= 2):
+                errors.append(f"layout_class='col-major-pow2' contradicts non-power-of-two col_stride={cs}")
+
+    elif lc in row_classes:
+        if _is_pos_int(cs) and cs != 1:
+            errors.append(
+                f"layout_class={lc!r} contradicts col_stride={cs} (row-major requires col_stride == 1)"
+            )
+        if strides_valid and isinstance(strides, dict):
+            known_count = 0
+            padded_count = 0
+            pow2_count = 0
+            for op, pair in strides.items():
+                op_rs, op_cs = pair
+                _, exp_cols = op_shapes.get(op, (None, None))
+                if op_cs != 1:
+                    errors.append(
+                        f"layout_class={lc!r} contradicts strides.{op}={pair} "
+                        f"(row-major requires col_stride == 1)"
+                    )
+                    continue
+                if _is_power_of_two(op_rs) and op_rs >= 2:
+                    pow2_count += 1
+                if exp_cols is not None:
+                    known_count += 1
+                    if op_rs < exp_cols:
+                        errors.append(
+                            f"layout_class={lc!r} contradicts strides.{op}={pair} "
+                            f"(row_stride {op_rs} < cols {exp_cols})"
+                        )
+                    elif lc == "row-major" and op_rs != exp_cols:
+                        errors.append(
+                            f"layout_class='row-major' contradicts padded strides.{op}={pair} "
+                            f"(expected row_stride == {exp_cols}; use 'row-major-padded')"
+                        )
+                    elif lc == "row-major-pow2" and op_rs != exp_cols:
+                        errors.append(
+                            f"layout_class='row-major-pow2' contradicts padded strides.{op}={pair} "
+                            f"(expected row_stride == {exp_cols})"
+                        )
+                    elif op_rs > exp_cols:
+                        padded_count += 1
+            if lc == "row-major-padded" and known_count > 0 and padded_count == 0:
+                errors.append(
+                    "layout_class='row-major-padded' contradicts unpadded strides "
+                    "(no operand has row_stride > cols)"
+                )
+            if lc == "row-major-pow2" and pow2_count == 0:
+                errors.append(
+                    "layout_class='row-major-pow2' contradicts non-power-of-two leading dimensions in strides"
+                )
+        elif not strides_valid and _is_pos_int(rs) and _is_pos_int(n):
+            if rs < n:
+                errors.append(f"layout_class={lc!r} contradicts row_stride={rs} (< n={n})")
+            elif lc in ("row-major", "row-major-pow2") and rs != n:
+                errors.append(f"layout_class={lc!r} contradicts padded row_stride={rs} (expected {n})")
+            elif lc == "row-major-padded" and rs == n:
+                errors.append(f"layout_class='row-major-padded' contradicts unpadded row_stride={rs} (== n={n})")
+            if lc == "row-major-pow2" and not (_is_power_of_two(rs) and rs >= 2):
+                errors.append(f"layout_class='row-major-pow2' contradicts non-power-of-two row_stride={rs}")
+
+    elif lc == "strided":
+        if strides_valid and isinstance(strides, dict) and op_shapes:
+            all_known = all(
+                op_shapes.get(op, (None, None))[0] is not None and op_shapes.get(op, (None, None))[1] is not None
+                for op in strides
+            )
+            if all_known:
+                all_col_tight = all(
+                    strides[op][0] == 1 and strides[op][1] == op_shapes[op][0] for op in strides
+                )
+                all_row_tight = all(
+                    strides[op][1] == 1 and strides[op][0] == op_shapes[op][1] for op in strides
+                )
+                if all_col_tight or all_row_tight:
+                    errors.append(
+                        f"layout_class='strided' contradicts contiguous unpadded strides {strides}"
+                    )
+
+    # 2. Cross-check layout_class against flags (order, layout, ld_pad, contiguous, transpose).
+    if flags is None:
+        return
+    if not isinstance(flags, dict):
+        errors.append(f"flags must be null or a mapping, got {type(flags).__name__}")
+        return
+
+    if "ld_pad" in flags and flags["ld_pad"] is not None:
+        ld_pad_val = flags["ld_pad"]
+        if not _is_nonneg_int(ld_pad_val):
+            errors.append(f"flags.ld_pad must be a non-negative integer, got {ld_pad_val!r}")
+        elif ld_pad_val > 0 and lc in unpadded_classes:
+            errors.append(
+                f"layout_class={lc!r} contradicts flags.ld_pad={ld_pad_val} "
+                f"(non-zero ld_pad requires a padded or strided layout_class)"
+            )
+        elif ld_pad_val == 0 and lc in padded_classes:
+            errors.append(
+                f"layout_class={lc!r} contradicts flags.ld_pad=0 (padded layout_class requires ld_pad > 0)"
+            )
+
+    if "contiguous" in flags and flags["contiguous"] is not None:
+        contig = flags["contiguous"]
+        if not isinstance(contig, bool):
+            errors.append(f"flags.contiguous must be a boolean, got {contig!r}")
+        elif contig is True and lc in ("col-major-padded", "row-major-padded", "strided"):
+            errors.append(f"layout_class={lc!r} contradicts flags.contiguous=True")
+        elif contig is False and lc in unpadded_classes:
+            errors.append(f"layout_class={lc!r} contradicts flags.contiguous=False")
+
+    t1 = _parse_transpose_flag(flags.get("transpose"), "transpose", errors) if "transpose" in flags else None
+    t2 = _parse_transpose_flag(flags.get("transposed"), "transposed", errors) if "transposed" in flags else None
+    if t1 is not None and t2 is not None and t1 != t2:
+        errors.append(f"flags.transpose ({flags['transpose']!r}) disagrees with flags.transposed ({flags['transposed']!r})")
+    is_transposed = t1 if t1 is not None else t2
+
+    raw_order = flags.get("order")
+    if raw_order is not None:
+        if not _is_nonempty_str(raw_order):
+            errors.append(f"flags.order must be a non-empty string, got {raw_order!r}")
+        else:
+            ord_norm = raw_order.strip().lower()
+            if ord_norm in ("f", "col", "col-major"):
+                expected = row_classes if is_transposed is True else col_classes
+                if lc not in expected:
+                    errors.append(
+                        f"layout_class={lc!r} contradicts flags.order={raw_order!r}"
+                        + (" with transpose=True" if is_transposed is True else "")
+                    )
+            elif ord_norm in ("c", "row", "row-major"):
+                expected = col_classes if is_transposed is True else row_classes
+                if lc not in expected:
+                    errors.append(
+                        f"layout_class={lc!r} contradicts flags.order={raw_order!r}"
+                        + (" with transpose=True" if is_transposed is True else "")
+                    )
+            elif ord_norm in ("packed", "strided"):
+                if lc != ord_norm:
+                    errors.append(f"layout_class={lc!r} contradicts flags.order={raw_order!r}")
+            else:
+                errors.append(f"unsupported flags.order={raw_order!r}")
+    elif is_transposed is True and lc in col_classes:
+        errors.append(f"layout_class={lc!r} contradicts transpose=True in flags")
+
+    raw_layout = flags.get("layout")
+    if raw_layout is not None:
+        if not _is_nonempty_str(raw_layout):
+            errors.append(f"flags.layout must be a non-empty string, got {raw_layout!r}")
+        else:
+            lay_norm = raw_layout.strip().lower()
+            if lay_norm in ("f", "col", "col-major"):
+                if lc not in col_classes:
+                    errors.append(f"layout_class={lc!r} contradicts flags.layout={raw_layout!r}")
+            elif lay_norm in ("c", "row", "row-major"):
+                if lc not in row_classes:
+                    errors.append(f"layout_class={lc!r} contradicts flags.layout={raw_layout!r}")
+            elif lay_norm in LAYOUT_CLASSES:
+                if lc != lay_norm:
+                    errors.append(f"layout_class={lc!r} contradicts flags.layout={raw_layout!r}")
+            else:
+                errors.append(f"unsupported flags.layout={raw_layout!r}")
 
 
 def _validate_matrix_fields(rec: dict[str, Any], rule: ClassRule, errors: list[str]) -> None:
@@ -599,6 +905,8 @@ def _validate_matrix_fields(rec: dict[str, Any], rule: ClassRule, errors: list[s
 
     # Cross-check GEMM strides when colmat-tune/1 flags.{order, ld_pad} are present.
     flags = rec.get("flags")
+    _validate_layout_consistency(rec, lc, strides, strides_valid, rs, cs, flags, errors)
+
     if (
         strides_valid
         and isinstance(strides, dict)
@@ -610,15 +918,16 @@ def _validate_matrix_fields(rec: dict[str, Any], rule: ClassRule, errors: list[s
         and _is_pos_int(k)
     ):
         ld_pad = flags.get("ld_pad", 0)
-        if not _is_nonneg_int(ld_pad):
-            errors.append(f"flags.ld_pad must be a non-negative integer, got {ld_pad!r}")
-        else:
-            expected = tune_sweep.strides_for(m, n, k, flags["order"], ld_pad)
+        if _is_nonneg_int(ld_pad):
+            eff_order = flags["order"]
+            if flags.get("transpose") is True or flags.get("transposed") is True:
+                eff_order = "c" if eff_order == "f" else "f"
+            expected = tune_sweep.strides_for(m, n, k, eff_order, ld_pad)
             for op in ("a", "b", "c"):
                 if strides[op] != expected[op]:
                     errors.append(
                         f"strides.{op}={strides[op]} disagrees with expected {expected[op]} "
-                        f"for m={m}, n={n}, k={k}, order={flags['order']!r}, ld_pad={ld_pad}"
+                        f"for m={m}, n={n}, k={k}, order={eff_order!r}, ld_pad={ld_pad}"
                     )
 
 
@@ -845,19 +1154,30 @@ def validate_probe_record(
     if not isinstance(rec.get("held_fixed"), dict):
         errors.append("'held_fixed' must be a mapping")
 
-    # primitive-or-driver
+    # primitive-or-driver: mutually exclusive, exactly one allowed.
     prim = rec.get("primitive")
     drv = rec.get("driver")
     if prim is not None and not _is_nonempty_str(prim):
         errors.append(f"'primitive' must be null or a non-empty string, got {prim!r}")
     if drv is not None and not _is_nonempty_str(drv):
         errors.append(f"'driver' must be null or a non-empty string, got {drv!r}")
-    if rule.target_kind == "primitive" and not _is_nonempty_str(prim):
-        errors.append(f"class {cls!r} requires non-empty string 'primitive'")
-    elif rule.target_kind == "driver" and not _is_nonempty_str(drv):
-        errors.append(f"class {cls!r} requires non-empty string 'driver'")
-    elif rule.target_kind == "either" and not (_is_nonempty_str(prim) or _is_nonempty_str(drv)):
-        errors.append(f"class {cls!r} requires at least one of 'primitive' or 'driver'")
+    if prim is not None and drv is not None:
+        errors.append(
+            f"'primitive' ({prim!r}) and 'driver' ({drv!r}) are mutually exclusive; specify exactly one"
+        )
+    if rule.target_kind == "primitive":
+        if not _is_nonempty_str(prim):
+            errors.append(f"class {cls!r} requires non-empty string 'primitive'")
+        if drv is not None:
+            errors.append(f"class {cls!r} targets a primitive; 'driver' must be null, got {drv!r}")
+    elif rule.target_kind == "driver":
+        if not _is_nonempty_str(drv):
+            errors.append(f"class {cls!r} requires non-empty string 'driver'")
+        if prim is not None:
+            errors.append(f"class {cls!r} targets a driver; 'primitive' must be null, got {prim!r}")
+    elif rule.target_kind == "either":
+        if not (_is_nonempty_str(prim) or _is_nonempty_str(drv)):
+            errors.append(f"class {cls!r} requires exactly one of 'primitive' or 'driver'")
 
     # Host class is mandatory on every record.
     hc = rec.get("host_class")
@@ -921,7 +1241,7 @@ def validate_probe_record(
         elif not isinstance(bsha, str) or not HEX64_RE.match(bsha):
             errors.append(f"binary_sha256 must be null or a 64-char hex sha256, got {bsha!r}")
 
-    _validate_timing(rec.get("timing"), rule, errors)
+    _validate_timing(rec.get("timing"), rule, legacy=legacy, errors=errors)
     _validate_counters(rec, rule, errors)
 
     res = rec.get("residual")

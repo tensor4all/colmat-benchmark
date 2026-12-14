@@ -26,9 +26,10 @@ One flat JSON object per record (no per-class schema forks; class-specific requi
 
 - **Identity & experiment:** `schema` (`"colmat-probe/1"`), `class` (one of the 21 classes),
   `probe`, `knob`, `knob_value`, `held_fixed` (mapping of pinned knobs).
-- **Target & problem:** `primitive` and/or `driver`, `dtype`, `m`, `n`, `k` (`null` allowed for 2D
-  drivers/leaves), `strides` (`{operand: [row_stride, col_stride]}`), optional `row_stride` /
-  `col_stride` (cross-checked when present), `layout_class`, `width_requested`, `width_effective`
+- **Target & problem:** exactly one of `primitive` or `driver` (mutually exclusive), `dtype`, `m`,
+  `n`, `k` (`null` allowed for 2D drivers/leaves), `strides` (`{operand: [row_stride, col_stride]}`),
+  optional `row_stride` / `col_stride`, `layout_class` (cross-checked against `strides`,
+  `row_stride`/`col_stride`, and `flags`), `width_requested`, `width_effective`
   (`<= width_requested`).
 - **Environment & provenance:** `placement` (`{mode, cpus, l3_domain, node, ...}`), `host_class`
   (mandatory canonical lowercase slug on every record; never absent, `"unknown"`, or `"native"`),
