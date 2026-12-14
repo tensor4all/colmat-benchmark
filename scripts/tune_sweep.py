@@ -31,6 +31,7 @@ import platform
 import shlex
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -703,7 +704,7 @@ def validate_sample_record(rec: dict[str, Any]) -> list[str]:
     res = rec.get("residual")
     if isinstance(res, bool) or not isinstance(res, (int, float)) or not math.isfinite(float(res)) or res < 0:
         errors.append(f"residual must be a finite non-negative number, got {res!r}")
-    for fkey in ("freq_khz_min", "freq_khz_mean"):
+    for fkey in ("freq_khz_min", "freq_khz_median", "freq_khz_mean"):
         if fkey in rec and rec[fkey] is not None:
             fv = rec[fkey]
             if isinstance(fv, bool) or not isinstance(fv, (int, float)) or not math.isfinite(float(fv)) or float(fv) <= 0:
@@ -948,6 +949,25 @@ def _collect_host_record() -> dict[str, Any]:
     record["release"] = platform.release()
     record["machine"] = platform.machine()
     return record
+
+
+def _freq_values(samples: list[dict[str, Any]]) -> list[int]:
+    return [
+        value
+        for sample in samples
+        for value in (sample.get("freq_khz") or {}).values()
+        if value is not None
+    ]
+
+
+def _summarise_frequency(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    from campaign_toolkit import frequency
+
+    stats = frequency.summarise(samples)
+    vals = _freq_values(samples)
+    if vals and isinstance(stats.get("freq_khz"), dict):
+        stats["freq_khz"]["median"] = round(statistics.median(vals), 3)
+    return stats
 
 
 def _parse_affinity_file(path: pathlib.Path) -> dict[str, str]:
@@ -1425,7 +1445,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 start_marker.unlink(missing_ok=True)
                 end_marker.unlink(missing_ok=True)
             frequency.write_samples(freq_file, sampler.samples)
-            cell_freq = frequency.summarise(sampler.samples)
+            cell_freq = _summarise_frequency(sampler.samples)
 
             guard_log.write_text(proc.stderr, encoding="utf-8")
             cells_file.unlink(missing_ok=True)
@@ -1442,6 +1462,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             all_lines = samples_path.read_text(encoding="utf-8").splitlines()
             if len(all_lines) > prior_sample_lines:
                 freq_min = cell_freq["freq_khz"]["min"] if cell_freq.get("freq_khz") else None
+                freq_median = cell_freq["freq_khz"].get("median") if cell_freq.get("freq_khz") else None
                 freq_mean = cell_freq["freq_khz"]["mean"] if cell_freq.get("freq_khz") else None
                 temp_max = cell_freq.get("temp_max_c")
                 updated_lines = list(all_lines[:prior_sample_lines])
@@ -1450,6 +1471,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                         continue
                     rec = json.loads(raw_line)
                     rec["freq_khz_min"] = freq_min
+                    rec["freq_khz_median"] = freq_median
                     rec["freq_khz_mean"] = freq_mean
                     rec["temp_max_c"] = temp_max
                     updated_lines.append(json.dumps(rec, separators=(",", ":")))
@@ -1468,12 +1490,21 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                     "cells": 0,
                     "_samples": [],
                     "_sampled_cpus": set(),
+                    "_passes": [],
                 },
             )
             frow["cells"] += 1
             frow["samples"].append(freq_file.name)
             frow["_samples"].extend(sampler.samples)
             frow["_sampled_cpus"].update(sampler.sampled_cpus)
+            frow["_passes"].append(
+                (
+                    rep,
+                    freq_file.name,
+                    [f"{c['m']}x{c['n']}x{c['k']}:{c['order']}" for c in width_cells],
+                    list(sampler.samples),
+                )
+            )
 
     frequency_record: dict[str, Any] | None = None
     if sampling_interval is not None and frequency_rows:
@@ -1481,12 +1512,32 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
         for wkey, frow in frequency_rows.items():
             raw_samples = frow.pop("_samples")
             sampled_cpu_set = sorted(frow.pop("_sampled_cpus"))
+            passes = frow.pop("_passes")
             if sampled_cpu_set:
                 frow["cpus"] = cpu_sets.fmt_cpu_list(sampled_cpu_set)
-            stats = frequency.summarise(raw_samples)
+            stats = _summarise_frequency(raw_samples)
             frow.update(stats)
             floor = None if args.unpinned else frow["min_freq_khz"]
             frow["status"], frow["problems"] = frequency.guard(floor, stats, cells=frow["cells"])
+            below_entries: list[dict[str, Any]] = []
+            if floor is not None:
+                for p_rep, p_file, p_cells, p_samples in passes:
+                    p_vals = _freq_values(p_samples)
+                    p_below = [v for v in p_vals if v < floor]
+                    if p_below:
+                        below_entries.append(
+                            {
+                                "rep": p_rep,
+                                "file": p_file,
+                                "min_freq_khz": min(p_vals),
+                                "median_freq_khz": round(statistics.median(p_vals), 3),
+                                "samples_below": len(p_below),
+                                "sample_count": len(p_vals),
+                                "cells": p_cells,
+                            }
+                        )
+            frow["below_floor"] = below_entries
+            frow["below_floor_count"] = sum(e["samples_below"] for e in below_entries)
             freq_summary_rows[wkey] = frow
         frequency_record = {
             "interval_s": sampling_interval,
@@ -1612,14 +1663,21 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             file=sys.stderr,
         )
     if frequency_record is not None and not frequency_record["ok"]:
-        details = [
-            f"{w}T: {p}"
-            for w, row in frequency_record["rows"].items()
-            for p in row.get("problems") or []
-        ]
-        raise SystemExit(
-            "ERROR: measured CPUs did not hold the profile's frequency floor:\n  "
-            + "\n  ".join(details)
+        parts = []
+        for w, row in frequency_record["rows"].items():
+            if not row.get("problems"):
+                continue
+            fk = row.get("freq_khz") or {}
+            reps = [b["rep"] for b in (row.get("below_floor") or [])]
+            parts.append(
+                f"{w}T(status={row.get('status')}, min={fk.get('min')} kHz, "
+                f"median={fk.get('median')} kHz, floor={row.get('min_freq_khz')} kHz, "
+                f"below_reps={reps}, below_samples={row.get('below_floor_count', 0)})"
+            )
+        print(
+            "WARNING: measured CPUs fell below recorded min_freq_khz (recorded in manifest, not failing job): "
+            + "; ".join(parts),
+            file=sys.stderr,
         )
     return 0
 

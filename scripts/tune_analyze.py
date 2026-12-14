@@ -907,8 +907,13 @@ def format_report(analysis: dict[str, Any]) -> str:
                 frow = freq["rows"][wkey]
                 fk = frow.get("freq_khz")
                 if isinstance(fk, dict) and fk.get("min") is not None:
+                    med_part = (
+                        f"/med={fk['median']/1e6:.3f}GHz"
+                        if fk.get("median") is not None
+                        else ""
+                    )
                     parts.append(
-                        f"{wkey}T:min={fk['min']/1e6:.3f}GHz/mean={fk['mean']/1e6:.3f}GHz"
+                        f"{wkey}T:min={fk['min']/1e6:.3f}GHz{med_part}/mean={fk['mean']/1e6:.3f}GHz"
                         f"({frow.get('status', '?')})"
                     )
                 else:

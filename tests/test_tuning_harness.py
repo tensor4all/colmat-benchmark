@@ -1246,6 +1246,137 @@ class TestActiveCellFrequencySampler(unittest.TestCase):
             self.assertEqual(proc_fail.returncode, 7)
             self.assertTrue(end_marker.exists())
 
+    def test_below_min_freq_records_in_manifest_warns_one_line_and_exits_zero(self):
+        from unittest import mock
+
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys, time
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: declared\\n")
+time.sleep(0.12)
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 4, "n": 512, "k": 512, "shape_group": "skinny-m",
+        "row_stride": 1, "col_stride": 4, "strides": {{"a": [1, 4], "b": [1, 512], "c": [1, 4]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        fake_pinned = "#!/usr/bin/env bash\nshift\n[[ ${1:-} == -- ]] && shift\nexec \"$@\"\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_slow_freq.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            fake_root = tmp_path / "root"
+            (fake_root / "benchmarks" / "scripts").mkdir(parents=True)
+            pinned_copy = fake_root / "benchmarks" / "scripts" / "pinned.sh"
+            pinned_copy.write_text(fake_pinned, encoding="utf-8")
+            pinned_copy.chmod(pinned_copy.stat().st_mode | stat.S_IXUSR)
+            (fake_root / "pins").mkdir(parents=True)
+            (fake_root / "pins" / "colmat.rev").write_text((ROOT / "pins" / "colmat.rev").read_text(encoding="utf-8"), encoding="utf-8")
+
+            run_dir = tmp_path / "below_floor_run"
+            seq = iter([2_000_000, 2_970_000, 2_980_000])
+
+            def fake_sample_once(root=None, cpus=(), now=None):
+                val = next(seq, 2_975_000)
+                return {
+                    "timestamp": 1000.0 if now is None else now,
+                    "freq_khz": {str(c): val for c in cpus},
+                    "temp_max_c": 41.0,
+                }
+
+            orig_resolve = tune_sweep.resolve_profile_cpu_sets
+
+            def resolve_with_real_root(profile_name, widths, grid=None, root=ROOT):
+                resolved, _placement, profile_obj = orig_resolve(profile_name, widths, grid=grid, root=ROOT)
+                return resolved, "declared", profile_obj
+
+            stderr_buf = io.StringIO()
+            stdout_buf = io.StringIO()
+            with (
+                mock.patch("campaign_toolkit.frequency.sample_once", side_effect=fake_sample_once),
+                mock.patch.object(tune_sweep, "resolve_profile_cpu_sets", side_effect=resolve_with_real_root),
+                mock.patch.object(tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_SETTLE_S", 0.01),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_INTERVAL_S", 0.02),
+            ):
+                orig_sampler_cls = tune_sweep.ActiveCellFrequencySampler
+
+                def fast_sampler(*a, **kw):
+                    kw["settle_s"] = 0.01
+                    kw["interval"] = 0.02
+                    kw["observer"] = ()
+                    return orig_sampler_cls(*a, **kw)
+
+                with (
+                    mock.patch.object(tune_sweep, "ActiveCellFrequencySampler", side_effect=fast_sampler),
+                    mock.patch.object(tune_sweep, "_clean_measured_env", return_value=dict(os.environ)),
+                    contextlib.redirect_stderr(stderr_buf),
+                    contextlib.redirect_stdout(stdout_buf),
+                ):
+                    rc = tune_sweep.run_sweep(
+                        tune_sweep.build_parser().parse_args(
+                            [
+                                "--grid", str(GRID_PATH),
+                                "--profile", "evo2-zen5-16c-smt-off",
+                                "--binary", str(stub),
+                                "--widths", "1",
+                                "--groups", "skinny-m",
+                                "--orders", "f",
+                                "--sets", "1",
+                                "--samples", "1",
+                                "--prime-ms", "0",
+                                "--allow-host-mismatch",
+                                "--allow-boost",
+                                "--out", str(run_dir),
+                            ]
+                        ),
+                        root=fake_root,
+                    )
+
+            # 1. Exit code is 0 (does not fail the job).
+            self.assertEqual(rc, 0)
+            # 2. Exactly one WARNING line on stderr.
+            warn_lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(warn_lines), 1, warn_lines)
+            self.assertTrue(warn_lines[0].startswith("WARNING:"), warn_lines[0])
+            self.assertIn("2850000", warn_lines[0])
+            self.assertIn("2000000", warn_lines[0])
+            # 3. Manifest preserves 2850000 threshold and records min, median, below_floor cells & rep.
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            freq = manifest["frequency"]
+            self.assertFalse(freq["ok"])
+            row1 = freq["rows"]["1"]
+            self.assertEqual(row1["min_freq_khz"], 2_850_000)
+            self.assertEqual(row1["status"], "below_min_freq")
+            self.assertEqual(row1["freq_khz"]["min"], 2_000_000)
+            self.assertIn("median", row1["freq_khz"])
+            self.assertEqual(row1["below_floor_count"], 1)
+            self.assertEqual(len(row1["below_floor"]), 1)
+            self.assertEqual(row1["below_floor"][0]["rep"], 0)
+            self.assertIn("4x512x512:f", row1["below_floor"][0]["cells"])
+            # 4. Validator does not reject the run.
+            self.assertEqual(tune_sweep.validate_run_dir(run_dir, check_git=False, root=ROOT), [])
+            # 5. Samples carry freq_khz_median and analyzer succeeds.
+            samples, _ = tune_analyze.load_run_data(run_dir)
+            self.assertIn("freq_khz_median", samples[0])
+            prov = tune_analyze.load_run_provenance(run_dir)
+            report = tune_analyze.format_report(tune_analyze.analyze_records(samples, provenance=prov))
+            self.assertIn("frequency ok=False", report)
+            self.assertIn("med=", report)
+
 
 if __name__ == "__main__":
     unittest.main()
