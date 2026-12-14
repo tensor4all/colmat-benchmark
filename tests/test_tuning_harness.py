@@ -1033,5 +1033,173 @@ with open(opts["--out"], "a") as fout:
             self.assertIn("frequency ok=", report)
 
 
+class TestActiveCellFrequencySampler(unittest.TestCase):
+    def test_excludes_pre_and_post_idle_samples_and_uses_observed_cpus(self):
+        import time
+
+        from campaign_toolkit import frequency
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+
+            # Simulated host: CPU 0 (idle/declared) sits at 2.0 GHz, CPU 4 (actual observed_cpus)
+            # sits at 2.0 GHz during idle gates and 2.98 GHz while the cell runs.
+            state = {"active": False}
+            seen_cpus: list[tuple[int, ...]] = []
+
+            def fake_sample(root, cpus, now):
+                seen_cpus.append(tuple(cpus))
+                freqs = {
+                    str(c): (2980000 if (state["active"] and c == 4) else 2000000)
+                    for c in cpus
+                }
+                return {"timestamp": now, "freq_khz": freqs, "temp_max_c": 42.0}
+
+            sampler = tune_sweep.ActiveCellFrequencySampler(
+                [0],
+                observer=(),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+                interval=0.02,
+                settle_s=0.02,
+                poll_s=0.005,
+                sample_fn=fake_sample,
+            )
+            sampler.start()
+            try:
+                # Pre-run idle gate (CPU at 2.0 GHz): must not be sampled.
+                time.sleep(0.06)
+                self.assertEqual(sampler.samples, [])
+
+                # Cell starts on CPU 4 and ramps to 2.98 GHz.
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 4\nwidth_requested: 1\n", encoding="utf-8")
+                state["active"] = True
+                time.sleep(0.09)
+
+                # Cell exits; CPU immediately drops back to 2.0 GHz during post-run idle gate.
+                end_marker.write_text("", encoding="utf-8")
+                state["active"] = False
+                time.sleep(0.06)
+            finally:
+                sampler.stop()
+
+            self.assertGreaterEqual(len(sampler.samples), 2)
+            self.assertEqual(sampler.sampled_cpus, (4,))
+            self.assertTrue(all(cpus == (4,) for cpus in seen_cpus))
+            stats = frequency.summarise(sampler.samples)
+            self.assertEqual(stats["freq_khz"]["min"], 2980000)
+            status, problems = frequency.guard(2850000, stats, cells=1)
+            self.assertEqual(status, "ok")
+            self.assertEqual(problems, [])
+
+    def test_fails_closed_when_active_cell_drops_below_floor(self):
+        import time
+
+        from campaign_toolkit import frequency
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+
+            calls = {"n": 0}
+
+            def fake_sample(root, cpus, now):
+                calls["n"] += 1
+                # Second active sample dips to 2.0 GHz during the cell -> must trip 2850000 floor.
+                mhz = 2000000 if calls["n"] == 2 else 2980000
+                return {"timestamp": now, "freq_khz": {str(c): mhz for c in cpus}, "temp_max_c": 45.0}
+
+            sampler = tune_sweep.ActiveCellFrequencySampler(
+                [0],
+                observer=(),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+                interval=0.02,
+                settle_s=0.01,
+                poll_s=0.005,
+                sample_fn=fake_sample,
+            )
+            sampler.start()
+            try:
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
+                time.sleep(0.09)
+                end_marker.write_text("", encoding="utf-8")
+            finally:
+                sampler.stop()
+
+            self.assertGreaterEqual(len(sampler.samples), 2)
+            stats = frequency.summarise(sampler.samples)
+            self.assertEqual(stats["freq_khz"]["min"], 2000000)
+            status, problems = frequency.guard(2850000, stats, cells=1)
+            self.assertEqual(status, "below_min_freq")
+            self.assertTrue(any("2000000" in p and "2850000" in p for p in problems))
+
+    def test_retry_attempt_resets_samples_from_rejected_attempt(self):
+        import time
+
+        from campaign_toolkit import frequency
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+
+            attempt = {"id": 1}
+
+            def fake_sample(root, cpus, now):
+                mhz = 2000000 if attempt["id"] == 1 else 2990000
+                return {"timestamp": now, "freq_khz": {str(c): mhz for c in cpus}, "temp_max_c": 40.0}
+
+            sampler = tune_sweep.ActiveCellFrequencySampler(
+                [0],
+                observer=(),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+                interval=0.02,
+                settle_s=0.01,
+                poll_s=0.005,
+                sample_fn=fake_sample,
+            )
+            sampler.start()
+            try:
+                # Attempt 1 (will be rejected by pinned.sh post-idle check).
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
+                time.sleep(0.06)
+                end_marker.write_text("", encoding="utf-8")
+                time.sleep(0.03)
+
+                # Attempt 2 clears markers in wrapper order (start, affinity, end) then starts fresh.
+                attempt["id"] = 2
+                start_marker.unlink(missing_ok=True)
+                affinity_file.unlink(missing_ok=True)
+                end_marker.unlink(missing_ok=True)
+                time.sleep(0.02)
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
+                time.sleep(0.07)
+                end_marker.write_text("", encoding="utf-8")
+            finally:
+                sampler.stop()
+
+            self.assertGreaterEqual(len(sampler.samples), 2)
+            stats = frequency.summarise(sampler.samples)
+            self.assertEqual(stats["freq_khz"]["min"], 2990000)
+            status, problems = frequency.guard(2850000, stats, cells=1)
+            self.assertEqual(status, "ok")
+            self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()
