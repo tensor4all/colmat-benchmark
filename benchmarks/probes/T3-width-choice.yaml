@@ -4,7 +4,11 @@ schema: colmat-probe-grid/1
 schema_version: 1
 id: T3-width-choice
 class: T3
-probe: colmat-tune-gemm-f64
+probe: gemm-f64
+producer:
+  status: wired
+  entrypoint: scripts/tune_sweep.py
+  grid: benchmarks/tuning/gemm-f64.yaml
 description: >-
   Forced team-width sweep for f64 GEMM comparing cost-model width choice against measured best
   width across small squares, the 512^3 cliff neighborhood, and skinny shapes (#152, colmat-rs#262/#280).

@@ -37,6 +37,7 @@ import tune_sweep  # noqa: E402
 SCHEMA_PROBE_GRID = "colmat-probe-grid/1"
 SUPPORTED_IDLE_GATES = ("required", "skip")
 SUPPORTED_CORRECTNESS_ON_FAILURE = ("drop_candidate_from_cell", "fail_run", "report")
+SUPPORTED_PRODUCER_STATUSES = ("wired", "pending")
 
 
 class ProbeGridError(tune_sweep.GridError):
@@ -145,6 +146,37 @@ def _parse_target(raw_target: Any, rule: probe_record.ClassRule, ctx: str) -> di
     return {"primitives": primitives, "drivers": drivers}
 
 
+def _validate_producer(raw: Any, ctx: str) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ProbeGridError(f"{ctx}: 'producer' must be a mapping with 'status' in {SUPPORTED_PRODUCER_STATUSES}")
+    status = raw.get("status")
+    if not isinstance(status, str) or status.strip() not in SUPPORTED_PRODUCER_STATUSES:
+        raise ProbeGridError(
+            f"{ctx}: producer.status={status!r} not in {SUPPORTED_PRODUCER_STATUSES}"
+        )
+    status = status.strip()
+    out: dict[str, Any] = {"status": status}
+    if status == "wired":
+        ep = raw.get("entrypoint")
+        if not _is_nonempty_str(ep):
+            raise ProbeGridError(f"{ctx}: wired producer requires non-empty 'entrypoint'")
+        out["entrypoint"] = ep.strip()
+        if raw.get("grid") is not None:
+            if not _is_nonempty_str(raw["grid"]):
+                raise ProbeGridError(f"{ctx}: producer.grid must be a non-empty string when present")
+            out["grid"] = raw["grid"].strip()
+    else:
+        ti = raw.get("tracking_issue")
+        needed = raw.get("needed")
+        if not _is_nonempty_str(ti):
+            raise ProbeGridError(f"{ctx}: pending producer requires non-empty 'tracking_issue'")
+        if not _is_nonempty_str(needed):
+            raise ProbeGridError(f"{ctx}: pending producer requires non-empty 'needed'")
+        out["tracking_issue"] = ti.strip()
+        out["needed"] = needed.strip()
+    return out
+
+
 def _validate_probe_correctness(raw: Any, ctx: str) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ProbeGridError(f"{ctx}: 'correctness' must be a mapping")
@@ -216,9 +248,22 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
     if raw.get("schema_version") != 1:
         raise ProbeGridError(f"{ctx}: unsupported schema_version {raw.get('schema_version')!r} (expected 1)")
 
-    for key in ("id", "class", "probe", "knob", "held_fixed", "target", "team_widths", "candidates", "correctness"):
+    for key in (
+        "id",
+        "class",
+        "probe",
+        "knob",
+        "held_fixed",
+        "target",
+        "team_widths",
+        "candidates",
+        "correctness",
+        "producer",
+    ):
         if key not in raw:
             raise ProbeGridError(f"{ctx}: missing required top-level key {key!r}")
+
+    producer = _validate_producer(raw["producer"], ctx)
 
     grid_id = str(raw["id"]).strip()
     if not grid_id:
@@ -309,6 +354,20 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
     if len(set(order_names)) != len(order_names):
         raise ProbeGridError(f"{ctx}: duplicate order names in 'orders': {order_names}")
 
+    # Prevent contradictory axes when ld_pad is the swept knob (must not also be an axis in orders).
+    if knob.strip() == "ld_pad":
+        for raw_o in raw_orders or []:
+            if isinstance(raw_o, dict) and "ld_pad" in raw_o:
+                raise ProbeGridError(
+                    f"{ctx}: knob='ld_pad' must not also declare 'ld_pad' in 'orders' "
+                    f"(sweep ld_pad via 'candidates' only)"
+                )
+        if any(o["ld_pad"] != 0 for o in orders):
+            raise ProbeGridError(
+                f"{ctx}: knob='ld_pad' must not set non-zero ld_pad in 'orders' "
+                f"(sweep ld_pad via 'candidates' only)"
+            )
+
     # Team widths
     raw_widths = raw["team_widths"]
     if not isinstance(raw_widths, list) or not raw_widths:
@@ -381,6 +440,16 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
             raise ProbeGridError(f"{ctx}: class {cls!r} candidate {cname!r} requires non-empty 'placement_policy'")
         if cls == "S2" and not _is_nonempty_str(entry.get("kernel")):
             raise ProbeGridError(f"{ctx}: class 'S2' candidate {cname!r} requires non-empty 'kernel'")
+        if knob.strip() == "ld_pad" and not _is_nonneg_int(kv):
+            raise ProbeGridError(
+                f"{ctx}: knob='ld_pad' candidate {cname!r} requires non-negative integer knob_value, got {kv!r}"
+            )
+        cand_lc = entry.get("layout_class")
+        if cand_lc is not None:
+            if cand_lc not in probe_record.LAYOUT_CLASSES or cand_lc == "none":
+                raise ProbeGridError(
+                    f"{ctx}: candidate {cname!r} invalid layout_class {cand_lc!r}"
+                )
 
         cand_obj: dict[str, Any] = {
             "name": cname,
@@ -389,7 +458,7 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
         }
         if fw is not None:
             cand_obj["forced_width"] = fw
-        for opt_key in ("kernel", "placement_policy", "override_env", "residency"):
+        for opt_key in ("kernel", "placement_policy", "override_env", "residency", "layout_class"):
             if opt_key in entry and entry[opt_key] is not None:
                 cand_obj[opt_key] = entry[opt_key]
         candidates.append(cand_obj)
@@ -433,6 +502,7 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
         "correctness": correctness,
         "counters_required": counters_required,
         "cpu_sets": raw.get("cpu_sets") or {},
+        "producer": producer,
     }
 
 
@@ -528,6 +598,7 @@ def expand_probe_cells(
         pool_cands = list(grid["candidates"])
 
     cells: list[dict[str, Any]] = []
+    sweeps_ld_pad = grid["knob"] == "ld_pad"
     for width in use_widths:
         cands = eligible_probe_candidates(pool_cands, width)
         if not cands:
@@ -536,6 +607,21 @@ def expand_probe_cells(
             for dtype in use_dtypes:
                 for order_spec in use_orders:
                     for shape in use_shapes:
+                        if sweeps_ld_pad:
+                            cell_cands = []
+                            for c in cands:
+                                c_copy = dict(c)
+                                pad_val = int(c["knob_value"])
+                                c_copy["ld_pad"] = pad_val
+                                if "layout_class" not in c_copy and order_spec is not None:
+                                    c_copy["layout_class"] = probe_record.classify_layout(
+                                        order_spec["order"], pad_val
+                                    )
+                                cell_cands.append(c_copy)
+                            cell_ld_pad: int | None = None
+                        else:
+                            cell_cands = cands
+                            cell_ld_pad = order_spec["ld_pad"] if order_spec else 0
                         cells.append(
                             {
                                 "class": grid["class"],
@@ -550,10 +636,10 @@ def expand_probe_cells(
                                 "group": shape["group"] if shape else None,
                                 "order": order_spec["order"] if order_spec else None,
                                 "order_name": order_spec["name"] if order_spec else None,
-                                "ld_pad": order_spec["ld_pad"] if order_spec else 0,
+                                "ld_pad": cell_ld_pad,
                                 "layout_class": order_spec["layout_class"] if order_spec else "none",
                                 "width_requested": width,
-                                "candidates": cands,
+                                "candidates": cell_cands,
                             }
                         )
     return cells
@@ -611,6 +697,8 @@ def plan_probe_run(
             "frequency": None,
             "cells_count": len(cells),
             "counters_required": list(grid["counters_required"]),
+            "producer_status": grid["producer"]["status"],
+            "producer": dict(grid["producer"]),
         }
 
     eff_profile = profile_name or grid.get("default_profile")
@@ -673,16 +761,34 @@ def plan_probe_run(
         "repetitions": dict(grid["repetitions"]),
         "noise_rule": dict(grid["noise_rule"]),
         "counters_required": list(grid["counters_required"]),
+        "producer_status": grid["producer"]["status"],
+        "producer": dict(grid["producer"]),
     }
 
 
-def check_record_against_grid(rec: dict[str, Any], grid: dict[str, Any]) -> list[str]:
+def check_record_against_grid(
+    rec: dict[str, Any],
+    grid: dict[str, Any],
+    *,
+    legacy: bool = False,
+) -> list[str]:
     """Verify that `rec` is a valid `colmat-probe/1` record AND belongs strictly to `grid`.
 
     Enforces design §8.2 step 1: nothing is timed that is not declared.
+    Refuses records for grids whose producer is not wired (`producer.status != 'wired'`).
     """
-    errors = probe_record.validate_probe_record(rec)
-    if errors:
+    errors: list[str] = []
+    prod = grid.get("producer") or {}
+    if prod.get("status") != "wired":
+        tracking = prod.get("tracking_issue") or "untracked"
+        errors.append(
+            f"grid {grid['id']!r} is producer-pending (producer.status={prod.get('status')!r}, "
+            f"tracking={tracking}); refusing records until a producer is wired"
+        )
+
+    rec_errors = probe_record.validate_probe_record(rec, legacy=legacy)
+    if rec_errors:
+        errors.extend(rec_errors)
         return errors
 
     if rec["class"] != grid["class"]:
@@ -739,19 +845,42 @@ def check_record_against_grid(rec: dict[str, Any], grid: dict[str, Any]) -> list
             errors.append(f"undeclared shape {shape_tuple} (not in declared grid {grid['id']!r})")
 
     if grid["orders"]:
-        declared_layouts = {o["layout_class"] for o in grid["orders"]}
-        if rec.get("layout_class") not in declared_layouts:
-            errors.append(
-                f"undeclared layout_class {rec.get('layout_class')!r} (declared: {sorted(declared_layouts)})"
-            )
         flags = rec.get("flags")
-        if isinstance(flags, dict) and "ld_pad" in flags:
-            declared_pairs = {(o["layout_class"], o["ld_pad"]) for o in grid["orders"]}
-            pair = (rec.get("layout_class"), flags.get("ld_pad", 0))
-            if pair not in declared_pairs:
+        if grid["knob"] == "ld_pad":
+            if isinstance(flags, dict) and "ld_pad" in flags and flags["ld_pad"] != rec["knob_value"]:
                 errors.append(
-                    f"undeclared (layout_class, ld_pad)={pair!r} (declared: {sorted(declared_pairs)})"
+                    f"flags.ld_pad ({flags['ld_pad']!r}) disagrees with knob_value ({rec['knob_value']!r})"
                 )
+            allowed_layouts: set[str] = set()
+            for c in matching_cands:
+                if c.get("layout_class"):
+                    allowed_layouts.add(c["layout_class"])
+            if not allowed_layouts and isinstance(rec.get("knob_value"), int) and not isinstance(rec.get("knob_value"), bool):
+                for o in grid["orders"]:
+                    allowed_layouts.add(probe_record.classify_layout(o["order"], rec["knob_value"]))
+                    allowed_layouts.add(
+                        probe_record.classify_layout(
+                            o["order"], rec["knob_value"], leading_dim=rec.get("col_stride") or rec.get("m"), mark_pow2=True
+                        )
+                    )
+            if allowed_layouts and rec.get("layout_class") not in allowed_layouts:
+                errors.append(
+                    f"undeclared layout_class {rec.get('layout_class')!r} for ld_pad={rec['knob_value']!r} "
+                    f"(allowed: {sorted(allowed_layouts)})"
+                )
+        else:
+            declared_layouts = {o["layout_class"] for o in grid["orders"]}
+            if rec.get("layout_class") not in declared_layouts:
+                errors.append(
+                    f"undeclared layout_class {rec.get('layout_class')!r} (declared: {sorted(declared_layouts)})"
+                )
+            if isinstance(flags, dict) and "ld_pad" in flags:
+                declared_pairs = {(o["layout_class"], o["ld_pad"]) for o in grid["orders"]}
+                pair = (rec.get("layout_class"), flags.get("ld_pad", 0))
+                if pair not in declared_pairs:
+                    errors.append(
+                        f"undeclared (layout_class, ld_pad)={pair!r} (declared: {sorted(declared_pairs)})"
+                    )
 
     # Check required counters from grid.
     if grid["counters_required"]:
@@ -819,6 +948,12 @@ def validate_all_probe_grids(
             errors.append(f"{path}: duplicate grid id {grid['id']!r}")
         grids[grid["id"]] = grid
         covered_classes.add(grid["class"])
+        if grid["producer"]["status"] == "wired":
+            ep_path = pathlib.Path(root) / grid["producer"]["entrypoint"]
+            if not ep_path.exists():
+                errors.append(
+                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} does not exist under {root}"
+                )
         try:
             plan_probe_run(grid, root=root)
         except (tune_sweep.GridError, ValueError) as exc:
@@ -860,7 +995,12 @@ def main(argv: list[str] | None = None) -> int:
                 for e in errors:
                     print(f"FAIL: {e}", file=sys.stderr)
                 return 1
-            print(f"OK: {len(grids)} probe grid(s) validated covering all {len(probe_record.PROBE_CLASSES)} classes")
+            wired = sum(1 for g in grids.values() if g["producer"]["status"] == "wired")
+            pending = len(grids) - wired
+            print(
+                f"OK: {len(grids)} probe grid(s) validated covering all "
+                f"{len(probe_record.PROBE_CLASSES)} classes ({wired} wired, {pending} producer-pending)"
+            )
             return 0
         failed = False
         for raw in args.paths:
@@ -901,8 +1041,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     grid = load_probe_grid(pathlib.Path(args.grid))
+    rec_path = pathlib.Path(args.records)
+    source_schema = probe_record.detect_probe_source_schema(rec_path)
+    is_legacy = source_schema in probe_record.LEGACY_SCHEMAS
     records, load_errors = probe_record.validate_probe_path(
-        pathlib.Path(args.records),
+        rec_path,
         probe_class=args.probe_class,
         host_class=args.host_class,
     )
@@ -912,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     bad = 0
     for idx, rec in enumerate(records, 1):
-        errs = check_record_against_grid(rec, grid)
+        errs = check_record_against_grid(rec, grid, legacy=is_legacy)
         if errs:
             bad += 1
             for e in errs:

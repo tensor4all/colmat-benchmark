@@ -4,6 +4,10 @@ schema_version: 1
 id: B2-stride-sensitivity
 class: B2
 probe: trsm-gemm-stride-aliasing
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Stride-padding (ld_pad=0 vs 8) runner for gemm and trsm emitting colmat-probe/1 (#270)"
 description: >-
   Stride aliasing probe comparing power-of-two leading dimensions (multiples of 1 KiB, e.g.
   ld = 512) against padded leading dimensions (ld = 520, colmat-rs#234/#235/#263).
@@ -19,14 +23,8 @@ default_profile: evo2-zen5-16c-smt-off
 idle_gate: required
 team_widths: [1]
 orders:
-  - name: f-pow2
+  - name: f
     order: f
-    ld_pad: 0
-    layout_class: col-major-pow2
-  - name: f-pad8
-    order: f
-    ld_pad: 8
-    layout_class: col-major-padded
 shapes:
   aliasing-cliffs:
     - {m: 512, n: 16, k: 512}
@@ -36,10 +34,12 @@ shapes:
 candidates:
   - name: pad-0
     knob_value: 0
-    description: "Unpadded power-of-two leading dimension"
+    layout_class: col-major-pow2
+    description: "Unpadded power-of-two leading dimension (ld_pad=0)"
   - name: pad-8
     knob_value: 8
-    description: "Padded leading dimension (+8 f64 = +64 B)"
+    layout_class: col-major-padded
+    description: "Padded leading dimension (ld_pad=8, +8 f64 = +64 B)"
 repetitions:
   sets: 5
   prime_ms: 250

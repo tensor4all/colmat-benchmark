@@ -94,8 +94,15 @@ TIMING_ORDERS: tuple[str, ...] = ("abba", "rotate", "fixed", "single", "unknown"
 PLACEMENT_MODES: tuple[str, ...] = ("declared", "allocated", "unpinned", "unknown")
 INVALID_HOST_CLASSES: frozenset[str] = frozenset(("unknown", "native", "none", "null", "unset"))
 HOST_CLASS_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+HEX40_LOWER_RE = re.compile(r"^[0-9a-f]{40}$")
+LEGACY_DRIVER_HEX_RE = re.compile(r"^[0-9a-f]{12,40}$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SLURM_JOB_ID_RE = re.compile(r"^[1-9][0-9]*(?:_[0-9]+)?(?:\+[0-9]+)?$")
 NATIVE_CPU_RE = re.compile(r"(?:target-cpu\s*=\s*native\b|target-cpu\s+native\b)", re.IGNORECASE)
+MIN_FREQ_ACTIVE_PEAK_KHZ = 2_850_000
+VALID_RECORD_STATUSES: tuple[str, ...] = ("ok", "pass", "passed", "complete", "completed")
+REFUSED_RECORD_STATUSES: frozenset[str] = frozenset(("failed", "superseded"))
+LEGACY_SCHEMAS: frozenset[str] = frozenset((SCHEMA_TUNE, SCHEMA_DRIVER_BENCH))
 
 
 @dataclass(frozen=True)
@@ -558,7 +565,186 @@ def _validate_matrix_fields(rec: dict[str, Any], rule: ClassRule, errors: list[s
                     )
 
 
-def validate_probe_record(rec: Any, *, strict_binary_sha256: bool = False) -> list[str]:
+def _is_valid_slurm_job_id(v: Any) -> bool:
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return v > 0
+    if isinstance(v, str):
+        return bool(SLURM_JOB_ID_RE.match(v.strip()))
+    return False
+
+
+def _validate_slurm_job_id(
+    rec: dict[str, Any],
+    rule: ClassRule,
+    *,
+    legacy: bool,
+    errors: list[str],
+) -> None:
+    """Require a valid Slurm job id on measurement records (fail closed)."""
+    top_val = rec.get("slurm_job_id")
+    slurm_obj = rec.get("slurm")
+    nested_val: Any = None
+    if slurm_obj is not None:
+        if not isinstance(slurm_obj, dict):
+            errors.append(f"slurm must be null or a mapping, got {type(slurm_obj).__name__}")
+        else:
+            nested_val = slurm_obj.get("job_id")
+    if top_val is not None and nested_val is not None and str(top_val).strip() != str(nested_val).strip():
+        errors.append(f"slurm_job_id ({top_val!r}) disagrees with slurm.job_id ({nested_val!r})")
+    job_id = top_val if top_val is not None else nested_val
+    if job_id is not None:
+        if not _is_valid_slurm_job_id(job_id):
+            errors.append(
+                f"invalid slurm_job_id {job_id!r}; expected positive integer or Slurm job id string"
+            )
+    elif not legacy and not rule.counting:
+        errors.append("missing required 'slurm_job_id' (a measurement record must name its sbatch job id)")
+
+
+def _validate_frequency_evidence(
+    rec: dict[str, Any],
+    rule: ClassRule,
+    *,
+    legacy: bool,
+    min_freq_khz: int,
+    errors: list[str],
+) -> None:
+    """Require active-core peak frequency >= floor and freq_active_core_ok == True."""
+    freq_obj = rec.get("frequency")
+    fdict: dict[str, Any] = {}
+    if freq_obj is not None:
+        if not isinstance(freq_obj, dict):
+            errors.append(f"frequency must be null or a mapping, got {type(freq_obj).__name__}")
+        else:
+            fdict = freq_obj
+
+    for key in ("freq_active_peak_min_khz", "freq_active_core_ok"):
+        if rec.get(key) is not None and fdict.get(key) is not None and rec[key] != fdict[key]:
+            errors.append(f"{key} ({rec[key]!r}) disagrees with frequency.{key} ({fdict[key]!r})")
+
+    peak_min = rec.get("freq_active_peak_min_khz")
+    if peak_min is None:
+        peak_min = fdict.get("freq_active_peak_min_khz")
+    core_ok = rec.get("freq_active_core_ok")
+    if core_ok is None:
+        core_ok = fdict.get("freq_active_core_ok")
+
+    if peak_min is None:
+        if not legacy and not rule.counting:
+            errors.append(
+                f"missing required 'freq_active_peak_min_khz' (must be present and >= {min_freq_khz})"
+            )
+    elif not _is_nonneg_num(peak_min):
+        errors.append(
+            f"freq_active_peak_min_khz must be a finite number >= {min_freq_khz}, got {peak_min!r}"
+        )
+    elif float(peak_min) < float(min_freq_khz):
+        errors.append(
+            f"freq_active_peak_min_khz ({peak_min}) is below required floor {min_freq_khz} kHz"
+        )
+
+    if core_ok is None:
+        if not legacy and not rule.counting:
+            errors.append("missing required 'freq_active_core_ok' (must be true)")
+    elif not isinstance(core_ok, bool) or core_ok is not True:
+        errors.append(f"freq_active_core_ok must be true, got {core_ok!r}")
+
+
+def _validate_revisions(
+    rec: dict[str, Any],
+    *,
+    legacy: bool,
+    errors: list[str],
+) -> None:
+    """Enforce 40-char lowercase hex revisions for harness and colmat/base/candidate."""
+    revs = rec.get("revisions")
+    if not isinstance(revs, dict) or not revs:
+        errors.append("'revisions' must be a non-empty mapping")
+        return
+
+    hrev = revs.get("harness")
+    if not isinstance(hrev, str) or not HEX40_LOWER_RE.match(hrev):
+        errors.append(f"revisions.harness must be a 40-character lowercase hex SHA, got {hrev!r}")
+
+    legacy_driver = legacy and rec.get("source_schema") == SCHEMA_DRIVER_BENCH
+    for k, v in revs.items():
+        if k == "harness":
+            continue
+        if k.endswith("_dirty"):
+            if not isinstance(v, bool):
+                errors.append(f"revisions.{k} must be a boolean, got {v!r}")
+            continue
+        if legacy_driver and k not in ("colmat", "base", "candidate"):
+            if not isinstance(v, str) or not LEGACY_DRIVER_HEX_RE.match(v):
+                errors.append(
+                    f"revisions.{k} must be a 12-40 character lowercase hex SHA in legacy driver-bench imports, got {v!r}"
+                )
+        else:
+            if not isinstance(v, str) or not HEX40_LOWER_RE.match(v):
+                errors.append(
+                    f"revisions.{k} must be a 40-character lowercase hex SHA, got {v!r}"
+                )
+
+    if legacy_driver:
+        lib_keys = [k for k in revs if k != "harness" and not k.endswith("_dirty")]
+        if not lib_keys:
+            errors.append("revisions must name at least one library revision")
+        return
+
+    has_colmat = "colmat" in revs
+    has_base = "base" in revs
+    has_cand = "candidate" in revs
+    if has_base != has_cand:
+        errors.append("revisions must name both 'base' and 'candidate' when either is present")
+    if not has_colmat and not (has_base and has_cand):
+        errors.append(
+            "revisions must name 40-character lowercase hex 'colmat' or paired 'base' and 'candidate'"
+        )
+
+
+def _validate_row_status(obj: dict[str, Any], errors: list[str], *, context: str = "") -> None:
+    """Refuse failed/superseded status or non-empty failed_cells (fail closed)."""
+    prefix = f"{context}: " if context else ""
+    for key in ("status", "row_status"):
+        if key in obj and obj[key] is not None:
+            val = obj[key]
+            if not isinstance(val, str) or not val.strip():
+                errors.append(
+                    f"{prefix}{key} must be an accepted status string in {VALID_RECORD_STATUSES}, got {val!r}"
+                )
+            else:
+                norm = val.strip().lower()
+                if norm in REFUSED_RECORD_STATUSES:
+                    errors.append(
+                        f"{prefix}{key}={val!r} is refused (failed or superseded records are not valid evidence)"
+                    )
+                elif norm not in VALID_RECORD_STATUSES:
+                    errors.append(
+                        f"{prefix}{key}={val!r} is not an accepted status (expected one of {VALID_RECORD_STATUSES})"
+                    )
+    for flag in ("failed", "superseded"):
+        if obj.get(flag) is True:
+            errors.append(f"{prefix}{flag}=true is refused (failed or superseded records are not valid evidence)")
+    if "failed_cells" in obj and obj["failed_cells"] is not None:
+        fc = obj["failed_cells"]
+        if isinstance(fc, list):
+            if len(fc) > 0:
+                errors.append(
+                    f"{prefix}non-empty failed_cells ({len(fc)} cell(s)) is refused (a lost or failed cell is not a record)"
+                )
+        else:
+            errors.append(f"{prefix}failed_cells must be null or an empty list [], got {fc!r}")
+
+
+def validate_probe_record(
+    rec: Any,
+    *,
+    strict_binary_sha256: bool = False,
+    legacy: bool = False,
+    min_freq_khz: int = MIN_FREQ_ACTIVE_PEAK_KHZ,
+) -> list[str]:
     """Validate one `colmat-probe/1` record. Returns a list of human-readable error strings."""
     errors: list[str] = []
     if not isinstance(rec, dict):
@@ -572,6 +758,10 @@ def validate_probe_record(rec: Any, *, strict_binary_sha256: bool = False) -> li
         errors.append(f"class={cls!r} must be one of {PROBE_CLASSES}")
         return errors
     rule = CLASS_RULES[cls]
+
+    _validate_row_status(rec, errors)
+    _validate_slurm_job_id(rec, rule, legacy=legacy, errors=errors)
+    _validate_frequency_evidence(rec, rule, legacy=legacy, min_freq_khz=min_freq_khz, errors=errors)
 
     if not _is_nonempty_str(rec.get("probe")):
         errors.append("'probe' must be a non-empty string")
@@ -644,19 +834,7 @@ def validate_probe_record(rec: Any, *, strict_binary_sha256: bool = False) -> li
     _validate_placement(rec.get("placement"), rule, errors)
     _validate_matrix_fields(rec, rule, errors)
 
-    revs = rec.get("revisions")
-    if not isinstance(revs, dict) or not revs:
-        errors.append("'revisions' must be a non-empty mapping")
-    else:
-        if not _is_nonempty_str(revs.get("harness")):
-            errors.append("revisions.harness must be a non-empty string")
-        lib_revs = [
-            k
-            for k, v in revs.items()
-            if k != "harness" and not k.endswith("_dirty") and _is_nonempty_str(v)
-        ]
-        if not lib_revs:
-            errors.append("revisions must name at least one library revision (e.g. 'colmat' or 'colmat-next')")
+    _validate_revisions(rec, legacy=legacy, errors=errors)
 
     tc = rec.get("toolchain")
     if isinstance(tc, str):
@@ -741,7 +919,7 @@ def _colmat_tune_group_to_probe(
     probe_name = (
         str(grid["id"])
         if isinstance(grid, dict) and _is_nonempty_str(grid.get("id"))
-        else f"colmat-tune-{first['primitive']}-{first['dtype']}"
+        else f"{first['primitive']}-{first['dtype']}"
     )
     interleave = "single" if single_sample else "unknown"
     if not single_sample and isinstance(grid, dict):
@@ -825,7 +1003,31 @@ def _colmat_tune_group_to_probe(
         tc_meta = manifest.get("toolchain")
         if isinstance(tc_meta, dict) and tc_meta.get("target_cpu") is not None:
             out["target_cpu"] = tc_meta["target_cpu"]
+        _propagate_manifest_gate_fields(manifest, out)
     return out
+
+
+def _propagate_manifest_gate_fields(manifest: dict[str, Any], out: dict[str, Any]) -> None:
+    """Copy Slurm job id, frequency evidence, and row/status fields from a run manifest if present."""
+    job_id = manifest.get("slurm_job_id")
+    if job_id is None and isinstance(manifest.get("slurm"), dict):
+        job_id = manifest["slurm"].get("job_id")
+    if job_id is None and isinstance(manifest.get("environment"), dict):
+        job_id = manifest["environment"].get("SLURM_JOB_ID")
+    if job_id is not None and "slurm_job_id" not in out:
+        out["slurm_job_id"] = job_id
+
+    freq = manifest.get("frequency") if isinstance(manifest.get("frequency"), dict) else {}
+    for key in ("freq_active_peak_min_khz", "freq_active_core_ok"):
+        val = manifest.get(key)
+        if val is None:
+            val = freq.get(key)
+        if val is not None and key not in out:
+            out[key] = val
+
+    for key in ("status", "row_status", "failed_cells", "failed", "superseded"):
+        if key in manifest and manifest[key] is not None and key not in out:
+            out[key] = manifest[key]
 
 
 def colmat_tune_record_to_probe(
@@ -1018,48 +1220,49 @@ def _load_driver_bench_samples(
         revs["harness_dirty"] = h_dirty
         sb = first.get("scratch_bytes")
         counters = {"scratch_bytes": int(sb)} if sb is not None else None
-        out.append(
-            {
-                "schema": SCHEMA_PROBE,
-                "source_schema": SCHEMA_DRIVER_BENCH,
-                "class": "V",
-                "probe": "driver-bench",
-                "knob": "candidate",
-                "knob_value": first["candidate"],
-                "held_fixed": {
-                    "driver": driver,
-                    "dtype": first["dtype"],
-                    "n": n,
-                    "width_requested": int(first["width_requested"]),
-                    "layout_class": layout_class,
-                },
-                "primitive": None,
+        rec_out = {
+            "schema": SCHEMA_PROBE,
+            "source_schema": SCHEMA_DRIVER_BENCH,
+            "class": "V",
+            "probe": "driver-bench",
+            "knob": "candidate",
+            "knob_value": first["candidate"],
+            "held_fixed": {
                 "driver": driver,
                 "dtype": first["dtype"],
-                "m": m,
                 "n": n,
-                "k": first.get("k"),
-                "row_stride": row_stride,
-                "col_stride": col_stride,
-                "strides": {"a": [row_stride, col_stride]},
-                "layout_class": layout_class,
-                "flags": flags,
-                "candidate": first["candidate"],
                 "width_requested": int(first["width_requested"]),
-                "width_effective": int(first["width_effective"]),
-                "placement": placement,
-                "host_class": eff_hc,
-                "isa": first["isa"],
-                "kernel": None,
-                "revisions": revs,
-                "toolchain": first["toolchain"],
-                "binary_sha256": first.get("binary_sha256"),
-                "scratch_bytes": int(sb) if sb is not None else None,
-                "residual": first.get("residual"),
-                "timing": summarize_timing(grouped_reps[key], order="abba"),
-                "counters": counters,
-            }
-        )
+                "layout_class": layout_class,
+            },
+            "primitive": None,
+            "driver": driver,
+            "dtype": first["dtype"],
+            "m": m,
+            "n": n,
+            "k": first.get("k"),
+            "row_stride": row_stride,
+            "col_stride": col_stride,
+            "strides": {"a": [row_stride, col_stride]},
+            "layout_class": layout_class,
+            "flags": flags,
+            "candidate": first["candidate"],
+            "width_requested": int(first["width_requested"]),
+            "width_effective": int(first["width_effective"]),
+            "placement": placement,
+            "host_class": eff_hc,
+            "isa": first["isa"],
+            "kernel": None,
+            "revisions": revs,
+            "toolchain": first["toolchain"],
+            "binary_sha256": first.get("binary_sha256"),
+            "scratch_bytes": int(sb) if sb is not None else None,
+            "residual": first.get("residual"),
+            "timing": summarize_timing(grouped_reps[key], order="abba"),
+            "counters": counters,
+        }
+        if isinstance(manifest, dict):
+            _propagate_manifest_gate_fields(manifest, rec_out)
+        out.append(rec_out)
     return out
 
 
@@ -1134,55 +1337,55 @@ def _load_driver_bench_summary(
         if not cand_rev:
             raise ProbeRecordError(f"{summary_path}:{lineno}: no revision recorded for candidate {cand!r}")
         revs = {cand: cand_rev, "harness": h_commit, "harness_dirty": h_dirty}
-        out.append(
-            {
-                "schema": SCHEMA_PROBE,
-                "source_schema": SCHEMA_DRIVER_BENCH,
-                "class": "V",
-                "probe": "driver-bench",
-                "knob": "candidate",
-                "knob_value": cand,
-                "held_fixed": {
-                    "driver": driver,
-                    "dtype": dtype,
-                    "n": n,
-                    "width_requested": 1,
-                    "layout_class": "col-major",
-                },
-                "primitive": None,
+        rec_out = {
+            "schema": SCHEMA_PROBE,
+            "source_schema": SCHEMA_DRIVER_BENCH,
+            "class": "V",
+            "probe": "driver-bench",
+            "knob": "candidate",
+            "knob_value": cand,
+            "held_fixed": {
                 "driver": driver,
                 "dtype": dtype,
-                "m": n,
                 "n": n,
-                "k": None,
-                "row_stride": 1,
-                "col_stride": n,
-                "strides": {"a": [1, n]},
-                "layout_class": "col-major",
-                "flags": {"layout": "col-major"},
-                "candidate": cand,
                 "width_requested": 1,
-                "width_effective": 1,
-                "placement": placement,
-                "host_class": eff_hc,
-                "isa": isa,
-                "kernel": None,
-                "revisions": revs,
-                "toolchain": toolchain,
-                "binary_sha256": None,
-                "timing": {
-                    "median_ns": med_ns,
-                    "iqr_ns": iqr_ns,
-                    "q25_ns": q25_ns,
-                    "q75_ns": q75_ns,
-                    "min_ns": min_ns,
-                    "rep_medians_ns": rep_meds_ns,
-                    "sample_count": None,
-                    "order": "abba",
-                },
-                "counters": None,
-            }
-        )
+                "layout_class": "col-major",
+            },
+            "primitive": None,
+            "driver": driver,
+            "dtype": dtype,
+            "m": n,
+            "n": n,
+            "k": None,
+            "row_stride": 1,
+            "col_stride": n,
+            "strides": {"a": [1, n]},
+            "layout_class": "col-major",
+            "flags": {"layout": "col-major"},
+            "candidate": cand,
+            "width_requested": 1,
+            "width_effective": 1,
+            "placement": placement,
+            "host_class": eff_hc,
+            "isa": isa,
+            "kernel": None,
+            "revisions": revs,
+            "toolchain": toolchain,
+            "binary_sha256": None,
+            "timing": {
+                "median_ns": med_ns,
+                "iqr_ns": iqr_ns,
+                "q25_ns": q25_ns,
+                "q75_ns": q75_ns,
+                "min_ns": min_ns,
+                "rep_medians_ns": rep_meds_ns,
+                "sample_count": None,
+                "order": "abba",
+            },
+            "counters": None,
+        }
+        _propagate_manifest_gate_fields(manifest, rec_out)
+        out.append(rec_out)
     if not out:
         raise ProbeRecordError(f"{summary_path}: no data rows found in driver-bench summary")
     return out
@@ -1292,6 +1495,66 @@ def read_probe_records(
     raise ProbeRecordError(f"{path}: unsupported or missing record schema {schema!r}")
 
 
+def detect_probe_source_schema(path: pathlib.Path) -> str | None:
+    """Detect the on-disk record schema of `path` without trusting forged `source_schema` fields."""
+    path = pathlib.Path(path)
+    if not path.exists():
+        return None
+    if path.is_dir():
+        mpath = path / "manifest.json"
+        if mpath.exists():
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            mschema = manifest.get("schema") if isinstance(manifest, dict) else None
+            if mschema == SCHEMA_DRIVER_BENCH:
+                return SCHEMA_DRIVER_BENCH
+            if mschema == tune_sweep.SCHEMA_MANIFEST:
+                return SCHEMA_TUNE
+        for candidate_name in ("records.jsonl", "samples.jsonl"):
+            cpath = path / candidate_name
+            if cpath.exists():
+                return _peek_first_jsonl_schema(cpath)
+        return None
+    if path.name in ("manifest.json", "summary.md"):
+        return detect_probe_source_schema(path.parent)
+    return _peek_first_jsonl_schema(path)
+
+
+def _check_run_manifest_status(path: pathlib.Path) -> list[str]:
+    """Check sibling/directory `manifest.json` or `run.yaml` for failed/superseded status or failed_cells."""
+    errors: list[str] = []
+    run_dir: pathlib.Path | None = None
+    if path.is_dir():
+        run_dir = path
+    elif path.name in ("records.jsonl", "samples.jsonl", "manifest.json", "summary.md"):
+        run_dir = path.parent
+    if run_dir is None:
+        return errors
+
+    mpath = run_dir / "manifest.json"
+    if mpath.is_file():
+        try:
+            doc = json.loads(mpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{mpath}: invalid JSON: {exc}")
+        else:
+            if isinstance(doc, dict):
+                _validate_row_status(doc, errors, context=str(mpath))
+
+    ypath = run_dir / "run.yaml"
+    if ypath.is_file():
+        try:
+            import yaml
+
+            ydoc = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{ypath}: failed to parse YAML: {exc}")
+        else:
+            if isinstance(ydoc, dict):
+                _validate_row_status(ydoc, errors, context=str(ypath))
+
+    return errors
+
+
 def validate_probe_path(
     path: pathlib.Path,
     *,
@@ -1301,17 +1564,24 @@ def validate_probe_path(
     aggregate: bool = True,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Load `path` as `colmat-probe/1` and validate every record. Returns `(records, errors)`."""
+    path = pathlib.Path(path)
     try:
+        source_schema = detect_probe_source_schema(path)
         records = read_probe_records(
             path, probe_class=probe_class, host_class=host_class, aggregate=aggregate
         )
     except (OSError, json.JSONDecodeError, ProbeRecordError) as exc:
         return [], [str(exc)]
-    errors: list[str] = []
+    is_legacy = source_schema in LEGACY_SCHEMAS
+    errors: list[str] = _check_run_manifest_status(path)
     if not records:
         errors.append(f"{path}: contains no records")
     for idx, rec in enumerate(records, 1):
-        for err in validate_probe_record(rec, strict_binary_sha256=strict_binary_sha256):
+        for err in validate_probe_record(
+            rec,
+            strict_binary_sha256=strict_binary_sha256,
+            legacy=is_legacy,
+        ):
             errors.append(f"{path}[{idx}]: {err}")
     return records, errors
 

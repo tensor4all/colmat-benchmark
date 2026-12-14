@@ -32,9 +32,19 @@ One flat JSON object per record (no per-class schema forks; class-specific requi
   (`<= width_requested`).
 - **Environment & provenance:** `placement` (`{mode, cpus, l3_domain, node, ...}`), `host_class`
   (mandatory canonical lowercase slug on every record; never absent, `"unknown"`, or `"native"`),
-  `isa`, `kernel` (required for `K1`–`K3`, `S1`, `S2`), `revisions` (library revision + `harness`),
-  `toolchain` (`-C target-cpu=native` is refused), `binary_sha256` (64-char hex or `null` for
-  legacy imports; non-null enforced with `--strict-sha`).
+  `isa`, `kernel` (required for `K1`–`K3`, `S1`, `S2`), `revisions` (`harness` plus `colmat` or
+  paired `base` and `candidate`, all 40-character lowercase hex SHAs; short SHAs, `"unknown"`,
+  uppercase hex, and missing keys are refused), `toolchain` (`-C target-cpu=native` is refused),
+  `binary_sha256` (64-char hex or `null` for legacy imports; non-null enforced with `--strict-sha`).
+- **Measurement gate evidence (fail closed on timing records):**
+  - `slurm_job_id` (or `slurm.job_id`): required positive Slurm job id (e.g. `"4242"` or `"4242_1"`)
+    naming the `sbatch` allocation that produced the measurement.
+  - `freq_active_peak_min_khz` (present and `>= 2850000`) and `freq_active_core_ok` (`true`):
+    required active-core frequency evidence (top-level or under `frequency`); missing, below floor,
+    or `false` is an error.
+  - Row/run status: `status` / `row_status` of `failed` or `superseded` (or any non-passing status),
+    or a non-empty `failed_cells` list on either a record or its run manifest (`manifest.json` /
+    `run.yaml`), is an error.
 - **Timing (`timing`):** `{median_ns, iqr_ns, min_ns, rep_medians_ns, sample_count, order}` (plus
   optional `q25_ns`, `q75_ns`, and required `stages_ns` for class `O`). Required for timing
   classes; **must be `null`** for counting classes (`S1`, `F1`, `C`).
@@ -46,17 +56,35 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 `scratch_bytes`, `residual`, and single-sample `rep`/`sample`/`ns`) remain valid on
 `colmat-probe/1`.
 
+## Producer wiring status (`producer:` marker)
+
+Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
+
+- **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
+  records for this grid end-to-end today. Currently **2 grids** are wired:
+  - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
+    `benchmarks/tuning/gemm-f64.yaml`)
+  - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **19 classes**
+  (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T4`, `T4p`, `D`, `O`, `C`)
+  are tracked in [tensor4all/colmat-benchmark#281](https://github.com/tensor4all/colmat-benchmark/issues/281).
+  `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
+  a grid whose `producer.status != "wired"`.
+
 ## Counting probes (`S1`, `F1`, `C`)
 
 Counting probes carry deterministic counters and **no timing** (`timing: null`), declare
-`idle_gate: skip` with no `repetitions` or `noise_rule`, and require no hardware profile or
-`pinned.sh` so they can run on any host and in CI.
+`idle_gate: skip` with no `repetitions` or `noise_rule`, and require no hardware profile, Slurm
+job id, frequency floor, or `pinned.sh` so they can run on any host and in CI.
 
 ## Reading legacy records without rewriting old data
 
+Legacy `#152` (`colmat-tune/1`) and `#224` (`driver-bench/1`) files are detected from the on-disk
+schema (a native `colmat-probe/1` file cannot bypass fail-closed checks by setting `source_schema`):
+
 - `#152` (`colmat-tune/1` JSONL or run directory): read as class `T3` (forced-width `team-*`
-  candidates) or `B1` (override with `--class B1`), computing `timing` from the raw samples and
-  preserving all original fields.
+  candidates, `probe: gemm-f64`) or `B1` (override with `--class B1`), computing `timing` from the
+  raw samples and preserving all original fields.
 - `#224` (`driver-bench/1` raw `samples.jsonl` or published `manifest.json` + `summary.md`
   directory under `driver-bench/results/`): read as class `V`.
 
