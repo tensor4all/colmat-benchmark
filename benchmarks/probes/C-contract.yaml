@@ -1,0 +1,39 @@
+# Probe class C: contract probes (COUNTING ONLY, no timing, skips idle gate).
+# Checks bitwise repeatability, cross-width error bound, XINUSE, allocations, and scratch high-water.
+schema: colmat-probe-grid/1
+schema_version: 1
+id: C-contract
+class: C
+probe: backend-contract
+description: >-
+  Deterministic contract probe checking zero unexpected heap allocations, scratch high-water
+  within bound, bitwise same-width repeatability, cross-width error bound, and clean vector
+  state. Carries counters and no timing; skips the idle gate so it runs on any host and in CI.
+target:
+  primitives: [gemm, trsm]
+  drivers: [llt, lu]
+dtypes: [f64, c64]
+knob: contract_check
+held_fixed:
+  layout_class: col-major
+default_profile: null
+idle_gate: skip
+team_widths: [1, 4]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  contract-sizes:
+    - {m: 16, n: 16, k: 16}
+    - {m: 64, n: 64, k: 64}
+    - {m: 128, n: 128, k: 128}
+candidates:
+  - name: conformance
+    knob_value: conformance
+    description: "Full contract check (allocations, scratch high-water, repeatability, XINUSE)"
+correctness:
+  reference: backend_conformance_suite
+  tol: 1.0e-10
+  on_failure: fail_run
+counters_required: [allocations, scratch_bytes, scratch_high_water_bytes]

@@ -1,0 +1,47 @@
+# Probe class T1c: team sync under synthetic contention (docs/design/colmat-benchmark-probes.md §3, §6).
+# Skips the quiet-host idle gate by design because it applies synthetic load on shared CPUs.
+schema: colmat-probe-grid/1
+schema_version: 1
+id: T1c-team-contention
+class: T1c
+probe: team-sync-contention
+description: >-
+  Empty fork and wait-strategy behavior (spin, yield, sleep) on a held team while CPUs are
+  shared under synthetic load or oversubscription (threadteam-rs#102, #114). Skips the idle
+  gate per design §6 because contention is injected intentionally.
+target:
+  primitive: team_sync
+dtypes: []
+knob: contention_mode
+held_fixed:
+  team_held: true
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: skip
+team_widths: [2, 4, 8]
+orders: []
+shapes: {}
+candidates:
+  - name: shared-1x
+    knob_value: shared_1x
+    description: "One synthetic spinner per measured CPU"
+  - name: oversub-2x
+    knob_value: oversub_2x
+    description: "Two runnable threads per measured CPU"
+repetitions:
+  sets: 5
+  prime_ms: 100
+  samples: 11
+  min_sample_ms: 50
+  max_samples: 201
+  interleave: abba
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: member_participation_count
+  on_failure: fail_run
+counters_required: []

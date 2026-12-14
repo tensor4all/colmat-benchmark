@@ -1,0 +1,79 @@
+# Probe harness: `colmat-probe/1` record schema and declared YAML grids
+
+Implements [colmat-benchmark#267](https://github.com/tensor4all/colmat-benchmark/issues/267) on top
+of the stage-1 tuning harness ([`docs/tuning-harness.md`](tuning-harness.md), #152) and the design
+in `tensor4all/tensor4all-meta` `docs/design/colmat-benchmark-probes.md` §3–§4 and
+`colmat-next-rs` `docs/design/kernel-selection.md` §6 and §8.2.
+
+Every probe class shares **one flat record schema** (`colmat-probe/1`, a superset of
+`colmat-tune/1`) and **one declared YAML grid schema** (`colmat-probe-grid/1`), reusing #152
+(`scripts/tune_sweep.py`) and `campaign_toolkit` (`descriptor`, `hostinfo`, `frequency`,
+`benchmarks/scripts/pinned.sh`).
+
+## Files
+
+| Path | Role |
+|---|---|
+| `scripts/probe_record.py` | `colmat-probe/1` schema, per-class validator, and read-only legacy readers for `colmat-tune/1` (#152) and `driver-bench/1` (#224) |
+| `scripts/probe_grid.py` | `colmat-probe-grid/1` parser/validator, execution planner (reusing `tune_sweep` and `campaign_toolkit`), and `check_record_against_grid` verifier |
+| `benchmarks/probes/*.yaml` | Declared YAML grids covering all 21 probe classes (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T3`, `T4`, `T4p`, `D`, `O`, `C`, `V`) |
+| `tests/test_probe_harness.py` | Fixed-input tests for schema validation, legacy readers, counting-probe CI discipline, and grid membership enforcement |
+
+## Record schema: `colmat-probe/1`
+
+One flat JSON object per record (no per-class schema forks; class-specific requirements live in
+`probe_record.CLASS_RULES`):
+
+- **Identity & experiment:** `schema` (`"colmat-probe/1"`), `class` (one of the 21 classes),
+  `probe`, `knob`, `knob_value`, `held_fixed` (mapping of pinned knobs).
+- **Target & problem:** `primitive` and/or `driver`, `dtype`, `m`, `n`, `k` (`null` allowed for 2D
+  drivers/leaves), `strides` (`{operand: [row_stride, col_stride]}`), optional `row_stride` /
+  `col_stride` (cross-checked when present), `layout_class`, `width_requested`, `width_effective`
+  (`<= width_requested`).
+- **Environment & provenance:** `placement` (`{mode, cpus, l3_domain, node, ...}`), `host_class`
+  (mandatory canonical lowercase slug on every record; never absent, `"unknown"`, or `"native"`),
+  `isa`, `kernel` (required for `K1`–`K3`, `S1`, `S2`), `revisions` (library revision + `harness`),
+  `toolchain` (`-C target-cpu=native` is refused), `binary_sha256` (64-char hex or `null` for
+  legacy imports; non-null enforced with `--strict-sha`).
+- **Timing (`timing`):** `{median_ns, iqr_ns, min_ns, rep_medians_ns, sample_count, order}` (plus
+  optional `q25_ns`, `q75_ns`, and required `stages_ns` for class `O`). Required for timing
+  classes; **must be `null`** for counting classes (`S1`, `F1`, `C`).
+- **Counters (`counters`):** `{calls, plan_builds, scratch_queries, validations, dispatches,
+  allocations, scratch_bytes, scratch_high_water_bytes}` (plus optional `routes` map on `S1`).
+  Required with class-specific keys for `S1`, `F1`, `C`, and `F3`.
+
+All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, `candidate`,
+`scratch_bytes`, `residual`, and single-sample `rep`/`sample`/`ns`) remain valid on
+`colmat-probe/1`.
+
+## Counting probes (`S1`, `F1`, `C`)
+
+Counting probes carry deterministic counters and **no timing** (`timing: null`), declare
+`idle_gate: skip` with no `repetitions` or `noise_rule`, and require no hardware profile or
+`pinned.sh` so they can run on any host and in CI.
+
+## Reading legacy records without rewriting old data
+
+- `#152` (`colmat-tune/1` JSONL or run directory): read as class `T3` (forced-width `team-*`
+  candidates) or `B1` (override with `--class B1`), computing `timing` from the raw samples and
+  preserving all original fields.
+- `#224` (`driver-bench/1` raw `samples.jsonl` or published `manifest.json` + `summary.md`
+  directory under `driver-bench/results/`): read as class `V`.
+
+```bash
+# Validate legacy #152 and #224 records as colmat-probe/1
+python3 scripts/probe_record.py validate \
+  tests/fixtures/tuning_gemm_f64_fixture.jsonl \
+  driver-bench/results/m1pro/20261212T041305Z-7e451e54
+
+# Validate all declared YAML probe grids (and class coverage)
+python3 scripts/probe_grid.py validate
+
+# Check that records belong strictly to a declared grid (nothing timed that is not declared)
+python3 scripts/probe_grid.py check-records \
+  --grid benchmarks/probes/T3-width-choice.yaml \
+  tests/fixtures/tuning_gemm_f64_fixture.jsonl
+python3 scripts/probe_grid.py check-records \
+  --grid benchmarks/probes/V-driver-validation.yaml \
+  driver-bench/results/m1pro/20261212T041305Z-7e451e54
+```

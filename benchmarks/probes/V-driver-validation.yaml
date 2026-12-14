@@ -1,0 +1,71 @@
+# Probe class V: validation and discovery (docs/design/colmat-benchmark-probes.md §3).
+# Home probe class for the #224 driver-bench runs (`driver-bench/results/`).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: V-driver-validation
+class: V
+probe: driver-bench
+description: >-
+  Milestone whole-driver validation comparing colmat-next against colmat-rs on LLT and LU
+  across n = 16..4096 (f64 and c64) with probe prediction and residual tracking (#224).
+target:
+  drivers: [llt, lu]
+dtypes: [f64, c64]
+knob: candidate
+held_fixed:
+  width_requested: 1
+  width_effective: 1
+  layout_class: col-major
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [1]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  driver-bench-sizes:
+    - {m: 16, n: 16}
+    - {m: 24, n: 24}
+    - {m: 32, n: 32}
+    - {m: 48, n: 48}
+    - {m: 64, n: 64}
+    - {m: 96, n: 96}
+    - {m: 128, n: 128}
+    - {m: 192, n: 192}
+    - {m: 256, n: 256}
+    - {m: 384, n: 384}
+    - {m: 512, n: 512}
+    - {m: 768, n: 768}
+    - {m: 1024, n: 1024}
+    - {m: 1536, n: 1536}
+    - {m: 2048, n: 2048}
+    - {m: 3072, n: 3072}
+    - {m: 4096, n: 4096}
+candidates:
+  - name: colmat-next
+    knob_value: colmat-next
+    description: "colmat-next-rs colmat-lapack on NativeBackend"
+  - name: colmat-rs
+    knob_value: colmat-rs
+    description: "colmat-rs baseline driver"
+repetitions:
+  sets: 2
+  prime_ms: 1000
+  samples: 11
+  min_sample_ms: 400
+  max_samples: 1001
+  interleave: abba
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: driver_residual_check
+  tolerance_formula: "tol * n * norm_inf(A) * norm_inf(x) * eps"
+  tol: 100.0
+  on_failure: fail_run
+counters_required: []

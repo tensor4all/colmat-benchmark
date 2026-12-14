@@ -1,0 +1,61 @@
+# Probe class T2: team decomposition (docs/design/colmat-benchmark-probes.md §3).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: T2-team-decomposition
+class: T2
+probe: gemm-decomposition
+description: >-
+  At a fixed team width, compares tile grid against kernel job grid and depth split around the
+  small-GEMM tile ceiling (TILED_CEILING = 8 ms, colmat-rs#262/#263).
+target:
+  primitive: gemm
+dtypes: [f64]
+knob: schedule
+held_fixed:
+  dtype: f64
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [4, 8]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+  - name: c
+    order: c
+    ld_pad: 0
+shapes:
+  small-team:
+    - {m: 64, n: 64, k: 64}
+    - {m: 128, n: 128, k: 128}
+    - {m: 256, n: 256, k: 256}
+    - {m: 512, n: 512, k: 512}
+candidates:
+  - name: tile-grid
+    knob_value: tile_grid
+    description: "Balanced output tile grid above the kernel"
+  - name: job-grid
+    knob_value: job_grid
+    description: "Kernel's own internal job grid (gemm_with)"
+  - name: depth-split
+    knob_value: depth_split
+    description: "Depth-split reduction schedule"
+repetitions:
+  sets: 5
+  prime_ms: 250
+  samples: 11
+  min_sample_ms: 50
+  max_samples: 201
+  interleave: rotate
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: naive_f64_gemm
+  tolerance_formula: "tol * max(m, n, k) * max(frob(c_ref), 1.0)"
+  tol: 1.0e-10
+  on_failure: drop_candidate_from_cell
+counters_required: []

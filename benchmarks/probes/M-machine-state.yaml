@@ -1,0 +1,52 @@
+# Probe class M: machine and process state (docs/design/colmat-benchmark-probes.md §3).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: M-machine-state
+class: M
+probe: machine-state
+description: >-
+  Machine and process state probe: scalar/SSE code timed after a primitive call on the leader
+  and on team members (dirty upper vector state / vzeroupper) and first-call vs steady-state
+  cost in a fresh process.
+target:
+  primitives: [scalar_after_gemm, first_call_gemm]
+dtypes: [f64]
+knob: state_phase
+held_fixed:
+  primitive_warmup: controlled
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [1, 8]
+orders: []
+shapes: {}
+candidates:
+  - name: baseline-clean
+    knob_value: clean
+    description: "Scalar loop before any SIMD kernel call"
+  - name: after-leader-gemm
+    knob_value: after_leader_gemm
+    description: "Scalar loop on leader after GEMM call"
+  - name: after-member-gemm
+    knob_value: after_member_gemm
+    description: "Scalar loop on team member after GEMM call (dirty upper vector check)"
+  - name: first-call
+    knob_value: first_call
+    description: "First GEMM call in a fresh process vs steady state"
+repetitions:
+  sets: 5
+  prime_ms: 0
+  samples: 11
+  min_sample_ms: 20
+  max_samples: 201
+  interleave: abba
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: scalar_checksum
+  on_failure: fail_run
+counters_required: []

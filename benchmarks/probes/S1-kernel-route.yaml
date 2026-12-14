@@ -1,0 +1,41 @@
+# Probe class S1: kernel selection route (COUNTING ONLY, no timing, skips idle gate).
+# Runs on any host and in CI to verify rule reachability and per-tile kernel agreement.
+schema: colmat-probe-grid/1
+schema_version: 1
+id: S1-kernel-route
+class: S1
+probe: gemm-kernel-route
+description: >-
+  Deterministic counting probe reading trace-plans to record which kernel each tile ran across
+  size buckets and team widths. Carries counters and no timing; skips the idle gate for CI.
+target:
+  primitive: gemm
+dtypes: [f64, f32]
+knob: route
+held_fixed:
+  trace_plans: true
+default_profile: null
+idle_gate: skip
+team_widths: [1, 2, 4, 8]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+  - name: c
+    order: c
+    ld_pad: 0
+shapes:
+  route-buckets:
+    - {m: 8, n: 8, k: 8}
+    - {m: 16, n: 128, k: 128}
+    - {m: 64, n: 64, k: 64}
+    - {m: 256, n: 256, k: 256}
+    - {m: 512, n: 512, k: 512}
+candidates:
+  - name: auto-route
+    knob_value: auto
+    description: "Default kernel-selection route observed via trace-plans"
+correctness:
+  reference: trace_plan_reachability
+  on_failure: fail_run
+counters_required: [calls, dispatches]
