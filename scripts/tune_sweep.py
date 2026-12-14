@@ -992,7 +992,7 @@ def _wrap_active_window_cmd(
     return [
         "sh",
         "-c",
-        'rm -f "$1" "$3" "$2"; : > "$1"; shift 3; "$@"; rc=$?; : > "$2"; exit "$rc"',
+        'start="$1"; end="$2"; aff="$3"; shift 3; rm -f "$start" "$aff" "$end"; : > "$start"; "$@"; rc=$?; : > "$end"; exit "$rc"',
         "_",
         str(start_marker),
         str(end_marker),

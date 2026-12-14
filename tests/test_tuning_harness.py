@@ -1200,6 +1200,52 @@ class TestActiveCellFrequencySampler(unittest.TestCase):
             self.assertEqual(status, "ok")
             self.assertEqual(problems, [])
 
+    def test_wrap_active_window_cmd_creates_start_and_end_markers_and_preserves_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            cwd = tmp_path / "cwd"
+            cwd.mkdir()
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+            affinity_file.write_text("stale\n", encoding="utf-8")
+
+            cmd = tune_sweep._wrap_active_window_cmd(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib, sys; "
+                        "assert pathlib.Path(sys.argv[1]).exists(); "
+                        "assert not pathlib.Path(sys.argv[2]).exists(); "
+                        "assert not pathlib.Path(sys.argv[3]).exists(); "
+                        "sys.exit(int(sys.argv[4]))"
+                    ),
+                    str(start_marker),
+                    str(end_marker),
+                    str(affinity_file),
+                    "0",
+                ],
+                start_marker,
+                end_marker,
+                affinity_file,
+            )
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(start_marker.exists())
+            self.assertTrue(end_marker.exists())
+            self.assertEqual(list(cwd.iterdir()), [])
+
+            cmd_fail = tune_sweep._wrap_active_window_cmd(
+                [sys.executable, "-c", "import sys; sys.exit(7)"],
+                start_marker,
+                end_marker,
+                affinity_file,
+            )
+            proc_fail = subprocess.run(cmd_fail, cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc_fail.returncode, 7)
+            self.assertTrue(end_marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
