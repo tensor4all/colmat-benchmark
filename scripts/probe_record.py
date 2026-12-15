@@ -1503,25 +1503,32 @@ def load_colmat_tune_as_probe(
             for r in raw_records
         ]
 
-    # Group by (cell, candidate) preserving first-seen order.
+    # Group by (cell, candidate, geometry/metadata) preserving first-seen order so samples
+    # disagreeing on strides, flags, residual, scratch_bytes, or revisions never merge silently.
     grouped_first: dict[tuple[Any, ...], dict[str, Any]] = {}
     grouped_reps: dict[tuple[Any, ...], dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
     for rec in raw_records:
-        flags = rec["flags"]
         key = (
             rec["primitive"],
             rec["dtype"],
             int(rec["m"]),
             int(rec["n"]),
             int(rec["k"]),
-            flags["order"],
-            int(flags.get("ld_pad", 0)),
+            rec.get("shape_group"),
+            int(rec["row_stride"]),
+            int(rec["col_stride"]),
+            _canonical_key_part(rec["strides"]),
+            _canonical_key_part(rec["flags"]),
             int(rec["width_requested"]),
+            int(rec["width_effective"]),
             rec["candidate"],
             rec["isa"],
-            rec["toolchain"],
-            rec["revisions"]["colmat"],
+            rec.get("kernel"),
+            _canonical_key_part(rec["toolchain"]),
+            _canonical_key_part(rec["revisions"]),
             rec.get("binary_sha256"),
+            rec.get("scratch_bytes"),
+            rec.get("residual"),
         )
         if key not in grouped_first:
             grouped_first[key] = rec
@@ -1540,11 +1547,205 @@ def load_colmat_tune_as_probe(
     ]
 
 
+def _canonical_key_part(val: Any) -> str:
+    """Stable canonical serialization for dict/list/scalar grouping-key fields."""
+    return json.dumps(val, sort_keys=True, separators=(",", ":"))
+
+
 def _placement_from_driver_bench(manifest: dict[str, Any] | None) -> dict[str, Any]:
     raw = manifest.get("placement") if isinstance(manifest, dict) else None
     if not raw or raw == "unpinned":
         return {"mode": "unpinned", "cpus": None, "l3_domain": None, "node": None}
     return {"mode": "declared", "cpus": str(raw), "l3_domain": None, "node": None}
+
+
+_RECORDED_TIMING_ORDERS: tuple[str, ...] = tuple(o for o in TIMING_ORDERS if o != "unknown")
+_MD_TABLE_SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
+
+
+def _extract_driver_bench_provenance_dict(
+    manifest: dict[str, Any] | None,
+    *,
+    source_path: pathlib.Path,
+) -> dict[str, Any]:
+    if not isinstance(manifest, dict):
+        return {}
+    prov = manifest.get("provenance")
+    if prov is None:
+        return {}
+    if not isinstance(prov, dict):
+        raise ProbeRecordError(f"{source_path}: manifest 'provenance' must be a mapping")
+    return prov
+
+
+def _extract_driver_bench_field(
+    manifest: dict[str, Any],
+    prov: dict[str, Any],
+    field: str,
+    *,
+    source_path: pathlib.Path,
+) -> Any:
+    v_prov = prov.get(field)
+    v_top = manifest.get(field)
+    if v_prov is not None and v_top is not None and (type(v_prov) is not type(v_top) or v_prov != v_top):
+        raise ProbeRecordError(
+            f"{source_path}: conflicting manifest values for {field!r}: provenance={v_prov!r} vs top-level={v_top!r}"
+        )
+    return v_prov if v_prov is not None else v_top
+
+
+def _extract_driver_bench_timing_order(
+    manifest: dict[str, Any] | None,
+    *,
+    source_path: pathlib.Path,
+) -> str | None:
+    """Read recorded timing order from a driver-bench manifest without inventing a default."""
+    if not isinstance(manifest, dict):
+        return None
+    prov = _extract_driver_bench_provenance_dict(manifest, source_path=source_path)
+    timing_obj = manifest.get("timing")
+    if timing_obj is not None and not isinstance(timing_obj, dict):
+        raise ProbeRecordError(f"{source_path}: manifest 'timing' must be a mapping")
+
+    candidates: list[tuple[str, Any]] = []
+    if isinstance(timing_obj, dict) and timing_obj.get("order") is not None:
+        candidates.append(("timing.order", timing_obj["order"]))
+    for key in ("timing_order", "interleave", "order"):
+        if prov.get(key) is not None:
+            candidates.append((f"provenance.{key}", prov[key]))
+    for key in ("timing_order", "interleave"):
+        if manifest.get(key) is not None:
+            candidates.append((key, manifest[key]))
+
+    if not candidates:
+        return None
+
+    validated: list[tuple[str, str]] = []
+    for loc, raw in candidates:
+        if not isinstance(raw, str) or raw not in _RECORDED_TIMING_ORDERS:
+            raise ProbeRecordError(
+                f"{source_path}: invalid {loc}={raw!r} in manifest; expected one of {_RECORDED_TIMING_ORDERS}"
+            )
+        validated.append((loc, raw))
+
+    distinct = {val for _, val in validated}
+    if len(distinct) > 1:
+        detail = ", ".join(f"{loc}={val!r}" for loc, val in validated)
+        raise ProbeRecordError(f"{source_path}: conflicting timing order in manifest ({detail})")
+    return validated[0][1]
+
+
+def _extract_driver_bench_summary_provenance(
+    manifest: dict[str, Any],
+    *,
+    summary_path: pathlib.Path,
+) -> tuple[int, int, str, int | None, str]:
+    """Read required width/layout/order provenance from manifest for summary.md imports.
+
+    Raises `ProbeRecordError` if any required field is absent, invalid, or contradictory,
+    refusing to invent values that `check_record_against_grid` later checks.
+    """
+    prov = _extract_driver_bench_provenance_dict(manifest, source_path=summary_path)
+
+    raw_w_req = _extract_driver_bench_field(manifest, prov, "width_requested", source_path=summary_path)
+    if raw_w_req is None:
+        raise ProbeRecordError(
+            f"{summary_path}: width_requested not recorded in manifest/summary; refusing to invent it"
+        )
+    if not _is_pos_int(raw_w_req):
+        raise ProbeRecordError(
+            f"{summary_path}: invalid width_requested={raw_w_req!r} in manifest; expected positive integer"
+        )
+
+    raw_w_eff = _extract_driver_bench_field(manifest, prov, "width_effective", source_path=summary_path)
+    if raw_w_eff is None:
+        raise ProbeRecordError(
+            f"{summary_path}: width_effective not recorded in manifest/summary; refusing to invent it"
+        )
+    if not _is_pos_int(raw_w_eff):
+        raise ProbeRecordError(
+            f"{summary_path}: invalid width_effective={raw_w_eff!r} in manifest; expected positive integer"
+        )
+
+    raw_lc = _extract_driver_bench_field(manifest, prov, "layout_class", source_path=summary_path)
+    raw_layout = _extract_driver_bench_field(manifest, prov, "layout", source_path=summary_path)
+    raw_ld_pad = _extract_driver_bench_field(manifest, prov, "ld_pad", source_path=summary_path)
+    if raw_ld_pad is not None and not _is_nonneg_int(raw_ld_pad):
+        raise ProbeRecordError(
+            f"{summary_path}: invalid ld_pad={raw_ld_pad!r} in manifest; expected non-negative integer"
+        )
+
+    if raw_lc is None and raw_layout is None:
+        raise ProbeRecordError(
+            f"{summary_path}: layout_class not recorded in manifest/summary; refusing to invent it"
+        )
+    if raw_lc is not None and not _is_nonempty_str(raw_lc):
+        raise ProbeRecordError(f"{summary_path}: invalid layout_class={raw_lc!r} in manifest")
+    if raw_layout is not None and not _is_nonempty_str(raw_layout):
+        raise ProbeRecordError(f"{summary_path}: invalid layout={raw_layout!r} in manifest")
+
+    if raw_lc is not None:
+        eff_lc = raw_lc.strip().lower()
+        if eff_lc not in LAYOUT_CLASSES or eff_lc == "none":
+            raise ProbeRecordError(f"{summary_path}: unsupported layout_class={raw_lc!r} in manifest")
+        if raw_layout is not None:
+            lay_norm = raw_layout.strip().lower()
+            if eff_lc in ("col-major", "col-major-padded", "col-major-pow2"):
+                ok_layouts = ("f", "col", "col-major", eff_lc)
+            elif eff_lc in ("row-major", "row-major-padded", "row-major-pow2"):
+                ok_layouts = ("c", "row", "row-major", eff_lc)
+            else:
+                ok_layouts = (eff_lc,)
+            if lay_norm not in ok_layouts:
+                raise ProbeRecordError(
+                    f"{summary_path}: manifest layout_class={raw_lc!r} contradicts layout={raw_layout!r}"
+                )
+    else:
+        lay_norm = raw_layout.strip().lower()
+        if lay_norm in ("f", "col", "col-major", "c", "row", "row-major"):
+            eff_lc = classify_layout(lay_norm, raw_ld_pad if raw_ld_pad is not None else 0)
+        elif lay_norm in LAYOUT_CLASSES and lay_norm != "none":
+            eff_lc = lay_norm
+        else:
+            raise ProbeRecordError(f"{summary_path}: unsupported layout={raw_layout!r} in manifest")
+
+    if eff_lc in ("col-major", "col-major-pow2", "row-major", "row-major-pow2"):
+        if raw_ld_pad is not None and raw_ld_pad != 0:
+            raise ProbeRecordError(
+                f"{summary_path}: manifest layout_class={eff_lc!r} contradicts ld_pad={raw_ld_pad}"
+            )
+    elif eff_lc in ("col-major-padded", "row-major-padded"):
+        if raw_ld_pad is None or raw_ld_pad <= 0:
+            raise ProbeRecordError(
+                f"{summary_path}: layout_class={eff_lc!r} requires positive ld_pad in manifest; "
+                f"refusing to invent strides"
+            )
+    else:
+        raise ProbeRecordError(
+            f"{summary_path}: layout_class={eff_lc!r} cannot reconstruct strides from summary.md without samples.jsonl"
+        )
+
+    timing_order = _extract_driver_bench_timing_order(manifest, source_path=summary_path)
+    if timing_order is None:
+        raise ProbeRecordError(
+            f"{summary_path}: timing.order not recorded in manifest/summary; refusing to invent it"
+        )
+
+    return int(raw_w_req), int(raw_w_eff), eff_lc, raw_ld_pad, timing_order
+
+
+def _driver_bench_summary_geometry(
+    n: int,
+    layout_class: str,
+    ld_pad: int | None,
+) -> tuple[int, int, dict[str, Any]]:
+    pad = ld_pad if ld_pad is not None else 0
+    flags: dict[str, Any] = {"layout": layout_class}
+    if ld_pad is not None:
+        flags["ld_pad"] = ld_pad
+    if layout_class in ("col-major", "col-major-pow2", "col-major-padded"):
+        return 1, n + pad, flags
+    return n + pad, 1, flags
 
 
 def _load_driver_bench_samples(
@@ -1554,6 +1755,7 @@ def _load_driver_bench_samples(
     host_class: str | None = None,
     harness_rev: str | None = None,
 ) -> list[dict[str, Any]]:
+    manifest_order = _extract_driver_bench_timing_order(manifest, source_path=samples_path)
     raw_records: list[dict[str, Any]] = []
     for lineno, line in enumerate(samples_path.read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
@@ -1576,6 +1778,21 @@ def _load_driver_bench_samples(
         for req_nn in ("rep", "sample", "ns"):
             if not _is_nonneg_int(rec.get(req_nn)):
                 raise ProbeRecordError(f"{samples_path}:{lineno}: missing or invalid {req_nn!r}")
+        for opt_pos in ("row_stride", "col_stride"):
+            if rec.get(opt_pos) is not None and not _is_pos_int(rec.get(opt_pos)):
+                raise ProbeRecordError(f"{samples_path}:{lineno}: invalid {opt_pos!r}: {rec.get(opt_pos)!r}")
+        if rec.get("flags") is not None and not isinstance(rec.get("flags"), dict):
+            raise ProbeRecordError(f"{samples_path}:{lineno}: 'flags' must be null or a mapping")
+        if rec.get("timing_order") is not None:
+            s_order = rec.get("timing_order")
+            if not isinstance(s_order, str) or s_order not in _RECORDED_TIMING_ORDERS:
+                raise ProbeRecordError(
+                    f"{samples_path}:{lineno}: invalid timing_order={s_order!r}; expected one of {_RECORDED_TIMING_ORDERS}"
+                )
+            if manifest_order is not None and s_order != manifest_order:
+                raise ProbeRecordError(
+                    f"{samples_path}:{lineno}: sample timing_order={s_order!r} disagrees with manifest timing.order={manifest_order!r}"
+                )
         if not isinstance(rec.get("revisions"), dict) or not rec["revisions"]:
             raise ProbeRecordError(f"{samples_path}:{lineno}: missing or invalid 'revisions'")
         raw_records.append(rec)
@@ -1583,9 +1800,12 @@ def _load_driver_bench_samples(
         raise ProbeRecordError(f"{samples_path}: contains no driver-bench/1 records")
 
     harness_info = manifest.get("harness") if isinstance(manifest, dict) else None
-    h_commit = harness_rev or (
+    raw_h_commit = harness_rev or (
         harness_info.get("commit") if isinstance(harness_info, dict) else None
-    ) or "unknown"
+    )
+    if not _is_nonempty_str(raw_h_commit):
+        raise ProbeRecordError("harness commit not recorded in manifest/summary")
+    h_commit = raw_h_commit.strip()
     h_dirty = bool(harness_info.get("dirty", False)) if isinstance(harness_info, dict) else False
     host_info = manifest.get("host") if isinstance(manifest, dict) else None
     placement = _placement_from_driver_bench(manifest)
@@ -1598,11 +1818,20 @@ def _load_driver_bench_samples(
             rec["dtype"],
             int(rec["m"]),
             int(rec["n"]),
+            rec.get("k"),
+            rec.get("row_stride"),
+            rec.get("col_stride"),
+            _canonical_key_part(rec.get("flags")),
             rec["candidate"],
             int(rec["width_requested"]),
             int(rec["width_effective"]),
             rec["isa"],
-            rec["toolchain"],
+            _canonical_key_part(rec["toolchain"]),
+            _canonical_key_part(rec["revisions"]),
+            rec.get("binary_sha256"),
+            rec.get("scratch_bytes"),
+            rec.get("residual"),
+            rec.get("timing_order"),
         )
         if key not in grouped_first:
             grouped_first[key] = rec
@@ -1610,15 +1839,56 @@ def _load_driver_bench_samples(
 
     out: list[dict[str, Any]] = []
     for key, first in grouped_first.items():
+        eff_order = manifest_order or first.get("timing_order")
+        if eff_order is None:
+            raise ProbeRecordError(
+                f"{samples_path}: timing.order not recorded in manifest/samples; refusing to invent it"
+            )
         driver = first["primitive"]
         n = int(first["n"])
         m = int(first["m"])
-        row_stride = int(first.get("row_stride", 1))
-        col_stride = int(first.get("col_stride", n))
-        flags = first.get("flags") if isinstance(first.get("flags"), dict) else {"layout": "col-major"}
-        layout_raw = str(flags.get("layout", "col-major"))
-        ld_pad = max(0, col_stride - m) if row_stride == 1 else max(0, row_stride - n)
-        layout_class = classify_layout(layout_raw, ld_pad)
+        raw_rs = first.get("row_stride")
+        raw_cs = first.get("col_stride")
+        raw_flags = first.get("flags")
+        flags = dict(raw_flags) if isinstance(raw_flags, dict) else {"layout": "col-major"}
+        layout_raw = str(flags.get("layout") or flags.get("order") or "col-major")
+        layout_norm = layout_raw.strip().lower()
+        is_row_major_hint = layout_norm in ("c", "row", "row-major", "row-major-padded", "row-major-pow2")
+        flag_ld_pad = int(flags["ld_pad"]) if _is_nonneg_int(flags.get("ld_pad")) else 0
+
+        if raw_rs is not None and raw_cs is not None:
+            row_stride = int(raw_rs)
+            col_stride = int(raw_cs)
+            if is_row_major_hint and col_stride == 1:
+                ld_pad = max(0, row_stride - n)
+                layout_class = classify_layout(layout_raw, ld_pad)
+            elif row_stride == 1:
+                ld_pad = max(0, col_stride - m)
+                layout_class = classify_layout(layout_raw, ld_pad)
+            elif col_stride == 1:
+                ld_pad = max(0, row_stride - n)
+                layout_class = classify_layout(layout_raw, ld_pad)
+            else:
+                layout_class = layout_norm if layout_norm in ("packed", "strided") else "strided"
+        elif is_row_major_hint or (raw_cs == 1 and raw_rs is not None):
+            col_stride = int(raw_cs) if raw_cs is not None else 1
+            if raw_rs is not None:
+                row_stride = int(raw_rs)
+                ld_pad = max(0, row_stride - n)
+            else:
+                ld_pad = flag_ld_pad
+                row_stride = n + ld_pad
+            layout_class = classify_layout(layout_raw, ld_pad)
+        else:
+            row_stride = int(raw_rs) if raw_rs is not None else 1
+            if raw_cs is not None:
+                col_stride = int(raw_cs)
+                ld_pad = max(0, col_stride - m)
+            else:
+                ld_pad = flag_ld_pad
+                col_stride = m + ld_pad
+            layout_class = classify_layout(layout_raw, ld_pad)
+
         eff_hc = host_class or derive_host_class(isa=first.get("isa"), host=host_info)
         revs = dict(first.get("revisions") or {})
         revs["harness"] = h_commit
@@ -1662,7 +1932,7 @@ def _load_driver_bench_samples(
             "binary_sha256": first.get("binary_sha256"),
             "scratch_bytes": int(sb) if sb is not None else None,
             "residual": first.get("residual"),
-            "timing": summarize_timing(grouped_reps[key], order="abba"),
+            "timing": summarize_timing(grouped_reps[key], order=eff_order),
             "counters": counters,
         }
         if isinstance(manifest, dict):
@@ -1705,21 +1975,35 @@ def _load_driver_bench_summary(
     if not isa or not toolchain:
         raise ProbeRecordError(f"{summary_path}: could not parse Host/ISA/toolchain header")
 
-    harness_info = manifest.get("harness") or {}
-    h_commit = harness_info.get("commit") or revs_map.get("harness") or ""
+    harness_info = manifest.get("harness") if isinstance(manifest.get("harness"), dict) else {}
+    raw_h_commit = harness_info.get("commit") or revs_map.get("harness")
+    if not _is_nonempty_str(raw_h_commit):
+        raise ProbeRecordError("harness commit not recorded in manifest/summary")
+    h_commit = raw_h_commit.strip()
     h_dirty = bool(harness_info.get("dirty", False))
     host_info = manifest.get("host") or {}
     eff_hc = host_class or derive_host_class(isa=isa, host=host_info)
     placement = _placement_from_driver_bench(manifest)
 
+    width_requested, width_effective, layout_class, ld_pad, timing_order = (
+        _extract_driver_bench_summary_provenance(manifest, summary_path=summary_path)
+    )
+
     out: list[dict[str, Any]] = []
     for lineno, raw_line in enumerate(lines, 1):
         line = raw_line.strip()
-        if not line.startswith("|") or line.startswith("|---") or line.startswith("| primitive"):
+        if not line.startswith("|"):
             continue
         cols = [c.strip() for c in line.strip("|").split("|")]
-        if len(cols) < 8:
+        if len(cols) >= 8 and [c.lower() for c in cols[:4]] == ["primitive", "dtype", "n", "candidate"]:
             continue
+        if len(cols) >= 8 and all(_MD_TABLE_SEP_CELL_RE.match(c) for c in cols):
+            continue
+        if len(cols) not in (8, 9):
+            raise ProbeRecordError(
+                f"{summary_path}:{lineno}: malformed summary table row "
+                f"(expected 8 or 9 columns, got {len(cols)})"
+            )
         driver, dtype, n_str, cand, med_s, iqr_s, min_s, reps_s = cols[:8]
         try:
             n = int(n_str)
@@ -1735,6 +2019,8 @@ def _load_driver_bench_summary(
             q75_ns = round(float(q75_s) * 1000.0, 6)
             iqr_ns = round(max(0.0, q75_ns - q25_ns), 6)
             rep_meds_ns = [round(float(x.strip()) * 1000.0, 6) for x in reps_s.split("/") if x.strip()]
+            if not rep_meds_ns:
+                raise ValueError("empty rep medians")
         except ValueError as exc:
             raise ProbeRecordError(f"{summary_path}:{lineno}: failed to parse table row: {exc}") from exc
 
@@ -1742,6 +2028,7 @@ def _load_driver_bench_summary(
         if not cand_rev:
             raise ProbeRecordError(f"{summary_path}:{lineno}: no revision recorded for candidate {cand!r}")
         revs = {cand: cand_rev, "harness": h_commit, "harness_dirty": h_dirty}
+        row_stride, col_stride, flags = _driver_bench_summary_geometry(n, layout_class, ld_pad)
         rec_out = {
             "schema": SCHEMA_PROBE,
             "source_schema": SCHEMA_DRIVER_BENCH,
@@ -1753,8 +2040,8 @@ def _load_driver_bench_summary(
                 "driver": driver,
                 "dtype": dtype,
                 "n": n,
-                "width_requested": 1,
-                "layout_class": "col-major",
+                "width_requested": width_requested,
+                "layout_class": layout_class,
             },
             "primitive": None,
             "driver": driver,
@@ -1762,14 +2049,14 @@ def _load_driver_bench_summary(
             "m": n,
             "n": n,
             "k": None,
-            "row_stride": 1,
-            "col_stride": n,
-            "strides": {"a": [1, n]},
-            "layout_class": "col-major",
-            "flags": {"layout": "col-major"},
+            "row_stride": row_stride,
+            "col_stride": col_stride,
+            "strides": {"a": [row_stride, col_stride]},
+            "layout_class": layout_class,
+            "flags": flags,
             "candidate": cand,
-            "width_requested": 1,
-            "width_effective": 1,
+            "width_requested": width_requested,
+            "width_effective": width_effective,
             "placement": placement,
             "host_class": eff_hc,
             "isa": isa,
@@ -1785,7 +2072,7 @@ def _load_driver_bench_summary(
                 "min_ns": min_ns,
                 "rep_medians_ns": rep_meds_ns,
                 "sample_count": None,
-                "order": "abba",
+                "order": timing_order,
             },
             "counters": None,
         }

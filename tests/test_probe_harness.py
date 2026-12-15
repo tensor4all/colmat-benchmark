@@ -960,97 +960,163 @@ class TestLegacyReaders(unittest.TestCase):
             self.assertEqual(len(records), 1)
             self.assertEqual(probe_grid.check_record_against_grid(records[0], t3_grid, legacy=False), [])
 
-    def test_existing_224_driver_bench_run_validates_as_v(self):
+    def test_existing_224_driver_bench_run_without_provenance_is_refused(self):
         manifest_bytes = (DRIVER_BENCH_RUN / "manifest.json").read_bytes()
         summary_bytes = (DRIVER_BENCH_RUN / "summary.md").read_bytes()
 
+        # The historical m1pro manifest records neither width, layout_class, nor timing.order;
+        # the reader must refuse it explicitly rather than inventing V-grid defaults.
+        with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+            probe_record.load_driver_bench_as_probe(DRIVER_BENCH_RUN)
+        self.assertIn("refusing to invent", str(ctx.exception))
+
         records, errs = probe_record.validate_probe_path(DRIVER_BENCH_RUN)
-        self.assertEqual(errs, [])
-        self.assertEqual(len(records), 136)
-        self.assertEqual({r["class"] for r in records}, {"V"})
-        self.assertEqual({r["host_class"] for r in records}, {"aarch64-neon-apple-m1-pro"})
-
-        first = records[0]
-        self.assertEqual(first["schema"], "colmat-probe/1")
-        self.assertEqual(first["source_schema"], "driver-bench/1")
-        self.assertEqual(first["driver"], "llt")
-        self.assertEqual(first["dtype"], "c64")
-        self.assertEqual((first["m"], first["n"], first["k"]), (16, 16, None))
-        self.assertEqual(first["knob"], "candidate")
-        self.assertEqual(first["knob_value"], "colmat-next")
-        self.assertEqual(first["timing"]["median_ns"], 750.0)
-        self.assertEqual(first["timing"]["iqr_ns"], 42.0)
-        self.assertEqual(first["timing"]["min_ns"], 708.0)
-        self.assertEqual(first["timing"]["rep_medians_ns"], [750.0, 750.0])
-        self.assertEqual(first["timing"]["order"], "abba")
-
-        # Matches declared V grid strictly
-        v_grid = probe_grid.load_probe_grid(PROBES_DIR / "V-driver-validation.yaml")
-        for rec in records:
-            self.assertEqual(probe_grid.check_record_against_grid(rec, v_grid, legacy=True), [])
+        self.assertEqual(records, [])
+        self.assertTrue(any("refusing to invent" in e for e in errs), errs)
 
         # Legacy files untouched
         self.assertEqual((DRIVER_BENCH_RUN / "manifest.json").read_bytes(), manifest_bytes)
         self.assertEqual((DRIVER_BENCH_RUN / "summary.md").read_bytes(), summary_bytes)
 
+    def test_driver_bench_summary_with_recorded_provenance_validates_and_enforces_grid(self):
+        v_grid = probe_grid.load_probe_grid(PROBES_DIR / "V-driver-validation.yaml")
+        base_manifest = json.loads((DRIVER_BENCH_RUN / "manifest.json").read_text(encoding="utf-8"))
+        summary_text = (DRIVER_BENCH_RUN / "summary.md").read_text(encoding="utf-8")
+
+        def _make_summary_dir(tmp_dir: pathlib.Path, provenance: dict | None) -> pathlib.Path:
+            m = copy.deepcopy(base_manifest)
+            if provenance is not None:
+                m["provenance"] = provenance
+            (tmp_dir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+            (tmp_dir / "summary.md").write_text(summary_text, encoding="utf-8")
+            return tmp_dir
+
+        full_prov = {
+            "width_requested": 1,
+            "width_effective": 1,
+            "layout_class": "col-major",
+            "order": "abba",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = _make_summary_dir(pathlib.Path(tmp), full_prov)
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(len(records), 136)
+            self.assertEqual({r["class"] for r in records}, {"V"})
+            self.assertEqual({r["host_class"] for r in records}, {"aarch64-neon-apple-m1-pro"})
+
+            first = records[0]
+            self.assertEqual(first["schema"], "colmat-probe/1")
+            self.assertEqual(first["source_schema"], "driver-bench/1")
+            self.assertEqual(first["driver"], "llt")
+            self.assertEqual(first["dtype"], "c64")
+            self.assertEqual((first["m"], first["n"], first["k"]), (16, 16, None))
+            self.assertEqual(first["knob"], "candidate")
+            self.assertEqual(first["knob_value"], "colmat-next")
+            self.assertEqual(first["width_requested"], 1)
+            self.assertEqual(first["width_effective"], 1)
+            self.assertEqual(first["layout_class"], "col-major")
+            self.assertEqual(first["timing"]["median_ns"], 750.0)
+            self.assertEqual(first["timing"]["iqr_ns"], 42.0)
+            self.assertEqual(first["timing"]["min_ns"], 708.0)
+            self.assertEqual(first["timing"]["rep_medians_ns"], [750.0, 750.0])
+            self.assertEqual(first["timing"]["order"], "abba")
+
+            for rec in records:
+                self.assertEqual(probe_grid.check_record_against_grid(rec, v_grid, legacy=True), [])
+
+        # Missing any single required provenance field must refuse rather than invent defaults.
+        for missing_key in ("width_requested", "width_effective", "layout_class", "order"):
+            with self.subTest(missing=missing_key), tempfile.TemporaryDirectory() as tmp:
+                partial = dict(full_prov)
+                del partial[missing_key]
+                run_dir = _make_summary_dir(pathlib.Path(tmp), partial)
+                with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                    probe_record.load_driver_bench_as_probe(run_dir)
+                self.assertIn("refusing to invent", str(ctx.exception))
+
+        # Undeclared manifest provenance must be preserved honestly and rejected by V-grid check.
+        undeclared_cases = [
+            ("multi_threaded", {**full_prov, "width_requested": 4, "width_effective": 4}, "width_requested"),
+            ("row_major", {**full_prov, "layout_class": "row-major"}, "layout_class"),
+            ("padded", {**full_prov, "layout_class": "col-major-padded", "ld_pad": 8}, "layout_class"),
+            ("wrong_order", {**full_prov, "order": "rotate"}, "timing.order"),
+        ]
+        for label, prov, expected_err in undeclared_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                run_dir = _make_summary_dir(pathlib.Path(tmp), prov)
+                records, errs = probe_record.validate_probe_path(run_dir)
+                self.assertEqual(errs, [], (label, errs))
+                grid_errs = probe_grid.check_record_against_grid(records[0], v_grid, legacy=True)
+                self.assertTrue(any(expected_err in e for e in grid_errs), (label, grid_errs))
+
+        # Padded layout_class without positive ld_pad cannot invent strides.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = _make_summary_dir(pathlib.Path(tmp), {**full_prov, "layout_class": "col-major-padded"})
+            with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                probe_record.load_driver_bench_as_probe(run_dir)
+            self.assertIn("ld_pad", str(ctx.exception))
+
     def test_raw_driver_bench_samples_jsonl_reads_and_validates_as_v(self):
+        v_grid = probe_grid.load_probe_grid(PROBES_DIR / "V-driver-validation.yaml")
+        base_manifest = {
+            "schema": "driver-bench/1",
+            "harness": {"commit": "8281493b974f6825d84c1154688394602bfbde1d", "dirty": False, "path": "driver-bench"},
+            "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
+            "binaries": {"colmat-next": "bin/next", "colmat-rs": "bin/rs"},
+            "environment": {},
+            "placement": "0",
+            "provenance": {"order": "abba"},
+        }
+        samples = [
+            {
+                "schema": "driver-bench/1",
+                "primitive": "lu",
+                "dtype": "f64",
+                "m": 64,
+                "n": 64,
+                "k": None,
+                "row_stride": 1,
+                "col_stride": 64,
+                "flags": {"layout": "col-major"},
+                "candidate": "colmat-next",
+                "width_requested": 1,
+                "width_effective": 1,
+                "isa": "x86_64+avx512f+avx2+fma",
+                "toolchain": "rustc 1.90.0",
+                "revisions": {"colmat-next": "7e451e547bb1"},
+                "scratch_bytes": 4096,
+                "residual": 0.5,
+                "rep": 0,
+                "sample": 0,
+                "ns": 16400,
+            },
+            {
+                "schema": "driver-bench/1",
+                "primitive": "lu",
+                "dtype": "f64",
+                "m": 64,
+                "n": 64,
+                "k": None,
+                "row_stride": 1,
+                "col_stride": 64,
+                "flags": {"layout": "col-major"},
+                "candidate": "colmat-next",
+                "width_requested": 1,
+                "width_effective": 1,
+                "isa": "x86_64+avx512f+avx2+fma",
+                "toolchain": "rustc 1.90.0",
+                "revisions": {"colmat-next": "7e451e547bb1"},
+                "scratch_bytes": 4096,
+                "residual": 0.5,
+                "rep": 1,
+                "sample": 0,
+                "ns": 16600,
+            },
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = pathlib.Path(tmp)
-            manifest = {
-                "schema": "driver-bench/1",
-                "harness": {"commit": "8281493b974f6825d84c1154688394602bfbde1d", "dirty": False, "path": "driver-bench"},
-                "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
-                "binaries": {"colmat-next": "bin/next", "colmat-rs": "bin/rs"},
-                "environment": {},
-                "placement": "0",
-            }
-            (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            samples = [
-                {
-                    "schema": "driver-bench/1",
-                    "primitive": "lu",
-                    "dtype": "f64",
-                    "m": 64,
-                    "n": 64,
-                    "k": None,
-                    "row_stride": 1,
-                    "col_stride": 64,
-                    "flags": {"layout": "col-major"},
-                    "candidate": "colmat-next",
-                    "width_requested": 1,
-                    "width_effective": 1,
-                    "isa": "x86_64+avx512f+avx2+fma",
-                    "toolchain": "rustc 1.90.0",
-                    "revisions": {"colmat-next": "7e451e547bb1"},
-                    "scratch_bytes": 4096,
-                    "residual": 0.5,
-                    "rep": 0,
-                    "sample": 0,
-                    "ns": 16400,
-                },
-                {
-                    "schema": "driver-bench/1",
-                    "primitive": "lu",
-                    "dtype": "f64",
-                    "m": 64,
-                    "n": 64,
-                    "k": None,
-                    "row_stride": 1,
-                    "col_stride": 64,
-                    "flags": {"layout": "col-major"},
-                    "candidate": "colmat-next",
-                    "width_requested": 1,
-                    "width_effective": 1,
-                    "isa": "x86_64+avx512f+avx2+fma",
-                    "toolchain": "rustc 1.90.0",
-                    "revisions": {"colmat-next": "7e451e547bb1"},
-                    "scratch_bytes": 4096,
-                    "residual": 0.5,
-                    "rep": 1,
-                    "sample": 0,
-                    "ns": 16600,
-                },
-            ]
+            (run_dir / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
             (run_dir / "samples.jsonl").write_text(
                 "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
             )
@@ -1066,7 +1132,256 @@ class TestLegacyReaders(unittest.TestCase):
             self.assertEqual(r["timing"]["median_ns"], 16500.0)
             self.assertEqual(r["timing"]["min_ns"], 16400.0)
             self.assertEqual(r["timing"]["sample_count"], 2)
+            self.assertEqual(r["timing"]["order"], "abba")
             self.assertEqual(r["counters"], {"scratch_bytes": 4096})
+            self.assertEqual(probe_grid.check_record_against_grid(r, v_grid, legacy=True), [])
+
+        # Missing timing order in manifest must refuse rather than invent "abba".
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            m_no_order = copy.deepcopy(base_manifest)
+            del m_no_order["provenance"]
+            (run_dir / "manifest.json").write_text(json.dumps(m_no_order), encoding="utf-8")
+            (run_dir / "samples.jsonl").write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                probe_record.load_driver_bench_as_probe(run_dir)
+            self.assertIn("timing.order", str(ctx.exception))
+
+        # Non-abba timing order in manifest is preserved honestly and rejected by V-grid check.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            m_rotate = copy.deepcopy(base_manifest)
+            m_rotate["provenance"] = {"order": "rotate"}
+            (run_dir / "manifest.json").write_text(json.dumps(m_rotate), encoding="utf-8")
+            (run_dir / "samples.jsonl").write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(records[0]["timing"]["order"], "rotate")
+            grid_errs = probe_grid.check_record_against_grid(records[0], v_grid, legacy=True)
+            self.assertTrue(any("timing.order" in e for e in grid_errs), grid_errs)
+
+    def test_driver_bench_samples_wide_absent_col_stride_defaults_to_m(self):
+        manifest = {
+            "schema": "driver-bench/1",
+            "harness": {"commit": "8281493b974f6825d84c1154688394602bfbde1d", "dirty": False, "path": "driver-bench"},
+            "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
+            "binaries": {"colmat-next": "bin/next"},
+            "environment": {},
+            "placement": "0",
+            "provenance": {"order": "abba"},
+        }
+        wide_absent_cs = {
+            "schema": "driver-bench/1",
+            "primitive": "lu",
+            "dtype": "f64",
+            "m": 32,
+            "n": 128,
+            "k": None,
+            "row_stride": 1,
+            "flags": {"layout": "col-major"},
+            "candidate": "colmat-next",
+            "width_requested": 1,
+            "width_effective": 1,
+            "isa": "x86_64+avx512f+avx2+fma",
+            "toolchain": "rustc 1.90.0",
+            "revisions": {"colmat-next": "7e451e547bb1"},
+            "rep": 0,
+            "sample": 0,
+            "ns": 12000,
+        }
+        wide_explicit_pad = dict(wide_absent_cs, col_stride=40, rep=0, sample=0, ns=13000)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (run_dir / "samples.jsonl").write_text(
+                json.dumps(wide_absent_cs) + "\n" + json.dumps(wide_explicit_pad) + "\n",
+                encoding="utf-8",
+            )
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(len(records), 2)
+
+            r_absent, r_padded = records
+            self.assertEqual(r_absent["col_stride"], 32)
+            self.assertEqual(r_absent["strides"], {"a": [1, 32]})
+            self.assertEqual(r_absent["layout_class"], "col-major")
+
+            self.assertEqual(r_padded["col_stride"], 40)
+            self.assertEqual(r_padded["strides"], {"a": [1, 40]})
+            self.assertEqual(r_padded["layout_class"], "col-major-padded")
+
+    def test_driver_bench_summary_malformed_rows_refused_and_spaced_separator_accepted(self):
+        base_manifest = json.loads((DRIVER_BENCH_RUN / "manifest.json").read_text(encoding="utf-8"))
+        base_manifest["provenance"] = {
+            "width_requested": 1,
+            "width_effective": 1,
+            "layout_class": "col-major",
+            "order": "abba",
+        }
+        header_and_row = "\n".join(
+            [
+                "Host: Apple M1 Pro (arm64, aarch64+neon), placement: unpinned. rustc 1.90.0 (1159e78c4 2025-09-14).",
+                "Revisions: colmat-next `7e451e547bb1`, colmat-rs `55bf149f2270`; harness `8281493b974f`.",
+                "",
+                "| primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |",
+                "| --- | --- | ---: | --- | ---: | ---: | ---: | --- | ---: |",
+                "| llt | c64 | 16 | colmat-next | 0.75 | 0.75–0.792 | 0.708 | 0.75 / 0.75 | 1.12 |",
+            ]
+        )
+        # Spaced separator (`| --- | ... |`) must be accepted.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+            (run_dir / "summary.md").write_text(header_and_row + "\n", encoding="utf-8")
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(len(records), 1)
+
+        # Partially corrupt summary with a short or over-wide pipe row must raise instead of dropping it.
+        for label, bad_row in (
+            ("short_row", "| llt | c64 | 16 | colmat-rs | 0.667 |"),
+            ("extra_col_row", "| llt | c64 | 16 | colmat-rs | 0.667 | 0.667–0.708 | 0.625 | 0.708 / 0.667 |  | extra |"),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                run_dir = pathlib.Path(tmp)
+                (run_dir / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+                (run_dir / "summary.md").write_text(header_and_row + "\n" + bad_row + "\n", encoding="utf-8")
+                with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                    probe_record.load_driver_bench_as_probe(run_dir)
+                self.assertIn("malformed summary table row", str(ctx.exception))
+
+    def test_grouping_does_not_merge_disagreeing_metadata(self):
+        # 1. driver-bench/1 samples path: disagreeing stride / flags / scratch_bytes / residual stay distinct.
+        manifest = {
+            "schema": "driver-bench/1",
+            "harness": {"commit": "8281493b974f6825d84c1154688394602bfbde1d", "dirty": False, "path": "driver-bench"},
+            "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
+            "binaries": {"colmat-next": "bin/next"},
+            "environment": {},
+            "placement": "0",
+            "provenance": {"order": "abba"},
+        }
+        base_db = {
+            "schema": "driver-bench/1",
+            "primitive": "lu",
+            "dtype": "f64",
+            "m": 64,
+            "n": 64,
+            "k": None,
+            "row_stride": 1,
+            "col_stride": 64,
+            "flags": {"layout": "col-major"},
+            "candidate": "colmat-next",
+            "width_requested": 1,
+            "width_effective": 1,
+            "isa": "x86_64+avx512f+avx2+fma",
+            "toolchain": "rustc 1.90.0",
+            "revisions": {"colmat-next": "7e451e547bb1"},
+            "scratch_bytes": 4096,
+            "residual": 0.5,
+            "rep": 0,
+            "sample": 0,
+            "ns": 10000,
+        }
+        for label, overrides in (
+            ("col_stride", {"col_stride": 72}),
+            ("flags", {"flags": {"layout": "col-major", "note": "alt"}}),
+            ("scratch_bytes", {"scratch_bytes": 8192}),
+            ("residual", {"residual": 1.25}),
+        ):
+            with self.subTest(path="driver-bench", diff=label), tempfile.TemporaryDirectory() as tmp:
+                run_dir = pathlib.Path(tmp)
+                (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                other = {**copy.deepcopy(base_db), **overrides, "rep": 1, "ns": 20000}
+                (run_dir / "samples.jsonl").write_text(
+                    json.dumps(base_db) + "\n" + json.dumps(other) + "\n", encoding="utf-8"
+                )
+                recs = probe_record.load_driver_bench_as_probe(run_dir)
+                self.assertEqual(len(recs), 2, (label, recs))
+                self.assertEqual([r["timing"]["median_ns"] for r in recs], [10000.0, 20000.0])
+
+        # 2. colmat-tune/1 path: disagreeing strides / flags / scratch_bytes / residual stay distinct.
+        base_tune = json.loads(TUNE_FIXTURE.read_text(encoding="utf-8").splitlines()[0])
+        for label, overrides in (
+            ("strides", {"strides": {**base_tune["strides"], "d": [1, 32]}}),
+            ("flags", {"flags": {**base_tune["flags"], "accum": "add"}}),
+            ("scratch_bytes", {"scratch_bytes": 4096}),
+            ("residual", {"residual": 9.9e-15}),
+        ):
+            with self.subTest(path="colmat-tune", diff=label), tempfile.TemporaryDirectory() as tmp:
+                p = pathlib.Path(tmp) / "samples.jsonl"
+                other = {**copy.deepcopy(base_tune), **overrides, "rep": 1, "ns": 9000}
+                p.write_text(json.dumps(base_tune) + "\n" + json.dumps(other) + "\n", encoding="utf-8")
+                recs = probe_record.load_colmat_tune_as_probe(p)
+                self.assertEqual(len(recs), 2, (label, recs))
+                self.assertEqual([r["timing"]["median_ns"] for r in recs], [1000.0, 9000.0])
+
+    def test_driver_bench_missing_harness_commit_raises_explicit_error(self):
+        # 1. samples path without harness commit in manifest or harness_rev
+        manifest_no_harness = {
+            "schema": "driver-bench/1",
+            "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
+            "binaries": {"colmat-next": "bin/next"},
+            "environment": {},
+            "placement": "0",
+            "provenance": {
+                "width_requested": 1,
+                "width_effective": 1,
+                "layout_class": "col-major",
+                "order": "abba",
+            },
+        }
+        sample = {
+            "schema": "driver-bench/1",
+            "primitive": "lu",
+            "dtype": "f64",
+            "m": 64,
+            "n": 64,
+            "k": None,
+            "row_stride": 1,
+            "col_stride": 64,
+            "flags": {"layout": "col-major"},
+            "candidate": "colmat-next",
+            "width_requested": 1,
+            "width_effective": 1,
+            "isa": "x86_64+avx512f+avx2+fma",
+            "toolchain": "rustc 1.90.0",
+            "revisions": {"colmat-next": "7e451e547bb1"},
+            "rep": 0,
+            "sample": 0,
+            "ns": 16400,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(manifest_no_harness), encoding="utf-8")
+            (run_dir / "samples.jsonl").write_text(json.dumps(sample) + "\n", encoding="utf-8")
+            with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                probe_record.load_driver_bench_as_probe(run_dir)
+            self.assertEqual(str(ctx.exception), "harness commit not recorded in manifest/summary")
+
+        # 2. summary path without harness commit in manifest or summary Revisions header
+        summary_no_harness = "\n".join(
+            [
+                "Host: Apple M1 Pro (arm64, aarch64+neon), placement: unpinned. rustc 1.90.0 (1159e78c4 2025-09-14).",
+                "Revisions: colmat-next `7e451e547bb1`, colmat-rs `55bf149f2270`.",
+                "",
+                "| primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |",
+                "|---|---|---:|---|---:|---:|---:|---|---:|",
+                "| llt | c64 | 16 | colmat-next | 0.75 | 0.75–0.792 | 0.708 | 0.75 / 0.75 | 1.12 |",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(manifest_no_harness), encoding="utf-8")
+            (run_dir / "summary.md").write_text(summary_no_harness + "\n", encoding="utf-8")
+            with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                probe_record.load_driver_bench_as_probe(run_dir)
+            self.assertEqual(str(ctx.exception), "harness commit not recorded in manifest/summary")
 
     def test_tune_run_dir_with_native_target_cpu_in_manifest_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1478,13 +1793,21 @@ class TestDeclaredProbeGrids(unittest.TestCase):
 class TestProbeCLI(unittest.TestCase):
     def test_cli_validate_and_check_records(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "probe_record.py"), "validate", str(TUNE_FIXTURE), str(DRIVER_BENCH_RUN)],
+            [sys.executable, str(SCRIPTS / "probe_record.py"), "validate", str(TUNE_FIXTURE)],
             capture_output=True,
             text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("class=T3", proc.stdout)
-        self.assertIn("class=V", proc.stdout)
+
+        # Provenance-free historical driver-bench summary is explicitly refused on CLI.
+        proc_refused = subprocess.run(
+            [sys.executable, str(SCRIPTS / "probe_record.py"), "validate", str(DRIVER_BENCH_RUN)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc_refused.returncode, 0)
+        self.assertIn("refusing to invent", proc_refused.stderr)
 
         proc_grids = subprocess.run(
             [sys.executable, str(SCRIPTS / "probe_grid.py"), "validate"],
@@ -1509,20 +1832,42 @@ class TestProbeCLI(unittest.TestCase):
         self.assertEqual(proc_chk_t3.returncode, 0, proc_chk_t3.stderr)
         self.assertIn("25 record(s)", proc_chk_t3.stdout)
 
-        proc_chk = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPTS / "probe_grid.py"),
-                "check-records",
-                "--grid",
-                str(PROBES_DIR / "V-driver-validation.yaml"),
-                str(DRIVER_BENCH_RUN),
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc_chk.returncode, 0, proc_chk.stderr)
-        self.assertIn("136 record(s)", proc_chk.stdout)
+        # Summary dir with explicit manifest provenance validates and passes V-grid CLI check.
+        with tempfile.TemporaryDirectory() as tmp:
+            v_dir = pathlib.Path(tmp)
+            m = json.loads((DRIVER_BENCH_RUN / "manifest.json").read_text(encoding="utf-8"))
+            m["provenance"] = {
+                "width_requested": 1,
+                "width_effective": 1,
+                "layout_class": "col-major",
+                "order": "abba",
+            }
+            (v_dir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+            (v_dir / "summary.md").write_text(
+                (DRIVER_BENCH_RUN / "summary.md").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            proc_v_val = subprocess.run(
+                [sys.executable, str(SCRIPTS / "probe_record.py"), "validate", str(v_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_v_val.returncode, 0, proc_v_val.stderr)
+            self.assertIn("class=V", proc_v_val.stdout)
+
+            proc_chk = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "probe_grid.py"),
+                    "check-records",
+                    "--grid",
+                    str(PROBES_DIR / "V-driver-validation.yaml"),
+                    str(v_dir),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_chk.returncode, 0, proc_chk.stderr)
+            self.assertIn("136 record(s)", proc_chk.stdout)
 
 
 if __name__ == "__main__":
