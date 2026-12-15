@@ -1704,8 +1704,11 @@ class TestDeclaredProbeGrids(unittest.TestCase):
             else:
                 pending_ids.add(g["id"])
                 self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#281")
-        self.assertEqual(wired_ids, {"T3-width-choice", "V-driver-validation"})
-        self.assertEqual(len(pending_ids), 19)
+        self.assertEqual(
+            wired_ids,
+            {"T3-width-choice", "V-driver-validation", "K1-register-tile"},
+        )
+        self.assertEqual(len(pending_ids), 18)
 
         # check_record_against_grid must refuse records for any producer-pending grid.
         b1_grid = probe_grid.load_probe_grid(PROBES_DIR / "B1-cache-blocking.yaml")

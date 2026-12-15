@@ -1,19 +1,20 @@
 # Probe class K1: register tile microkernel (docs/design/colmat-benchmark-probes.md §3).
+# Producer: scripts/probe_k1.py -> fbench probe_k1 (t4a-private-gemm-x86, runtime ISA dispatch).
 schema: colmat-probe-grid/1
 schema_version: 1
 id: K1-register-tile
 class: K1
 probe: microkernel-register-tile
 producer:
-  status: pending
-  tracking_issue: tensor4all/colmat-benchmark#281
-  needed: "Microkernel harness (call_microkernel) sweeping L1/L2/L3/DRAM residencies emitting colmat-probe/1 (#268)"
+  status: wired
+  entrypoint: scripts/probe_k1.py
 description: >-
-  Single-call register-tile microkernel sweep (MR x NR, unroll, prefetch, ISA width) at fixed kc
-  across the four cache residencies (L1, L2, L3, DRAM) via call_microkernel.
+  Single-call register-tile microkernel sweep on pre-packed A and B, at the four cache
+  residencies of colmat-rs#278 (l1, l2, cstream, ccold), emitting colmat-probe/1 records with
+  FLOP per core cycle from cycle counters. Runtime AVX2/AVX-512 dispatch; no target-cpu build.
 target:
   primitive: microkernel_gemm
-dtypes: [f64]
+dtypes: [f64, f32, c64]
 knob: residency
 held_fixed:
   width_requested: 1
@@ -27,28 +28,48 @@ orders:
     ld_pad: 0
     layout_class: packed
 shapes:
-  kc-sweep:
-    - {m: 8, n: 6, k: 64}
-    - {m: 8, n: 6, k: 256}
-    - {m: 8, n: 6, k: 512}
-    - {m: 16, n: 6, k: 256}
+  # Production register tiles per dtype and ISA, with the L1 depth kc computed from a
+  # 48 KiB L1d (the Zen 5 / i9-13900HX L1d) and the gemm depth block kc=512 for
+  # l2/cstream/ccold. f32 (96x4, 48x8, 24x4) and c64 (24x4, 12x8, 6x4) share any duplicate
+  # (m, n, k) entry with f64 because the grid shape key has no dtype.
+  production-tiles:
+    # f64: AVX-512 48x4 (512x4), AVX-512 24x8 (512x8), AVX2 12x4 (256)
+    - {m: 48, n: 4, k: 56}
+    - {m: 48, n: 4, k: 512}
+    - {m: 24, n: 8, k: 96}
+    - {m: 24, n: 8, k: 512}
+    - {m: 12, n: 4, k: 192}
+    - {m: 12, n: 4, k: 512}
+    # f32: AVX-512 96x4 (512x4), AVX-512 48x8 (512x8), AVX2 24x4 (256)
+    - {m: 96, n: 4, k: 60}
+    - {m: 96, n: 4, k: 512}
+    - {m: 48, n: 8, k: 108}
+    - {m: 48, n: 8, k: 512}
+    - {m: 24, n: 4, k: 216}
+    - {m: 24, n: 4, k: 512}
+    # c64: AVX-512 24x4 (512x4), AVX-512 12x8 (512x8), AVX2 6x4 (256)
+    - {m: 24, n: 4, k: 52}
+    - {m: 12, n: 8, k: 76}
+    - {m: 12, n: 8, k: 512}
+    - {m: 6, n: 4, k: 152}
+    - {m: 6, n: 4, k: 512}
 candidates:
   - name: l1-resident
     knob_value: l1
     residency: l1
-    description: "Microkernel operands resident in L1"
+    description: "One packed A panel, one packed B panel and one C tile reused in L1d"
   - name: l2-resident
     knob_value: l2
     residency: l2
-    description: "Microkernel operands resident in L2"
-  - name: l3-resident
-    knob_value: l3
-    residency: l3
-    description: "Microkernel operands resident in L3"
-  - name: dram-resident
-    knob_value: dram
-    residency: dram
-    description: "Microkernel operands streaming from DRAM"
+    description: "L2-sized rotating packed A panels, kc=512, one C tile"
+  - name: cstream-resident
+    knob_value: cstream
+    residency: cstream
+    description: "A and B L2-resident, C tile walking a >=4*L3 buffer sequentially"
+  - name: ccold-resident
+    knob_value: ccold
+    residency: ccold
+    description: "A and B L2-resident, C tile visited with a coprime stride over >=4*L3"
 repetitions:
   sets: 5
   prime_ms: 250

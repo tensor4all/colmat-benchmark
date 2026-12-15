@@ -1070,9 +1070,9 @@ def validate_all_probe_grids(
         covered_classes.add(grid["class"])
         if grid["producer"]["status"] == "wired":
             ep_path = pathlib.Path(root) / grid["producer"]["entrypoint"]
-            if not ep_path.exists():
+            if not ep_path.is_file():
                 errors.append(
-                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} does not exist under {root}"
+                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} is not a file under {root}"
                 )
         try:
             plan_probe_run(grid, root=root)

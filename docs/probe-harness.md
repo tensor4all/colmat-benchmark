@@ -64,15 +64,33 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **2 grids** are wired:
+  records for this grid end-to-end today. Currently **3 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **19 classes**
-  (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T4`, `T4p`, `D`, `O`, `C`)
+  - `K1-register-tile.yaml` (`probe: microkernel-register-tile`, entrypoint `scripts/probe_k1.py`;
+    runtime AVX2/AVX-512 dispatch over `t4a-private-gemm-x86` for `f64`, `f32`, `c64`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **18 classes**
+  (`M`, `K2`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T4`, `T4p`, `D`, `O`, `C`)
   are tracked in [tensor4all/colmat-benchmark#281](https://github.com/tensor4all/colmat-benchmark/issues/281).
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
+
+## K1 producer (`scripts/probe_k1.py`)
+
+`scripts/probe_k1.py` expands `benchmarks/probes/K1-register-tile.yaml`, runs `fbench`'s
+`probe_k1` binary (built with `--locked` and the default compiler target, no `-C target-cpu`),
+and writes `records.jsonl` plus `manifest.json`. The binary picks AVX-512F or AVX2+FMA kernels
+of `t4a-private-gemm-x86` at run time and times one microkernel call on pre-packed A and B at
+`l1`, `l2`, `cstream` and `ccold` (the residencies of `colmat-rs#278`) for `f64`, `f32` and
+`c64`. Besides the standard timing block each record carries `flop_per_cycle` (median/Q1/Q3
+from the cycle counter samples), `cycles_source`, `kc`, `mr`, `ldc` and the kernel table/crate
+identity. `revisions.colmat` is `pins/colmat.rev` (the colmat 0.35.0 tag linked by the harness)
+kept as campaign context; the measured kernel crate and checksum are the `kernel_crate` field.
+Active-core frequency is sampled during the measurement from the profile's observer CPUs, records
+are written under `attempts/` and promoted only after `pinned.sh` accepts the run, and the
+`target/campaign.lock` is held across the build and timing.
+`python3 scripts/probe_k1.py --dry-run` prints the plan without building or measuring.
 
 ## Counting probes (`S1`, `F1`, `C`)
 
