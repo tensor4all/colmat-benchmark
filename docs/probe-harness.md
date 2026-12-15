@@ -88,14 +88,16 @@ schema (a native `colmat-probe/1` file cannot bypass fail-closed checks by setti
 - `#152` (`colmat-tune/1` JSONL or run directory): read as class `T3` (forced-width `team-*`
   candidates, `probe: gemm-f64`) or `B1` (override with `--class B1`), computing `timing` from the
   raw samples and preserving all original fields.
-- `#224` (`driver-bench/1` raw `samples.jsonl` or published `manifest.json` + `summary.md`
-  directory under `driver-bench/results/`): read as class `V`.
+- `#224` (`driver-bench/1` raw `samples.jsonl` or `manifest.json` + `summary.md` directory):
+  read as class `V`. `driver-bench/run.sh` writes `provenance: {width_requested, width_effective,
+  layout_class, reps, order}` into `manifest.json` for new runs; the readers take width, layout,
+  and order from the manifest or sample records and refuse (rather than invent) any missing field,
+  including earlier provenance-free summaries under `driver-bench/results/`.
 
 ```bash
-# Validate legacy #152 and #224 records as colmat-probe/1
+# Validate legacy #152 records as colmat-probe/1
 python3 scripts/probe_record.py validate \
-  tests/fixtures/tuning_gemm_f64_fixture.jsonl \
-  driver-bench/results/m1pro/20261212T041305Z-7e451e54
+  tests/fixtures/tuning_gemm_f64_fixture.jsonl
 
 # Validate all declared YAML probe grids (and class coverage)
 python3 scripts/probe_grid.py validate
@@ -104,7 +106,8 @@ python3 scripts/probe_grid.py validate
 python3 scripts/probe_grid.py check-records \
   --grid benchmarks/probes/T3-width-choice.yaml \
   tests/fixtures/tuning_gemm_f64_fixture.jsonl
+# For a #224 driver-bench run whose manifest.json records `provenance`:
 python3 scripts/probe_grid.py check-records \
   --grid benchmarks/probes/V-driver-validation.yaml \
-  driver-bench/results/m1pro/20261212T041305Z-7e451e54
+  <driver-bench-run-dir>
 ```

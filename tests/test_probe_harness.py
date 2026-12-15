@@ -1057,6 +1057,55 @@ class TestLegacyReaders(unittest.TestCase):
                 probe_record.load_driver_bench_as_probe(run_dir)
             self.assertIn("ld_pad", str(ctx.exception))
 
+    def test_driver_bench_run_sh_writes_provenance_manifest(self):
+        run_sh = (ROOT / "driver-bench" / "run.sh").read_text(encoding="utf-8")
+        marker = 'python3 - "$out/manifest.json" <<\'PY\'\n'
+        self.assertIn(marker, run_sh)
+        snippet = run_sh.split(marker, 1)[1].split("\nPY\n", 1)[0]
+        v_grid = probe_grid.load_probe_grid(PROBES_DIR / "V-driver-validation.yaml")
+        summary_text = (DRIVER_BENCH_RUN / "summary.md").read_text(encoding="utf-8")
+
+        for reps_str, expected_order, should_match_v_grid in (("2", "abba", True), ("1", "fixed", False)):
+            with self.subTest(reps=reps_str), tempfile.TemporaryDirectory() as tmp:
+                run_dir = pathlib.Path(tmp)
+                manifest_path = run_dir / "manifest.json"
+                env = {
+                    "DB_HARNESS": "8281493b974f6825d84c1154688394602bfbde1d",
+                    "DB_DIRTY": "0",
+                    "DB_MODEL": "Apple M1 Pro",
+                    "DB_NEXT": "driver-bench/colmat-next/target/release/driver-bench-colmat-next",
+                    "DB_RS": "driver-bench/colmat-rs/target/release/driver-bench-colmat-rs",
+                    "DB_REPS": reps_str,
+                }
+                proc = subprocess.run(
+                    [sys.executable, "-", str(manifest_path)],
+                    input=snippet,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    manifest["provenance"],
+                    {
+                        "width_requested": 1,
+                        "width_effective": 1,
+                        "layout_class": "col-major",
+                        "reps": int(reps_str),
+                        "order": expected_order,
+                    },
+                )
+                (run_dir / "summary.md").write_text(summary_text, encoding="utf-8")
+                records, errs = probe_record.validate_probe_path(run_dir)
+                self.assertEqual(errs, [])
+                self.assertEqual(len(records), 136)
+                grid_errs = probe_grid.check_record_against_grid(records[0], v_grid, legacy=True)
+                if should_match_v_grid:
+                    self.assertEqual(grid_errs, [])
+                else:
+                    self.assertTrue(any("timing.order" in e for e in grid_errs), grid_errs)
+
     def test_raw_driver_bench_samples_jsonl_reads_and_validates_as_v(self):
         v_grid = probe_grid.load_probe_grid(PROBES_DIR / "V-driver-validation.yaml")
         base_manifest = {
