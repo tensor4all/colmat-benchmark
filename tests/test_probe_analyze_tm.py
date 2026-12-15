@@ -129,6 +129,7 @@ class TestProbeAnalyzeTM(unittest.TestCase):
         recs = probe_analyze_tm.load_validated_records(
             TUNE_FIXTURE,
             expected_class="T3",
+            grid_path=ROOT / "benchmarks" / "probes" / "T3-width-choice.yaml",
             probe_class_override="T3",
         )
         res = probe_analyze_tm.analyze_t3_regret(recs)
@@ -230,33 +231,31 @@ class TestProbeAnalyzeTM(unittest.TestCase):
 
     def test_t1c_paired_detects_threadteam_114_improvement(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            base = _write_jsonl(
-                pathlib.Path(td) / "base.jsonl",
-                [
-                    _make_record(
-                        probe_class="T1c", probe="team-sync-contention", knob="contention_mode",
-                        knob_value="shared_1x", primitive="team_sync", width_requested=8,
-                        m=None, n=None, k=None, order=None, dtype=None,
-                        rep_medians_ns=[9_000_000, 9_100_000, 9_050_000],
-                    ),
-                ],
+            b_rec = _make_record(
+                probe_class="T1c", probe="team-sync-contention", knob="contention_mode",
+                knob_value="shared_1x", primitive="team_sync", width_requested=8,
+                m=None, n=None, k=None, order=None, dtype=None,
+                rep_medians_ns=[9_000_000, 9_100_000, 9_050_000],
             )
-            cand = _write_jsonl(
-                pathlib.Path(td) / "cand.jsonl",
-                [
-                    _make_record(
-                        probe_class="T1c", probe="team-sync-contention", knob="contention_mode",
-                        knob_value="shared_1x", primitive="team_sync", width_requested=8,
-                        m=None, n=None, k=None, order=None, dtype=None,
-                        rep_medians_ns=[45_000, 46_000, 45_500],
-                    ),
-                ],
+            b_rec["timing"]["stages_ns"] = {"spin": 8_950_000.0, "yield": 50_000.0, "sleep": 0.0}
+            base = _write_jsonl(pathlib.Path(td) / "base.jsonl", [b_rec])
+            c_rec = _make_record(
+                probe_class="T1c", probe="team-sync-contention", knob="contention_mode",
+                knob_value="shared_1x", primitive="team_sync", width_requested=8,
+                m=None, n=None, k=None, order=None, dtype=None,
+                rep_medians_ns=[45_000, 46_000, 45_500],
             )
+            c_rec["timing"]["stages_ns"] = {"spin": 15_000.0, "yield": 20_000.0, "sleep": 10_500.0}
+            cand = _write_jsonl(pathlib.Path(td) / "cand.jsonl", [c_rec])
             b_recs = probe_analyze_tm.load_validated_records(base, expected_class="T1c")
             c_recs = probe_analyze_tm.load_validated_records(cand, expected_class="T1c")
             res = probe_analyze_tm.analyze_t1c_paired(b_recs, c_recs)
             self.assertEqual(res["summary"]["improved"], 1)
             self.assertGreater(res["pairs"][0]["speedup"], 100.0)
+            self.assertEqual(res["pairs"][0]["base_stages_ns"]["spin"], 8_950_000.0)
+            self.assertEqual(res["pairs"][0]["candidate_stages_ns"]["sleep"], 10_500.0)
+            report = probe_analyze_tm.format_report(res)
+            self.assertIn("stages(", report)
 
     def test_t4p_policy_finds_close_to_spread_width_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as td:

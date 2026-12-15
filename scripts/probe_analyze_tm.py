@@ -101,9 +101,11 @@ def load_validated_records(
             f"validation failed for {path} ({len(errors)} error(s)): {errors[0]}"
         )
     if grid_path is not None:
+        source_schema = probe_record.detect_probe_source_schema(pathlib.Path(path))
+        is_legacy = source_schema in probe_record.LEGACY_SCHEMAS
         grid = probe_grid.load_probe_grid(pathlib.Path(grid_path))
         for idx, rec in enumerate(records, 1):
-            gerrs = probe_grid.check_record_against_grid(rec, grid)
+            gerrs = probe_grid.check_record_against_grid(rec, grid, legacy=is_legacy)
             if gerrs:
                 raise ProbeAnalysisError(
                     f"grid check failed for {path}[{idx}] against {grid_path}: {gerrs[0]}"
@@ -677,6 +679,8 @@ def analyze_t1c_paired(
             verdict = "regressed"
         else:
             verdict = cmp_res["verdict"]
+        b_stages = (brec.get("timing") or {}).get("stages_ns")
+        c_stages = (crec.get("timing") or {}).get("stages_ns")
         pairs.append(
             {
                 "primitive": prim,
@@ -686,6 +690,8 @@ def analyze_t1c_paired(
                 "verdict": verdict,
                 "base_median_ns": b_med,
                 "candidate_median_ns": c_med,
+                "base_stages_ns": dict(b_stages) if isinstance(b_stages, dict) else None,
+                "candidate_stages_ns": dict(c_stages) if isinstance(c_stages, dict) else None,
                 "speedup": speedup,
                 "comparison": cmp_res,
             }
@@ -1111,10 +1117,13 @@ def format_report(result: dict[str, Any]) -> str:
         )
         for p in result["pairs"]:
             sp = f"{p['speedup']:.2f}x" if p["speedup"] is not None else "-"
+            stage_note = ""
+            if p.get("base_stages_ns") or p.get("candidate_stages_ns"):
+                stage_note = f" stages(base={p.get('base_stages_ns')}, cand={p.get('candidate_stages_ns')})"
             lines.append(
                 f"  @{p['width_requested']}T {p['contention_mode']}: "
                 f"base={_fmt_ns(p['base_median_ns'])} -> cand={_fmt_ns(p['candidate_median_ns'])} "
-                f"speedup={sp} [{p['verdict']}]"
+                f"speedup={sp} [{p['verdict']}]{stage_note}"
             )
     elif kind == "T4p-placement-policy-boundary":
         s = result["summary"]

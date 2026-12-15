@@ -260,6 +260,36 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("worker slot directory", res.stderr)
 
+        # Symlink pointing inside a worker slot directory must also be refused.
+        slot_target = self.tmp / "projects" / "workers" / "minisforum-w2" / "target-out"
+        slot_target.mkdir(parents=True, exist_ok=True)
+        link_out = self.tmp / "work" / "sneaky-link"
+        link_out.parent.mkdir(parents=True, exist_ok=True)
+        link_out.symlink_to(slot_target)
+        res_link = self._run_probe(["--out-dir", str(link_out / "sub"), "T3-width-choice"])
+        self.assertEqual(res_link.returncode, 2)
+        self.assertIn("worker slot directory", res_link.stderr)
+
+    def test_refuses_non_python_entrypoint(self) -> None:
+        sh_dir = self.checkout / "driver-bench"
+        sh_dir.mkdir(parents=True, exist_ok=True)
+        (sh_dir / "run.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (self.checkout / "benchmarks" / "probes" / "V-driver-validation.yaml").write_text(
+            "schema: colmat-probe-grid/1\n"
+            "schema_version: 1\n"
+            "id: V-driver-validation\n"
+            "class: V\n"
+            "probe: driver-bench\n"
+            "idle_gate: required\n"
+            "producer:\n"
+            "  status: wired\n"
+            "  entrypoint: driver-bench/run.sh\n",
+            encoding="utf-8",
+        )
+        res = self._run_probe(["V-driver-validation"])
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("non-Python entrypoint", res.stderr)
+
     def test_refuses_safety_bypass_and_native_flags_after_dashdash(self) -> None:
         for bad in (["--allow-boost"], ["--unpinned"], ["--target-cpu=native"], ["--target-cpu", "native"], ["--slurm-job-id", "99"]):
             res = self._run_probe(["T3-width-choice", "--", *bad])

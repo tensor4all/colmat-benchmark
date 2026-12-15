@@ -424,9 +424,12 @@ evo2_probe_run() {
     fi
     [[ -n "$entrypoint" ]] || evo2_die "grid '$grid_id' is wired but has empty producer.entrypoint"
     [[ -f "$checkout/$entrypoint" ]] || evo2_die "producer entrypoint not found: $checkout/$entrypoint"
+    if [[ "$entrypoint" != *.py ]]; then
+        evo2_die "grid '$grid_id' uses non-Python entrypoint '$entrypoint' (not supported by evo2/probe.sbatch; run its dedicated wrapper instead)"
+    fi
 
     # 4. Output directory under ~/work/<campaign>/ (never inside a worker slot directory).
-    local out_dir
+    local out_dir out_dir_real
     if [[ -n "$cli_out_dir" ]]; then
         out_dir=$cli_out_dir
     else
@@ -434,8 +437,10 @@ evo2_probe_run() {
         out_dir="${work_root%/}/${grid_id}-job-${SLURM_JOB_ID}"
     fi
     out_dir=$("$python_bin" -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$out_dir")
-    if [[ "$out_dir" == *"/projects/workers/"* || "$out_dir" == *"/projects/workers" ]]; then
-        evo2_die "refusing output path inside a worker slot directory: '$out_dir' (results must live under ~/work/<campaign>/)"
+    out_dir_real=$("$python_bin" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$out_dir")
+    if [[ "$out_dir" == *"/projects/workers/"* || "$out_dir" == *"/projects/workers" \
+       || "$out_dir_real" == *"/projects/workers/"* || "$out_dir_real" == *"/projects/workers" ]]; then
+        evo2_die "refusing output path inside a worker slot directory: '$out_dir' (resolved: '$out_dir_real'; results must live under ~/work/<campaign>/)"
     fi
     mkdir -p "$out_dir" || evo2_die "cannot create output directory: $out_dir"
 
