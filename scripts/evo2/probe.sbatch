@@ -326,6 +326,7 @@ evo2_probe_run() {
     fi
 
     # Prevent smuggling a second grid, fake job id, output override, or safety-bypass flags after '--'.
+    local is_dry_run=0
     if [[ ${#extra_args[@]} -gt 0 ]]; then
         local prev_target_cpu=0
         for tok in "${extra_args[@]}"; do
@@ -337,6 +338,9 @@ evo2_probe_run() {
                 continue
             fi
             case "$tok" in
+                --dry-run)
+                    is_dry_run=1
+                    ;;
                 --grid|--grid=*|--slurm-job-id|--slurm-job-id=*|--out|--out=*|--out-dir|--out-dir=*)
                     evo2_die "cannot pass '$tok' after '--': managed by probe.sbatch (one grid per job)"
                     ;;
@@ -429,7 +433,8 @@ evo2_probe_run() {
         local work_root=${EVO2_PROBE_WORK_ROOT:-$HOME/work/colmat-probes-evo2}
         out_dir="${work_root%/}/${grid_id}-job-${SLURM_JOB_ID}"
     fi
-    if [[ "$out_dir" == *"/projects/workers/"* || "$out_dir" == *"projects/workers/"* ]]; then
+    out_dir=$("$python_bin" -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$out_dir")
+    if [[ "$out_dir" == *"/projects/workers/"* || "$out_dir" == *"/projects/workers" ]]; then
         evo2_die "refusing output path inside a worker slot directory: '$out_dir' (results must live under ~/work/<campaign>/)"
     fi
     mkdir -p "$out_dir" || evo2_die "cannot create output directory: $out_dir"
@@ -518,16 +523,15 @@ evo2_probe_run() {
     fi
 
     # 10. Post-validate produced records against schema and declared grid.
-    if [[ "${EVO2_SKIP_POST_VALIDATE:-0}" != "1" ]]; then
-        local record_target=""
+    if [[ "${EVO2_SKIP_POST_VALIDATE:-0}" != "1" && $is_dry_run -eq 0 ]]; then
         if [[ -f "$out_dir/records.jsonl" ]]; then
-            record_target="$out_dir/records.jsonl"
+            "$python_bin" "$checkout/scripts/probe_record.py" validate "$out_dir/records.jsonl"
+            "$python_bin" "$checkout/scripts/probe_grid.py" check-records --grid "$grid_path" "$out_dir/records.jsonl"
         elif [[ -f "$out_dir/samples.jsonl" ]]; then
-            record_target="$out_dir"
-        fi
-        if [[ -n "$record_target" ]]; then
-            "$python_bin" "$checkout/scripts/probe_record.py" validate "$record_target"
-            "$python_bin" "$checkout/scripts/probe_grid.py" check-records --grid "$grid_path" "$record_target"
+            "$python_bin" "$checkout/scripts/probe_record.py" validate --class "$grid_class" "$out_dir"
+            "$python_bin" "$checkout/scripts/probe_grid.py" check-records --grid "$grid_path" --class "$grid_class" "$out_dir"
+        else
+            evo2_die "producer exited 0 but wrote neither records.jsonl nor samples.jsonl under $out_dir"
         fi
     fi
 

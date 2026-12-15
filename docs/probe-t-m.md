@@ -52,6 +52,9 @@ Fail-closed guarantees in `scripts/evo2/probe.sbatch`:
 before analyzing and applies `pair_feature_arms_v1` (`scripts/tune_analyze.py`):
 
 ```sh
+# T1: team sync overhead (create, empty_dispatch, barrier) per width & L3 domain
+python3 scripts/probe_analyze_tm.py t1-sync <t1-records.jsonl> [--base <baseline-t1.jsonl>]
+
 # T3: width-choice regret ratio (cost-model width vs forced-width best)
 python3 scripts/probe_analyze_tm.py t3-regret <t3-records-or-tune-dir> [--cost-model-json model.json]
 

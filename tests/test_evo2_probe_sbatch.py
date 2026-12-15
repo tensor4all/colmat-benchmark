@@ -90,8 +90,20 @@ def make_fake_probe_checkout(checkout: Path, state_dir: Path) -> Path:
 
     shutil.copy2(COMMON_SH, evo2_dst / "common.sh")
     shutil.copy2(PROBE_SBATCH, evo2_dst / "probe.sbatch")
-    (scripts / "probe_grid.py").write_text("# stub\n", encoding="utf-8")
-    (scripts / "probe_record.py").write_text("# stub\n", encoding="utf-8")
+    (scripts / "probe_grid.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+        "with (state / 'validate_calls.jsonl').open('a') as f:\n"
+        "    f.write(json.dumps({'tool': 'probe_grid.py', 'argv': sys.argv[1:]}) + '\\n')\n",
+        encoding="utf-8",
+    )
+    (scripts / "probe_record.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+        "with (state / 'validate_calls.jsonl').open('a') as f:\n"
+        "    f.write(json.dumps({'tool': 'probe_record.py', 'argv': sys.argv[1:]}) + '\\n')\n",
+        encoding="utf-8",
+    )
 
     # Copy real T2 (pending) and T3 (wired) grids.
     shutil.copy2(ROOT / "benchmarks" / "probes" / "T2-team-decomposition.yaml", probes_dir / "T2-team-decomposition.yaml")
@@ -158,6 +170,10 @@ def make_fake_probe_checkout(checkout: Path, state_dir: Path) -> Path:
         "if mutate:\n"
         "    rel, val = mutate.split('=', 1)\n"
         "    (pathlib.Path(os.environ['EVO2_HOST_ROOT']) / rel).write_text(val + '\\n')\n"
+        "emit = os.environ.get('TEST_EMIT_FILE', '')\n"
+        "if emit and '--out' in sys.argv:\n"
+        "    out_dir = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+        "    (out_dir / emit).write_text('{}\\n', encoding='utf-8')\n"
         "sys.exit(int(os.environ.get('TEST_PRODUCER_RC', '0')))\n"
     )
     for name in ("tune_sweep.py", "probe_t1.py", "probe_t1c.py"):
@@ -309,6 +325,65 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 2)
         self.assertIn("post-measurement power drift", res.stderr)
+
+    def test_refuses_relative_out_dir_inside_worker_slot_checkout(self) -> None:
+        slot_checkout = make_fake_probe_checkout(
+            self.tmp / "projects" / "workers" / "minisforum-w2" / "colmat-benchmark",
+            self.state_dir,
+        )
+        res = self._run_probe(
+            ["--out-dir", "relative-bad-out", "T3-width-choice"],
+            extra_env={"EVO2_CHECKOUT": str(slot_checkout)},
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("worker slot directory", res.stderr)
+
+    def test_post_validate_invokes_validators_and_refuses_missing_records(self) -> None:
+        # Missing records without --dry-run must fail closed.
+        res_empty = self._run_probe(
+            ["T1-team-sync"],
+            extra_env={"EVO2_SKIP_POST_VALIDATE": "0"},
+        )
+        self.assertEqual(res_empty.returncode, 2)
+        self.assertIn("wrote neither records.jsonl nor samples.jsonl", res_empty.stderr)
+
+        # --dry-run skips post-validation cleanly.
+        res_dry = self._run_probe(
+            ["T1-team-sync", "--", "--dry-run"],
+            extra_env={"EVO2_SKIP_POST_VALIDATE": "0"},
+        )
+        self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+
+        # Native records.jsonl triggers probe_record.py validate + probe_grid.py check-records.
+        res_rec = self._run_probe(
+            ["T1-team-sync"],
+            extra_env={"EVO2_SKIP_POST_VALIDATE": "0", "TEST_EMIT_FILE": "records.jsonl"},
+        )
+        self.assertEqual(res_rec.returncode, 0, res_rec.stderr)
+        calls = [
+            json.loads(line)
+            for line in (self.state_dir / "validate_calls.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([c["tool"] for c in calls], ["probe_record.py", "probe_grid.py"])
+        self.assertIn("validate", calls[0]["argv"])
+        self.assertIn("check-records", calls[1]["argv"])
+
+        # Legacy samples.jsonl (T3 tune_sweep) passes explicit --class T3 to both validators.
+        (self.state_dir / "validate_calls.jsonl").unlink()
+        res_samp = self._run_probe(
+            ["T3-width-choice"],
+            extra_env={"EVO2_SKIP_POST_VALIDATE": "0", "TEST_EMIT_FILE": "samples.jsonl"},
+        )
+        self.assertEqual(res_samp.returncode, 0, res_samp.stderr)
+        calls_t3 = [
+            json.loads(line)
+            for line in (self.state_dir / "validate_calls.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([c["tool"] for c in calls_t3], ["probe_record.py", "probe_grid.py"])
+        self.assertIn("--class", calls_t3[0]["argv"])
+        self.assertIn("T3", calls_t3[0]["argv"])
+        self.assertIn("--class", calls_t3[1]["argv"])
+        self.assertIn("T3", calls_t3[1]["argv"])
 
 
 if __name__ == "__main__":

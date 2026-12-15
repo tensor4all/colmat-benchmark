@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Read-only analyzer for probe classes T1c, T2, T3, T4p (#269) and M (#271).
+"""Read-only analyzer for probe classes T1, T1c, T2, T3, T4p (#269) and M (#271).
 
 Reads validated `colmat-probe/1` JSONL files (and legacy `colmat-tune/1` runs via
 `scripts/probe_record.py`), applies the repository's `pair_feature_arms_v1` rule
 (`scripts/tune_analyze.py`), and produces reproducible text + JSON reports for the
 Done-when criteria of #269 and #271:
 
-  - `t3-regret`    : T3 width-choice regret ratio (cost-model width vs forced-width best)
-  - `t2-crossover` : T2 tile_grid vs job_grid crossover finder + TILED_CEILING (480^3/512^3)
+  - `t1-sync`      : T1 team sync overhead (create, empty_dispatch, barrier) per width & L3 domain
   - `t1c-paired`   : T1c paired before/after comparison (e.g. threadteam-rs#102 vs #114)
+  - `t2-crossover` : T2 tile_grid vs job_grid crossover finder + TILED_CEILING (480^3/512^3)
+  - `t3-regret`    : T3 width-choice regret ratio (cost-model width vs forced-width best)
   - `t4p-policy`   : T4p Close vs Spread vs Auto width-aware placement boundary
   - `m-state`      : M member vector state (colmat-rs#238), first call, and per-process spread
 """
@@ -118,9 +119,188 @@ def load_validated_records(
     return records
 
 
+# x86_64 XINUSE upper-vector bitmask matching fbench/src/probe_common.rs:
+# bit 2 = YMM_Hi128, bit 5 = opmask (k0-k7), bit 6 = ZMM_Hi256, bit 7 = Hi16_ZMM.
+XINUSE_UPPER_MASK = (1 << 2) | (1 << 5) | (1 << 6) | (1 << 7)
+
+
 def _extract_meta(rec: dict[str, Any]) -> dict[str, Any]:
     meta = rec.get("meta")
     return meta if isinstance(meta, dict) else {}
+
+
+def _extract_flags(rec: dict[str, Any]) -> dict[str, Any]:
+    flags = rec.get("flags")
+    return flags if isinstance(flags, dict) else {}
+
+
+def _extract_xinuse_state(rec: dict[str, Any]) -> tuple[int | None, bool | None]:
+    """Read `(xinuse, upper_vector_dirty)` from PR #284 `flags` or legacy `meta`."""
+    flags = _extract_flags(rec)
+    meta = _extract_meta(rec)
+    xinuse = flags.get("xinuse")
+    if xinuse is None:
+        xinuse = meta.get("xinuse")
+    if not isinstance(xinuse, int) or isinstance(xinuse, bool):
+        xinuse = None
+
+    dirty = flags.get("upper_vector_dirty")
+    if dirty is None:
+        dirty = meta.get("xinuse_upper_dirty")
+    if not isinstance(dirty, bool):
+        dirty = bool(xinuse & XINUSE_UPPER_MASK) if xinuse is not None else None
+    return xinuse, dirty
+
+
+# ---------------------------------------------------------------------------
+# T1: Team sync overhead per width and placement domain (#269)
+# ---------------------------------------------------------------------------
+
+
+def analyze_t1_sync(
+    records: list[dict[str, Any]],
+    *,
+    base_records: list[dict[str, Any]] | None = None,
+    min_sets: int = 2,
+    require_non_overlapping: bool = True,
+    min_ratio_margin: float = 0.0,
+) -> dict[str, Any]:
+    """Summarize T1 team sync overhead (`create`, `empty_dispatch`, `barrier`) per width & L3 domain."""
+
+    def _placement_l3(rec: dict[str, Any]) -> str:
+        pl = rec.get("placement")
+        if isinstance(pl, dict) and pl.get("l3_domain") is not None:
+            return str(pl["l3_domain"])
+        return "unknown"
+
+    def _placement_node(rec: dict[str, Any]) -> str:
+        pl = rec.get("placement")
+        if isinstance(pl, dict) and pl.get("node") is not None:
+            return str(pl["node"])
+        return "unknown"
+
+    grouped: dict[tuple[str, int, str, str], dict[str, Any]] = {}
+    for rec in records:
+        if rec.get("class") != "T1":
+            continue
+        sync_op = str(rec.get("knob_value") or rec.get("candidate") or "")
+        key = (_target_name(rec), int(rec["width_requested"]), _placement_l3(rec), sync_op)
+        grouped[key] = rec
+
+    rows: list[dict[str, Any]] = []
+    by_op: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for (prim, width, l3_domain, sync_op), rec in sorted(grouped.items()):
+        reps = _rep_series(rec)
+        med = _median_ns(rec)
+        row = {
+            "primitive": prim,
+            "width_requested": width,
+            "width_effective": int(rec.get("width_effective") or width),
+            "l3_domain": l3_domain,
+            "node": _placement_node(rec),
+            "sync_op": sync_op,
+            "median_ns": med,
+            "spread": _spread(reps),
+            "sets": len(reps),
+        }
+        rows.append(row)
+        by_op[sync_op].append(row)
+
+    # Detect single-L3 vs multi-L3 domain transitions per sync_op when multiple l3_domain labels exist.
+    domain_jumps: list[dict[str, Any]] = []
+    for sync_op, op_rows in sorted(by_op.items()):
+        op_rows_sorted = sorted(op_rows, key=lambda r: r["width_requested"])
+        for prev, curr in zip(op_rows_sorted, op_rows_sorted[1:]):
+            if prev["l3_domain"] != curr["l3_domain"] and prev["l3_domain"] != "unknown" and curr["l3_domain"] != "unknown":
+                ratio = curr["median_ns"] / prev["median_ns"] if prev["median_ns"] > 0 else math.inf
+                domain_jumps.append(
+                    {
+                        "sync_op": sync_op,
+                        "from_width": prev["width_requested"],
+                        "from_l3_domain": prev["l3_domain"],
+                        "from_median_ns": prev["median_ns"],
+                        "to_width": curr["width_requested"],
+                        "to_l3_domain": curr["l3_domain"],
+                        "to_median_ns": curr["median_ns"],
+                        "ratio": ratio,
+                    }
+                )
+
+    paired: list[dict[str, Any]] = []
+    if base_records is not None:
+        base_map: dict[tuple[str, int, str, str], dict[str, Any]] = {}
+        for rec in base_records:
+            if rec.get("class") != "T1":
+                continue
+            sync_op = str(rec.get("knob_value") or rec.get("candidate") or "")
+            key = (_target_name(rec), int(rec["width_requested"]), _placement_l3(rec), sync_op)
+            base_map[key] = rec
+        for key in sorted(set(base_map) | set(grouped)):
+            prim, width, l3_domain, sync_op = key
+            brec = base_map.get(key)
+            crec = grouped.get(key)
+            if brec is None or crec is None:
+                paired.append(
+                    {
+                        "primitive": prim,
+                        "width_requested": width,
+                        "l3_domain": l3_domain,
+                        "sync_op": sync_op,
+                        "verdict": "unmatched",
+                        "base_median_ns": _median_ns(brec) if brec else None,
+                        "candidate_median_ns": _median_ns(crec) if crec else None,
+                        "speedup": None,
+                        "comparison": None,
+                    }
+                )
+                continue
+            cmp_res = tune_analyze.compare_pair(
+                _rep_series(brec),
+                _rep_series(crec),
+                min_sets=min_sets,
+                require_non_overlapping=require_non_overlapping,
+                min_ratio_margin=min_ratio_margin,
+            )
+            b_med = _median_ns(brec)
+            c_med = _median_ns(crec)
+            speedup = b_med / c_med if c_med > 0 else math.inf
+            if cmp_res["winner"] == "b":
+                verdict = "improved"
+            elif cmp_res["winner"] == "a":
+                verdict = "regressed"
+            else:
+                verdict = cmp_res["verdict"]
+            paired.append(
+                {
+                    "primitive": prim,
+                    "width_requested": width,
+                    "l3_domain": l3_domain,
+                    "sync_op": sync_op,
+                    "verdict": verdict,
+                    "base_median_ns": b_med,
+                    "candidate_median_ns": c_med,
+                    "speedup": speedup,
+                    "comparison": cmp_res,
+                }
+            )
+
+    dispatch_rows = [r for r in rows if r["sync_op"] == "empty_dispatch"]
+    max_dispatch = max(dispatch_rows, key=lambda r: r["median_ns"]) if dispatch_rows else None
+    return {
+        "analysis": "T1-team-sync",
+        "summary": {
+            "cells": len(rows),
+            "widths": sorted({r["width_requested"] for r in rows}),
+            "l3_domains": sorted({r["l3_domain"] for r in rows}),
+            "domain_jumps": len(domain_jumps),
+            "max_empty_dispatch_ns": max_dispatch["median_ns"] if max_dispatch else None,
+            "paired_improved": sum(1 for p in paired if p["verdict"] == "improved"),
+            "paired_regressed": sum(1 for p in paired if p["verdict"] == "regressed"),
+        },
+        "rows": rows,
+        "domain_jumps": domain_jumps,
+        "paired": paired,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +682,7 @@ def analyze_t1c_paired(
                 "primitive": prim,
                 "width_requested": width,
                 "contention_mode": mode,
+                "spinners": _extract_flags(crec).get("spinners"),
                 "verdict": verdict,
                 "base_median_ns": b_med,
                 "candidate_median_ns": c_med,
@@ -548,7 +729,8 @@ def analyze_t4p_policy(
             str(rec.get("layout_class") or "col-major"),
             int(rec["width_requested"]),
         )
-        policy = str(rec.get("knob_value") or rec.get("candidate") or "").lower()
+        pl = rec.get("placement") if isinstance(rec.get("placement"), dict) else {}
+        policy = str(rec.get("knob_value") or pl.get("policy") or rec.get("candidate") or "").lower()
         grouped[key][policy] = rec
 
     cells: list[dict[str, Any]] = []
@@ -691,8 +873,10 @@ def _eval_member_state_single(
             m_med = _median_ns(member_rec)
             r_med = _median_ns(ref_rec)
             l_med = _median_ns(leader_rec) if leader_rec is not None else None
-            member_meta = _extract_meta(member_rec)
-            xinuse_dirty = member_meta.get("xinuse_upper_dirty")
+            member_xinuse, xinuse_dirty = _extract_xinuse_state(member_rec)
+            leader_xinuse, leader_dirty = (
+                _extract_xinuse_state(leader_rec) if leader_rec is not None else (None, None)
+            )
             penalty_detected = (cmp_mc["winner"] == "a") or (xinuse_dirty is True)
             member_rows.append(
                 {
@@ -703,7 +887,10 @@ def _eval_member_state_single(
                     "after_member_ns": m_med,
                     "member_over_ref_ratio": m_med / r_med if r_med > 0 else math.inf,
                     "member_over_leader_ratio": (m_med / l_med) if (l_med and l_med > 0) else None,
+                    "xinuse": member_xinuse,
                     "xinuse_upper_dirty": xinuse_dirty,
+                    "leader_xinuse": leader_xinuse,
+                    "leader_xinuse_upper_dirty": leader_dirty,
                     "penalty_detected": penalty_detected,
                     "verdict": "penalty" if penalty_detected else "clean",
                     "comparison_ref_vs_member": cmp_mc,
@@ -857,7 +1044,32 @@ def format_report(result: dict[str, Any]) -> str:
     kind = result.get("analysis")
     lines = [f"=== {kind} ==="]
 
-    if kind == "T3-width-choice-regret":
+    if kind == "T1-team-sync":
+        s = result["summary"]
+        lines.append(
+            f"cells={s['cells']} widths={s['widths']} l3_domains={s['l3_domains']} "
+            f"domain_jumps={s['domain_jumps']} max_empty_dispatch={_fmt_ns(s['max_empty_dispatch_ns'])}"
+        )
+        for r in result["rows"]:
+            sp = f"{r['spread'] * 100:.1f}%" if r["spread"] is not None else "-"
+            lines.append(
+                f"  @{r['width_requested']}T l3={r['l3_domain']} {r['sync_op']}: "
+                f"median={_fmt_ns(r['median_ns'])} spread={sp} (sets={r['sets']})"
+            )
+        for dj in result["domain_jumps"]:
+            lines.append(
+                f"  domain_jump [{dj['sync_op']}]: @{dj['from_width']}T (l3={dj['from_l3_domain']}, "
+                f"{_fmt_ns(dj['from_median_ns'])}) -> @{dj['to_width']}T (l3={dj['to_l3_domain']}, "
+                f"{_fmt_ns(dj['to_median_ns'])}) ratio={dj['ratio']:.2f}x"
+            )
+        for p in result["paired"]:
+            sp = f"{p['speedup']:.2f}x" if p["speedup"] is not None else "-"
+            lines.append(
+                f"  paired @{p['width_requested']}T l3={p['l3_domain']} {p['sync_op']}: "
+                f"base={_fmt_ns(p['base_median_ns'])} -> cand={_fmt_ns(p['candidate_median_ns'])} "
+                f"speedup={sp} [{p['verdict']}]"
+            )
+    elif kind == "T3-width-choice-regret":
         s = result["summary"]
         lines.append(
             f"cells={s['cells']} decisive_regret={s['decisive_regret_cells']} "
@@ -954,6 +1166,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--min-ratio-margin", type=float, default=0.0, help="minimum ratio-1 margin (default: 0.0)")
         p.add_argument("--json", dest="json_out", type=pathlib.Path, default=None, help="write structured JSON report")
 
+    p_t1 = sub.add_parser("t1-sync", help="T1 team sync overhead per width and L3 domain (#269)")
+    p_t1.add_argument("input", type=pathlib.Path, help="T1 colmat-probe/1 JSONL path")
+    p_t1.add_argument("--base", type=pathlib.Path, default=None, help="optional baseline T1 JSONL for paired comparison")
+    _add_common(p_t1)
+
     p_t3 = sub.add_parser("t3-regret", help="T3 width-choice regret ratio analysis (#269)")
     p_t3.add_argument("input", type=pathlib.Path, help="colmat-probe/1 JSONL or legacy colmat-tune/1 run path")
     p_t3.add_argument("--cost-model-json", type=pathlib.Path, default=None, help="optional JSON map of cell -> predicted width")
@@ -986,7 +1203,20 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command == "t3-regret":
+        if args.command == "t1-sync":
+            recs = load_validated_records(args.input, expected_class="T1", grid_path=args.grid)
+            base_recs = (
+                load_validated_records(args.base, expected_class="T1", grid_path=args.grid)
+                if args.base
+                else None
+            )
+            res = analyze_t1_sync(
+                recs,
+                base_records=base_recs,
+                min_sets=args.min_sets,
+                min_ratio_margin=args.min_ratio_margin,
+            )
+        elif args.command == "t3-regret":
             recs = load_validated_records(
                 args.input,
                 expected_class="T3",

@@ -36,6 +36,8 @@ def _make_record(
     slurm_job_id: str = "4242",
     candidate: str | None = None,
     meta: dict | None = None,
+    extra_flags: dict | None = None,
+    l3_domain: str = "0",
 ) -> dict:
     w_eff = width_requested if width_effective is None else width_effective
     if m is not None and n is not None and k is not None and order is not None:
@@ -78,7 +80,7 @@ def _make_record(
         "placement": {
             "mode": "allocated",
             "cpus": f"0-{width_requested - 1}" if width_requested > 1 else "0",
-            "l3_domain": "0",
+            "l3_domain": l3_domain,
             "node": "0",
             **({"policy": str(knob_value)} if probe_class == "T4p" else {}),
         },
@@ -105,6 +107,8 @@ def _make_record(
     }
     if candidate is not None:
         rec["candidate"] = candidate
+    if extra_flags:
+        flags.update(extra_flags)
     if flags:
         rec["flags"] = flags
     if meta is not None:
@@ -402,6 +406,126 @@ class TestProbeAnalyzeTM(unittest.TestCase):
             self.assertEqual(res["summary"]["process_spread_cells"], 1)
             self.assertEqual(len(res["process_spread"][0]["outliers"]), 1)
             self.assertEqual(res["process_spread"][0]["outliers"][0]["process"], "proc3")
+
+    def test_t1_sync_per_width_domain_jump_and_paired(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # Base: 1T..8T on one L3 domain ("0"), 16T spans two L3 domains ("0,1") with a jump.
+            base_p = _write_jsonl(
+                pathlib.Path(td) / "t1_base.jsonl",
+                [
+                    _make_record(
+                        probe_class="T1", probe="team-sync-overhead", knob="sync_op",
+                        knob_value="empty_dispatch", primitive="team_sync", width_requested=4,
+                        m=None, n=None, k=None, order=None, dtype=None, l3_domain="0",
+                        rep_medians_ns=[18_000, 18_200, 18_100],
+                    ),
+                    _make_record(
+                        probe_class="T1", probe="team-sync-overhead", knob="sync_op",
+                        knob_value="empty_dispatch", primitive="team_sync", width_requested=8,
+                        m=None, n=None, k=None, order=None, dtype=None, l3_domain="0",
+                        rep_medians_ns=[22_000, 22_200, 22_100],
+                    ),
+                    _make_record(
+                        probe_class="T1", probe="team-sync-overhead", knob="sync_op",
+                        knob_value="empty_dispatch", primitive="team_sync", width_requested=16,
+                        m=None, n=None, k=None, order=None, dtype=None, l3_domain="0,1",
+                        rep_medians_ns=[48_000, 48_500, 48_200],
+                    ),
+                ],
+            )
+            cand_p = _write_jsonl(
+                pathlib.Path(td) / "t1_cand.jsonl",
+                [
+                    _make_record(
+                        probe_class="T1", probe="team-sync-overhead", knob="sync_op",
+                        knob_value="empty_dispatch", primitive="team_sync", width_requested=4,
+                        m=None, n=None, k=None, order=None, dtype=None, l3_domain="0",
+                        rep_medians_ns=[12_000, 12_200, 12_100],
+                    ),
+                    _make_record(
+                        probe_class="T1", probe="team-sync-overhead", knob="sync_op",
+                        knob_value="empty_dispatch", primitive="team_sync", width_requested=8,
+                        m=None, n=None, k=None, order=None, dtype=None, l3_domain="0",
+                        rep_medians_ns=[15_000, 15_200, 15_100],
+                    ),
+                    _make_record(
+                        probe_class="T1", probe="team-sync-overhead", knob="sync_op",
+                        knob_value="empty_dispatch", primitive="team_sync", width_requested=16,
+                        m=None, n=None, k=None, order=None, dtype=None, l3_domain="0,1",
+                        rep_medians_ns=[34_000, 34_400, 34_200],
+                    ),
+                ],
+            )
+            b_recs = probe_analyze_tm.load_validated_records(base_p, expected_class="T1")
+            c_recs = probe_analyze_tm.load_validated_records(cand_p, expected_class="T1")
+            res = probe_analyze_tm.analyze_t1_sync(c_recs, base_records=b_recs)
+            self.assertEqual(res["summary"]["cells"], 3)
+            self.assertEqual(res["summary"]["domain_jumps"], 1)
+            self.assertEqual(res["domain_jumps"][0]["from_width"], 8)
+            self.assertEqual(res["domain_jumps"][0]["to_width"], 16)
+            self.assertEqual(res["summary"]["paired_improved"], 3)
+            report = probe_analyze_tm.format_report(res)
+            self.assertIn("T1-team-sync", report)
+            self.assertIn("domain_jump", report)
+
+    def test_m_state_reads_pr284_flags_upper_vector_dirty_and_xinuse_bitmask(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # PR #284 probe_m.py stores `xinuse` and `upper_vector_dirty` inside `flags` (not `meta`).
+            p_flags = _write_jsonl(
+                pathlib.Path(td) / "m_flags.jsonl",
+                [
+                    _make_record(
+                        probe_class="M", probe="machine-state", knob="state_phase", knob_value="clean",
+                        primitive="scalar_after_gemm", width_requested=8, m=None, n=None, k=None, order=None,
+                        rep_medians_ns=[16_000, 16_100, 16_050],
+                        extra_flags={"xinuse": 0x3, "upper_vector_dirty": False},
+                    ),
+                    _make_record(
+                        probe_class="M", probe="machine-state", knob="state_phase", knob_value="after_leader_gemm",
+                        primitive="scalar_after_gemm", width_requested=8, m=None, n=None, k=None, order=None,
+                        rep_medians_ns=[16_050, 16_150, 16_100],
+                        extra_flags={"xinuse": 0x3, "upper_vector_dirty": False},
+                    ),
+                    _make_record(
+                        probe_class="M", probe="machine-state", knob="state_phase", knob_value="after_member_gemm",
+                        primitive="scalar_after_gemm", width_requested=8, m=None, n=None, k=None, order=None,
+                        # Even if timings were flat, dirty upper vector state via flags must trigger penalty.
+                        rep_medians_ns=[16_080, 16_120, 16_100],
+                        extra_flags={"xinuse": 0x47, "upper_vector_dirty": True},
+                    ),
+                ],
+            )
+            recs = probe_analyze_tm.load_validated_records(p_flags, expected_class="M")
+            res = probe_analyze_tm.analyze_m_state(recs)
+            self.assertEqual(res["summary"]["member_penalties_detected"], 1)
+            row = res["member_state"][0]
+            self.assertEqual(row["xinuse"], 0x47)
+            self.assertTrue(row["xinuse_upper_dirty"])
+            self.assertFalse(row["leader_xinuse_upper_dirty"])
+            self.assertTrue(row["penalty_detected"])
+
+            # Also verify bitmask derivation when only flags.xinuse is present (bit 2 = YMM_Hi128).
+            p_mask = _write_jsonl(
+                pathlib.Path(td) / "m_mask.jsonl",
+                [
+                    _make_record(
+                        probe_class="M", probe="machine-state", knob="state_phase", knob_value="clean",
+                        primitive="scalar_after_gemm", width_requested=8, m=None, n=None, k=None, order=None,
+                        rep_medians_ns=[16_000, 16_100, 16_050],
+                    ),
+                    _make_record(
+                        probe_class="M", probe="machine-state", knob="state_phase", knob_value="after_member_gemm",
+                        primitive="scalar_after_gemm", width_requested=8, m=None, n=None, k=None, order=None,
+                        rep_medians_ns=[16_010, 16_110, 16_060],
+                        extra_flags={"xinuse": 0x07},
+                    ),
+                ],
+            )
+            res_mask = probe_analyze_tm.analyze_m_state(
+                probe_analyze_tm.load_validated_records(p_mask, expected_class="M")
+            )
+            self.assertTrue(res_mask["member_state"][0]["xinuse_upper_dirty"])
+            self.assertTrue(res_mask["member_state"][0]["penalty_detected"])
 
     def test_cli_refuses_invalid_record_without_slurm_job_id(self) -> None:
         with tempfile.TemporaryDirectory() as td:
