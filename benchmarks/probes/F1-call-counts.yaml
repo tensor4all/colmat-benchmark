@@ -1,0 +1,45 @@
+# Probe class F1: driver call counts (COUNTING ONLY, no timing, skips idle gate).
+# Deterministic CI gate catching quadratic walks (e.g. colmat-next-rs#83).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: F1-call-counts
+class: F1
+probe: driver-call-counts
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Instrumented driver (llt, lu) counter runner emitting colmat-probe/1 with timing: null"
+description: >-
+  Deterministic counting probe over factorization drivers (llt, lu) recording calls, plan builds,
+  scratch queries, validations, and dispatches per size n. No timing; skips the idle gate so it
+  runs on any host and in CI.
+target:
+  drivers: [llt, lu]
+dtypes: [f64, c64]
+knob: counter_profile
+held_fixed:
+  width_requested: 1
+  width_effective: 1
+  layout_class: col-major
+default_profile: null
+idle_gate: skip
+team_widths: [1]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  scaling-check:
+    - {m: 16, n: 16}
+    - {m: 64, n: 64}
+    - {m: 256, n: 256}
+    - {m: 1024, n: 1024}
+candidates:
+  - name: default
+    knob_value: default
+    description: "Default driver path with probe-counters enabled"
+correctness:
+  reference: driver_residual_check
+  tol: 100.0
+  on_failure: fail_run
+counters_required: [calls, plan_builds, scratch_queries, validations, dispatches]

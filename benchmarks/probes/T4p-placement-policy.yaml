@@ -1,0 +1,66 @@
+# Probe class T4p: team placement policy (Close vs Spread, docs/design/colmat-benchmark-probes.md §3).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: T4p-placement-policy
+class: T4p
+probe: team-placement-policy
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Team placement policy runner (close, spread, auto) emitting colmat-probe/1 (#269)"
+description: >-
+  Same team, same width, and same work under Close, Spread, and Auto placement policies swept
+  over width and working set (threadteam-rs#84, #88, #101).
+target:
+  primitive: gemm
+dtypes: [f64]
+knob: placement_policy
+held_fixed:
+  order: f
+  ld_pad: 0
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [2, 4, 8, 16]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  working-sets:
+    - {m: 128, n: 128, k: 128}
+    - {m: 512, n: 512, k: 512}
+    - {m: 1024, n: 1024, k: 1024}
+    - {m: 2048, n: 2048, k: 2048}
+candidates:
+  - name: close
+    knob_value: close
+    placement_policy: close
+    description: "Close placement within L3/NUMA domain first"
+  - name: spread
+    knob_value: spread
+    placement_policy: spread
+    description: "Spread placement across L3/NUMA domains"
+  - name: auto
+    knob_value: auto
+    placement_policy: auto
+    description: "Default width-aware [Auto, Close] placement"
+repetitions:
+  sets: 5
+  prime_ms: 250
+  samples: 11
+  min_sample_ms: 50
+  max_samples: 201
+  interleave: rotate
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: naive_f64_gemm
+  tolerance_formula: "tol * max(m, n, k) * max(frob(c_ref), 1.0)"
+  tol: 1.0e-10
+  on_failure: drop_candidate_from_cell
+counters_required: []

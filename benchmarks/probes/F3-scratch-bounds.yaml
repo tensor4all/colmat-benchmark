@@ -1,0 +1,54 @@
+# Probe class F3: scratch bounds (docs/design/colmat-benchmark-probes.md §3).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: F3-scratch-bounds
+class: F3
+probe: scratch-bounds
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Scratch-bound timing and high-water instrumentation runner emitting colmat-probe/1"
+description: >-
+  Scratch bound computation time and requested scratch_bytes against actual
+  scratch_high_water_bytes (colmat-next-rs#72, #96).
+target:
+  primitives: [gemm, trsm]
+  drivers: [llt, lu]
+dtypes: [f64, c64]
+knob: scratch_policy
+held_fixed:
+  layout_class: col-major
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [1, 8]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  scratch-sizes:
+    - {m: 64, n: 64, k: 64}
+    - {m: 256, n: 256, k: 256}
+    - {m: 1024, n: 1024, k: 1024}
+candidates:
+  - name: default
+    knob_value: default
+    description: "Default scratch bound query"
+repetitions:
+  sets: 3
+  prime_ms: 100
+  samples: 11
+  min_sample_ms: 20
+  max_samples: 201
+  interleave: fixed
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: high_water_within_bound
+  on_failure: fail_run
+counters_required: [scratch_bytes, scratch_high_water_bytes]

@@ -32,10 +32,12 @@ export DB_DIRTY=$([ -z "$changes" ] && echo 0 || echo 1)
 # the binaries relative to the repository, and no hostname: a run directory can be published as
 # written
 root=$(cd "$here/.." && pwd)
-export DB_MODEL=$(host_model) DB_NEXT=${next#"$root"/} DB_RS=${rs#"$root"/}
+reps=${BENCH_REPS:-2}
+export DB_MODEL=$(host_model) DB_NEXT=${next#"$root"/} DB_RS=${rs#"$root"/} DB_REPS=$reps
 python3 - "$out/manifest.json" <<'PY'
 import json, os, platform, sys
 e = os.environ
+reps = int(e["DB_REPS"])
 json.dump({
     "schema": "driver-bench/1",
     "harness": {"commit": e["DB_HARNESS"], "dirty": e["DB_DIRTY"] == "1", "path": "driver-bench"},
@@ -44,6 +46,13 @@ json.dump({
     "binaries": {"colmat-next": e["DB_NEXT"], "colmat-rs": e["DB_RS"]},
     "environment": {k: v for k, v in e.items() if k.startswith("BENCH_")},
     "placement": e.get("BENCH_CPU", "unpinned"),
+    "provenance": {
+        "width_requested": 1,
+        "width_effective": 1,
+        "layout_class": "col-major",
+        "reps": reps,
+        "order": "abba" if reps >= 2 else "fixed",
+    },
 }, open(sys.argv[1], "w"), indent=2)
 PY
 
@@ -55,7 +64,6 @@ launch() {
     BENCH_REP="$rep" "$@" >> "$out/samples.jsonl"
 }
 
-reps=${BENCH_REPS:-2}
 for p in ${BENCH_PRIMITIVES:-llt lu}; do
   for t in ${BENCH_DTYPES:-f64 c64}; do
     for ((r = 0; r < reps; r++)); do

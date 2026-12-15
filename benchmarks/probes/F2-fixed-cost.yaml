@@ -1,0 +1,62 @@
+# Probe class F2: per-call fixed cost (docs/design/colmat-benchmark-probes.md §3).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: F2-fixed-cost
+class: F2
+probe: primitive-fixed-cost
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Tiny-shape per-call fixed-cost runner (plan, scratch, full_entry) emitting colmat-probe/1"
+description: >-
+  Fixed cost per primitive entry (plan, scratch query, validation, glue) measured at tiny shapes
+  so T_fixed(n) = sum(calls(n) * per-call cost) can be predicted from F1 + F2.
+target:
+  primitives: [gemm, trsm, gemmt, swap_rows, lu_leaf]
+dtypes: [f64]
+knob: entry_stage
+held_fixed:
+  width_requested: 1
+  width_effective: 1
+  layout_class: col-major
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [1]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  tiny:
+    - {m: 1, n: 1, k: 1}
+    - {m: 4, n: 4, k: 4}
+    - {m: 8, n: 8, k: 8}
+candidates:
+  - name: plan-only
+    knob_value: plan
+    description: "Plan construction only"
+  - name: scratch-only
+    knob_value: scratch
+    description: "Scratch query only"
+  - name: full-entry
+    knob_value: full_entry
+    description: "Full primitive entry (plan + validate + dispatch + tiny kernel)"
+repetitions:
+  sets: 5
+  prime_ms: 250
+  samples: 21
+  min_sample_ms: 50
+  max_samples: 501
+  interleave: rotate
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: naive_reference
+  tol: 1.0e-10
+  on_failure: fail_run
+counters_required: []
