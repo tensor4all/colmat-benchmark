@@ -421,21 +421,22 @@ PATCH_ARGS=(
 # A `[patch]` is silently ignored when the locked version is not the version the checkout provides:
 # cargo warns and links the registry crate instead, so the build would record a revision it did not
 # use. Resolve the graph first and refuse unless both measured crates come from the named checkouts.
-# The committed `Cargo.lock` is the harness's own resolution; a path-patched fork whose version or
-# dependency set differs from the one the lock names (0.24.x against 0.25.0 are different lock
-# entries) makes cargo rewrite it. That rewrite belongs to the build of *that checkout*, not to the
-# harness source: the recorder's clean-tree rule would otherwise refuse the run after the build. So
-# the lock the build resolved is kept beside the binary (`Cargo.lock.resolved`, hashed into
-# `BUILD_LOCK_SHA256`) and the committed lock is put back byte for byte. Read the resolved lock's
-# diff against the committed one unfiltered (`diff Cargo.lock <target>/Cargo.lock.resolved`): the
-# only acceptable differences are the fork's own version and dependency lines.
-lock_backup="$(mktemp)"
-cp "$PROJECT_DIR/Cargo.lock" "$lock_backup"
-restore_lock() { cp "$lock_backup" "$PROJECT_DIR/Cargo.lock"; rm -f "$lock_backup"; }
-trap restore_lock EXIT
+# Give Cargo a separate workspace root so it can resolve and build without ever writing the
+# harness's tracked lock. The workspace has one member; reuse its source and build script in place.
+build_workspace="$(mktemp -d)"
+trap 'rm -rf -- "$build_workspace"' EXIT
+cp "$PROJECT_DIR/Cargo.toml" "$PROJECT_DIR/Cargo.lock" "$build_workspace/"
+ln -s "$PROJECT_DIR/fbench" "$build_workspace/fbench"
+build_manifest="$build_workspace/Cargo.toml"
+
+update_args=(--manifest-path "$build_manifest" -p colmat --precise "$fork_version" "${PATCH_ARGS[@]}")
+if ! cargo update --offline "${update_args[@]}" >&2; then
+    echo "Offline colmat lock resolution failed; retrying online" >&2
+    cargo update "${update_args[@]}" >&2
+fi
 
 bash "$(dirname "${BASH_SOURCE[0]}")/faer_patch_preflight.sh" \
-    --manifest "$PROJECT_DIR/Cargo.toml" \
+    --manifest "$build_manifest" \
     --fork-manifest "$FORK_DIR/faer/Cargo.toml" \
     --upstream-manifest "$UPSTREAM_DIR/faer/Cargo.toml" \
     "${PATCH_ARGS[@]}" || exit 1
@@ -449,11 +450,11 @@ RUSTC_WRAPPER= CARGO_TARGET_DIR="$target" \
         -u MKL_DOMAIN_NUM_THREADS -u MKL_INTERFACE_LAYER -u MKL_THREADING_LAYER -u MKL_DYNAMIC \
         -u BLIS_NUM_THREADS -u FLA_NUM_THREADS \
         OPENBLAS_DYNAMIC_ARCH=1 \
-    cargo build --manifest-path "$PROJECT_DIR/Cargo.toml" "${profile_flag[@]}" \
+    cargo build --manifest-path "$build_manifest" "${profile_flag[@]}" \
     -p fbench --features "$FEATURES" "${PATCH_ARGS[@]}" "${bin_args[@]}" >&2
 
 bin_dir="$target/$subdir"
-cp "$PROJECT_DIR/Cargo.lock" "$target/Cargo.lock.resolved"
+cp "$build_workspace/Cargo.lock" "$target/Cargo.lock.resolved"
 lock_sha="$(sha256sum "$target/Cargo.lock.resolved" | cut -d' ' -f1)"
 {
     printf 'FAER_FORK_REV=%q\n' "$fork_rev"

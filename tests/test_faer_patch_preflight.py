@@ -207,7 +207,8 @@ class PreflightTests(unittest.TestCase):
         toolchain, so assert on the invocation the script writes.
         """
         caller = (REPO / "scripts" / "build_for_faer_rev.sh").read_text()
-        self.assertIn('--manifest "$PROJECT_DIR/Cargo.toml"', caller)
+        self.assertIn('build_manifest="$build_workspace/Cargo.toml"', caller)
+        self.assertIn('--manifest "$build_manifest"', caller)
         self.assertNotIn('--project "$PROJECT_DIR"', caller)
 
     def test_removing_the_online_retry_makes_this_suite_fail(self):
