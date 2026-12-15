@@ -321,7 +321,7 @@ evo2_check_host_cpu() {
     local root=${1%/}
     local cpuinfo="$root/proc/cpuinfo"
     [[ -r "$cpuinfo" ]] || evo2_die "cannot read $cpuinfo to verify host CPU"
-    if ! grep -Eq "$EVO2_EXPECTED_CPU_REGEX" "$cpuinfo"; then
+    if ! grep -Eiq "$EVO2_EXPECTED_CPU_REGEX" "$cpuinfo"; then
         local seen
         seen=$(grep -m1 '^model name' "$cpuinfo" 2>/dev/null || echo "<none>")
         evo2_die "this host is not evo2 (expected 'Ryzen AI MAX+ 395' in $cpuinfo; saw: $seen)"

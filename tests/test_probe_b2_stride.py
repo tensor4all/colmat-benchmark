@@ -196,7 +196,7 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
             # Fake /proc and /sys for evo2 (Ryzen AI MAX+ 395, 16 CPUs, boost=0, 3000000, performance)
             (root / "proc" / "self").mkdir(parents=True)
             (root / "proc" / "cpuinfo").write_text(
-                "model name\t: AMD Ryzen AI MAX+ 395 w/ Radeon 8060S\n", encoding="utf-8"
+                "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n", encoding="utf-8"
             )
             (root / "proc" / "self" / "status").write_text(
                 "Cpus_allowed_list:\t0-15\n", encoding="utf-8"
