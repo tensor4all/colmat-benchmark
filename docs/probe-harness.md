@@ -64,13 +64,21 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **2 grids** are wired:
+  records for this grid end-to-end today. Currently **9 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **19 classes**
-  (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T4`, `T4p`, `D`, `O`, `C`)
-  are tracked in [tensor4all/colmat-benchmark#281](https://github.com/tensor4all/colmat-benchmark/issues/281).
+  - `C-contract.yaml` (`probe: backend-contract`, entrypoint `scripts/probe_c.py`, binary `probe_c`, counting/CI-safe)
+  - `M-machine-state.yaml` (`probe: machine-state`, entrypoint `scripts/probe_m.py`, binary `probe_m`)
+  - `B2-stride-sensitivity.yaml` (`probe: trsm-gemm-stride-aliasing`, entrypoint `scripts/probe_b2.py`, binary `probe_b2`)
+  - `T1-team-sync.yaml` (`probe: team-sync-overhead`, entrypoint `scripts/probe_t1.py`, binary `probe_t1`)
+  - `T1c-team-contention.yaml` (`probe: team-sync-contention`, entrypoint `scripts/probe_t1c.py`, binary `probe_t1c`)
+  - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
+  - `D-driver-constants.yaml` (`probe: driver-block-sweep`, entrypoint `scripts/probe_d.py`, binary `probe_d`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **12 classes**
+  (`K1`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending (`K1` is owned by #268;
+  the other 11 depend on upstream kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or
+  `colmat-next-rs` tracked under #281/#273).
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 

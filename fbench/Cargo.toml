@@ -37,7 +37,7 @@ fork-par-shape = []
 # parallel route; from 0.26 `Par::rayon` is gone, from 0.27 on threadteam 0.2). Set by
 # `scripts/build_for_faer_rev.sh` when the checkout declares `with_team`; a checkout that still
 # has `Par::rayon` is measured through the spindle group as before.
-fork-team = ["colmat/threadteam"]
+fork-team = ["colmat/threadteam", "dep:threadteam"]
 # The measured fork has the Sylvester solvers (`colmat::linalg::evd::sylvester*`, colmat-rs#325).
 # Set by `scripts/build_for_faer_rev.sh` from the checkout; off by default so the harness still builds
 # against the registry crate and against the earlier pins, where the `sylvester` families are `skipped`.
@@ -96,6 +96,9 @@ spindle = "0.2.6"
 # one of the two faer crates.
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
 rayon = "1"
+# Direct access to the exact `threadteam` crate that `colmat/threadteam` already links,
+# used by team-level probes (`probe_t1`, `probe_t1c`, `probe_t4p`, `probe_m`).
+threadteam = { version = "0.6", optional = true }
 
 # The vendor source crates only emit the native link flags; the harness declares
 # the CBLAS/LAPACKE symbols it calls itself (see `src/lapack.rs`). `blas-src` and
