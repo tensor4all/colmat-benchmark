@@ -1,0 +1,255 @@
+"""Deterministic offline unit tests for #270 B1 pending state, B2 stride probe, and evo2/probe.sbatch."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import probe_b2_stride  # noqa: E402
+import probe_grid  # noqa: E402
+import probe_record  # noqa: E402
+
+B1_YAML = ROOT / "benchmarks" / "probes" / "B1-cache-blocking.yaml"
+B2_270_YAML = ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-stride-270.yaml"
+B2_UPANEL_YAML = ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-trsm-upanel-234.yaml"
+
+
+class TestB1PendingAndB2Grids(unittest.TestCase):
+    def test_b1_is_recorded_pending_with_t4a_gemm_41_reason(self):
+        grid = probe_grid.load_probe_grid(B1_YAML)
+        self.assertEqual(grid["class"], "B1")
+        self.assertEqual(grid["producer"]["status"], "pending")
+        self.assertEqual(grid["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#281")
+        self.assertIn("t4a-private-gemm-x86#41", grid["producer"]["needed"])
+
+    def test_b2_270_grid_validates_and_expands_all_primitives_and_orders(self):
+        grid = probe_grid.load_probe_grid(B2_270_YAML)
+        self.assertEqual(grid["id"], "B2-stride-270")
+        self.assertEqual(grid["class"], "B2")
+        self.assertEqual(grid["producer"]["status"], "wired")
+        self.assertEqual(grid["target"]["primitives"], ["gemm", "trsm", "gemmt", "syrk"])
+        cells = probe_grid.expand_probe_cells(grid)
+        # 1 width x 4 primitives x 1 dtype x 2 orders (f, c) x 4 shapes (512, 1023, 1024, 1025) = 32 cells
+        self.assertEqual(len(cells), 32)
+        self.assertEqual({c["order"] for c in cells}, {"f", "c"})
+        self.assertEqual({c["m"] for c in cells}, {512, 1023, 1024, 1025})
+
+    def test_b2_upanel_234_grid_validates_and_covers_ld_512_520_1023_1024_1025_1032(self):
+        grid = probe_grid.load_probe_grid(B2_UPANEL_YAML)
+        self.assertEqual(grid["id"], "B2-trsm-upanel-234")
+        self.assertEqual(grid["class"], "B2")
+        self.assertEqual(grid["producer"]["status"], "wired")
+        cells = probe_grid.expand_probe_cells(grid)
+        # 1 width x 1 primitive x 1 dtype x 2 orders x 1 shape (16x16x16) = 2 cells
+        self.assertEqual(len(cells), 2)
+        lds = {16 + c["knob_value"] for c in grid["candidates"]}
+        self.assertEqual(lds, {512, 520, 1023, 1024, 1025, 1032})
+
+    def test_dry_run_both_b2_grids(self):
+        for gpath in (B2_270_YAML, B2_UPANEL_YAML):
+            rc = probe_b2_stride.main(["--grid", str(gpath), "--dry-run"], root=ROOT)
+            self.assertEqual(rc, 0)
+
+    def test_native_target_cpu_and_missing_slurm_refused(self):
+        with self.assertRaises(probe_b2_stride.ProbeB2Error):
+            probe_b2_stride._check_no_native_env("native")
+        with self.assertRaises(probe_b2_stride.ProbeB2Error):
+            probe_b2_stride._preflight_slurm_job_id("")
+
+    def test_c_order_row_major_pow2_record_passes_schema_and_grid_check(self):
+        grid = probe_grid.load_probe_grid(B2_270_YAML)
+        raw_rows = [
+            {
+                "primitive": "gemmt",
+                "dtype": "f64",
+                "m": 512,
+                "n": 512,
+                "k": 512,
+                "order": "c",
+                "shape_group": "aliasing-cliffs",
+                "width_requested": 1,
+                "width_effective": 1,
+                "candidate": "pad-0",
+                "knob_value": 0,
+                "layout_class": "row-major-pow2",
+                "ld": 512,
+                "row_stride": 512,
+                "col_stride": 1,
+                "strides": {"a": [512, 1], "b": [512, 1], "c": [512, 1]},
+                "isa": "x86_64+avx512f+avx2+fma",
+                "rep": rep,
+                "passed": True,
+                "residual": 1.0e-15,
+                "samples_ns": [100_000 + rep * 10] * 11,
+            }
+            for rep in range(5)
+        ]
+        freq = probe_b2_stride.summarize_freq_reps(
+            [[{"freq_khz": {"0": 2995000}, "temp_max_c": 58.0}] for _ in range(5)]
+        )
+        self.assertTrue(freq["freq_active_core_ok"])
+        records = probe_b2_stride.build_records(
+            grid,
+            raw_rows,
+            harness_rev="a" * 40,
+            colmat_rev="b" * 40,
+            harness_dirty=False,
+            colmat_dirty=False,
+            toolchain={"rustc": "rustc 1.85.0", "target_cpu": "default"},
+            binary_sha256="c" * 64,
+            host_class="evo2-zen5-16c-smt-off",
+            placement_mode="allocated",
+            observed_affinity={"Cpus_allowed_list": "0", "placement": "allocated"},
+            cpu_set_info={"measured": "0", "l3_domain": "0-7", "node": 0},
+            freq_summary=freq,
+            slurm_job_id="4242",
+        )
+        self.assertEqual(len(records), 1)
+        errs = probe_b2_stride.validate_records_strict(records, grid)
+        self.assertEqual(errs, [], errs)
+
+    def test_upanel_trsm_records_pass_schema_and_grid_check(self):
+        grid = probe_grid.load_probe_grid(B2_UPANEL_YAML)
+        raw_rows = []
+        for order, lc, rs, cs in (
+            ("f", "col-major-padded", 1, 512),
+            ("c", "row-major-padded", 512, 1),
+        ):
+            for rep in range(5):
+                raw_rows.append(
+                    {
+                        "primitive": "trsm_unit_lower",
+                        "dtype": "f64",
+                        "m": 16,
+                        "n": 16,
+                        "k": 16,
+                        "order": order,
+                        "shape_group": "upanel-b16",
+                        "width_requested": 1,
+                        "width_effective": 1,
+                        "candidate": "ld-512",
+                        "knob_value": 496,
+                        "layout_class": lc,
+                        "ld": 512,
+                        "row_stride": rs,
+                        "col_stride": cs,
+                        "strides": {"l": [rs, cs], "c": [rs, cs]},
+                        "isa": "x86_64+avx512f+avx2+fma",
+                        "rep": rep,
+                        "passed": True,
+                        "residual": 1.0e-16,
+                        "samples_ns": [1500 + rep] * 11,
+                    }
+                )
+        freq = probe_b2_stride.summarize_freq_reps(
+            [[{"freq_khz": {"0": 2990000}, "temp_max_c": 55.0}] for _ in range(5)]
+        )
+        records = probe_b2_stride.build_records(
+            grid,
+            raw_rows,
+            harness_rev="a" * 40,
+            colmat_rev="b" * 40,
+            harness_dirty=False,
+            colmat_dirty=False,
+            toolchain={"rustc": "rustc 1.85.0", "target_cpu": "default"},
+            binary_sha256="d" * 64,
+            host_class="evo2-zen5-16c-smt-off",
+            placement_mode="allocated",
+            observed_affinity={"Cpus_allowed_list": "0", "placement": "allocated"},
+            cpu_set_info={"measured": "0", "l3_domain": "0-7", "node": 0},
+            freq_summary=freq,
+            slurm_job_id="4243",
+        )
+        self.assertEqual(len(records), 2)
+        errs = probe_b2_stride.validate_records_strict(records, grid)
+        self.assertEqual(errs, [], errs)
+
+
+class TestEvo2ProbeSbatch(unittest.TestCase):
+    def test_probe_sbatch_refuses_outside_slurm(self):
+        sbatch = ROOT / "scripts" / "evo2" / "probe.sbatch"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SLURM_")}
+        proc = subprocess.run(
+            ["bash", str(sbatch), "scripts/probe_b2_stride.py", str(B2_UPANEL_YAML), "/tmp/out-ignored"],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("SLURM_JOB_ID is unset", proc.stderr)
+
+    def test_probe_sbatch_passes_offline_fake_evo2_with_two_arg_power_check(self):
+        sbatch = ROOT / "scripts" / "evo2" / "probe.sbatch"
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # Fake /proc and /sys for evo2 (Ryzen AI MAX+ 395, 16 CPUs, boost=0, 3000000, performance)
+            (root / "proc" / "self").mkdir(parents=True)
+            (root / "proc" / "cpuinfo").write_text(
+                "model name\t: AMD Ryzen AI MAX+ 395 w/ Radeon 8060S\n", encoding="utf-8"
+            )
+            (root / "proc" / "self" / "status").write_text(
+                "Cpus_allowed_list:\t0-15\n", encoding="utf-8"
+            )
+            cpu_root = root / "sys" / "devices" / "system" / "cpu"
+            (cpu_root / "cpufreq").mkdir(parents=True)
+            (cpu_root / "smt").mkdir(parents=True)
+            (cpu_root / "online").write_text("0-15\n", encoding="utf-8")
+            (cpu_root / "smt" / "active").write_text("0\n", encoding="utf-8")
+            (cpu_root / "cpufreq" / "boost").write_text("0\n", encoding="utf-8")
+            for c in range(16):
+                cdir = cpu_root / f"cpu{c}" / "cpufreq"
+                cdir.mkdir(parents=True)
+                (cdir / "boost").write_text("0\n", encoding="utf-8")
+                (cdir / "scaling_max_freq").write_text("3000000\n", encoding="utf-8")
+                (cdir / "scaling_governor").write_text("performance\n", encoding="utf-8")
+
+            fake_idle = root / "idle_cpus.py"
+            fake_idle.write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+            fake_probe = root / "fake_probe.py"
+            marker = root / "probe_args.json"
+            fake_probe.write_text(
+                f"import json, sys, pathlib\npathlib.Path({str(marker)!r}).write_text(json.dumps(sys.argv[1:]))\n",
+                encoding="utf-8",
+            )
+            out_dir = root / "out"
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(root),
+                "SLURM_JOB_ID": "9999",
+                "SLURM_JOB_PARTITION": "perf",
+                "SLURM_TIMELIMIT": "00:30:00",
+                "EVO2_HOST_ROOT": str(root),
+                "EVO2_CHECKOUT": str(ROOT),
+                "EVO2_SCRIPTS_DIR": str(ROOT / "scripts" / "evo2"),
+                "EVO2_IDLE_CPUS_SCRIPT": str(fake_idle),
+                "EVO2_EVIDENCE_ROOT": str(root / "evidence"),
+                "EVO2_PYTHON": sys.executable,
+                "EVO2_DISABLE_SQUEUE": "1",
+            }
+            proc = subprocess.run(
+                ["bash", str(sbatch), str(fake_probe), str(B2_UPANEL_YAML), str(out_dir)],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            argv = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertIn("--slurm-job-id", argv)
+            self.assertIn("9999", argv)
+            self.assertIn("evo2-zen5-16c-smt-off", argv)
+
+
+if __name__ == "__main__":
+    unittest.main()

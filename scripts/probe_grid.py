@@ -926,9 +926,14 @@ def check_record_against_grid(
             if not allowed_layouts and isinstance(rec.get("knob_value"), int) and not isinstance(rec.get("knob_value"), bool):
                 for o in grid["orders"]:
                     allowed_layouts.add(probe_record.classify_layout(o["order"], rec["knob_value"]))
+                    ld_for_order = (
+                        (rec.get("row_stride") or rec.get("n"))
+                        if str(o["order"]).strip().lower() in ("c", "row", "row-major")
+                        else (rec.get("col_stride") or rec.get("m"))
+                    )
                     allowed_layouts.add(
                         probe_record.classify_layout(
-                            o["order"], rec["knob_value"], leading_dim=rec.get("col_stride") or rec.get("m"), mark_pow2=True
+                            o["order"], rec["knob_value"], leading_dim=ld_for_order, mark_pow2=True
                         )
                     )
             if allowed_layouts and lc not in allowed_layouts:
