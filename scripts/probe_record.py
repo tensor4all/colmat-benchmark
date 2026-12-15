@@ -1850,47 +1850,124 @@ def _load_driver_bench_samples(
         raw_rs = first.get("row_stride")
         raw_cs = first.get("col_stride")
         raw_flags = first.get("flags")
-        flags = dict(raw_flags) if isinstance(raw_flags, dict) else {"layout": "col-major"}
-        layout_raw = str(flags.get("layout") or flags.get("order") or "col-major")
-        layout_norm = layout_raw.strip().lower()
-        is_row_major_hint = layout_norm in ("c", "row", "row-major", "row-major-padded", "row-major-pow2")
-        flag_ld_pad = int(flags["ld_pad"]) if _is_nonneg_int(flags.get("ld_pad")) else 0
+        flags = dict(raw_flags) if isinstance(raw_flags, dict) else None
+
+        raw_layout = flags.get("layout") if isinstance(flags, dict) else None
+        raw_order = flags.get("order") if isinstance(flags, dict) else None
+        if raw_layout is not None and not _is_nonempty_str(raw_layout):
+            raise ProbeRecordError(f"{samples_path}: invalid flags.layout={raw_layout!r}")
+        if raw_order is not None and not _is_nonempty_str(raw_order):
+            raise ProbeRecordError(f"{samples_path}: invalid flags.order={raw_order!r}")
+        raw_ld_pad = flags.get("ld_pad") if isinstance(flags, dict) else None
+        if raw_ld_pad is not None and not _is_nonneg_int(raw_ld_pad):
+            raise ProbeRecordError(f"{samples_path}: invalid flags.ld_pad={raw_ld_pad!r}")
+
+        layout_raw: str | None = raw_layout or raw_order
+        if layout_raw is not None:
+            layout_norm = layout_raw.strip().lower()
+            valid_layout_tokens = ("f", "col", "col-major", "c", "row", "row-major") + tuple(
+                lc for lc in LAYOUT_CLASSES if lc != "none"
+            )
+            if layout_norm not in valid_layout_tokens:
+                raise ProbeRecordError(f"{samples_path}: unsupported layout/order {layout_raw!r} in sample flags")
+            is_row_major_hint = layout_norm in ("c", "row", "row-major", "row-major-padded", "row-major-pow2")
+        else:
+            layout_norm = None
+            is_row_major_hint = False
 
         if raw_rs is not None and raw_cs is not None:
             row_stride = int(raw_rs)
             col_stride = int(raw_cs)
-            if is_row_major_hint and col_stride == 1:
-                ld_pad = max(0, row_stride - n)
-                layout_class = classify_layout(layout_raw, ld_pad)
-            elif row_stride == 1:
-                ld_pad = max(0, col_stride - m)
-                layout_class = classify_layout(layout_raw, ld_pad)
-            elif col_stride == 1:
-                ld_pad = max(0, row_stride - n)
-                layout_class = classify_layout(layout_raw, ld_pad)
+            if layout_raw is not None:
+                if is_row_major_hint and col_stride == 1:
+                    ld_pad = max(0, row_stride - n)
+                    layout_class = classify_layout(layout_raw, ld_pad)
+                elif row_stride == 1:
+                    ld_pad = max(0, col_stride - m)
+                    layout_class = classify_layout(layout_raw, ld_pad)
+                elif col_stride == 1:
+                    ld_pad = max(0, row_stride - n)
+                    layout_class = classify_layout(layout_raw, ld_pad)
+                else:
+                    layout_class = layout_norm if layout_norm in ("packed", "strided") else "strided"
             else:
-                layout_class = layout_norm if layout_norm in ("packed", "strided") else "strided"
-        elif is_row_major_hint or (raw_cs == 1 and raw_rs is not None):
-            col_stride = int(raw_cs) if raw_cs is not None else 1
-            if raw_rs is not None:
-                row_stride = int(raw_rs)
-                ld_pad = max(0, row_stride - n)
-            else:
-                ld_pad = flag_ld_pad
-                row_stride = n + ld_pad
-            layout_class = classify_layout(layout_raw, ld_pad)
+                # No flags.layout/order recorded; infer layout only when recorded strides are unambiguous.
+                if row_stride == 1 and col_stride == 1:
+                    raise ProbeRecordError(
+                        f"{samples_path}: layout not recorded in sample flags and strides [1, 1] are ambiguous; "
+                        f"refusing to invent it"
+                    )
+                if row_stride == 1:
+                    ld_pad = max(0, col_stride - m)
+                    layout_class = classify_layout("col-major", ld_pad)
+                elif col_stride == 1:
+                    ld_pad = max(0, row_stride - n)
+                    layout_class = classify_layout("row-major", ld_pad)
+                else:
+                    layout_class = "strided"
         else:
-            row_stride = int(raw_rs) if raw_rs is not None else 1
-            if raw_cs is not None:
-                col_stride = int(raw_cs)
-                ld_pad = max(0, col_stride - m)
+            if layout_raw is None:
+                raise ProbeRecordError(
+                    f"{samples_path}: layout/strides not recorded in sample; refusing to invent it"
+                )
+            if layout_norm in ("packed", "strided"):
+                raise ProbeRecordError(
+                    f"{samples_path}: layout={layout_raw!r} requires explicit row_stride and col_stride; "
+                    f"refusing to invent strides"
+                )
+            if layout_norm in ("col-major-padded", "row-major-padded"):
+                if is_row_major_hint and raw_rs is None and (raw_ld_pad is None or raw_ld_pad <= 0):
+                    raise ProbeRecordError(
+                        f"{samples_path}: layout={layout_raw!r} requires row_stride or positive flags.ld_pad; "
+                        f"refusing to invent strides"
+                    )
+                if not is_row_major_hint and raw_cs is None and (raw_ld_pad is None or raw_ld_pad <= 0):
+                    raise ProbeRecordError(
+                        f"{samples_path}: layout={layout_raw!r} requires col_stride or positive flags.ld_pad; "
+                        f"refusing to invent strides"
+                    )
+            flag_ld_pad = int(raw_ld_pad) if raw_ld_pad is not None else 0
+            if is_row_major_hint:
+                col_stride = int(raw_cs) if raw_cs is not None else 1
+                if raw_rs is not None:
+                    row_stride = int(raw_rs)
+                    ld_pad = max(0, row_stride - n)
+                else:
+                    ld_pad = flag_ld_pad
+                    row_stride = n + ld_pad
+                layout_class = classify_layout(layout_raw, ld_pad)
             else:
-                ld_pad = flag_ld_pad
-                col_stride = m + ld_pad
-            layout_class = classify_layout(layout_raw, ld_pad)
+                row_stride = int(raw_rs) if raw_rs is not None else 1
+                if raw_cs is not None:
+                    col_stride = int(raw_cs)
+                    ld_pad = max(0, col_stride - m)
+                else:
+                    ld_pad = flag_ld_pad
+                    col_stride = m + ld_pad
+                layout_class = classify_layout(layout_raw, ld_pad)
 
         eff_hc = host_class or derive_host_class(isa=first.get("isa"), host=host_info)
         revs = dict(first.get("revisions") or {})
+        sample_h = revs.get("harness")
+        if sample_h is not None:
+            if not _is_nonempty_str(sample_h):
+                raise ProbeRecordError(f"{samples_path}: invalid sample revisions.harness={sample_h!r}")
+            if sample_h.strip() != h_commit:
+                raise ProbeRecordError(
+                    f"{samples_path}: conflicting harness commit: "
+                    f"sample revisions.harness={sample_h.strip()!r} vs manifest={h_commit!r}"
+                )
+        sample_h_dirty = revs.get("harness_dirty")
+        if (
+            sample_h_dirty is not None
+            and isinstance(harness_info, dict)
+            and "dirty" in harness_info
+            and (type(sample_h_dirty) is not bool or sample_h_dirty != h_dirty)
+        ):
+            raise ProbeRecordError(
+                f"{samples_path}: conflicting harness_dirty: "
+                f"sample revisions.harness_dirty={sample_h_dirty!r} vs manifest={h_dirty!r}"
+            )
         revs["harness"] = h_commit
         revs["harness_dirty"] = h_dirty
         sb = first.get("scratch_bytes")
@@ -1990,20 +2067,41 @@ def _load_driver_bench_summary(
     )
 
     out: list[dict[str, Any]] = []
+    header_cols: int | None = None
     for lineno, raw_line in enumerate(lines, 1):
         line = raw_line.strip()
         if not line.startswith("|"):
             continue
         cols = [c.strip() for c in line.strip("|").split("|")]
         if len(cols) >= 8 and [c.lower() for c in cols[:4]] == ["primitive", "dtype", "n", "candidate"]:
+            if len(cols) not in (8, 9) or (len(cols) == 9 and cols[8].lower() != "ratio"):
+                raise ProbeRecordError(
+                    f"{summary_path}:{lineno}: malformed summary table header "
+                    f"(expected 8 columns or 9 with 'ratio', got {cols!r})"
+                )
+            header_cols = len(cols)
             continue
         if len(cols) >= 8 and all(_MD_TABLE_SEP_CELL_RE.match(c) for c in cols):
             continue
-        if len(cols) not in (8, 9):
+        if len(cols) not in (8, 9) or (header_cols is not None and len(cols) != header_cols):
+            expected_desc = f"{header_cols}" if header_cols is not None else "8 or 9"
             raise ProbeRecordError(
                 f"{summary_path}:{lineno}: malformed summary table row "
-                f"(expected 8 or 9 columns, got {len(cols)})"
+                f"(expected {expected_desc} columns, got {len(cols)})"
             )
+        # Optional 9th column is driver-bench/summarize.py's `ratio` (empty on baseline rows,
+        # positive finite float on candidate rows); refuse arbitrary non-ratio trailing cells.
+        if len(cols) == 9 and cols[8] != "":
+            try:
+                ratio_val = float(cols[8])
+            except ValueError as exc:
+                raise ProbeRecordError(
+                    f"{summary_path}:{lineno}: invalid 9th column (ratio) {cols[8]!r}"
+                ) from exc
+            if not math.isfinite(ratio_val) or ratio_val <= 0.0:
+                raise ProbeRecordError(
+                    f"{summary_path}:{lineno}: invalid 9th column (ratio) {cols[8]!r}"
+                )
         driver, dtype, n_str, cand, med_s, iqr_s, min_s, reps_s = cols[:8]
         try:
             n = int(n_str)

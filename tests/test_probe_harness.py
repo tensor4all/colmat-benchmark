@@ -1215,6 +1215,64 @@ class TestLegacyReaders(unittest.TestCase):
             self.assertEqual(r_padded["strides"], {"a": [1, 40]})
             self.assertEqual(r_padded["layout_class"], "col-major-padded")
 
+    def test_driver_bench_samples_missing_layout_and_strides_is_refused(self):
+        manifest = {
+            "schema": "driver-bench/1",
+            "harness": {"commit": "8281493b974f6825d84c1154688394602bfbde1d", "dirty": False, "path": "driver-bench"},
+            "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
+            "binaries": {"colmat-next": "bin/next"},
+            "environment": {},
+            "placement": "0",
+            "provenance": {"order": "abba"},
+        }
+        bare_sample = {
+            "schema": "driver-bench/1",
+            "primitive": "lu",
+            "dtype": "f64",
+            "m": 64,
+            "n": 64,
+            "k": None,
+            "candidate": "colmat-next",
+            "width_requested": 1,
+            "width_effective": 1,
+            "isa": "x86_64+avx512f+avx2+fma",
+            "toolchain": "rustc 1.90.0",
+            "revisions": {"colmat-next": "7e451e547bb1"},
+            "rep": 0,
+            "sample": 0,
+            "ns": 12000,
+        }
+        bad_cases = [
+            ("neither_flags_nor_strides", {}),
+            ("empty_flags_no_strides", {"flags": {}}),
+            ("ld_pad_only_no_layout_or_strides", {"flags": {"ld_pad": 0}}),
+            ("single_stride_no_flags", {"row_stride": 1}),
+            ("padded_layout_without_stride_or_ld_pad", {"flags": {"layout": "col-major-padded"}, "row_stride": 1}),
+            ("ambiguous_1x1_strides_no_flags", {"m": 1, "n": 1, "row_stride": 1, "col_stride": 1}),
+        ]
+        for label, extra in bad_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                run_dir = pathlib.Path(tmp)
+                (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                sample = {**bare_sample, **extra}
+                (run_dir / "samples.jsonl").write_text(json.dumps(sample) + "\n", encoding="utf-8")
+                with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                    probe_record.load_driver_bench_as_probe(run_dir)
+                self.assertIn("refusing to invent", str(ctx.exception))
+
+        # Unambiguous recorded strides without flags succeed and do not fabricate a flags dict.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            sample = {**bare_sample, "row_stride": 1, "col_stride": 64}
+            (run_dir / "samples.jsonl").write_text(json.dumps(sample) + "\n", encoding="utf-8")
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(len(records), 1)
+            self.assertIsNone(records[0]["flags"])
+            self.assertEqual(records[0]["layout_class"], "col-major")
+            self.assertEqual(records[0]["strides"], {"a": [1, 64]})
+
     def test_driver_bench_summary_malformed_rows_refused_and_spaced_separator_accepted(self):
         base_manifest = json.loads((DRIVER_BENCH_RUN / "manifest.json").read_text(encoding="utf-8"))
         base_manifest["provenance"] = {
@@ -1242,10 +1300,19 @@ class TestLegacyReaders(unittest.TestCase):
             self.assertEqual(errs, [])
             self.assertEqual(len(records), 1)
 
-        # Partially corrupt summary with a short or over-wide pipe row must raise instead of dropping it.
-        for label, bad_row in (
-            ("short_row", "| llt | c64 | 16 | colmat-rs | 0.667 |"),
-            ("extra_col_row", "| llt | c64 | 16 | colmat-rs | 0.667 | 0.667–0.708 | 0.625 | 0.708 / 0.667 |  | extra |"),
+        # Partially corrupt summary with a short, over-wide, or non-ratio 9th cell must raise.
+        for label, bad_row, expected_err in (
+            ("short_row", "| llt | c64 | 16 | colmat-rs | 0.667 |", "malformed summary table row"),
+            (
+                "extra_col_row",
+                "| llt | c64 | 16 | colmat-rs | 0.667 | 0.667–0.708 | 0.625 | 0.708 / 0.667 |  | extra |",
+                "malformed summary table row",
+            ),
+            (
+                "garbage_9th_cell",
+                "| llt | c64 | 16 | colmat-rs | 0.667 | 0.667–0.708 | 0.625 | 0.708 / 0.667 | not-a-ratio |",
+                "invalid 9th column",
+            ),
         ):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 run_dir = pathlib.Path(tmp)
@@ -1253,7 +1320,26 @@ class TestLegacyReaders(unittest.TestCase):
                 (run_dir / "summary.md").write_text(header_and_row + "\n" + bad_row + "\n", encoding="utf-8")
                 with self.assertRaises(probe_record.ProbeRecordError) as ctx:
                     probe_record.load_driver_bench_as_probe(run_dir)
-                self.assertIn("malformed summary table row", str(ctx.exception))
+                self.assertIn(expected_err, str(ctx.exception))
+
+        # 8-column header followed by a 9-column row must raise.
+        header_8col = "\n".join(
+            [
+                "Host: Apple M1 Pro (arm64, aarch64+neon), placement: unpinned. rustc 1.90.0 (1159e78c4 2025-09-14).",
+                "Revisions: colmat-next `7e451e547bb1`; harness `8281493b974f`.",
+                "",
+                "| primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs |",
+                "| --- | --- | ---: | --- | ---: | ---: | ---: | --- |",
+                "| llt | c64 | 16 | colmat-next | 0.75 | 0.75–0.792 | 0.708 | 0.75 / 0.75 | 1.12 |",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+            (run_dir / "summary.md").write_text(header_8col + "\n", encoding="utf-8")
+            with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                probe_record.load_driver_bench_as_probe(run_dir)
+            self.assertIn("malformed summary table row", str(ctx.exception))
 
     def test_grouping_does_not_merge_disagreeing_metadata(self):
         # 1. driver-bench/1 samples path: disagreeing stride / flags / scratch_bytes / residual stay distinct.
@@ -1382,6 +1468,69 @@ class TestLegacyReaders(unittest.TestCase):
             with self.assertRaises(probe_record.ProbeRecordError) as ctx:
                 probe_record.load_driver_bench_as_probe(run_dir)
             self.assertEqual(str(ctx.exception), "harness commit not recorded in manifest/summary")
+
+    def test_driver_bench_samples_conflicting_harness_commit_is_refused(self):
+        h_manifest = "8281493b974f6825d84c1154688394602bfbde1d"
+        h_other = "1111111111111111111111111111111111111111"
+        manifest = {
+            "schema": "driver-bench/1",
+            "harness": {"commit": h_manifest, "dirty": False, "path": "driver-bench"},
+            "host": {"model": "AMD Ryzen AI MAX+ 395", "os": "Linux", "machine": "x86_64", "cpus": 16},
+            "binaries": {"colmat-next": "bin/next"},
+            "environment": {},
+            "placement": "0",
+            "provenance": {"order": "abba"},
+        }
+        base_sample = {
+            "schema": "driver-bench/1",
+            "primitive": "lu",
+            "dtype": "f64",
+            "m": 64,
+            "n": 64,
+            "k": None,
+            "row_stride": 1,
+            "col_stride": 64,
+            "flags": {"layout": "col-major"},
+            "candidate": "colmat-next",
+            "width_requested": 1,
+            "width_effective": 1,
+            "isa": "x86_64+avx512f+avx2+fma",
+            "toolchain": "rustc 1.90.0",
+            "revisions": {"colmat-next": "7e451e547bb1", "harness": h_manifest, "harness_dirty": False},
+            "rep": 0,
+            "sample": 0,
+            "ns": 16400,
+        }
+        # Matching sample revisions.harness succeeds.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (run_dir / "samples.jsonl").write_text(json.dumps(base_sample) + "\n", encoding="utf-8")
+            records, errs = probe_record.validate_probe_path(run_dir)
+            self.assertEqual(errs, [])
+            self.assertEqual(records[0]["revisions"]["harness"], h_manifest)
+
+        # Conflicting sample revisions.harness or revisions.harness_dirty is refused.
+        for label, bad_revs, expected_err in (
+            (
+                "harness_commit",
+                {"colmat-next": "7e451e547bb1", "harness": h_other},
+                "conflicting harness commit",
+            ),
+            (
+                "harness_dirty",
+                {"colmat-next": "7e451e547bb1", "harness": h_manifest, "harness_dirty": True},
+                "conflicting harness_dirty",
+            ),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                run_dir = pathlib.Path(tmp)
+                (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                bad = {**copy.deepcopy(base_sample), "revisions": bad_revs}
+                (run_dir / "samples.jsonl").write_text(json.dumps(bad) + "\n", encoding="utf-8")
+                with self.assertRaises(probe_record.ProbeRecordError) as ctx:
+                    probe_record.load_driver_bench_as_probe(run_dir)
+                self.assertIn(expected_err, str(ctx.exception))
 
     def test_tune_run_dir_with_native_target_cpu_in_manifest_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
