@@ -65,7 +65,8 @@ the idle gate, and non-zero build or `record_run.py` exit codes are propagated (
 post-measurement power drift occurs, which exits `2`):
 
 - **Slurm required**: `SLURM_JOB_ID` must be set (runs outside Slurm exit `2`).
-- **Host identity and profile**: `/proc/cpuinfo` must identify `Ryzen AI MAX+ 395`; the hardware
+- **Host identity and profile**: `/proc/cpuinfo` must identify `Ryzen AI MAX+ 395`, matched
+  case-insensitively (the live host prints `AMD RYZEN AI MAX+ 395 w/ Radeon 8060S`); the hardware
   profile is inferred from online CPU count and SMT state (`evo2-zen5-16c-smt-off` or
   `evo2-zen5-16c`), and any explicit `EVO2_PROFILE` must match both the declared evo2 allowlist and
   the inferred host topology.
@@ -85,9 +86,23 @@ post-measurement power drift occurs, which exits `2`):
   drift**: because `post` runs after `record_run.py` has already written CSVs and `run.yaml` under
   `data/results/`, a `post` failure exits `2` and prints a warning; any run directory written by
   that job is tainted and **must be discarded manually** (never committed or published).
-- **Placement (`PINNED_PLACEMENT=allocated`)**: exported unconditionally, with no outer `taskset`;
-  placement is delegated to Slurm cgroups (`srun --ntasks=1 --cpus-per-task=<N> --exact` via
-  `benchmarks/scripts/pinned.sh`, recorded in `<csv>.affinity` as `placement: allocated`).
+- **Walltime (`perf` 30-minute ceiling)**: `SLURM_TIMELIMIT` is not exported to the batch
+  environment, so the wrapper calls `evo2_export_timelimit` from `evo2_check_slurm_and_partition`
+  (after `SLURM_JOB_ID` is validated, so line 1 of the job log stays the `evo2 job init:` line),
+  which takes the job's own `TimeLimit` from `scontrol show job -o` (what `sbatch --time` actually
+  requested, not the templates' `#SBATCH -t` default) and exports it as `SLURM_TIMELIMIT`. When it
+  cannot be read (`scontrol` missing or failing) the check falls back to
+  `SLURM_JOB_START_TIME`/`SLURM_JOB_END_TIME` and then `squeue -j`, and fails closed if none of them
+  states a limit.
+- **Placement (`PINNED_PLACEMENT`)**: read from the profile the job records under, through the same
+  toolkit descriptor `scripts/record_run.py` uses (`benchmarks/profiles.yaml`, including the profiles
+  it names bare from `campaign-toolkit`); the wrapper holds no value of its own, and a `placement`
+  outside `campaign_toolkit.allocation.PLACEMENTS` is refused (exit `2`) instead of reaching
+  `record_run.py`. An ambient `PINNED_PLACEMENT` that contradicts the profile is refused before the
+  build (exit `2`), as `record_run.apply_placement` refuses it, never silently overridden. What the
+  profile declares is then what the rows get (`declared`: `taskset` to the row's list; `allocated`:
+  `srun --ntasks=1 --cpus-per-task=<N> --exact` via `benchmarks/scripts/pinned.sh`), and it is
+  printed as `evo2 placement: profile=... placement=...` in the job log.
 - **Idle gate on allocated CPUs**: `benchmarks/scripts/idle_cpus.py check` runs against
   `Cpus_allowed_list` from `/proc/self/status`; a busy host exits `75`, unexpected `idle_cpus.py`
   errors (exit status other than `0`/`1`) fail closed with exit `2`, and
@@ -101,15 +116,17 @@ post-measurement power drift occurs, which exits `2`):
 
 ## Profile placement status and output location
 
-- **`placement: allocated` on `evo2-zen5-16c-smt-off` (#246)**: `evo2-zen5-16c-smt-off` in
-  `benchmarks/profiles.yaml` now declares `placement: allocated`, matching `scripts/evo2/common.sh`'s
-  unconditional `PINNED_PLACEMENT=allocated` export. `benchmarks/scripts/pinned.sh` launches each
-  thread row as `srun --ntasks=1 --cpus-per-task=<N> --exact` and `fbench` writes
-  `placement: allocated` into `<csv>.affinity`.
+- **Placement comes from the profile**: the wrapper no longer exports a value of its own; it
+  reads `placement` from the profile the job records under (`benchmarks/profiles.yaml`) and refuses
+  an ambient contradiction before the build. `evo2-zen5-16c-smt-off` now declares
+  `placement: allocated` (#246), so `benchmarks/scripts/pinned.sh` launches each thread row as
+  `srun --ntasks=1 --cpus-per-task=<N> --exact` and `fbench` writes `placement: allocated` into
+  `<csv>.affinity`. The `evo2-zen5-16c` profile in pinned `campaign-toolkit` still declares
+  `placement: declared`, and the wrapper follows it with no code change.
 - **Per-job output directory (`EVO2_OUTPUT_ROOT`)**: passing `EVO2_OUTPUT_ROOT=/bench-ram` mirrors
   each job's newly recorded run directory to `/bench-ram/<job id>/data/results/...` and defaults
   `PINNED_EVIDENCE_DIR` to `/bench-ram/<job id>/failed-evidence`.
 - **Stage 1 tuning sweep (`scripts/evo2/tune.sbatch`, #152)**: submits `scripts/tune_sweep.py`
   under the same Slurm/host/power/idle/allocated-placement gates, writing output directly to
-  `/bench-ram/<job id>/tuning/gemm-f64` with per-row CPU frequency sampling and running
-  `scripts/tune_analyze.py` on the saved data.
+  `${EVO2_OUTPUT_ROOT:-/bench-ram}/<job id>/tuning/gemm-f64` with active-cell CPU frequency
+  sampling and running `scripts/tune_analyze.py` on the saved data.

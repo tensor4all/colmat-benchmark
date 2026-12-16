@@ -87,4 +87,5 @@ for name, expected in (('colmat', expected_fork), ('faer', expected_upstream)):
               f" (the build keeps the resolved lock beside the binary as Cargo.lock.resolved), then"
               f" re-run.", file=sys.stderr)
         raise SystemExit(1)
+    print(f"Patch preflight: {name} resolves to {actual}", file=sys.stderr)
 PYEOF

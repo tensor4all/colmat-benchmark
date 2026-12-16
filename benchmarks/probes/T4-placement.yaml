@@ -1,0 +1,63 @@
+# Probe class T4: L3 domain, NUMA node, and first-touch placement (docs/design/colmat-benchmark-probes.md §3, §6).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: T4-placement
+class: T4
+probe: gemm-l3-numa-placement
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "L3-domain / NUMA / per-domain packed-B placement runner emitting colmat-probe/1 (#269)"
+description: >-
+  Compares L3-domain-local vs cross-domain/NUMA placement, first touch, and per-L3 packed B
+  against one shared copy (colmat-next-rs#79). Override --profile on multi-socket hosts.
+target:
+  primitive: gemm
+dtypes: [f64]
+knob: placement_level
+held_fixed:
+  order: f
+  ld_pad: 0
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [4, 8, 16]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+shapes:
+  placement-sizes:
+    - {m: 256, n: 256, k: 256}
+    - {m: 512, n: 512, k: 512}
+    - {m: 1024, n: 1024, k: 1024}
+    - {m: 2048, n: 2048, k: 2048}
+candidates:
+  - name: local-l3
+    knob_value: local_l3
+    description: "Threads and packed B local to one L3 domain"
+  - name: cross-l3-shared-b
+    knob_value: cross_l3_shared_b
+    description: "Cross-L3 team sharing one packed B copy"
+  - name: cross-l3-per-domain-b
+    knob_value: cross_l3_per_domain_b
+    description: "Cross-L3 team with per-L3-domain packed B"
+repetitions:
+  sets: 5
+  prime_ms: 250
+  samples: 11
+  min_sample_ms: 50
+  max_samples: 201
+  interleave: rotate
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: naive_f64_gemm
+  tolerance_formula: "tol * max(m, n, k) * max(frob(c_ref), 1.0)"
+  tol: 1.0e-10
+  on_failure: drop_candidate_from_cell
+counters_required: []

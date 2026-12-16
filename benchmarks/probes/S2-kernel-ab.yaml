@@ -1,0 +1,69 @@
+# Probe class S2: kernel selection forced A/B (docs/design/colmat-benchmark-probes.md §3).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: S2-kernel-ab
+class: S2
+probe: gemm-force-kernel
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Forced-kernel A/B runner setting COLMAT_FORCE_KERNEL across size buckets emitting colmat-probe/1"
+description: >-
+  Forced kernel A/B comparison via COLMAT_FORCE_KERNEL across kernel-selection.md §6 size
+  buckets to derive per-host-class selection table rows.
+target:
+  primitive: gemm
+dtypes: [f64]
+knob: kernel
+held_fixed:
+  primitive: gemm
+  dtype: f64
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [1, 4, 8]
+orders:
+  - name: f
+    order: f
+    ld_pad: 0
+  - name: c
+    order: c
+    ld_pad: 0
+shapes:
+  size-buckets:
+    - {m: 16, n: 16, k: 16}
+    - {m: 32, n: 32, k: 32}
+    - {m: 64, n: 64, k: 64}
+    - {m: 128, n: 128, k: 128}
+    - {m: 256, n: 256, k: 256}
+    - {m: 512, n: 512, k: 512}
+candidates:
+  - name: avx2
+    knob_value: gemm:avx2
+    kernel: avx2
+    override_env: "COLMAT_FORCE_KERNEL=gemm:avx2"
+    description: "Force AVX2+FMA GEMM kernel"
+  - name: avx512
+    knob_value: gemm:avx512
+    kernel: avx512
+    override_env: "COLMAT_FORCE_KERNEL=gemm:avx512"
+    description: "Force AVX-512 GEMM kernel"
+repetitions:
+  sets: 5
+  prime_ms: 250
+  samples: 11
+  min_sample_ms: 50
+  max_samples: 201
+  interleave: abba
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.05
+correctness:
+  reference: naive_f64_gemm
+  tolerance_formula: "tol * max(m, n, k) * max(frob(c_ref), 1.0)"
+  tol: 1.0e-10
+  on_failure: drop_candidate_from_cell
+counters_required: []

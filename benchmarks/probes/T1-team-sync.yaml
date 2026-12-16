@@ -1,0 +1,52 @@
+# Probe class T1: team sync overhead (docs/design/colmat-benchmark-probes.md §3, §6).
+schema: colmat-probe-grid/1
+schema_version: 1
+id: T1-team-sync
+class: T1
+probe: team-sync-overhead
+producer:
+  status: pending
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: "Team sync overhead runner (create, empty_dispatch, barrier) emitting colmat-probe/1 (#269)"
+description: >-
+  Empty or tiny team job measuring team creation, dispatch/wakeup on a held team, and barrier
+  overhead per width and placement level (colmat-rs#324, 20 us dispatch floor).
+target:
+  primitive: team_sync
+dtypes: []
+knob: sync_op
+held_fixed:
+  team_held: true
+default_profile: evo2-zen5-16c-smt-off
+idle_gate: required
+team_widths: [1, 2, 4, 8, 16]
+orders: []
+shapes: {}
+candidates:
+  - name: team-create
+    knob_value: create
+    description: "One-time team creation cost"
+  - name: empty-dispatch
+    knob_value: empty_dispatch
+    description: "Empty job dispatch and wakeup on a held team"
+  - name: barrier
+    knob_value: barrier
+    description: "Barrier synchronization across team members"
+repetitions:
+  sets: 5
+  prime_ms: 250
+  samples: 21
+  min_sample_ms: 50
+  max_samples: 501
+  interleave: rotate
+noise_rule:
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+  require_non_overlapping_ranges: true
+  min_sets: 2
+  min_ratio_margin: 0.0
+correctness:
+  reference: member_participation_count
+  on_failure: fail_run
+counters_required: []
