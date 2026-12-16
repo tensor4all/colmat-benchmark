@@ -147,6 +147,90 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                 with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "target/probes"):
                     probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML)], root=ROOT)
 
+    def test_dry_run_refuses_native_rustflags(self):
+        with tempfile.TemporaryDirectory() as td:
+            host_root = _make_fake_evo2_root(pathlib.Path(td))
+            for env_key, value in (
+                ("RUSTFLAGS", "-C target-cpu=native"),
+                ("CARGO_ENCODED_RUSTFLAGS", "-C\x1ftarget-cpu=native"),
+            ):
+                with self.subTest(env_key=env_key):
+                    clean = {k: v for k, v in os.environ.items()
+                             if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
+                    clean[env_key] = value
+                    with mock.patch.dict(os.environ, clean, clear=True):
+                        with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "target-cpu=native"):
+                            probe_b2_stride.main(
+                                ["--grid", str(B2_UPANEL_YAML), "--dry-run"],
+                                root=ROOT,
+                                host_root=host_root,
+                            )
+
+    def test_runner_retry_keeps_only_accepted_attempt_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            host = _make_fake_evo2_root(root / "host")
+            out = root / "out"
+            attempts = []
+            accepted_rows = []
+
+            def run(cmd, **kwargs):
+                rep = int(cmd[cmd.index("--rep") + 1])
+                out_path = pathlib.Path(cmd[cmd.index("--out") + 1])
+                # The producer unlinks the attempt file before invoking pinned.sh.
+                if rep == 0:
+                    self.assertFalse(out_path.exists())
+                pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
+                    json.dumps({"Cpus_allowed_list": "15", "placement": "allocated"})
+                )
+                rows = []
+                for name, pad in (arg.split(":") for arg in cmd[cmd.index("--candidates") + 1].split(",")):
+                    rows.append(dict(primitive="trsm_unit_lower", dtype="f64", m=16, n=16, k=16,
+                                     order="f", shape_group="upanel-b16", candidate=name,
+                                     knob_value=int(pad), rep=rep, passed=True, samples_ns=[100],
+                                     isa="x86_64-v4"))
+                # Simulate pinned.sh re-executing the probe once (first attempt rejected after
+                # the run, second accepted). The fixed binary truncates the same --out path.
+                out_path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+                rows2 = [dict(r, samples_ns=[200]) for r in rows]
+                out_path.write_text("\n".join(map(json.dumps, rows2)) + "\n")
+                attempts.append(out_path.read_text().count("\n"))
+                if rep == 0:
+                    accepted_rows.extend(rows2)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            meta = {
+                "host": {"power": {"governor": "performance", "scaling_max_freq_khz": 3000000,
+                                   "cpufreq_boost": 0}},
+                "host_class": "fake-evo2",
+            }
+            with mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}), \
+                 mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                 mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                 mock.patch.object(probe_b2_stride, "build_probe_binary",
+                                   return_value={"path": "stub", "target_cpu": "default", "sha256": "deadbeef",
+                                                 "colmat_commit": "b" * 40, "colmat_dirty": False}), \
+                 mock.patch.object(probe_b2_stride, "_rustc_version", return_value="rustc test"), \
+                 mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
+                 mock.patch.object(probe_b2_stride.probe_grid, "collect_probe_host_metadata", return_value=meta), \
+                 mock.patch.object(probe_b2_stride, "build_records", return_value=[{"fake": 1}]), \
+                 mock.patch.object(probe_b2_stride, "validate_records_strict", return_value=[]), \
+                 mock.patch.object(probe_b2_stride, "format_summary_markdown", return_value="summary"), \
+                 mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                sampler.return_value.stop.return_value = [{"freq_khz": {"15": 3000000}}]
+                rc = probe_b2_stride.main(
+                    ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                     "--slurm-job-id", "4242"],
+                    host_root=host,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(attempts), 5)
+            self.assertTrue(all(count == len(accepted_rows) for count in attempts))
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["status"], "ok")
+            self.assertEqual(manifest["failed_cells"], [])
+            self.assertTrue((out / "records.jsonl").exists())
+
     def test_allocated_dry_run_checks_cpu_outside_profile(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}):
             host = _make_fake_evo2_root(pathlib.Path(td), cpus=17)

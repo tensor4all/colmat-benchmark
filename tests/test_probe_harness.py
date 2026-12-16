@@ -1603,8 +1603,15 @@ class TestDeclaredProbeGrids(unittest.TestCase):
     def test_all_21_probe_classes_have_valid_declared_grids(self):
         grids, errs = probe_grid.validate_all_probe_grids(PROBES_DIR, root=ROOT)
         self.assertEqual(errs, [])
-        self.assertEqual(len(grids), len(probe_record.PROBE_CLASSES))
+        self.assertEqual(len(grids), 23)
+        self.assertIn("B2-stride-270", grids)
+        self.assertIn("B2-trsm-upanel-234", grids)
         self.assertEqual({g["class"] for g in grids.values()}, set(probe_record.PROBE_CLASSES))
+        sub_grids, sub_errs = probe_grid.validate_all_probe_grids(
+            PROBES_DIR / "b2-stride", root=ROOT, require_all_classes=False
+        )
+        self.assertEqual(sub_errs, [])
+        self.assertEqual(set(sub_grids), {"B2-stride-270", "B2-trsm-upanel-234"})
 
     def test_counting_probes_skip_idle_gate_and_run_without_profile(self):
         for fname, cls in (
@@ -2030,7 +2037,7 @@ class TestProbeCLI(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc_grids.returncode, 0, proc_grids.stderr)
-        self.assertIn("21 probe grid(s)", proc_grids.stdout)
+        self.assertIn("23 probe grid(s)", proc_grids.stdout)
 
         proc_chk_t3 = subprocess.run(
             [

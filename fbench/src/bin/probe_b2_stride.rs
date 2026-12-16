@@ -932,7 +932,12 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut fh = match OpenOptions::new().create(true).append(true).open(&out_file) {
+    let mut fh = match OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&out_file)
+    {
         Ok(f) => f,
         Err(e) => {
             eprintln!("probe_b2_stride: open {}: {e}", out_file.display());

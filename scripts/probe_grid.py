@@ -1087,7 +1087,7 @@ def validate_all_probe_grids(
     grids: dict[str, dict[str, Any]] = {}
     covered_classes: set[str] = set()
 
-    yaml_files = sorted(probes_dir.glob("*.yaml"))
+    yaml_files = sorted(probes_dir.rglob("*.yaml"))
     if not yaml_files:
         return {}, [f"no probe grid YAML files found under {probes_dir}"]
 
