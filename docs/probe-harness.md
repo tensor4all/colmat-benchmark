@@ -66,13 +66,15 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **9 grids** are wired:
+  records for this grid end-to-end today. Currently **11 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
   - `C-contract.yaml` (`probe: backend-contract`, entrypoint `scripts/probe_c.py`, binary `probe_c`, counting/CI-safe)
   - `M-machine-state.yaml` (`probe: machine-state`, entrypoint `scripts/probe_m.py`, binary `probe_m`)
   - `B2-stride-sensitivity.yaml` (`probe: trsm-gemm-stride-aliasing`, entrypoint `scripts/probe_b2.py`, binary `probe_b2`)
+  - `b2-stride/B2-stride-270.yaml` (`probe: stride-sensitivity-270`, entrypoint `scripts/probe_b2_stride.py`, binary `probe_b2_stride`)
+  - `b2-stride/B2-trsm-upanel-234.yaml` (`probe: trsm-upanel-stride-aliasing-234`, entrypoint `scripts/probe_b2_stride.py`, binary `probe_b2_stride`)
   - `T1-team-sync.yaml` (`probe: team-sync-overhead`, entrypoint `scripts/probe_t1.py`, binary `probe_t1`)
   - `T1c-team-contention.yaml` (`probe: team-sync-contention`, entrypoint `scripts/probe_t1c.py`, binary `probe_t1c`)
   - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
