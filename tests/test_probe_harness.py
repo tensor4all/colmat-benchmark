@@ -1634,7 +1634,8 @@ class TestDeclaredProbeGrids(unittest.TestCase):
         self.assertEqual(plan["mode"], "timing")
         self.assertFalse(plan["ci_eligible"])
         self.assertTrue(plan["requires_idle_gate"])
-        self.assertEqual(plan["placement"], "declared")
+        # evo2-zen5-16c-smt-off is recorded inside evo2 Slurm jobs (#246).
+        self.assertEqual(plan["placement"], "allocated")
         self.assertEqual(plan["cpu_sets"]["8"]["measured"], "0-7")
         self.assertEqual(plan["frequency"]["min_freq_khz"], 2_850_000)
         self.assertEqual(plan["frequency"]["observers"]["8"]["cpus"], list(range(8, 16)))
