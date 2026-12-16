@@ -161,7 +161,12 @@ ohk_combo() {
         --reps "$OHK_REPS" --aa "$OHK_AA" --prime-ms "$OHK_PRIME_MS")
     if [ "$OHK_DRY" = 1 ]; then
         ohk_vendor "$vendor" plan || return 2
-        ohk_plan "cd $OHK_CHECKOUT && $(printf '%q ' "${argv[@]}")$*"
+        # Plain words, not `printf %q`: every value is a controlled token (suite id, vendor, thread
+        # list, path) with no space in it, and the plan is meant to be read, not pasted.
+        local line
+        line=${argv[*]}
+        [ $# -gt 0 ] && line="$line $*"
+        ohk_plan "cd $OHK_CHECKOUT && $line"
         return 0
     fi
     ohk_vendor "$vendor" || return $?

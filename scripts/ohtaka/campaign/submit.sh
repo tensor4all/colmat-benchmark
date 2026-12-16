@@ -137,7 +137,7 @@ judge_smoke() {
 
 # submit <queue> [dependency] -- one sbatch, then the TimeLimit as its own scontrol command.
 submit() {
-    local q=$1 dep=${2:-} co id part wall rcs
+    local q=$1 dep=${2:-} co id part wall
     co=$(checkout_of "$q")
     part=$(queue_partition "$q")
     wall=$(queue_walltime "$q")
@@ -165,7 +165,6 @@ submit() {
         fi
     fi
     echo "  judge it once, when it ends: sacct -j $id --format=JobID,State,Elapsed,ExitCode"
-    LAST_ID=$id
 }
 
 # --- dry run ---------------------------------------------------------------------------------------
@@ -226,10 +225,10 @@ if printf '%s\n' "${WANTED[@]}" | grep -qx -e cpu-1 -e cpu-2 -e fat-1; then
         printf '%s\n' "$verdicts"
         die "a smoke job did not complete successfully: not submitting the batch queues"; }
     printf '%s\n' "$verdicts"
-    ok=""; wait=""
+    wait=""
     for id in "${SMOKE_IDS[@]}"; do
         case $(printf '%s\n' "$verdicts" | awk -v id="$id" '$2 == id { print $1 }') in
-        ok) ok="$ok $id" ;;
+        ok) ;;
         wait) wait="$wait:$id" ;;
         *) die "no verdict for smoke job $id" ;;
         esac
