@@ -191,7 +191,7 @@ class TestGridParsing(unittest.TestCase):
             "evo2-zen5-16c", [1, 2, 4, 8], grid=grid, root=ROOT
         )
         self.assertEqual(placement_evo2, "declared")
-        self.assertEqual(sets_evo2["1"]["measured"], "0")
+        self.assertEqual(sets_evo2["1"]["measured"], "1")
         self.assertEqual(sets_evo2["2"]["measured"], "0-1")
         self.assertEqual(sets_evo2["4"]["measured"], "0-3")
         self.assertEqual(sets_evo2["8"]["measured"], "0-7")
