@@ -87,19 +87,22 @@ post-measurement power drift occurs, which exits `2`):
   `data/results/`, a `post` failure exits `2` and prints a warning; any run directory written by
   that job is tainted and **must be discarded manually** (never committed or published).
 - **Walltime (`perf` 30-minute ceiling)**: `SLURM_TIMELIMIT` is not exported to the batch
-  environment, so both templates call `evo2_export_timelimit`, which takes the job's own
-  `TimeLimit` from `scontrol show job -o` (what `sbatch --time` actually requested, not the
-  templates' `#SBATCH -t` default) and exports it as `SLURM_TIMELIMIT`. When it cannot be read the
-  check falls back to `SLURM_JOB_START_TIME`/`SLURM_JOB_END_TIME` and then `squeue -j`, and fails
-  closed if none of them states a limit.
+  environment, so the wrapper calls `evo2_export_timelimit` from `evo2_check_slurm_and_partition`
+  (after `SLURM_JOB_ID` is validated, so line 1 of the job log stays the `evo2 job init:` line),
+  which takes the job's own `TimeLimit` from `scontrol show job -o` (what `sbatch --time` actually
+  requested, not the templates' `#SBATCH -t` default) and exports it as `SLURM_TIMELIMIT`. When it
+  cannot be read (`scontrol` missing or failing) the check falls back to
+  `SLURM_JOB_START_TIME`/`SLURM_JOB_END_TIME` and then `squeue -j`, and fails closed if none of them
+  states a limit.
 - **Placement (`PINNED_PLACEMENT`)**: read from the profile the job records under, through the same
   toolkit descriptor `scripts/record_run.py` uses (`benchmarks/profiles.yaml`, including the profiles
-  it names bare from `campaign-toolkit`); the wrapper holds no value of its own. An ambient
-  `PINNED_PLACEMENT` that contradicts the profile is refused before the build (exit `2`), as
-  `record_run.apply_placement` refuses it, never silently overridden. What the profile declares is
-  then what the rows get (`declared`: `taskset` to the row's list; `allocated`: `srun --ntasks=1
-  --cpus-per-task=<N> --exact` via `benchmarks/scripts/pinned.sh`), and it is printed as
-  `evo2 placement: profile=... placement=...` in the job log.
+  it names bare from `campaign-toolkit`); the wrapper holds no value of its own, and a `placement`
+  outside `campaign_toolkit.allocation.PLACEMENTS` is refused (exit `2`) instead of reaching
+  `record_run.py`. An ambient `PINNED_PLACEMENT` that contradicts the profile is refused before the
+  build (exit `2`), as `record_run.apply_placement` refuses it, never silently overridden. What the
+  profile declares is then what the rows get (`declared`: `taskset` to the row's list; `allocated`:
+  `srun --ntasks=1 --cpus-per-task=<N> --exact` via `benchmarks/scripts/pinned.sh`), and it is
+  printed as `evo2 placement: profile=... placement=...` in the job log.
 - **Idle gate on allocated CPUs**: `benchmarks/scripts/idle_cpus.py check` runs against
   `Cpus_allowed_list` from `/proc/self/status`; a busy host exits `75`, unexpected `idle_cpus.py`
   errors (exit status other than `0`/`1`) fail closed with exit `2`, and

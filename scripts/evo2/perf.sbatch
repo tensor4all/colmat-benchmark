@@ -33,8 +33,4 @@ evo2_locate_common() {
 EVO2_COMMON_SH=$(evo2_locate_common)
 # shellcheck source=scripts/evo2/common.sh
 source "$EVO2_COMMON_SH"
-# Slurm does not export a job's time limit to the batch environment: take the allocation's own
-# TimeLimit from scontrol so the perf 30-minute ceiling is judged on what was actually requested
-# (`sbatch --time` overrides the `#SBATCH -t` below) instead of on the template's default.
-evo2_export_timelimit
 evo2_run_job perf "$@"

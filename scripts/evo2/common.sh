@@ -36,9 +36,9 @@
 #   EVO2_TIME_LIMIT       walltime override checked against perf's 30-minute ceiling
 #   EVO2_DISABLE_SQUEUE   set to 1 in offline tests to avoid invoking squeue
 
+EVO2_PERF_MAX_WALLTIME_SEC=1800
 # Matched with `grep -Eqi`: the live evo2 prints `AMD RYZEN AI MAX+ 395 w/ Radeon 8060S` (step
 # p62.1, 2026-12-16), while other boots print the mixed-case form, so the case must not decide.
-EVO2_PERF_MAX_WALLTIME_SEC=1800
 EVO2_EXPECTED_CPU_REGEX='^model name[[:space:]]*:.*Ryzen AI MAX\+ 395'
 # 3000000 kHz cap observed on evo2-zen5-16c-smt-off (benchmarks/profiles.yaml:64-78);
 # re-verify on live evo2 once Slurm is configured (docs/evo2-slurm.md).
@@ -293,6 +293,9 @@ evo2_check_slurm_and_partition() {
 
     [[ -n "${SLURM_JOB_ID:-}" ]] || evo2_die "SLURM_JOB_ID is unset: evo2 jobs must run inside a Slurm allocation (never outside Slurm)"
     [[ "$SLURM_JOB_ID" =~ ^[0-9A-Za-z_.-]+$ ]] || evo2_die "SLURM_JOB_ID='$SLURM_JOB_ID' contains invalid characters"
+    # The job id is validated above before it is handed to scontrol, and the read happens here (not in
+    # the .sbatch templates) so the job's own log line 1 stays `evo2 job init: ...`.
+    evo2_export_timelimit
 
     EVO2_EFFECTIVE_MODE=$mode
     if [[ "$mode" == "perf" ]]; then
@@ -335,7 +338,10 @@ evo2_export_timelimit() {
     fi
     [[ -n "${SLURM_JOB_ID:-}" ]] || return 0
     command -v scontrol >/dev/null 2>&1 || return 0
-    limit=$(scontrol show job -o "$SLURM_JOB_ID" 2>/dev/null | tr ' ' '\n' | sed -n 's/^TimeLimit=//p' | head -n 1)
+    # `|| true`: a failing scontrol (no such job, slurmctld error, stale record) must leave the
+    # variable unset so the fail-closed chain below (SLURM_JOB_START_TIME/END_TIME, then squeue)
+    # decides, instead of taking the whole job down with a bare exit 1 and empty stderr.
+    limit=$(scontrol show job -o "$SLURM_JOB_ID" 2>/dev/null | tr ' ' '\n' | sed -n 's/^TimeLimit=//p' | head -n 1) || true
     limit=$(evo2_trim "$limit")
     [[ -n "$limit" ]] || return 0
     export SLURM_TIMELIMIT="$limit"
@@ -510,12 +516,13 @@ evo2_resolve_placement() {
     declared=$("$python_bin" - "$checkout" "$profile" <<'PY'
 import sys
 
-from campaign_toolkit import descriptor
+from campaign_toolkit import allocation, descriptor
 
 descriptor.set_root(sys.argv[1])
 for declared in descriptor.current().profiles():
     if declared.get("name") == sys.argv[2]:
-        print(declared.get("placement", "allocated"))
+        value = declared.get("placement", "allocated")
+        print(value if value in allocation.PLACEMENTS else f"BAD:{value}")
         break
 else:
     raise SystemExit(f"profile {sys.argv[2]!r} is not declared by {sys.argv[1]}")
@@ -523,6 +530,9 @@ PY
 ) || evo2_die "cannot read the placement of profile '$profile' from $checkout/benchmarks/profiles.yaml"
     declared=$(evo2_trim "$declared")
     [[ -n "$declared" ]] || evo2_die "cannot read the placement of profile '$profile' from $checkout/benchmarks/profiles.yaml"
+    if [[ "$declared" == "BAD:"* ]]; then
+        evo2_die "profile '$profile' declares placement '${declared#BAD:}' in $checkout/benchmarks/profiles.yaml, which is not in campaign_toolkit.allocation.PLACEMENTS"
+    fi
     if [[ -n "${PINNED_PLACEMENT:-}" && "$PINNED_PLACEMENT" != "$declared" ]]; then
         evo2_die "PINNED_PLACEMENT=$PINNED_PLACEMENT is refused on evo2 Slurm jobs: profile '$profile' declares placement: $declared (benchmarks/profiles.yaml decides the placement, the wrapper only reads it)"
     fi
