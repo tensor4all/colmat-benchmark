@@ -54,6 +54,17 @@ evo2_run_probe_job() {
         extra_args=("$@")
     fi
 
+    local out_real home_real workers_real
+    out_real=$(realpath -m -- "$out_dir")
+    home_real=$(realpath -m -- "${HOME:-/nonexistent}")
+    workers_real=$(realpath -m -- "$home_real/projects/workers")
+    if [[ "$out_real" == "$workers_real" || "$out_real" == "$workers_real"/* ]]; then
+        evo2_die "refusing out_dir inside a worker slot: $out_real (workers root $workers_real)"
+    fi
+    if [[ "$out_real" == */target/probes || "$out_real" == */target/probes/* ]]; then
+        evo2_die "refusing out_dir inside target/probes: $out_real; pass a campaign result directory outside the checkout"
+    fi
+
     local host_root=${EVO2_HOST_ROOT:-/}
     local python_bin=${EVO2_PYTHON:-python3}
     local mode="bench"

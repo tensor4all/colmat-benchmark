@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
@@ -22,6 +23,28 @@ import probe_record  # noqa: E402
 B1_YAML = ROOT / "benchmarks" / "probes" / "B1-cache-blocking.yaml"
 B2_270_YAML = ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-stride-270.yaml"
 B2_UPANEL_YAML = ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-trsm-upanel-234.yaml"
+
+
+def _make_fake_evo2_root(root: pathlib.Path, *, cpus: int = 16) -> pathlib.Path:
+    (root / "proc" / "self").mkdir(parents=True, exist_ok=True)
+    (root / "proc" / "cpuinfo").write_text(
+        "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n", encoding="utf-8"
+    )
+    (root / "proc" / "self" / "status").write_text("Cpus_allowed_list:\t0-15\n", encoding="utf-8")
+    cpu_root = root / "sys" / "devices" / "system" / "cpu"
+    (cpu_root / "cpufreq").mkdir(parents=True, exist_ok=True)
+    (cpu_root / "smt").mkdir(parents=True, exist_ok=True)
+    (cpu_root / "online").write_text(f"0-{cpus - 1}\n", encoding="utf-8")
+    (cpu_root / "smt" / "active").write_text("0\n", encoding="utf-8")
+    (cpu_root / "cpufreq" / "boost").write_text("0\n", encoding="utf-8")
+    for c in range(cpus):
+        cdir = cpu_root / f"cpu{c}" / "cpufreq"
+        cdir.mkdir(parents=True, exist_ok=True)
+        (cdir / "boost").write_text("0\n", encoding="utf-8")
+        (cdir / "scaling_max_freq").write_text("3000000\n", encoding="utf-8")
+        (cdir / "scaling_cur_freq").write_text("2990000\n", encoding="utf-8")
+        (cdir / "scaling_governor").write_text("performance\n", encoding="utf-8")
+    return root
 
 
 class TestB1PendingAndB2Grids(unittest.TestCase):
@@ -56,9 +79,72 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
         self.assertEqual(lds, {512, 520, 1023, 1024, 1025, 1032})
 
     def test_dry_run_both_b2_grids(self):
-        for gpath in (B2_270_YAML, B2_UPANEL_YAML):
-            rc = probe_b2_stride.main(["--grid", str(gpath), "--dry-run"], root=ROOT)
-            self.assertEqual(rc, 0)
+        with tempfile.TemporaryDirectory() as td:
+            host_root = _make_fake_evo2_root(pathlib.Path(td))
+            for gpath in (B2_270_YAML, B2_UPANEL_YAML):
+                rc = probe_b2_stride.main(
+                    ["--grid", str(gpath), "--dry-run"], root=ROOT, host_root=host_root
+                )
+                self.assertEqual(rc, 0)
+
+    def test_dry_run_fails_closed_when_power_telemetry_is_unreadable(self):
+        cases = (
+            ("governor", "governor", lambda cpu_root: (cpu_root / "cpu0" / "cpufreq" / "scaling_governor").unlink()),
+            ("boost", "boost", lambda cpu_root: [
+                (cpu_root / f"cpu{c}" / "cpufreq" / "boost").unlink() for c in range(16)
+            ] + [(cpu_root / "cpufreq" / "boost").unlink()]),
+            ("active MHz", "scaling_cur_freq", lambda cpu_root: (cpu_root / "cpu0" / "cpufreq" / "scaling_cur_freq").unlink()),
+            ("max MHz", "scaling_max_freq", lambda cpu_root: (cpu_root / "cpu0" / "cpufreq" / "scaling_max_freq").unlink()),
+        )
+        for label, needle, break_telemetry in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as td:
+                host_root = _make_fake_evo2_root(pathlib.Path(td))
+                cpu_root = host_root / "sys" / "devices" / "system" / "cpu"
+                break_telemetry(cpu_root)
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, needle):
+                    probe_b2_stride.main(
+                        ["--grid", str(B2_UPANEL_YAML), "--dry-run"],
+                        root=ROOT,
+                        host_root=host_root,
+                    )
+
+    def test_out_dir_refuses_target_probes_and_worker_slot_before_creating_dirs(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            bad_paths = (
+                ROOT / "target" / "probes" / "b2-refused-test-out",
+                td_path / "target" / "probes" / "b2-refused-test-out",
+                td_path / "projects" / "workers" / "w-test" / "out",
+            )
+            for bad in bad_paths:
+                with self.subTest(path=str(bad)):
+                    with self.assertRaises(probe_b2_stride.ProbeB2Error):
+                        probe_b2_stride.validate_out_dir(bad, root=ROOT, home=td_path)
+                    with self.assertRaises(probe_b2_stride.ProbeB2Error):
+                        probe_b2_stride.main(
+                            ["--grid", str(B2_UPANEL_YAML), "--dry-run", "--out", str(bad)],
+                            root=ROOT,
+                        )
+                    self.assertFalse(bad.exists())
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            with mock.patch.dict(
+                os.environ, {"HOME": td, "SLURM_JOB_ID": "4242"}, clear=False
+            ):
+                for bad in (
+                    ROOT / "target" / "probes" / "b2-refused-test-out",
+                    td_path / "projects" / "workers" / "w-test" / "out",
+                ):
+                    with self.subTest(main_path=str(bad)):
+                        with self.assertRaises(probe_b2_stride.ProbeB2Error):
+                            probe_b2_stride.main(
+                                ["--grid", str(B2_UPANEL_YAML), "--out", str(bad)], root=ROOT
+                            )
+                        self.assertFalse(bad.exists())
+                # No explicit --out: the old target/probes default is refused too.
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "target/probes"):
+                    probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML)], root=ROOT)
 
     def test_native_target_cpu_and_missing_slurm_refused(self):
         with self.assertRaises(probe_b2_stride.ProbeB2Error):
@@ -176,6 +262,27 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
 
 
 class TestEvo2ProbeSbatch(unittest.TestCase):
+    def test_probe_sbatch_refuses_worker_slot_and_target_probes_out_dir(self):
+        sbatch = ROOT / "scripts" / "evo2" / "probe.sbatch"
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": td}
+            for bad in (
+                td_path / "projects" / "workers" / "w-test" / "out",
+                td_path / "target" / "probes" / "out",
+            ):
+                with self.subTest(path=str(bad)):
+                    proc = subprocess.run(
+                        ["bash", str(sbatch), "scripts/probe_b2_stride.py", str(B2_UPANEL_YAML), str(bad)],
+                        cwd=str(ROOT),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("refusing out_dir", proc.stderr)
+                    self.assertFalse(bad.exists())
+
     def test_probe_sbatch_refuses_outside_slurm(self):
         sbatch = ROOT / "scripts" / "evo2" / "probe.sbatch"
         env = {k: v for k, v in os.environ.items() if not k.startswith("SLURM_")}

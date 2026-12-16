@@ -13,6 +13,10 @@ Fail-closed guarantees:
   - Runs every repetition set through `benchmarks/scripts/pinned.sh` and reads back `Cpus_allowed_list`.
   - Samples active-core frequency via `campaign_toolkit.frequency` during measurement and verifies
     `freq_active_peak_min_khz >= min_freq_khz` (default 2850000 kHz).
+  - Refuses an output directory inside the checkout's `target/probes` or inside a worker slot
+    (`~/projects/workers/...`) before creating any directory.
+  - Runs a fail-closed power/telemetry preflight (governor, boost, scaling_max_freq and
+    active-core scaling_cur_freq) for both `--dry-run` and real runs.
   - Validates every emitted `colmat-probe/1` record against `probe_record.validate_probe_record`
     and `probe_grid.check_record_against_grid` before promoting `records.jsonl`.
 """
@@ -45,6 +49,7 @@ import tune_sweep  # noqa: E402
 
 SCHEMA_PROBE_MANIFEST = "colmat-probe-run/1"
 DEFAULT_GRID = ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-stride-270.yaml"
+CPU_SYSFS = "sys/devices/system/cpu"
 
 
 class ProbeB2Error(RuntimeError):
@@ -66,6 +71,178 @@ def _parse_cpu_list(spec: str | None) -> list[int]:
         else:
             out.append(int(tok))
     return sorted(set(out))
+
+
+def _read_text_file(path: pathlib.Path) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text or None
+
+
+def _read_int_file(path: pathlib.Path) -> int | None:
+    text = _read_text_file(path)
+    if text is None:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _online_cpus(host_root: pathlib.Path) -> list[int]:
+    online_text = _read_text_file(host_root / CPU_SYSFS / "online")
+    if online_text:
+        try:
+            return _parse_cpu_list(online_text)
+        except ValueError:
+            return []
+    base = host_root / CPU_SYSFS
+    try:
+        return sorted(
+            int(p.name[3:])
+            for p in base.glob("cpu[0-9]*")
+            if p.name[3:].isdigit()
+        )
+    except OSError:
+        return []
+
+
+def preflight_power_telemetry(
+    *,
+    host_root: pathlib.Path | str = "/",
+    measured_cpus: list[int] | None = None,
+    profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fail closed unless governor, boost and active-core MHz can be read for measurement."""
+    root = pathlib.Path(host_root)
+    online = _online_cpus(root)
+    if not online:
+        raise ProbeB2Error(
+            f"power preflight: cannot determine online CPUs from {root / CPU_SYSFS / 'online'} "
+            "or cpuN directories"
+        )
+    gov_decl = ((profile or {}).get("power") or {}).get("governor") or "performance"
+    expected_governor = str(gov_decl).strip()
+    min_freq_khz = (profile or {}).get("min_freq_khz")
+
+    governors: dict[int, str] = {}
+    max_freqs: dict[int, int] = {}
+    for cpu in online:
+        cpf = root / CPU_SYSFS / f"cpu{cpu}" / "cpufreq"
+        gov = _read_text_file(cpf / "scaling_governor")
+        if gov is None:
+            raise ProbeB2Error(
+                f"power preflight: cannot read scaling_governor for CPU {cpu} at {cpf / 'scaling_governor'}"
+            )
+        if gov != expected_governor:
+            raise ProbeB2Error(
+                f"power preflight: CPU {cpu} scaling_governor={gov!r}, expected {expected_governor!r}"
+            )
+        governors[cpu] = gov
+        max_freq = _read_int_file(cpf / "scaling_max_freq")
+        if max_freq is None or max_freq <= 0:
+            raise ProbeB2Error(
+                f"power preflight: cannot read positive scaling_max_freq for CPU {cpu} at "
+                f"{cpf / 'scaling_max_freq'}"
+            )
+        if min_freq_khz is not None and max_freq < int(min_freq_khz):
+            raise ProbeB2Error(
+                f"power preflight: CPU {cpu} scaling_max_freq {max_freq} kHz is below the "
+                f"profile min_freq_khz {min_freq_khz} kHz"
+            )
+        max_freqs[cpu] = max_freq
+
+    per_cpu_boost = {
+        cpu: _read_text_file(root / CPU_SYSFS / f"cpu{cpu}" / "cpufreq" / "boost")
+        for cpu in online
+    }
+    if all(v is not None for v in per_cpu_boost.values()):
+        bad = [f"cpu{cpu}={v!r}" for cpu, v in per_cpu_boost.items() if v != "0"]
+        if bad:
+            raise ProbeB2Error(
+                "power preflight: CPU boost must be 0 on every online CPU; non-zero/invalid: "
+                + ", ".join(bad)
+            )
+        boost_decided_by = "per_cpu"
+    else:
+        whole_boost = _read_text_file(root / CPU_SYSFS / "cpufreq" / "boost")
+        if whole_boost is not None:
+            if whole_boost != "0":
+                raise ProbeB2Error(
+                    f"power preflight: whole-host cpufreq/boost={whole_boost!r}; boost must be 0"
+                )
+            boost_decided_by = "whole_host"
+        else:
+            no_turbo = _read_text_file(root / CPU_SYSFS / "intel_pstate" / "no_turbo")
+            if no_turbo is None:
+                raise ProbeB2Error(
+                    "power preflight: cannot read boost state (no per-CPU boost on every online "
+                    "CPU, no whole-host cpufreq/boost, no intel_pstate/no_turbo)"
+                )
+            if no_turbo != "1":
+                raise ProbeB2Error(
+                    f"power preflight: intel_pstate/no_turbo={no_turbo!r}; turbo must be disabled (1)"
+                )
+            boost_decided_by = "intel_pstate"
+
+    cpus = sorted(set(measured_cpus or []))
+    if not cpus:
+        raise ProbeB2Error("power preflight: no measured CPUs declared for active-core MHz telemetry")
+    not_online = [cpu for cpu in cpus if cpu not in online]
+    if not_online:
+        raise ProbeB2Error(
+            f"power preflight: measured CPU(s) {not_online} are not online (online={online})"
+        )
+    cur_freqs: dict[int, int] = {}
+    for cpu in cpus:
+        cpf = root / CPU_SYSFS / f"cpu{cpu}" / "cpufreq"
+        cur_freq = _read_int_file(cpf / "scaling_cur_freq")
+        if cur_freq is None or cur_freq <= 0:
+            raise ProbeB2Error(
+                f"power preflight: cannot read active-core MHz (scaling_cur_freq) for CPU {cpu} "
+                f"at {cpf / 'scaling_cur_freq'}"
+            )
+        cur_freqs[cpu] = cur_freq
+
+    return {
+        "governor": expected_governor,
+        "boost": {"disabled": True, "decided_by": boost_decided_by},
+        "max_freq_khz": {
+            "min": min(max_freqs.values()),
+            "max": max(max_freqs.values()),
+        },
+        "active_core_cur_freq_khz": cur_freqs,
+    }
+
+
+def validate_out_dir(
+    out_dir: pathlib.Path | str,
+    *,
+    root: pathlib.Path = ROOT,
+    home: pathlib.Path | str | None = None,
+) -> pathlib.Path:
+    """Refuse output paths inside checkout target/probes or a worker slot."""
+    resolved = pathlib.Path(out_dir).expanduser().resolve()
+    home_path = pathlib.Path(home).expanduser().resolve() if home is not None else pathlib.Path.home().resolve()
+    worker_root = home_path / "projects" / "workers"
+    if resolved == worker_root or worker_root in resolved.parents:
+        raise ProbeB2Error(
+            f"refusing --out {resolved}: it is inside a worker slot ({worker_root}); "
+            "write results to a campaign directory outside worker slots"
+        )
+    probes_root = (pathlib.Path(root).resolve() / "target" / "probes")
+    parts = resolved.parts
+    uses_target_probes = any(
+        parts[i] == "target" and parts[i + 1] == "probes" for i in range(len(parts) - 1)
+    )
+    if resolved == probes_root or probes_root in resolved.parents or uses_target_probes:
+        raise ProbeB2Error(
+            f"refusing --out {resolved}: it is inside target/probes ({probes_root}); "
+            "pass an explicit --out outside the checkout"
+        )
+    return resolved
 
 
 def _check_no_native_env(target_cpu: str | None) -> None:
@@ -459,7 +636,12 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    root: pathlib.Path = ROOT,
+    host_root: pathlib.Path | str = "/",
+) -> int:
     args = build_parser().parse_args(argv)
     grid_path = pathlib.Path(args.grid).resolve()
     grid = probe_grid.load_probe_grid(grid_path)
@@ -485,11 +667,34 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
             raise ProbeB2Error(f"undeclared primitive(s) {sorted(unknown)}; declared: {sorted(declared)}")
         cells = [c for c in cells if c["primitive"] in wanted]
 
+    profile_name = plan["profile"]
+    profile_obj = tune_sweep.resolve_profile(profile_name, root=root)
+    active_measured_cpus = sorted(
+        {
+            cpu
+            for w in plan["active_widths"]
+            for cpu in _parse_cpu_list(str(plan["cpu_sets"][str(w)]["measured"]))
+        }
+    )
+    explicit_out = pathlib.Path(args.out).expanduser() if args.out else None
     if args.dry_run:
+        if explicit_out is not None:
+            validate_out_dir(explicit_out, root=root)
+        preflight = preflight_power_telemetry(
+            host_root=host_root,
+            measured_cpus=active_measured_cpus,
+            profile=profile_obj,
+        )
         print(f"grid: {plan['grid_id']} ({grid_path})")
         print(
             f"class={plan['class']} probe={plan['probe']} profile={plan['profile']} "
             f"placement={plan['placement']} cells={len(cells)} candidates={len(grid['candidates'])}"
+        )
+        print(
+            f"power: governor={preflight['governor']} boost=0 "
+            f"(decided_by={preflight['boost']['decided_by']}) "
+            f"max_freq_khz={preflight['max_freq_khz']['min']}..{preflight['max_freq_khz']['max']} "
+            f"cur_freq_khz={preflight['active_core_cur_freq_khz']}"
         )
         for w in plan["active_widths"]:
             cs = plan["cpu_sets"][str(w)]
@@ -499,11 +704,6 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
     _check_no_native_env(args.target_cpu)
     slurm_job_id = _preflight_slurm_job_id(args.slurm_job_id)
 
-    harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
-    if harness_dirty and not args.allow_dirty:
-        raise ProbeB2Error("harness worktree is dirty; commit changes first or pass --allow-dirty")
-
-    profile_name = plan["profile"]
     cpu_set_info = plan["cpu_sets"]["1"]
     measured_cpus_spec = str(cpu_set_info["measured"])
     observer_cpus_spec = str(cpu_set_info.get("observer") or "")
@@ -513,18 +713,30 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
     placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"] or "declared"
     pinned_sh = root / "benchmarks" / "scripts" / "pinned.sh"
 
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = validate_out_dir(
+        explicit_out
+        if explicit_out is not None
+        else (root / "target" / "probes" / grid["id"] / f"{stamp}-j{slurm_job_id}"),
+        root=root,
+    )
+
+    harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
+    if harness_dirty and not args.allow_dirty:
+        raise ProbeB2Error("harness worktree is dirty; commit changes first or pass --allow-dirty")
+
+    preflight_power_telemetry(
+        host_root=host_root,
+        measured_cpus=active_measured_cpus,
+        profile=profile_obj,
+    )
+
     if placement_mode == "declared" and observer_cpus and hasattr(os, "sched_setaffinity"):
         try:
             os.sched_setaffinity(0, set(observer_cpus))
         except OSError:
             pass
 
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_dir = (
-        pathlib.Path(args.out).resolve()
-        if args.out
-        else (root / "target" / "probes" / grid["id"] / f"{stamp}-j{slurm_job_id}")
-    )
     attempts_dir = out_dir / "attempts"
     attempts_dir.mkdir(parents=True, exist_ok=True)
 
@@ -630,11 +842,20 @@ def main(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
     isa = raw_rows[0]["isa"]
     try:
         meta = probe_grid.collect_probe_host_metadata(isa=isa, profile_name=profile_name)
-        host_rec = meta["host"]
-        host_class = meta["host_class"]
-    except ImportError:
-        host_rec = {"model": os.uname().machine}
-        host_class = probe_record.derive_host_class(isa=isa, host=host_rec, profile=profile_name) or "x86_64-generic"
+    except Exception as exc:
+        raise ProbeB2Error(f"host metadata collection failed: {exc}") from exc
+    host_rec = meta["host"]
+    host_class = meta["host_class"]
+    power = host_rec.get("power") or {}
+    if (
+        not power.get("governor")
+        or not power.get("scaling_max_freq_khz")
+        or not ("cpufreq_boost" in power or "intel_no_turbo" in power)
+    ):
+        raise ProbeB2Error(
+            "host metadata is missing required governor/boost/scaling_max_freq telemetry: "
+            f"{power!r}"
+        )
 
     toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
     records = build_records(
