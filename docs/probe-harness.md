@@ -16,7 +16,7 @@ Every probe class shares **one flat record schema** (`colmat-probe/1`, a superse
 |---|---|
 | `scripts/probe_record.py` | `colmat-probe/1` schema, per-class validator, and read-only legacy readers for `colmat-tune/1` (#152) and `driver-bench/1` (#224) |
 | `scripts/probe_grid.py` | `colmat-probe-grid/1` parser/validator, execution planner (reusing `tune_sweep` and `campaign_toolkit`), and `check_record_against_grid` verifier |
-| `benchmarks/probes/*.yaml` | Declared YAML grids covering all 21 probe classes (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T3`, `T4`, `T4p`, `D`, `O`, `C`, `V`) |
+| `benchmarks/probes/**/*.yaml` | Declared YAML grids covering all 21 probe classes (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T3`, `T4`, `T4p`, `D`, `O`, `C`, `V`) |
 | `tests/test_probe_harness.py` | Fixed-input tests for schema validation, legacy readers, counting-probe CI discipline, and grid membership enforcement |
 
 ## Record schema: `colmat-probe/1`

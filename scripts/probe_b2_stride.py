@@ -704,6 +704,8 @@ def main(
         }
     )
     explicit_out = pathlib.Path(args.out).expanduser() if args.out else None
+    _check_no_native_env(args.target_cpu)
+
     if args.dry_run:
         if explicit_out is not None:
             validate_out_dir(explicit_out, root=root)
@@ -728,7 +730,6 @@ def main(
             print(f"  {w}T: cpus={cs['measured']} observer={cs['observer'] or '(none)'} ({cs['source']})")
         return 0
 
-    _check_no_native_env(args.target_cpu)
     slurm_job_id = _preflight_slurm_job_id(args.slurm_job_id)
 
     cpu_set_info = plan["cpu_sets"]["1"]
