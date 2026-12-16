@@ -105,10 +105,11 @@ fn group_to_signal(group: u32) -> Option<libc::pid_t> {
 
 /// Kill the harness's process group, which `run` made the group leader with `process_group(0)`.
 ///
-/// Not the external `kill` binary: on procps-ng 4.0.4 the `kill -KILL -<pgid>` form reached the kernel
-/// as `kill(-1, SIGKILL)` (auditd `a0=0xffffffff`, tensor4all/colmat-benchmark#291), which signals
-/// every process the user may signal. `killpg` takes the group as an integer, so no option parsing
-/// stands between the value and the syscall.
+/// Not the external `kill` binary: on evo the owner's auditd recorded the `kill -KILL -<pgid>` form
+/// arriving as `kill(-1, SIGKILL)` (`a0=0xffffffff`, tensor4all/colmat-benchmark#291), which signals
+/// every process the user may signal. That mangling did not reproduce on ubuntu-24.04 CI, so its
+/// cause is host-specific and unverified; `killpg` removes the argument parsing regardless, because
+/// it takes the group as an integer.
 fn kill_group(group: u32) {
     let Some(pgid) = group_to_signal(group) else {
         return;
@@ -552,8 +553,8 @@ fn cleanup_never_signals_the_own_group_or_init() {
 }
 
 /// The regression itself (#291): the cleanup must not go through an external `kill` process, whose
-/// argument parsing turned `-<pgid>` into `-1`. The literal is split so this assertion does not
-/// match its own text in the source it reads.
+/// argument parsing turned `-<pgid>` into `-1` on evo. The literal is split so this assertion does
+/// not match its own text in the source it reads.
 #[test]
 fn cleanup_spawns_no_external_kill() {
     let source = include_str!("child_cells.rs");
