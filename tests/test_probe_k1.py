@@ -279,6 +279,27 @@ class TestK1RecordBuilder(unittest.TestCase):
                 probe_k1.build_binary(ROOT)
             self.assertIn("target-cpu=native", str(cm.exception))
 
+    def test_build_overrides_lower_priority_cargo_rustflags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            binary = root / "target" / "release" / "probe_k1"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            with (
+                mock.patch.dict("os.environ", {
+                    "PATH": "/usr/bin",
+                    "RUSTFLAGS": "-C target-feature=+avx2",
+                    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C target-cpu=native",
+                    "CARGO_BUILD_RUSTFLAGS": "-C target-cpu=native",
+                }, clear=True),
+                mock.patch.object(probe_k1, "_cargo_exe", return_value="/usr/bin/cargo"),
+                mock.patch.object(probe_k1.subprocess, "run") as run,
+            ):
+                self.assertEqual(probe_k1.build_binary(root), binary)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"], "")
+            self.assertNotIn("RUSTFLAGS", env)
+
     def test_pending_grid_refuses_records_through_cli_validator(self):
         raw_sets = {rep: _raw_set("f64") for rep in range(self.grid["repetitions"]["sets"])}
         rec = probe_k1.build_probe_record(

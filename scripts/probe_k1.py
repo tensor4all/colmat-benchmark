@@ -341,6 +341,9 @@ def build_binary(root: pathlib.Path = ROOT) -> pathlib.Path:
                 f"ERROR: {var} names target-cpu=native; K1 must use runtime ISA dispatch, not a native build"
             )
         env.pop(var, None)
+    # Cargo takes the first rustflags source that is set, even if empty.
+    # The encoded env var outranks target-specific env/config and build.rustflags.
+    env["CARGO_ENCODED_RUSTFLAGS"] = ""
     cargo = _cargo_exe()
     env["PATH"] = str(pathlib.Path(cargo).parent) + os.pathsep + env.get("PATH", "")
     subprocess.run(

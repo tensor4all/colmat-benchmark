@@ -51,6 +51,7 @@ mod imp {
     use std::ptr::null;
     use std::time::{Duration, Instant};
 
+    const PAGE_STEP: usize = 4096;
     const FLAGS_ACCUM: usize = 1 << 0;
     const FLAGS_CPLX: usize = 1 << 62;
     const GEMM_KC: usize = 512;
@@ -302,10 +303,10 @@ mod imp {
         fn new(elems: usize, elem_size: usize) -> Result<Self, String> {
             let bytes = elems
                 .checked_mul(elem_size)
-                .and_then(|b| b.checked_add(4096))
+                .and_then(|b| b.checked_add(PAGE_STEP))
                 .ok_or_else(|| "buffer size overflow".to_string())?;
-            let bytes = bytes.next_multiple_of(4096);
-            let layout = Layout::from_size_align(bytes, 4096)
+            let bytes = bytes.next_multiple_of(PAGE_STEP);
+            let layout = Layout::from_size_align(bytes, PAGE_STEP)
                 .map_err(|e| format!("invalid buffer layout: {e}"))?;
             let ptr = unsafe { alloc_zeroed(layout) };
             if ptr.is_null() {
@@ -317,6 +318,13 @@ mod imp {
                 elems,
                 elem_size,
             })
+        }
+
+        fn prefault_zeroed(&mut self) {
+            for offset in (0..self.elems * self.elem_size).step_by(PAGE_STEP) {
+                // A store backs the page with writable memory; a read could use the shared zero page.
+                unsafe { self.ptr.add(offset).write_volatile(0) };
+            }
         }
 
         fn seed(&mut self, dtype: Dtype, offset: usize) {
@@ -634,13 +642,6 @@ mod imp {
         ghz_post: Option<f64>,
     }
 
-    fn spin(d: Duration) {
-        let t = Instant::now();
-        while t.elapsed() < d {
-            black_box(());
-        }
-    }
-
     /// Measure with an already-calibrated batch size. Separated from the batch
     /// calibration so unit tests can drive it with a stub cycle counter.
     fn measure_with_counter(
@@ -651,7 +652,15 @@ mod imp {
         prime_ms: u64,
         mut batch: impl FnMut(usize),
     ) -> Measurement {
-        spin(Duration::from_millis(prime_ms));
+        if prime_ms > 0 {
+            let start = Instant::now();
+            loop {
+                batch(reps);
+                if start.elapsed() >= Duration::from_millis(prime_ms) {
+                    break;
+                }
+            }
+        }
         if samples == 0 {
             panic!("samples must be > 0");
         }
@@ -852,7 +861,8 @@ mod imp {
                 (c_elems, tiles, ldc)
             }
         };
-        let c = Buf::new(c_elems, elem)?;
+        let mut c = Buf::new(c_elems, elem)?;
+        c.prefault_zeroed();
         Ok(Prepared {
             a,
             a_panels,
@@ -1399,6 +1409,27 @@ mod imp {
             let (q1, med, q3) = m.fpc_q.unwrap();
             assert!(q1 <= med && med <= q3);
             assert_eq!(m.perf_reject, None);
+        }
+
+        #[test]
+        fn prime_runs_case_batches_outside_the_recorded_samples() {
+            for prime_ms in [0, 1] {
+                let mut stub = StubCounter {
+                    samples: vec![(1200, 600.0); 4],
+                    next: 0,
+                };
+                let mut calls = 0;
+                let measurement = measure_with_counter(&mut stub, 1000.0, 2, 4, prime_ms, |reps| {
+                    assert_eq!(reps, 2);
+                    calls += 1;
+                });
+                assert_eq!(stub.next, 4);
+                assert_eq!(measurement.ns_per_call, vec![300.0; 4]);
+                assert_eq!(calls > 4, prime_ms > 0);
+                if prime_ms == 0 {
+                    assert_eq!(calls, 4);
+                }
+            }
         }
 
         #[test]
