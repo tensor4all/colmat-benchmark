@@ -88,7 +88,8 @@ of `t4a-private-gemm-x86` at run time and times one microkernel call on pre-pack
 `l1`, `l2`, `cstream` and `ccold` (the residencies of `colmat-rs#278`) for `f64`, `f32` and
 `c64`; these values supersede §3 of the design for K1 residency only. Besides the standard timing block each record carries `flop_per_cycle` (median/Q1/Q3
 from the cycle counter samples), `cycles_source`, `kc`, `mr`, `ldc` and the kernel table/crate
-identity.
+identity. Sets must use the same cycle source to be pooled; `cycle_measurements_by_set`
+records each set's source and before/after calibration in GHz (null for PMU samples).
 Active-core frequency is sampled during the measurement from the profile's observer CPUs, records
 are written under `attempts/` and promoted only after `pinned.sh` accepts the run, and the
 `target/campaign.lock` is held across the build and timing.

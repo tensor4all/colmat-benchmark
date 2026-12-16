@@ -377,7 +377,7 @@ def build_probe_record(
     raws = [raw_sets[r] for r in reps]
     first = raws[0]
     for raw in raws[1:]:
-        for key in ("kernel", "isa", "kc", "ldc", "table"):
+        for key in ("kernel", "isa", "kc", "ldc", "table", "cycles_source"):
             if raw.get(key) != first.get(key):
                 raise ValueError(f"raw sets disagree on {key}: {first.get(key)!r} vs {raw.get(key)!r}")
 
@@ -473,8 +473,15 @@ def build_probe_record(
         "flop_per_cycle": flop_per_cycle,
         "fpc_samples": fpc_samples,
         "cycles_source": first["cycles_source"],
-        "clock_ghz_pre": first.get("ghz_pre"),
-        "clock_ghz_post": first.get("ghz_post"),
+        "cycle_measurements_by_set": [
+            {
+                "set": rep,
+                "cycles_source": raw["cycles_source"],
+                "clock_ghz_pre": raw.get("ghz_pre"),
+                "clock_ghz_post": raw.get("ghz_post"),
+            }
+            for rep, raw in zip(reps, raws, strict=True)
+        ],
         "kernel_crate": context.get("kernel_crate"),
         "revisions_note": context.get("revisions_note"),
     }

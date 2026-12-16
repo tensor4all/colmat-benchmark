@@ -192,6 +192,24 @@ class TestK1RecordBuilder(unittest.TestCase):
         self.assertAlmostEqual(rec["flop_per_cycle"]["q1"], expected_fpc)
         self.assertAlmostEqual(rec["timing"]["median_ns"], 5000.0)
 
+    def test_cycle_source_must_match_and_calibration_is_kept_per_set(self):
+        raw_sets = {
+            rep: dict(_raw_set("f64"), cycles_source="add-chain", ghz_pre=ghz, ghz_post=ghz)
+            for rep, ghz in enumerate((2.0, 2.1, 2.0, 2.0, 2.0))
+        }
+        kwargs = dict(grid=self.grid, cell=self.cell, candidate=self.cand,
+                      raw_sets=raw_sets, context=_context())
+        record = probe_k1.build_probe_record(**kwargs)
+        self.assertIsNotNone(record["flop_per_cycle"])
+        self.assertEqual(record["cycle_measurements_by_set"], [
+            {"set": rep, "cycles_source": "add-chain",
+             "clock_ghz_pre": raw["ghz_pre"], "clock_ghz_post": raw["ghz_post"]}
+            for rep, raw in raw_sets.items()
+        ])
+        raw_sets[1]["cycles_source"] = "perf_event_open"
+        with self.assertRaisesRegex(ValueError, "raw sets disagree on cycles_source"):
+            probe_k1.build_probe_record(**kwargs)
+
     def test_f32_and_c64_cover_avx2_and_avx512_records(self):
         cases = [
             ("f32", 24, 4, 216, "avx2-f32-256-24x4", "avx2", 24),
