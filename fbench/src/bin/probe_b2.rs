@@ -307,6 +307,8 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            // The output operand (C for gemm, X for trsm) is m x n with the candidate's padding.
+            let out_layout = MatrixLayout::new(cell.m, cell.n, cell.order, cand.ld_pad);
             let samples_json: Vec<String> = samples.iter().map(|v| v.to_string()).collect();
             let res_json = if residual.is_finite() {
                 format!("{residual:e}")
@@ -318,7 +320,7 @@ fn main() -> ExitCode {
                     "{{\"primitive\":{},\"dtype\":\"f64\",\"m\":{},\"n\":{},\"k\":{},",
                     "\"order\":{},\"group\":{},\"candidate\":{},\"knob_value\":{},",
                     "\"layout_class\":{},\"width_requested\":1,\"width_effective\":1,",
-                    "\"isa\":{},\"strides\":{},\"row_stride\":1,\"col_stride\":{},",
+                    "\"isa\":{},\"strides\":{},\"row_stride\":{},\"col_stride\":{},",
                     "\"rep\":{},\"passed\":{},\"residual\":{},\"samples_ns\":[{}]}}"
                 ),
                 js(&cell.primitive),
@@ -332,7 +334,8 @@ fn main() -> ExitCode {
                 js(&cand.layout_class),
                 js(&isa),
                 strides_json,
-                cell.m + cand.ld_pad,
+                out_layout.row_stride,
+                out_layout.col_stride,
                 rep,
                 passed,
                 res_json,

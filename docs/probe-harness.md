@@ -106,6 +106,13 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   mask (from `--sysfs-root`'s L3 topology) and the masks, observers and whether close and spread
   differ are recorded under `placement_policy_cpu_sets` in the manifest. A host with one L3 domain
   is refused. The process's reported `Cpus_allowed_list` must equal the mask on every rep.
+- **Expected set = the grid.** A candidate may declare `targets: [...]` (only those primitives/drivers)
+  and `min_width: N`; `expand_probe_cells` applies them, and each cell expects back exactly its own
+  candidates. `M-machine-state` uses this to declare the pairs `probe_m` measures: `after-leader-gemm`
+  and `after-member-gemm` only on `scalar_after_gemm` (the latter from 2T on, a 1T team has no
+  member), `first-call` only on `first_call_gemm`. The cell key includes `order`.
+- `probe_d` sweeps one constant per driver: `LltParams::block_size` for `llt`, and for `lu`
+  `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
 - `--binary` needs `--colmat-rev` (or `--colmat-checkout`); `--allow-dirty` waives only the
   dirty-revision refusal of the validator, not the rest of it.
 

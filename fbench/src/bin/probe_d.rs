@@ -54,8 +54,8 @@ fn run_llt_candidate(
     let mut a = a_orig.clone();
 
     let mut params = <llt_factor::LltParams as Auto<f64>>::auto();
+    // One constant (#284): only `block_size` moves; `recursion_threshold` stays at its default.
     params.block_size = cand.block_size;
-    params.recursion_threshold = params.recursion_threshold.min(cand.block_size);
     let spec = Spec::new(params);
     let req = llt_factor::cholesky_in_place_scratch::<f64>(n, ParShape::Seq, spec);
     let scratch_bytes = req.size_bytes();
@@ -127,8 +127,9 @@ fn run_lu_candidate(
     let mut perm_inv = vec![0usize; n];
 
     let mut params = <lu_factor::PartialPivLuParams as Auto<f64>>::auto();
+    // One constant (#284): colmat's partial-pivoting LU blocks by `recursion_threshold` (its
+    // `block_size` field is not read by `lu_in_place`), so that is the only field swept here.
     params.recursion_threshold = cand.block_size;
-    params.block_size = cand.block_size;
     let spec = Spec::new(params);
     let req = lu_factor::lu_in_place_scratch::<usize, f64>(n, n, ParShape::Seq, spec);
     let scratch_bytes = req.size_bytes();
@@ -361,7 +362,7 @@ fn main() -> ExitCode {
             };
             let line = format!(
                 concat!(
-                    "{{\"driver\":{},\"dtype\":\"f64\",\"m\":{},\"n\":{},\"k\":null,",
+                    "{{\"driver\":{},\"dtype\":\"f64\",\"m\":{},\"n\":{},\"k\":null,\"order\":\"f\",",
                     "\"group\":{},\"candidate\":{},\"knob_value\":{},\"layout_class\":\"col-major\",",
                     "\"width_requested\":1,\"width_effective\":1,\"isa\":{},\"strides\":{},",
                     "\"row_stride\":1,\"col_stride\":{},\"scratch_bytes\":{},",

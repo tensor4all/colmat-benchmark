@@ -271,7 +271,7 @@ class TestFailedCellsReported(unittest.TestCase):
         self.assertEqual(good, [])
         reasons = {(f["candidate"], f["reason"].split(" (")[0]) for f in bad}
         self.assertEqual(reasons, {("pad-0", "correctness check failed"), ("pad-8", "no row emitted")})
-        self.assertTrue(all(f["cell_id"] == "trsm/f64/m512n16k512/1T" for f in bad))
+        self.assertTrue(all(f["cell_id"] == "trsm/f64/m512n16k512/order=f/1T" for f in bad))
 
     def test_drop_candidate_drops_every_rep_and_reports(self):
         grid, cells = _b2_cell()
@@ -455,3 +455,227 @@ class TestCompiledBinaryTruncatesOut(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------------
+# Second review (#284 at e6335d38): M end to end, probe_c failure path, order, sampler, T4p keys.
+# ---------------------------------------------------------------------------------------------
+
+# A stand-in for `probe_m` with the same (primitive, candidate) applicability as
+# `fbench/src/bin/probe_m.rs` (after_member_gemm only from width 2 on).
+FAKE_PROBE_M = textwrap.dedent(
+    """\
+    import json, sys
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    cands = [c.split(":") for c in args["--candidates"].split(",") if c]
+    rep = int(args["--rep"])
+    with open(args["--affinity-out"], "w") as fh:
+        cpus = [l.split(":", 1)[1].strip() for l in open("/proc/self/status") if l.startswith("Cpus_allowed_list")][0]
+        fh.write("placement: declared\\nCpus_allowed_list: %s\\n" % cpus)
+    ok = {("scalar_after_gemm", "clean"), ("scalar_after_gemm", "after_leader_gemm"),
+          ("first_call_gemm", "clean"), ("first_call_gemm", "first_call")}
+    with open(args["--out"], "w") as out:
+        for line in open(args["--cells-file"]):
+            prim, width = line.split()
+            width = int(width)
+            for name, kv in cands:
+                if (prim, kv) not in ok and not (prim == "scalar_after_gemm" and kv == "after_member_gemm" and width >= 2):
+                    continue
+                out.write(json.dumps({"primitive": prim, "dtype": "f64", "candidate": name, "knob_value": kv,
+                                      "width_requested": width, "width_effective": width,
+                                      "isa": "x86_64+avx2+fma", "rep": rep, "passed": True, "residual": 0.0,
+                                      "xinuse": 0, "upper_vector_dirty": False,
+                                      "samples_ns": [1000 + i for i in range(11)]}) + "\\n")
+    """
+)
+
+
+def _fake_measured_attempt(cmd, *, env, measured_cpus, observer_cpus, use_idle_gate, frequency_module=None,
+                           interval_s=None):
+    """Run the inner command of `pinned.sh CPUS -- CMD` under taskset; report a clean accepted window."""
+    if use_idle_gate:
+        cpus = cmd[2]
+        inner = cmd[cmd.index("--") + 1:]
+        cmd = ["taskset", "-c", cpus, *inner]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    report = {"pre_check": None, "post_check": None, "accepted_window_samples": 1,
+              **probe_runner.parse_pinned_guard("")}
+    samples = [{"timestamp": 0.0, "freq_khz": {str(c): 3_000_000 for c in measured_cpus}, "temp_max_c": None}]
+    return proc, report, samples
+
+
+class TestMachineStateEndToEnd(unittest.TestCase):
+    """`M-machine-state` through `run_timing_probe` -> `reconcile_attempt_rows` -> records."""
+
+    def _run_m(self, binary: str, widths: str = "1") -> tuple[int, dict, list[dict]]:
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        out = tmp / "run"
+        with mock.patch.object(probe_runner, "run_measured_attempt", _fake_measured_attempt), \
+                mock.patch.object(probe_runner.tune_sweep, "_git_rev_and_dirty", return_value=("1" * 40, False)), \
+                mock.patch.object(probe_runner.tune_sweep, "_collect_host_record",
+                                  return_value={"host_class": "x86_64-avx2-test-host", "power": {}}), \
+                mock.patch.object(probe_runner, "campaign_lock") as lock:
+            lock.return_value.__enter__.return_value = tmp / "lock"
+            rc = probe_runner.run_timing_probe(
+                "M", "probe_m", "M-machine-state.yaml",
+                ["--binary", binary, "--colmat-rev", "2" * 40, "--out", str(out), "--widths", widths,
+                 "--slurm-job-id", "4242", "--allow-host-mismatch", "--allow-boost", "--sets", "2",
+                 "--samples", "11", "--min-sample-ms", "0", "--max-samples", "13"],
+            )
+        manifest = json.loads((out / "manifest.json").read_text())
+        records = [json.loads(x) for x in (out / "records.jsonl").read_text().splitlines() if x.strip()]
+        return rc, manifest, records
+
+    def test_declared_grid_passes_with_probe_m_pairing(self):
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake = tmp / "probe_m"
+        fake.write_text("#!" + sys.executable + "\n" + FAKE_PROBE_M, encoding="utf-8")
+        fake.chmod(0o755)
+        rc, manifest, records = self._run_m(str(fake))
+        self.assertEqual(rc, 0)
+        self.assertEqual((manifest["status"], manifest["failed_cells"]), ("ok", []))
+        pairs = {(r["primitive"], r["candidate"]) for r in records}
+        self.assertEqual(pairs, {
+            ("scalar_after_gemm", "baseline-clean"), ("scalar_after_gemm", "after-leader-gemm"),
+            ("first_call_gemm", "baseline-clean"), ("first_call_gemm", "first-call"),
+        })
+
+    def test_real_probe_m_binary_if_built(self):
+        bin_path = _find_built_bin("probe_m")
+        if bin_path is None:
+            self.skipTest("probe_m binary not built in target/")
+        rc, manifest, records = self._run_m(str(bin_path))
+        self.assertEqual(rc, 0, manifest.get("failed_cells"))
+        self.assertEqual(manifest["failed_cells"], [])
+        self.assertEqual(len(records), 4)
+
+    def test_grid_declares_exactly_probe_m_pairs(self):
+        grid = probe_grid.load_probe_grid(PROBES_DIR / "M-machine-state.yaml")
+        got = {(c["primitive"], c["width_requested"], x["knob_value"])
+               for c in probe_grid.expand_probe_cells(grid) for x in c["candidates"]}
+        want = set()
+        for w in (1, 8):
+            want |= {("scalar_after_gemm", w, "clean"), ("scalar_after_gemm", w, "after_leader_gemm"),
+                     ("first_call_gemm", w, "clean"), ("first_call_gemm", w, "first_call")}
+        want.add(("scalar_after_gemm", 8, "after_member_gemm"))
+        self.assertEqual(got, want)
+
+    def test_candidate_targets_must_be_declared(self):
+        import yaml
+
+        raw = yaml.safe_load((PROBES_DIR / "M-machine-state.yaml").read_text())
+        raw["candidates"][1]["targets"] = ["no_such_target"]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "M.yaml"
+            p.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(probe_grid.ProbeGridError):
+                probe_grid.load_probe_grid(p)
+
+
+FAKE_PROBE_C = textwrap.dedent(
+    """\
+    import json, sys
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    mode = %r
+    with open(args["--out"], "w") as out:
+        if mode != "empty":
+            for i, line in enumerate(open(args["--cells-file"])):
+                kind, target, dtype, m, n, k, w, tol = line.rstrip("\\n").split("\\t")
+                out.write(json.dumps({"kind": kind, "target": target, "dtype": dtype, "m": int(m), "n": int(n),
+                                      "k": None if k == "null" else int(k), "width_requested": int(w),
+                                      "isa": "x86_64+avx2+fma", "passed": i != 0, "residual": 0.5 if i == 0 else 0.0}) + "\\n")
+    sys.exit(1)
+    """
+)
+
+
+class TestProbeCFailurePath(unittest.TestCase):
+    def _run(self, mode: str):
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake = tmp / "probe_c"
+        fake.write_text("#!" + sys.executable + "\n" + FAKE_PROBE_C % mode, encoding="utf-8")
+        fake.chmod(0o755)
+        out = tmp / "run"
+        with mock.patch.object(probe_runner.tune_sweep, "_git_rev_and_dirty", return_value=("1" * 40, False)):
+            with self.assertRaises(probe_runner.ProbeRunnerError):
+                probe_runner.run_counting_probe_c(
+                    ["--binary", str(fake), "--colmat-rev", "2" * 40, "--out", str(out)])
+        return json.loads((out / "manifest.json").read_text())
+
+    def test_failed_conformance_row_is_reported_not_lost(self):
+        manifest = self._run("rows")
+        self.assertEqual(manifest["status"], "failed")
+        self.assertEqual(manifest["binary_exit"], 1)
+        self.assertEqual(len(manifest["failed_cells"]), 1)
+        f = manifest["failed_cells"][0]
+        self.assertIn("conformance check failed", f["reason"])
+        self.assertEqual(f["candidate"], "conformance")
+        self.assertEqual(f["action"], "run_failed")
+
+    def test_exit_with_no_rows_still_writes_a_manifest(self):
+        manifest = self._run("empty")
+        self.assertEqual((manifest["status"], manifest["records_count"]), ("failed", 0))
+
+    def test_drop_policy_matches_c_rows_by_candidate(self):
+        grid = dict(probe_grid.load_probe_grid(PROBES_DIR / "C-contract.yaml"))
+        grid["correctness"] = dict(grid["correctness"], on_failure="drop_candidate_from_cell")
+        cells = probe_grid.expand_probe_cells(grid)[:2]
+        rows = [dict(target=c["primitive"] or c["driver"], dtype=c["dtype"], m=c["m"], n=c["n"], k=c["k"],
+                     order="f", width_requested=c["width_requested"], candidate="conformance") for c in cells]
+        failure = probe_runner._failure(probe_runner.cell_key(rows[0]), "conformance", None, "x")
+        kept, status, _ = probe_runner.apply_on_failure(grid, rows, [failure])
+        self.assertEqual((status, kept), ("partial", rows[1:]))
+
+
+class TestCellKeyOrderAndHelpers(unittest.TestCase):
+    def test_order_distinguishes_cells(self):
+        a = {"primitive": "gemm", "dtype": "f64", "m": 8, "n": 8, "k": 8, "order": "f", "width_requested": 1}
+        self.assertNotEqual(probe_runner.cell_key(a), probe_runner.cell_key(dict(a, order="c")))
+
+    def test_rows_without_order_need_a_single_order(self):
+        rows = [{"driver": "llt"}]
+        probe_runner.fill_row_order(rows, [{"order": "f"}])
+        self.assertEqual(rows[0]["order"], "f")
+        with self.assertRaises(probe_runner.ProbeRunnerError):
+            probe_runner.fill_row_order([{"driver": "llt"}], [{"order": "f"}, {"order": "c"}])
+
+    def test_t4p_cpu_sets_keyed_by_candidate_name(self):
+        grid = probe_grid.load_probe_grid(PROBES_DIR / "T4p-placement-policy.yaml")
+        grid = dict(grid, candidates=[dict(c, name=f"arm-{c['name']}") for c in grid["candidates"]])
+        sets = probe_runner.t4p_policy_cpu_sets(2, [0, 1], [list(range(8)), list(range(8, 16))])
+        out = probe_runner.t4p_candidate_cpu_sets(grid, 2, sets)
+        self.assertEqual(out["2:arm-spread"]["measured"], "0,8")
+        self.assertEqual(out["2:arm-close"]["measured"], "0-1")
+        self.assertNotIn("2:spread", out)
+
+
+class _PublicOnlySampler:
+    """Only the public surface of `campaign_toolkit.frequency.Sampler`; private access fails."""
+
+    __slots__ = ("observer", "interval", "samples", "pin_error", "stopped", "resets")
+
+    def __init__(self):
+        self.observer, self.interval, self.samples = (0,), 0.05, []
+        self.pin_error, self.stopped, self.resets = None, False, 0
+
+    def reset_window(self):
+        self.resets += 1
+        self.samples.clear()
+
+    def take(self):
+        self.samples.append({"timestamp": 0.0, "freq_khz": {"0": 3_000_000}, "temp_max_c": None})
+
+    def stop(self):
+        self.stopped = True
+        return self
+
+
+class TestUnpinnedGatePublicSampler(unittest.TestCase):
+    def test_uses_only_public_sampler_api(self):
+        s = _PublicOnlySampler()
+        proc = probe_runner._run_with_unpinned_gate(
+            [sys.executable, "-c", "import time; time.sleep(0.2)"], sampler=s, env=dict(os.environ))
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(s.stopped)
+        self.assertEqual(s.resets, 1)
+        self.assertGreaterEqual(len(s.samples), 2)

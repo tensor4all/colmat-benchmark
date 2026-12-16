@@ -26,14 +26,20 @@ candidates:
   - name: baseline-clean
     knob_value: clean
     description: "Scalar loop before any SIMD kernel call"
+  # Applicability (#284): `probe_m` measures exactly these (primitive, candidate) pairs; the grid is
+  # authoritative and the runner expects exactly this set.
   - name: after-leader-gemm
     knob_value: after_leader_gemm
+    targets: [scalar_after_gemm]
     description: "Scalar loop on leader after GEMM call"
   - name: after-member-gemm
     knob_value: after_member_gemm
+    targets: [scalar_after_gemm]
+    min_width: 2
     description: "Scalar loop on team member after GEMM call (dirty upper vector check)"
   - name: first-call
     knob_value: first_call
+    targets: [first_call_gemm]
     description: "First GEMM call in a fresh process vs steady state"
 repetitions:
   sets: 5

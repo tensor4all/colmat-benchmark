@@ -275,7 +275,9 @@ fn measure_after_member_gemm(
     max_samples: usize,
 ) -> Result<(bool, f64, Vec<u64>, Option<u64>), String> {
     if width <= 1 {
-        return measure_after_leader_gemm(1, prime_ms, min_samples, min_sample_ms, max_samples);
+        // A 1T team has no member: measuring the leader here would label a leader measurement
+        // `after_member_gemm` (#284). The grid declares `min_width: 2` for this candidate.
+        return Err("after_member_gemm needs a team of width >= 2 (no member at width 1)".to_owned());
     }
     #[cfg(feature = "fork-team")]
     {
@@ -507,7 +509,8 @@ fn main() -> ExitCode {
         for cand in &cands {
             // Pair each declared primitive with its physically meaningful candidates.
             let applicable = match (cell.primitive.as_str(), cand.knob_value.as_str()) {
-                ("scalar_after_gemm", "clean" | "after_leader_gemm" | "after_member_gemm") => true,
+                ("scalar_after_gemm", "clean" | "after_leader_gemm") => true,
+                ("scalar_after_gemm", "after_member_gemm") => cell.width >= 2,
                 ("first_call_gemm", "clean" | "first_call") => true,
                 _ => false,
             };

@@ -289,6 +289,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
+            let out_layout = MatrixLayout::new(cell.m, cell.n, cell.order, 0);
             let samples_json: Vec<String> = samples.iter().map(|v| v.to_string()).collect();
             let res_json = if residual.is_finite() {
                 format!("{residual:e}")
@@ -301,7 +302,7 @@ fn main() -> ExitCode {
                     "\"order\":{},\"group\":{},\"candidate\":{},\"knob_value\":{},",
                     "\"placement_policy\":{},\"actual_pin_strategy\":{},",
                     "\"width_requested\":{},\"width_effective\":{},\"isa\":{},\"strides\":{},",
-                    "\"row_stride\":1,\"col_stride\":{},\"rep\":{},\"passed\":{},",
+                    "\"row_stride\":{},\"col_stride\":{},\"rep\":{},\"passed\":{},",
                     "\"residual\":{},\"samples_ns\":[{}]}}"
                 ),
                 cell.m,
@@ -317,7 +318,8 @@ fn main() -> ExitCode {
                 width,
                 js(&isa),
                 strides_json,
-                cell.m,
+                out_layout.row_stride,
+                out_layout.col_stride,
                 rep,
                 passed,
                 res_json,

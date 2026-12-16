@@ -165,26 +165,37 @@ def parse_pinned_guard(stderr: str) -> dict[str, Any]:
 def _run_with_unpinned_gate(cmd: list[str], *, sampler: Any, env: dict[str, str]) -> subprocess.CompletedProcess:
     """Run a command with no idle gate (`idle_gate: skip`) while `sampler` samples from its observer CPUs.
 
-    There are no retries on this path, so the whole command is the one measurement window.
+    There are no retries on this path, so the whole command is the one measurement window. Only the
+    Sampler's public surface is used (`observer`, `interval`, `reset_window`, `take`, `stop`); the
+    sampling thread pins itself to the observer CPUs and takes every sample, the last one after the
+    command has exited.
     """
-    stop = sampler._stop
+    done = threading.Event()
+    pin_error: list[str] = []
 
     def observe() -> None:
-        sampler._pin_thread()
-        while not stop.wait(sampler.interval):
+        if sampler.observer:
+            try:
+                os.sched_setaffinity(0, set(sampler.observer))
+            except (AttributeError, OSError) as exc:
+                pin_error.append(str(exc))
+        while not done.wait(sampler.interval):
             sampler.take()
+        sampler.take()
 
     sampler.reset_window()
-    worker = threading.Thread(target=observe, name="campaign-frequency", daemon=True)
-    sampler._thread = worker
+    worker = threading.Thread(target=observe, name="probe-frequency", daemon=True)
     worker.start()
     try:
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
-        sampler.take()
     finally:
+        done.set()
+        worker.join(timeout=max(5.0, 2 * sampler.interval))
         sampler.stop()
     if worker.is_alive():
         raise ProbeRunnerError("frequency sampler did not stop; no measurement accepted")
+    if pin_error:
+        sampler.pin_error = pin_error[0]
     return proc
 
 
@@ -231,6 +242,26 @@ def run_measured_attempt(
         **parse_pinned_guard(proc.stderr if use_idle_gate else ""),
     }
     return proc, report, accepted
+
+
+def t4p_candidate_cpu_sets(grid: dict[str, Any], width: int, policy_sets: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """`{"<width>:<candidate name>": {measured, observer, source}}` for every T4p candidate.
+
+    Keyed by candidate name, which is what the run loop and `build_timing_records` index by, and
+    mapped through the candidate's declared `placement_policy`.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for cand in grid["candidates"]:
+        pol = cand.get("placement_policy")
+        ps = policy_sets["policies"].get(pol)
+        if ps is None:
+            raise ProbeRunnerError(f"T4p candidate {cand['name']!r}: unknown placement_policy {pol!r}")
+        out[f"{width}:{cand['name']}"] = {
+            "measured": ps["measured"],
+            "observer": ps["observer"],
+            "source": f"t4p_policy_{pol}",
+        }
+    return out
 
 
 def resolve_out_dir(out_arg: str | None, grid_id: str, stamp: str, *, root: pathlib.Path = ROOT) -> pathlib.Path:
@@ -551,22 +582,39 @@ def _target_of(d: dict[str, Any]) -> Any:
 
 def cell_key(d: dict[str, Any]) -> tuple[Any, ...]:
     """The cell a raw row or an expanded grid cell belongs to (candidate excluded)."""
-    return (_target_of(d), d.get("dtype"), d.get("m"), d.get("n"), d.get("k"), int(d["width_requested"]))
+    return (
+        _target_of(d), d.get("dtype"), d.get("m"), d.get("n"), d.get("k"), d.get("order"), int(d["width_requested"])
+    )
 
 
 def cell_id(key: tuple[Any, ...]) -> str:
-    target, dtype, m, n, k, w = key
+    target, dtype, m, n, k, order, w = key
     parts = [str(target)]
     if dtype:
         parts.append(str(dtype))
     if m is not None:
         parts.append(f"m{m}n{n}" + (f"k{k}" if k is not None else ""))
+    if order:
+        parts.append(f"order={order}")
     parts.append(f"{w}T")
     return "/".join(parts)
 
 
+def fill_row_order(rows: list[dict[str, Any]], cells: list[dict[str, Any]]) -> None:
+    """Give rows of binaries that do not emit `order` the cells' order, when that is unambiguous."""
+    orders = {c.get("order") for c in cells}
+    missing = [r for r in rows if "order" not in r]
+    if not missing:
+        return
+    if len(orders) != 1:
+        raise ProbeRunnerError(f"rows carry no 'order' but the requested cells span orders {sorted(map(str, orders))}")
+    only = next(iter(orders))
+    for r in missing:
+        r["order"] = only
+
+
 def _failure(key: tuple[Any, ...], candidate: str, rep: int | None, reason: str, **extra: Any) -> dict[str, Any]:
-    out = {"cell_id": cell_id(key), "candidate": candidate, "rep": rep, "width_requested": key[5], "reason": reason}
+    out = {"cell_id": cell_id(key), "candidate": candidate, "rep": rep, "width_requested": key[-1], "reason": reason}
     out.update({k: v for k, v in extra.items() if v is not None})
     out["_key"] = key
     return out
@@ -587,12 +635,20 @@ def reconcile_attempt_rows(
     duplicated `(cell, candidate)`, a row from another rep or a row for a cell that was not asked
     for means the attempt file mixes outputs (a rejected retry appended into it): refused.
     """
-    expected = {cell_key(c) for c in expected_cells}
+    # The grid is authoritative: a cell expects exactly the candidates it declares (`targets`,
+    # `min_width` and `forced_width` already applied by `expand_probe_cells`) among those launched.
+    rows = [dict(r) for r in rows]
+    fill_row_order(rows, expected_cells)
+    expected = {
+        cell_key(c): [n for n in candidate_names if n in {x["name"] for x in c.get("candidates") or []}]
+        if c.get("candidates") is not None else list(candidate_names)
+        for c in expected_cells
+    }
     seen: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in rows:
         key = cell_key(row)
         cand = row.get("candidate")
-        if key not in expected or cand not in candidate_names:
+        if key not in expected or cand not in expected[key]:
             raise ProbeRunnerError(f"{attempt}: row for {cell_id(key)} / {cand!r} was not requested by this attempt")
         if int(row.get("rep", -1)) != rep:
             raise ProbeRunnerError(f"{attempt}: row for {cell_id(key)} / {cand!r} carries rep={row.get('rep')!r}, expected {rep}")
@@ -606,7 +662,7 @@ def reconcile_attempt_rows(
     failures: list[dict[str, Any]] = []
     for c in expected_cells:
         key = cell_key(c)
-        for cand in candidate_names:
+        for cand in expected[key]:
             row = seen.get((key, cand))
             if row is None:
                 failures.append(_failure(key, cand, rep, "no row emitted", attempt=attempt))
@@ -975,32 +1031,11 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
         capture_output=True,
         text=True,
     )
-    if proc.returncode != 0:
-        raise ProbeRunnerError(f"probe_c exited {proc.returncode}:\n{proc.stderr}")
-
-    raw_rows = [json.loads(line) for line in raw_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if not raw_rows:
-        raise ProbeRunnerError("probe_c emitted 0 rows")
-
-    # Every requested cell must come back exactly once, and a failed conformance row is a failed cell.
-    failures: list[dict[str, Any]] = []
-    by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
-    for row in raw_rows:
-        by_key[cell_key(row)].append(row)
-    for c in cells:
-        key = cell_key(c)
-        got = by_key.get(key, [])
-        if not got:
-            failures.append(_failure(key, grid["candidates"][0]["name"], None, "no row emitted"))
-        for row in got:
-            if not row.get("passed"):
-                failures.append(
-                    _failure(key, grid["candidates"][0]["name"], None,
-                             f"conformance check failed (residual={row.get('residual')!r})")
-                )
-
-    isa = raw_rows[0]["isa"]
-    host_rec, host_class = _collect_host_class(isa, None)
+    (out_dir / "probe_c.stderr").write_text(proc.stderr, encoding="utf-8")
+    raw_rows = (
+        [json.loads(line) for line in raw_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if raw_jsonl.exists() else []
+    )
     toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
     manifest: dict[str, Any] = {
         "schema": SCHEMA_PROBE_MANIFEST,
@@ -1009,13 +1044,53 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
         "probe": grid["probe"],
         "mode": "counting",
         "created_utc": stamp,
-        "host": host_rec,
-        "host_class": host_class,
         "toolchain": toolchain,
         "binary": build_info,
+        "binary_exit": proc.returncode,
         "allow_dirty": bool(args.allow_dirty),
         "on_failure": grid["correctness"].get("on_failure"),
     }
+    if not raw_rows:
+        # Nothing to reconcile: the run failed as a whole, and says so in its manifest.
+        manifest.update({"status": "failed", "records_count": 0,
+                         "failed_cells": [{"cell_id": "*", "reason": f"probe_c exited {proc.returncode} with 0 rows",
+                                           "action": "run_failed"}]})
+        _write_manifest(out_dir, manifest)
+        raise ProbeRunnerError(f"probe_c exited {proc.returncode} and emitted 0 rows:\n{proc.stderr}")
+
+    # probe_c exits 1 when a conformance row failed; those rows are still in raw.jsonl and become
+    # failed cells below. Every requested cell must come back exactly once.
+    cand_name = grid["candidates"][0]["name"]
+    for row in raw_rows:
+        row.setdefault("candidate", cand_name)
+    fill_row_order(raw_rows, cells)
+    failures: list[dict[str, Any]] = []
+    by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for row in raw_rows:
+        by_key[cell_key(row)].append(row)
+    expected_keys = {cell_key(c) for c in cells}
+    for key in by_key:
+        if key not in expected_keys:
+            failures.append(_failure(key, cand_name, None, "row for a cell that was not requested"))
+    for c in cells:
+        key = cell_key(c)
+        got = by_key.get(key, [])
+        if not got:
+            failures.append(_failure(key, cand_name, None, "no row emitted"))
+        elif len(got) > 1:
+            failures.append(_failure(key, cand_name, None, f"{len(got)} rows emitted for one cell"))
+        for row in got:
+            if not row.get("passed"):
+                failures.append(
+                    _failure(key, cand_name, None, f"conformance check failed (residual={row.get('residual')!r})")
+                )
+    if proc.returncode != 0 and not failures:
+        failures.append(_failure(cell_key(cells[0]), cand_name, None,
+                                 f"probe_c exited {proc.returncode} without a failed row"))
+
+    isa = raw_rows[0]["isa"]
+    host_rec, host_class = _collect_host_class(isa, None)
+    manifest.update({"host": host_rec, "host_class": host_class})
     kept_rows, status, failed_cells = apply_on_failure(grid, raw_rows, failures)
     manifest["failed_cells"] = failed_cells
     manifest["status"] = status
@@ -1297,12 +1372,7 @@ def run_timing_probe(
             policy_sets[str(w)] = t4p_policy_cpu_sets(
                 w, cpu_sets.parse_cpu_list(resolved_cpu_sets[str(w)]["measured"]), domains
             )
-            for pol, ps in policy_sets[str(w)]["policies"].items():
-                resolved_cpu_sets[f"{w}:{pol}"] = {
-                    "measured": ps["measured"],
-                    "observer": ps["observer"],
-                    "source": f"t4p_policy_{pol}",
-                }
+            resolved_cpu_sets.update(t4p_candidate_cpu_sets(grid, w, policy_sets[str(w)]))
 
     host_record = tune_sweep._collect_host_record()
     if not args.allow_host_mismatch:
@@ -1371,7 +1441,14 @@ def run_timing_probe(
         for rep in range(rep_cfg["sets"]):
             for width in active_widths:
                 width_cells = cells_by_width[width]
-                base_cands = width_cells[0]["candidates"]
+                # Union of the candidates the width's cells declare, in grid order; each cell's own
+                # subset is what `reconcile_attempt_rows` expects back.
+                width_names = {c["name"] for cell in width_cells for c in cell["candidates"]}
+                base_cands = [
+                    next(c for cell in width_cells for c in cell["candidates"] if c["name"] == g["name"])
+                    for g in grid["candidates"]
+                    if g["name"] in width_names
+                ]
                 ordered_cands = tune_sweep.candidate_order_for_rep(
                     base_cands, rep, interleave=rep_cfg["interleave"]
                 )
@@ -1447,7 +1524,8 @@ def run_timing_probe(
                         # reported; the run goes on to the next execution.
                         reason = f"{bin_name} exited {proc.returncode}"
                         for c in width_cells:
-                            for cand in inv_cands:
+                            cell_names = {x["name"] for x in c["candidates"]}
+                            for cand in (x for x in inv_cands if x["name"] in cell_names):
                                 failures.append(
                                     _failure(cell_key(c), cand["name"], rep, reason, attempt=stem,
                                              archive=freq_report.get("failed_archive"), guard_log=str(guard_log))
