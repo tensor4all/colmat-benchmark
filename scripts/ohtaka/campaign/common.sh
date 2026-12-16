@@ -35,8 +35,8 @@ OHK_REPO=${OHK_REPO:-${SLURM_SUBMIT_DIR:-$(cd "$OHK_HERE/../../.." && pwd)}}
 OHK_DRY=${OHK_DRY:-0}
 
 # The frozen v2 timing budget (docs/protocol-v2-baseline.md, benchmarks/campaign.yaml timing.baseline).
-# Written once here rather than repeated per job script; a smoke job that does not meet it says
-# `--allow-sub-frozen` out loud next to `--no-publish`.
+# Passed EXPLICITLY, not left to the recorder: the toolkit's own default for `--prime-ms` is 500 and
+# for `--aa` is 1, and pages recorded at 500 ms of priming are not comparable with the published ones.
 OHK_REPS=5
 OHK_AA=2
 OHK_PRIME_MS=250
@@ -85,10 +85,15 @@ ohk_prepare() {
         echo "ERROR: $OHK_PYTHON is not an interpreter (PyYAML + campaign-toolkit); set OHK_PYTHON" >&2; exit 2; }
     [ "${#OHK_RECORDER[@]}" -gt 0 ] || { echo "ERROR: OHK_RECORDER is empty in $0" >&2; exit 2; }
     export PATH=$HOME/venv-ohtaka/bin:$HOME/.local/bin:$HOME/.cargo/bin:/usr/bin:/bin:$PATH
+    # `module` is a shell function in the site's profile; a batch script does not necessarily have it
+    # (both legacy ohtaka env files source this same init line).
+    type module >/dev/null 2>&1 || source /usr/share/Modules/init/bash 2>/dev/null || true
     # The compute nodes have no DNS: crates must already be in ~/.cargo/registry (fetched on the
     # login node), which is what the old ohtaka-cpu recipe says too.
     export CARGO_NET_OFFLINE=true
-    export CARGO_BUILD_JOBS=$(nproc)
+    # A recorder pinned to the observing side (ohtaka-fat) builds on those CPUs only; the default
+    # `nproc` would oversubscribe them 4x on a fat node.
+    export CARGO_BUILD_JOBS=${OHK_BUILD_JOBS:-$(nproc)}
     export PINNED_EVIDENCE_DIR=$OHK_ROOT/evidence/$SLURM_JOB_ID
     mkdir -p "$PINNED_EVIDENCE_DIR"
     echo "job=$SLURM_JOB_ID host=$(hostname) queue=$OHK_QUEUE profile=$OHK_PROFILE"
@@ -135,11 +140,14 @@ ohk_vendor() {
         ;;
     mkl)
         if [ -n "$plan" ]; then ohk_plan "env: module load oneapi_mkl/2025.2.0"; return 0; fi
+        type module >/dev/null 2>&1 || source /usr/share/Modules/init/bash 2>/dev/null || true
+        type module >/dev/null 2>&1 || { echo "ERROR: no module system (/usr/share/Modules/init/bash)" >&2; return 2; }
         module purge >/dev/null 2>&1
         module load oneapi_mkl/2025.2.0 || { echo "ERROR: no oneapi_mkl/2025.2.0 module" >&2; return 1; }
         ;;
     aocl)
         if [ -n "$plan" ]; then ohk_plan "env: AOCL_ROOT=\$(scripts/resolve_aocl_root.sh)"; return 0; fi
+        type module >/dev/null 2>&1 || source /usr/share/Modules/init/bash 2>/dev/null || true
         module purge >/dev/null 2>&1
         AOCL_ROOT=$(scripts/resolve_aocl_root.sh) || return 1
         export AOCL_ROOT

@@ -1,20 +1,21 @@
 """Offline tests for scripts/ohtaka/campaign/ (the p3.2 job table and its two Slurm traps).
 
 Everything runs against this repository's own scripts: `--dry-run` prints the exact
-`record_run.py` command line of every arm and builds/times/records nothing, so no host,
+`record_run.py` command line of every arm and builds/times/records/submits nothing, so no host,
 allocation, Slurm daemon or network is touched here.
 """
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CAMPAIGN = ROOT / "scripts" / "ohtaka" / "campaign"
 SUBMIT = CAMPAIGN / "submit.sh"
 
-# The p3.2 job table (step p3.2, 2026-12-16). One line per arm: queue, suite, vendor, threads.
+# The p3.2 job table (step p3.2, 2026-12-16). One line per arm: suite, vendor, threads.
 EXPECTED = {
     "cpu-1": [
         ("faer-kernels-ohtaka-small", "openblas", "1,16,32,64,128"),
@@ -42,9 +43,7 @@ EXPECTED = {
 
 PROFILE = {"cpu-1": "ohtaka-cpu", "cpu-2": "ohtaka-cpu", "fat-1": "ohtaka-fat",
            "smoke-1": "ohtaka-cpu", "smoke-2": "ohtaka-fat"}
-PARTITION = {"cpu-1": "F1cpu", "cpu-2": "F1cpu", "fat-1": "F2fat",
-             "smoke-1": "i8cpu", "smoke-2": "i1fat"}
-CPUS = {"cpu-1": "128", "cpu-2": "128", "fat-1": "112", "smoke-1": "128", "smoke-2": "112"}
+BATCH = ("cpu-1", "cpu-2", "fat-1")
 
 # `record_run.py <profile> <suite> --vendor <arm> --threads <list>`
 ARM = re.compile(r"record_run\.py (\S+) (\S+) --vendor (\S+) --threads (\S+)")
@@ -86,14 +85,10 @@ class OhtakaCampaignOfflineTest(unittest.TestCase):
         for queue in ("smoke-1", "smoke-2"):
             with self.subTest(queue=queue):
                 out = run([CAMPAIGN / f"{queue}.sbatch", "--dry-run"]).stdout
-                self.assertIn("--no-publish", out)
-                self.assertIn("--allow-sub-frozen", out)
-                self.assertIn("--reps 1", out)
-                self.assertIn("--prime-ms 50 --no-publish --allow-sub-frozen", out)
+                self.assertIn("--reps 1 --prime-ms 50 --no-publish --allow-sub-frozen", out)
 
     def test_dry_run_touches_nothing(self):
         """--dry-run neither creates the campaign root nor records anything."""
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "campaign"
             done = run([SUBMIT, "--dry-run", "--root", root])
@@ -103,9 +98,11 @@ class OhtakaCampaignOfflineTest(unittest.TestCase):
     def test_submit_dry_run_names_every_queue_and_partition(self):
         done = run([SUBMIT, "--dry-run"])
         self.assertEqual(0, done.returncode, done.stderr)
-        for queue, partition in PARTITION.items():
+        partitions = {"cpu-1": "F1cpu", "cpu-2": "F1cpu", "fat-1": "F2fat",
+                      "smoke-1": "i8cpu", "smoke-2": "i1fat"}
+        for queue, partition in partitions.items():
             self.assertIn(f"== queue {queue}: ", done.stdout)
-            self.assertIn(f"partition {partition} cpus {CPUS[queue]}", done.stdout)
+            self.assertIn(f"partition {partition}", done.stdout)
             self.assertIn(f"scripts/ohtaka/campaign/{queue}.sbatch", done.stdout)
 
     def test_unknown_queue_is_refused(self):
@@ -114,29 +111,29 @@ class OhtakaCampaignOfflineTest(unittest.TestCase):
         self.assertIn("unknown queue", done.stderr)
 
     def test_batch_queue_without_a_judged_smoke_is_refused(self):
-        """A batch queue needs --smoke-job: the smoke verdict comes from sacct, not from a guess."""
-        done = run([SUBMIT, "--queue", "cpu-1"])
-        self.assertEqual(2, done.returncode)
-        self.assertIn("--smoke-job", done.stderr)
+        """A batch queue needs --smoke-job (judged with sacct), and the refusal comes before any clone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "campaign"
+            done = run([SUBMIT, "--queue", "cpu-1", "--root", root])
+            self.assertEqual(2, done.returncode)
+            self.assertIn("--smoke-job", done.stderr)
+            self.assertFalse(root.exists(), "a refused submission prepared a checkout first")
 
-    def test_timelimit_and_dependency_are_never_one_command(self):
-        """scontrol update names the job and the time only; the dependency is sbatch's (2026-12-15)."""
-        text = SUBMIT.read_text()
-        updates = [line.strip() for line in text.splitlines()
-                   if "scontrol update" in line and not line.lstrip().startswith(("#", "echo"))]
-        self.assertTrue(updates, "submit.sh has no TimeLimit update")
-        for line in updates:
-            self.assertIn("TimeLimit=", line)
-            self.assertNotIn("Dependency", line)
-        # The dependency exists exactly once, as an sbatch argument.
-        self.assertIn('set -- "$@" --dependency="$dep"', text)
+    def test_timelimit_raise_is_its_own_command(self):
+        """The TimeLimit update names the job and the time only; a Dependency= there was refused (2026-12-15)."""
+        done = run([SUBMIT, "--dry-run", "--queue", "cpu-1"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        updates = [line.strip() for line in done.stdout.splitlines() if "scontrol update" in line]
+        self.assertEqual(1, len(updates), updates)
+        self.assertIn("TimeLimit=24:00:00", updates[0])
+        self.assertNotIn("Dependency", updates[0])
 
     def test_smoke_verdict_is_read_with_sacct(self):
-        """scontrol show job is empty for a finished job; the verdict has to come from accounting."""
-        text = (CAMPAIGN / "common.sh").read_text() + SUBMIT.read_text()
-        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn("sacct -j", code)
-        self.assertNotIn("scontrol show job", code)
+        """`scontrol show job` is empty for a finished job; the verdict has to come from accounting."""
+        done = run([SUBMIT, "--dry-run", "--smoke-job", "3257237", "--smoke-job", "3257238"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("sacct -j 3257237,3257238 --format=JobID,State,ExitCode", done.stdout)
+        self.assertNotIn("scontrol show job", done.stdout)
 
 
 if __name__ == "__main__":

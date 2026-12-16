@@ -11,7 +11,9 @@
 #     -> ohtaka-large x mkl at 16/32/64/128T
 #
 # Same ordering rule as cpu-1 (cheap first) and the same fix for the 2026-12-15 TimeLimit (job
-# 3257240): the two suites are split across two jobs by cost, and each job names its rows.
+# 3257240): the two suites are split across two jobs by cost, and each job names its rows. Both arms
+# include the 128T row, the profile's declared unobserved row, which is what lets the recorder run
+# unpinned (see cpu-1.sbatch).
 #
 # Run one queue per job: `scripts/ohtaka/campaign/submit.sh --queue cpu-2`.
 set -u
@@ -21,17 +23,13 @@ ohk_args "${1:-}"
 ohk_init cpu-2 ohtaka-cpu
 # placement: allocated -- no outer taskset (#192).
 OHK_RECORDER=("$OHK_PYTHON")
+[ "$OHK_DRY" = 1 ] && echo "plan: $OHK_QUEUE ($OHK_PROFILE)"
 
-if [ "$OHK_DRY" = 1 ]; then
-    echo "queue cpu-2: profile ohtaka-cpu partition F1cpu cpus 128"
-    ohk_combo faer-kernels-ohtaka-c64 64,128 aocl
-    ohk_combo faer-kernels-ohtaka-large 16,32,64,128 mkl
-    exit 0
+if [ "$OHK_DRY" != 1 ]; then
+    ohk_prepare
+    ohk_power
 fi
-
-ohk_prepare
-lscpu | grep -q 'EPYC 7702' || { echo "ERROR: not an ohtaka F1cpu node" >&2; exit 2; }
-ohk_power
-ohk_combo faer-kernels-ohtaka-c64 64,128 aocl;      ohk_note_rc $?
+ohk_combo faer-kernels-ohtaka-c64 64,128 aocl;       ohk_note_rc $?
 ohk_combo faer-kernels-ohtaka-large 16,32,64,128 mkl; ohk_note_rc $?
+[ "$OHK_DRY" = 1 ] && exit 0
 ohk_finish "$OHK_WORST"

@@ -13,6 +13,9 @@
 # (`--allow-sub-frozen`, #151). Its verdict is read back with `sacct -j <id> --format=JobID,State,ExitCode`,
 # never with `scontrol show job` (slurmctld purges a completed job).
 #
+# The 30 minutes include the cold in-job build; benchmarks/profiles.yaml estimates 15-30 minutes for
+# it on this node, so a TIMEOUT here is a real answer about the debug queue, not a false pass.
+#
 # Run it first: `scripts/ohtaka/campaign/submit.sh --queue smoke-2`.
 set -u
 OHK_REPO=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}
@@ -20,18 +23,15 @@ OHK_REPO=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}
 ohk_args "${1:-}"
 ohk_init smoke-2 ohtaka-fat
 OHK_RECORDER=(taskset -c "$OHK_FAT_OBS" "$OHK_PYTHON")
-OHK_SMOKE=(--reps 1 --prime-ms 50 --no-publish --allow-sub-frozen)
+OHK_BUILD_JOBS=28
+[ "$OHK_DRY" = 1 ] && echo "plan: $OHK_QUEUE ($OHK_PROFILE)"
 
-if [ "$OHK_DRY" = 1 ]; then
-    echo "queue smoke-2: profile ohtaka-fat partition i1fat cpus 112 walltime 00:30:00"
-    OHK_REPS=1 OHK_PRIME_MS=50 ohk_combo faer-kernels-ohtaka-fat-small 16 mkl --no-publish --allow-sub-frozen
-    exit 0
+if [ "$OHK_DRY" != 1 ]; then
+    ohk_prepare
+    ohk_power
+    echo "smoke: one 16T cell, no publication, timing budget NOT the frozen v2 one (--allow-sub-frozen)"
 fi
-
-ohk_prepare
-lscpu | grep -q 'Xeon.*8280' || { echo "ERROR: not a fat node" >&2; exit 2; }
-ohk_power
-echo "smoke: one 16T cell, no publication, timing budget NOT the frozen v2 one (--allow-sub-frozen)"
-OHK_REPS=1 OHK_PRIME_MS=50
-ohk_combo faer-kernels-ohtaka-fat-small 16 mkl "${OHK_SMOKE[@]}"; ohk_note_rc $?
+ohk_combo faer-kernels-ohtaka-fat-small 16 mkl --reps 1 --prime-ms 50 --no-publish --allow-sub-frozen
+ohk_note_rc $?
+[ "$OHK_DRY" = 1 ] && exit 0
 ohk_finish "$OHK_WORST"

@@ -33,23 +33,28 @@ OHK_ROOT=${OHK_ROOT:-$HOME/work/$OHK_CAMPAIGN}
 # queue's checkout is set to, so a job runs committed code, not a working tree.
 OHK_SRC=${OHK_SRC:-$(cd "$OHK_HERE/../../.." && pwd)}
 OHK_PYTHON=${OHK_PYTHON:-$HOME/venv-ohtaka/bin/python3}
+# What --export passes to the job: the campaign's own variables, plus PATH. Everything else in the
+# submitting shell (PINNED_PLACEMENT, RUSTFLAGS, CARGO_*, FBENCH_*) stays out of the measured job.
+OHK_EXPORT="OHK_CAMPAIGN,OHK_ROOT,OHK_PYTHON,OHK_SRC,OHK_BUILD_JOBS,PATH"
 
-QUEUES="cpu-1 cpu-2 fat-1 smoke-1 smoke-2"
+# Smoke first: a batch queue is only submitted behind a judged smoke.
+QUEUES="smoke-1 smoke-2 cpu-1 cpu-2 fat-1"
 BATCH_QUEUES="cpu-1 cpu-2 fat-1"
-SMOKE_QUEUES="smoke-1 smoke-2"
 
 DRY=0
 WANTED=()
 SMOKE_IDS=()
-INITIAL_TIME=00:10:00
+# A batch job is submitted with this walltime and raised to the queue walltime right after
+# (`scontrol update`, its own command). Kept at 4 h so that the window between the two -- an
+# interrupted submit.sh -- still covers the cold in-job build instead of killing the job at 10 min.
+INITIAL_TIME=04:00:00
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -u/p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "ERROR: $*" >&2; exit 2; }
 
 queue_partition() { case $1 in cpu-1|cpu-2) echo F1cpu ;; fat-1) echo F2fat ;;
                                  smoke-1) echo i8cpu ;; smoke-2) echo i1fat ;; esac; }
 queue_profile()   { case $1 in cpu-1|cpu-2|smoke-1) echo ohtaka-cpu ;; *) echo ohtaka-fat ;; esac; }
-queue_cpus()      { case $1 in cpu-1|cpu-2|smoke-1) echo 128 ;; *) echo 112 ;; esac; }
 queue_walltime()  { case $1 in smoke-*) echo 00:30:00 ;; *) echo 24:00:00 ;; esac; }
 
 while [ $# -gt 0 ]; do
@@ -152,7 +157,7 @@ submit() {
     [ -n "$dep" ] && set -- "$@" --dependency="$dep"
     id=$( cd "$co" && sbatch --parsable "$@" \
             --chdir="$co" -J "ohk-$q" -o "$OHK_ROOT/logs/%x.%j.out" -e "$OHK_ROOT/logs/%x.%j.err" \
-            --export=ALL "scripts/ohtaka/campaign/$q.sbatch" ) || die "sbatch $q failed"
+            --export="$OHK_EXPORT" "scripts/ohtaka/campaign/$q.sbatch" ) || die "sbatch $q failed"
     id=${id%%;*}
     echo "submitted $q: job $id (partition $part, $([ -n "$dep" ] && echo "dependency $dep" || echo 'no dependency'))"
     if is_batch "$q"; then
@@ -173,14 +178,14 @@ if [ "$DRY" = 1 ]; then
     echo "dry run: nothing is prepared, submitted or read from Slurm"
     failed=0
     for q in "${WANTED[@]}"; do
-        part=$(queue_partition "$q"); cpus=$(queue_cpus "$q"); wall=$(queue_walltime "$q")
+        part=$(queue_partition "$q"); wall=$(queue_walltime "$q")
         co=$(checkout_of "$q")
         if is_batch "$q"; then tline="-t $INITIAL_TIME"; else tline="-t $wall"; fi
         echo
-        echo "== queue $q: profile $(queue_profile "$q") partition $part cpus $cpus walltime $wall"
+        echo "== queue $q: profile $(queue_profile "$q") partition $part walltime $wall"
         echo "  prepare: $OHK_SRC -> $co at HEAD, then ./scripts/setup_extern_deps.sh"
         echo "  sbatch: cd $co && sbatch --parsable -p $part $tline --chdir=$co -J ohk-$q" \
-             "-o $OHK_ROOT/logs/%x.%j.out -e $OHK_ROOT/logs/%x.%j.err --export=ALL scripts/ohtaka/campaign/$q.sbatch"
+             "-o $OHK_ROOT/logs/%x.%j.out -e $OHK_ROOT/logs/%x.%j.err --export=$OHK_EXPORT scripts/ohtaka/campaign/$q.sbatch"
         if is_batch "$q"; then
             echo "  then, as its own command: scontrol update JobId=<id> TimeLimit=$wall"
         else
@@ -203,19 +208,9 @@ if [ "$DRY" = 1 ]; then
 fi
 
 # --- real submission --------------------------------------------------------------------------------
-# Prepare first (a pure clone/fetch on the login node), so the dry run below executes the very code
-# the job will run -- the queue's checkout at this repository's HEAD, not this working tree.
-for q in "${WANTED[@]}"; do prepare "$q"; done
-
-# Every queue is dry-run in its own checkout before anything is submitted: the dry run is the gate,
-# not a formality. A job whose plan does not print is not submitted, and nothing else is either.
-for q in "${WANTED[@]}"; do
-    co=$(checkout_of "$q")
-    out=$( cd "$co" && bash "scripts/ohtaka/campaign/$q.sbatch" --dry-run 2>&1 ) || {
-        printf '%s\n' "$out" >&2; die "dry run of $q failed: not submitting anything"; }
-    printf '%s\n' "$out"
-done
-
+# Order matters: the smoke verdict is judged FIRST, before any checkout is cloned or anything else is
+# written. A batch queue without a judged smoke is refused here, not after preparing three checkouts.
+#
 # A batch queue is submitted only on a judged smoke (sacct); with a smoke still running it gets the
 # afterok dependency at submit time, which is the only place a dependency can be given.
 DEP=""
@@ -235,6 +230,19 @@ if printf '%s\n' "${WANTED[@]}" | grep -qx -e cpu-1 -e cpu-2 -e fat-1; then
     done
     if [ -n "$wait" ]; then DEP="afterok${wait}"; fi
 fi
+
+# Prepare (a pure clone/fetch on the login node), so the dry run below executes the very code the job
+# will run -- the queue's checkout at this repository's HEAD, not this working tree.
+for q in "${WANTED[@]}"; do prepare "$q"; done
+
+# Every queue is dry-run in its own checkout before anything is submitted: the dry run is the gate,
+# not a formality. A job whose plan does not print is not submitted, and nothing else is either.
+for q in "${WANTED[@]}"; do
+    co=$(checkout_of "$q")
+    out=$( cd "$co" && bash "scripts/ohtaka/campaign/$q.sbatch" --dry-run 2>&1 ) || {
+        printf '%s\n' "$out" >&2; die "dry run of $q failed: not submitting anything"; }
+    printf '%s\n' "$out"
+done
 
 for q in "${WANTED[@]}"; do
     mkdir -p "$OHK_ROOT/logs" || die "cannot create $OHK_ROOT/logs"
