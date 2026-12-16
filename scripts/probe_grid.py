@@ -156,11 +156,17 @@ def _validate_producer(raw: Any, ctx: str) -> dict[str, Any]:
         )
     status = status.strip()
     out: dict[str, Any] = {"status": status}
-    if status == "wired":
+    if status == "wired" or "entrypoint" in raw:
         ep = raw.get("entrypoint")
         if not _is_nonempty_str(ep):
-            raise ProbeGridError(f"{ctx}: wired producer requires non-empty 'entrypoint'")
+            raise ProbeGridError(f"{ctx}: producer requires non-empty 'entrypoint' when wired or specified")
         out["entrypoint"] = ep.strip()
+    if "requires" in raw:
+        requires = raw["requires"]
+        if requires != ["slurm_job_id"]:
+            raise ProbeGridError(f"{ctx}: producer.requires must be ['slurm_job_id'] when present")
+        out["requires"] = list(requires)
+    if status == "wired":
         if raw.get("grid") is not None:
             if not _is_nonempty_str(raw["grid"]):
                 raise ProbeGridError(f"{ctx}: producer.grid must be a non-empty string when present")
@@ -1070,9 +1076,9 @@ def validate_all_probe_grids(
         covered_classes.add(grid["class"])
         if grid["producer"]["status"] == "wired":
             ep_path = pathlib.Path(root) / grid["producer"]["entrypoint"]
-            if not ep_path.exists():
+            if not ep_path.is_file():
                 errors.append(
-                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} does not exist under {root}"
+                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} is not a file under {root}"
                 )
         try:
             plan_probe_run(grid, root=root)

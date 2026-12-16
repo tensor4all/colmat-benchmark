@@ -105,3 +105,11 @@ blas-src = { version = "0.14", default-features = false, optional = true }
 lapack-src = { version = "0.13", default-features = false, optional = true }
 openblas-src = { version = "0.10", optional = true }
 openblas-src-system = { package = "openblas-src", version = "0.10", default-features = false, features = ["system", "cblas", "lapacke"], optional = true }
+
+# K1 microkernel probe (`probe_k1`): the x86 assembly kernels are selected at run
+# time from the linked crate; the build itself uses the default compiler target.
+# Target-gated so non-x86/aarch64 builds of the rest of fbench keep working.
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
+# K1's find_tile depends on the ordering of the exported kernel tables.
+t4a-private-gemm-x86 = { version = "=0.1.30", default-features = false }
+libc = "0.2"
