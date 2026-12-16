@@ -73,11 +73,7 @@ fn run_with(
             let alive = group_members(group);
             // Cleanup: the harness is the writer of its rows, so anything it left behind is the
             // orphan this test is looking for.
-            let _ = Command::new("kill")
-                .args(["-KILL", &format!("-{group}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            kill_group(group);
             break alive;
         }
         assert!(
@@ -96,6 +92,37 @@ fn run_with(
         csv: records(&text),
         stderr,
         survivors,
+    }
+}
+
+/// The process group a cleanup may signal, or `None` when the id is not a group this test created.
+///
+/// `0` names our own group and `1` names init's, so signalling either takes down more than this
+/// test. The id must also fit `pid_t`: a wider `u32` would wrap negative and name some other group.
+fn group_to_signal(group: u32) -> Option<libc::pid_t> {
+    (group > 1 && group <= libc::pid_t::MAX as u32).then_some(group as libc::pid_t)
+}
+
+/// Kill the harness's process group, which `run` made the group leader with `process_group(0)`.
+///
+/// Not the external `kill` binary: on procps-ng 4.0.4 the `kill -KILL -<pgid>` form reached the kernel
+/// as `kill(-1, SIGKILL)` (auditd `a0=0xffffffff`, tensor4all/colmat-benchmark#291), which signals
+/// every process the user may signal. `killpg` takes the group as an integer, so no option parsing
+/// stands between the value and the syscall.
+fn kill_group(group: u32) {
+    let Some(pgid) = group_to_signal(group) else {
+        return;
+    };
+    // SAFETY: `killpg` only reads its arguments; `group_to_signal` keeps our own group and init
+    // out, so the signal cannot reach this process's group.
+    let rc = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    if rc == 0 {
+        return;
+    }
+    let err = std::io::Error::last_os_error();
+    // `ESRCH` is the group already gone: the harness reaped its last cell before the cleanup.
+    if err.raw_os_error() != Some(libc::ESRCH) {
+        eprintln!("child_cells: killpg({pgid}) failed: {err}");
     }
 }
 
@@ -509,4 +536,30 @@ fn an_omission_with_a_row_axis_skips_only_that_row() {
         .collect();
     assert!(rows.contains(&("colmat".into(), "ok".into())), "{rows:?}");
     assert!(rows.contains(&("faer".into(), "skipped".into())), "{rows:?}");
+}
+
+/// The cleanup's guard (#291): ids that are not a group this test created are never signalled.
+#[test]
+fn cleanup_never_signals_the_own_group_or_init() {
+    assert_eq!(group_to_signal(0), None, "0 names this test's own group");
+    assert_eq!(group_to_signal(1), None, "1 names init's group");
+    assert_eq!(group_to_signal(2), Some(2));
+    assert_eq!(
+        group_to_signal(u32::MAX),
+        None,
+        "wider than `pid_t` would wrap negative and name some other group"
+    );
+}
+
+/// The regression itself (#291): the cleanup must not go through an external `kill` process, whose
+/// argument parsing turned `-<pgid>` into `-1`. The literal is split so this assertion does not
+/// match its own text in the source it reads.
+#[test]
+fn cleanup_spawns_no_external_kill() {
+    let source = include_str!("child_cells.rs");
+    let external = concat!("Command::new(", "\"kill\")");
+    assert!(
+        !source.contains(external),
+        "the cleanup must call killpg directly: {external} is the kill(-1, SIGKILL) route"
+    );
 }

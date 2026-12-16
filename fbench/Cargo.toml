@@ -116,3 +116,8 @@ openblas-src-system = { package = "openblas-src", version = "0.10", default-feat
 # K1's find_tile depends on the ordering of the exported kernel tables.
 t4a-private-gemm-x86 = { version = "=0.1.30", default-features = false }
 libc = "0.2"
+
+[dev-dependencies]
+# `tests/child_cells.rs` kills the process group it created with `killpg` instead of spawning the
+# external `kill` (#291); the harness binary itself does not need it.
+libc = "0.2"
