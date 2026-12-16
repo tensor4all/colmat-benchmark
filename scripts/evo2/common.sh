@@ -6,13 +6,20 @@
 #   - One cell (small|large, mkl|openblas|aocl) per job; multi-cell requests fail closed (exit 2).
 #   - Requires SLURM_JOB_ID; refuses runs outside Slurm (exit 2).
 #   - Enforces the 30-minute walltime ceiling for partition `perf` (exit 2).
-#   - Verifies host CPU (Ryzen AI MAX+ 395), boost=0 (same rule as pinned campaign_toolkit
+#   - Verifies host CPU (Ryzen AI MAX+ 395, matched case-insensitively because the live host prints
+#     the model name in capitals), boost=0 (same rule as pinned campaign_toolkit
 #     hostinfo.boost_decision: per-CPU decides when present on every online CPU, else whole-host;
 #     under global boost=1, scripts/record_run.py adds an additional per-CPU CPPC feedback check
 #     on top, so passing this wrapper check is a strict subset of record_run.py's gate),
 #     scaling_max_freq=3000000 and scaling_governor=performance on every online CPU before build,
 #     before record_run.py, and after measurement (exit 2 on any mismatch).
-#   - Exports PINNED_PLACEMENT=allocated (Slurm cgroup placement, never outer taskset).
+#   - Takes the placement from the profile the job records under (`benchmarks/profiles.yaml`, resolved
+#     through the toolkit descriptor exactly as scripts/record_run.py resolves it) and exports that
+#     value as PINNED_PLACEMENT: the wrapper holds no copy of its own. An ambient PINNED_PLACEMENT
+#     that contradicts the profile is refused (exit 2) before the build.
+#   - Exports SLURM_TIMELIMIT from the scheduler's own job record (scontrol) when Slurm did not put it
+#     in the batch environment, so the perf 30-minute ceiling is judged on the allocation's stated
+#     limit and not only on the squeue fallback.
 #   - Runs an idle gate equivalent to pinned.sh against allocated CPUs (Cpus_allowed_list):
 #     exits 75 when busy, refuses BENCHMARK_ALLOW_BUSY_HOST=1 (exit 2).
 #   - Builds inside the allocation with CARGO_BUILD_JOBS derived from nproc, isolates one checkout
@@ -29,6 +36,8 @@
 #   EVO2_TIME_LIMIT       walltime override checked against perf's 30-minute ceiling
 #   EVO2_DISABLE_SQUEUE   set to 1 in offline tests to avoid invoking squeue
 
+# Matched with `grep -Eqi`: the live evo2 prints `AMD RYZEN AI MAX+ 395 w/ Radeon 8060S` (step
+# p62.1, 2026-12-16), while other boots print the mixed-case form, so the case must not decide.
 EVO2_PERF_MAX_WALLTIME_SEC=1800
 EVO2_EXPECTED_CPU_REGEX='^model name[[:space:]]*:.*Ryzen AI MAX\+ 395'
 # 3000000 kHz cap observed on evo2-zen5-16c-smt-off (benchmarks/profiles.yaml:64-78);
@@ -312,16 +321,32 @@ evo2_check_forbidden_overrides() {
     if [[ -n "${FBENCH_ALLOW_BOOST:-}" && "${FBENCH_ALLOW_BOOST}" != "0" ]]; then
         evo2_die "FBENCH_ALLOW_BOOST=${FBENCH_ALLOW_BOOST} is refused on evo2: boost must be 0"
     fi
-    if [[ -n "${PINNED_PLACEMENT:-}" && "${PINNED_PLACEMENT}" != "allocated" ]]; then
-        evo2_die "PINNED_PLACEMENT=${PINNED_PLACEMENT} is refused on evo2 Slurm jobs: placement must be 'allocated' (Slurm cgroup, not taskset)"
+}
+
+# Export the job's own time limit as SLURM_TIMELIMIT when Slurm did not put it in the batch environment.
+# `sbatch --time` overrides the script's `#SBATCH -t`, so the limit is read from the scheduler's record
+# for THIS job (scontrol) instead of from the template's default or a copy kept here. When it cannot be
+# read (no scontrol, no such job), the variable stays unset and evo2_check_perf_walltime's existing
+# fail-closed chain (SLURM_JOB_START_TIME/SLURM_JOB_END_TIME, then squeue) decides.
+evo2_export_timelimit() {
+    local limit
+    if [[ -n "${SLURM_TIMELIMIT:-}" ]]; then
+        return 0
     fi
+    [[ -n "${SLURM_JOB_ID:-}" ]] || return 0
+    command -v scontrol >/dev/null 2>&1 || return 0
+    limit=$(scontrol show job -o "$SLURM_JOB_ID" 2>/dev/null | tr ' ' '\n' | sed -n 's/^TimeLimit=//p' | head -n 1)
+    limit=$(evo2_trim "$limit")
+    [[ -n "$limit" ]] || return 0
+    export SLURM_TIMELIMIT="$limit"
+    echo "evo2 walltime: SLURM_TIMELIMIT=$SLURM_TIMELIMIT (from scontrol job $SLURM_JOB_ID)"
 }
 
 evo2_check_host_cpu() {
     local root=${1%/}
     local cpuinfo="$root/proc/cpuinfo"
     [[ -r "$cpuinfo" ]] || evo2_die "cannot read $cpuinfo to verify host CPU"
-    if ! grep -Eq "$EVO2_EXPECTED_CPU_REGEX" "$cpuinfo"; then
+    if ! grep -Eqi "$EVO2_EXPECTED_CPU_REGEX" "$cpuinfo"; then
         local seen
         seen=$(grep -m1 '^model name' "$cpuinfo" 2>/dev/null || echo "<none>")
         evo2_die "this host is not evo2 (expected 'Ryzen AI MAX+ 395' in $cpuinfo; saw: $seen)"
@@ -473,6 +498,38 @@ evo2_detect_profile() {
     printf '%s\n' "$inferred"
 }
 
+evo2_resolve_placement() {
+    local checkout=$1
+    local profile=$2
+    local python_bin=$3
+    local declared
+
+    # The profile is the only place that decides the placement, resolved through the toolkit descriptor
+    # exactly as scripts/record_run.py resolves it (a profile may be listed in profiles.yaml by bare name
+    # and declared by the pinned toolkit, so the raw YAML is not enough). The wrapper keeps no copy.
+    declared=$("$python_bin" - "$checkout" "$profile" <<'PY'
+import sys
+
+from campaign_toolkit import descriptor
+
+descriptor.set_root(sys.argv[1])
+for declared in descriptor.current().profiles():
+    if declared.get("name") == sys.argv[2]:
+        print(declared.get("placement", "allocated"))
+        break
+else:
+    raise SystemExit(f"profile {sys.argv[2]!r} is not declared by {sys.argv[1]}")
+PY
+) || evo2_die "cannot read the placement of profile '$profile' from $checkout/benchmarks/profiles.yaml"
+    declared=$(evo2_trim "$declared")
+    [[ -n "$declared" ]] || evo2_die "cannot read the placement of profile '$profile' from $checkout/benchmarks/profiles.yaml"
+    if [[ -n "${PINNED_PLACEMENT:-}" && "$PINNED_PLACEMENT" != "$declared" ]]; then
+        evo2_die "PINNED_PLACEMENT=$PINNED_PLACEMENT is refused on evo2 Slurm jobs: profile '$profile' declares placement: $declared (benchmarks/profiles.yaml decides the placement, the wrapper only reads it)"
+    fi
+    export PINNED_PLACEMENT="$declared"
+    echo "evo2 placement: profile=$profile placement=$PINNED_PLACEMENT (from benchmarks/profiles.yaml)"
+}
+
 evo2_resolve_checkout() {
     local cell=$1
     local vendor=$2
@@ -574,13 +631,14 @@ evo2_run_job() {
     local allocated_cpus
     allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
 
-    # Placement: Slurm cgroup (allocated), never taskset.
-    export PINNED_PLACEMENT=allocated
-
     # Per-cell checkout isolation (campaign.lock is exclusive per checkout).
     local checkout
     checkout=$(evo2_resolve_checkout "$EVO2_CELL" "$EVO2_VENDOR")
     cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
+
+    # Placement: read from the profile this job records under, so the wrapper never holds a second
+    # copy of it (an ambient contradiction is refused here, before the build).
+    evo2_resolve_placement "$checkout" "$profile" "$python_bin"
 
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
     local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}

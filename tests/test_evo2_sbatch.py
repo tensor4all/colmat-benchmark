@@ -116,6 +116,12 @@ def make_fake_checkout(
     for src in (COMMON_SH, RUN_SBATCH, PERF_SBATCH):
         shutil.copy2(src, evo2_dst / src.name)
 
+    # The wrapper reads the job's placement from the profile declaration (the toolkit descriptor
+    # resolves bare names against the toolkit package), so the checkout needs the campaign's own
+    # descriptor files.
+    for name in ("profiles.yaml", "campaign.yaml"):
+        shutil.copy2(ROOT / "benchmarks" / name, checkout / "benchmarks" / name)
+
     # Stub idle_cpus.py
     idle_stub = bench_scripts / "idle_cpus.py"
     idle_stub.write_text(
@@ -209,8 +215,8 @@ def make_fake_checkout(
     return checkout
 
 
-def make_fake_bin(bindir: Path, *, nproc_val: str = "16") -> Path:
-    """Create stub `nproc` and a trap `taskset` that fails if ever invoked."""
+def make_fake_bin(bindir: Path, *, nproc_val: str = "16", scontrol_timelimit: str | None = None) -> Path:
+    """Create stub `nproc`, a trap `taskset` that fails if ever invoked, and (optionally) `scontrol`."""
     bindir.mkdir(parents=True, exist_ok=True)
     nproc = bindir / "nproc"
     nproc.write_text(f"#!/usr/bin/env bash\necho {nproc_val}\n")
@@ -223,6 +229,16 @@ def make_fake_bin(bindir: Path, *, nproc_val: str = "16") -> Path:
         "exit 99\n"
     )
     taskset.chmod(0o755)
+
+    if scontrol_timelimit is not None:
+        # `scontrol show job -o` prints one line of Key=Value pairs; only TimeLimit is read.
+        scontrol = bindir / "scontrol"
+        scontrol.write_text(
+            "#!/usr/bin/env bash\n"
+            f"echo 'JobId=4242 JobName=slurm_script TimeLimit={scontrol_timelimit} "
+            "UserId=evo(1000) Command=/home/evo/slurm_script'\n"
+        )
+        scontrol.chmod(0o755)
     return bindir
 
 
@@ -240,6 +256,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         record_rc: int = 0,
         mutate_during_record: str = "",
         from_spool: bool = False,
+        scontrol_timelimit: str | None = None,
     ) -> tuple[subprocess.CompletedProcess, Path, Path]:
         tmp = tempfile.TemporaryDirectory(prefix="evo2-sbatch-test-")
         self.addCleanup(tmp.cleanup)
@@ -256,7 +273,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             record_rc=record_rc,
             mutate_during_record=mutate_during_record,
         )
-        bindir = make_fake_bin(root / "bin", nproc_val=nproc_val)
+        bindir = make_fake_bin(root / "bin", nproc_val=nproc_val, scontrol_timelimit=scontrol_timelimit)
 
         # Build a clean environment with no leaked SLURM_*, PINNED_*, BENCHMARK_*, FBENCH_*, EVO2_*
         clean_prefixes = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
@@ -414,6 +431,15 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertFalse((state / "record.json").exists())
 
     # ---- Host CPU check -> exit 2 ----
+
+    def test_host_cpu_matches_the_uppercase_model_name_the_live_host_prints(self):
+        # Step p62.1 (2026-12-16): the live evo2's /proc/cpuinfo model name is `AMD RYZEN AI MAX+ 395`
+        # (lscpu upper-cases it), so a case-sensitive match refused a correct node with exit 2.
+        uppercase = "processor\t: 0\nvendor_id\t: AuthenticAMD\n" \
+                    "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n"
+        res, state, _ = self._run_sbatch(RUN_SBATCH, ["small", "mkl"], host_kw={"cpuinfo": uppercase})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((state / "record.json").exists())
 
     def test_wrong_or_missing_cpuinfo_exits_2(self):
         for label, cpuinfo in (
@@ -719,8 +745,28 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 res, state, _ = self._run_sbatch(script, args, env_overrides=ov)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 rec = json.loads((state / "record.json").read_text())
-                self.assertEqual(rec["PINNED_PLACEMENT"], "allocated")
+                self.assertEqual(rec["PINNED_PLACEMENT"], "declared")
                 self.assertEqual(rec["PINNED_RETRIES"], "3")
+
+    def test_perf_reads_the_time_limit_from_the_scheduler_job_record(self):
+        # Slurm does not export SLURM_TIMELIMIT to the batch environment, so the template takes the
+        # allocation's own TimeLimit from scontrol: an over-30m `sbatch --time` (which overrides the
+        # template's `#SBATCH -t`) is then refused, and a within-limit one is accepted.
+        res, state, _ = self._run_sbatch(
+            PERF_SBATCH, ["small", "mkl"],
+            env_overrides={"SLURM_TIMELIMIT": None}, scontrol_timelimit="00:45:00",
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("SLURM_TIMELIMIT='00:45:00'", res.stderr)
+        self.assertFalse((state / "build.json").exists())
+
+        res, state, _ = self._run_sbatch(
+            PERF_SBATCH, ["small", "mkl"],
+            env_overrides={"SLURM_TIMELIMIT": None}, scontrol_timelimit="00:20:00",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("evo2 walltime: SLURM_TIMELIMIT=00:20:00 (from scontrol job 4242)", res.stdout)
+        self.assertTrue((state / "record.json").exists())
 
     def test_perf_enforces_host_power_and_idle_gates(self):
         # Wrong host CPU -> exit 2
@@ -779,15 +825,28 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue((state / "record.json").exists())
 
-    def test_ambient_pinned_placement_declared_is_refused(self):
+    def test_ambient_pinned_placement_contradicting_the_profile_is_refused(self):
+        # `evo2-zen5-16c-smt-off` declares `placement: declared`; the wrapper reads that value and
+        # refuses an ambient one that disagrees, exactly as record_run.apply_placement does.
         for script in (RUN_SBATCH, PERF_SBATCH):
             with self.subTest(script=script.name):
                 res, state, _ = self._run_sbatch(
-                    script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "declared"}
+                    script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "allocated"}
                 )
                 self.assertEqual(res.returncode, 2, res.stderr)
-                self.assertIn("PINNED_PLACEMENT=declared is refused", res.stderr)
+                self.assertIn("PINNED_PLACEMENT=allocated is refused", res.stderr)
+                self.assertIn("declares placement: declared", res.stderr)
                 self.assertFalse((state / "build.json").exists())
+
+            with self.subTest(script=script.name, ambient="declared"):
+                res, state, _ = self._run_sbatch(
+                    script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "declared"}
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("evo2 placement: profile=evo2-zen5-16c-smt-off placement=declared",
+                              res.stdout)
+                self.assertEqual(json.loads((state / "record.json").read_text())["PINNED_PLACEMENT"],
+                                 "declared")
 
     def test_bench_cli_time_validation(self):
         for bad_time in ("not-a-duration", "UNLIMITED", "0"):
@@ -888,13 +947,13 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         build = json.loads((state / "build.json").read_text())
         self.assertEqual(build["CARGO_BUILD_JOBS"], "16")
         self.assertEqual(build["BENCH_VENDOR"], "mkl")
-        self.assertEqual(build["PINNED_PLACEMENT"], "allocated")
+        self.assertEqual(build["PINNED_PLACEMENT"], "declared")
         self.assertTrue(build["PINNED_EVIDENCE_DIR"].endswith("/4242"))
         self.assertTrue(Path(build["PINNED_EVIDENCE_DIR"]).is_dir())
         self.assertEqual(Path(build["cwd"]).resolve(), checkout.resolve())
 
         rec = json.loads((state / "record.json").read_text())
-        self.assertEqual(rec["PINNED_PLACEMENT"], "allocated")
+        self.assertEqual(rec["PINNED_PLACEMENT"], "declared")
         self.assertEqual(rec["PINNED_RETRIES"], "8")
         self.assertEqual(rec["argv"][:4], ["evo2-zen5-16c-smt-off", "colmat-kernels", "--vendor", "mkl"])
         self.assertIn("--reps", rec["argv"])
