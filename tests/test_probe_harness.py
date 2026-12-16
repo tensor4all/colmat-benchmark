@@ -1703,7 +1703,7 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 wired_ids.add(g["id"])
             else:
                 pending_ids.add(g["id"])
-                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#281")
+                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#290")
         self.assertEqual(
             wired_ids,
             {

@@ -78,7 +78,7 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
 - **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **12 classes**
   (`K1`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending (`K1` is owned by #268;
   the other 11 depend on upstream kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or
-  `colmat-next-rs` tracked under #281/#273).
+  `colmat-next-rs`; their `producer.tracking_issue` is the follow-up #290 (split from #281), umbrella #273).
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
