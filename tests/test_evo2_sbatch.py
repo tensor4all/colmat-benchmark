@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -993,6 +994,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             env_overrides={
                 "EVO2_WORK_ROOT": None,
                 "HOME": empty_home.name,
+                # Isolate checkout discovery without hiding user-installed Python dependencies.
+                "PYTHONUSERBASE": site.getuserbase(),
                 "EVO2_CHECKOUT": str(checkout),
             },
         )
