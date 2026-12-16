@@ -29,6 +29,7 @@ import fcntl
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -100,62 +101,216 @@ def campaign_lock(root: pathlib.Path = ROOT) -> Iterator[pathlib.Path]:
             fh.close()
 
 
-class ActiveFreqSampler:
-    """Background active-core frequency sampler using `campaign_toolkit.frequency`."""
+FREQ_SAMPLE_INTERVAL_S = 0.5
 
-    def __init__(self, cpus: list[int], interval_s: float = 0.5) -> None:
-        self.cpus = sorted(set(cpus))
-        self.interval_s = max(0.05, float(interval_s))
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self.samples: list[dict[str, Any]] = []
 
-    def _poll_once(self) -> None:
-        from campaign_toolkit import frequency
+def _cpus_from_spec(spec: str | None) -> list[int]:
+    return cpu_sets.parse_cpu_list(spec) if spec else []
 
-        self.samples.append(frequency.sample_once(cpus=self.cpus))
 
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            self._poll_once()
-            self._stop.wait(self.interval_s)
+def summarize_frequency(samples: list[dict[str, Any]], cpus: list[int], min_freq_khz: int) -> dict[str, Any]:
+    """Active-core peak-min frequency over the *accepted* measurement window only.
 
-    def start(self) -> None:
-        self._poll_once()
-        self._thread = threading.Thread(target=self._run, name="probe-freq-sampler", daemon=True)
-        self._thread.start()
+    `samples` are what `campaign_toolkit.frequency.Sampler` retained for the accepted attempt
+    (`run_pinned` clears the window of every discarded attempt); pre-check, retry sleeps and
+    post-check samples are never passed here.
+    """
+    per_cpu_max: dict[str, int] = {}
+    for sample in samples:
+        for cpu_s, val in (sample.get("freq_khz") or {}).items():
+            if isinstance(val, int) and val > 0 and val > per_cpu_max.get(cpu_s, 0):
+                per_cpu_max[cpu_s] = val
+    out: dict[str, Any] = {
+        "min_freq_khz": int(min_freq_khz),
+        "sample_count": len(samples),
+        "per_cpu_peak_khz": per_cpu_max,
+    }
+    if not per_cpu_max or len(per_cpu_max) < len(set(cpus)):
+        out.update({"freq_active_peak_min_khz": None, "freq_active_core_ok": False})
+        return out
+    peak_min = min(per_cpu_max.values())
+    out.update({"freq_active_peak_min_khz": int(peak_min), "freq_active_core_ok": bool(peak_min >= min_freq_khz)})
+    return out
 
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-        self._poll_once()
 
-    def summarize(self, min_freq_khz: int) -> dict[str, Any]:
-        """Compute active-core peak-min frequency across measured CPUs."""
-        per_cpu_max: dict[str, int] = {}
-        for sample in self.samples:
-            for cpu_s, val in (sample.get("freq_khz") or {}).items():
-                if isinstance(val, int) and val > 0:
-                    prev = per_cpu_max.get(cpu_s, 0)
-                    if val > prev:
-                        per_cpu_max[cpu_s] = val
-        if not per_cpu_max or len(per_cpu_max) < len(self.cpus):
-            return {
-                "freq_active_peak_min_khz": None,
-                "freq_active_core_ok": False,
-                "min_freq_khz": min_freq_khz,
-                "sample_count": len(self.samples),
-                "per_cpu_peak_khz": per_cpu_max,
-            }
-        peak_min = min(per_cpu_max.values())
-        return {
-            "freq_active_peak_min_khz": int(peak_min),
-            "freq_active_core_ok": bool(peak_min >= min_freq_khz),
-            "min_freq_khz": int(min_freq_khz),
-            "sample_count": len(self.samples),
-            "per_cpu_peak_khz": per_cpu_max,
+def parse_pinned_guard(stderr: str) -> dict[str, Any]:
+    """Split `pinned.sh`'s stderr into pre-check / retry / rejected / accepted / failed phases."""
+    busy_before = 0
+    rejected: list[str] = []
+    accepted_attempt: int | None = None
+    failed_archive: str | None = None
+    for line in (stderr or "").splitlines():
+        if "busy before run (attempt" in line:
+            busy_before += 1
+        m = re.search(r"rejected attempt (\d+) archived at (\S+)", line)
+        if m:
+            rejected.append(m.group(2))
+        m = re.search(r"idle before and after \(attempt (\d+)\)", line)
+        if m:
+            accepted_attempt = int(m.group(1))
+        m = re.search(r"pinned\.sh: cell failed: .*archive=(\S+)", line)
+        if m:
+            failed_archive = m.group(1)
+    return {
+        "precheck_busy_retries": busy_before,
+        "retry_sleeps": busy_before,
+        "rejected_attempts": len(rejected),
+        "rejected_archives": rejected,
+        "accepted_attempt": accepted_attempt,
+        "failed_archive": failed_archive,
+    }
+
+
+def _run_with_unpinned_gate(cmd: list[str], *, sampler: Any, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run a command with no idle gate (`idle_gate: skip`) while `sampler` samples from its observer CPUs.
+
+    There are no retries on this path, so the whole command is the one measurement window.
+    """
+    stop = sampler._stop
+
+    def observe() -> None:
+        sampler._pin_thread()
+        while not stop.wait(sampler.interval):
+            sampler.take()
+
+    sampler.reset_window()
+    worker = threading.Thread(target=observe, name="campaign-frequency", daemon=True)
+    sampler._thread = worker
+    worker.start()
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        sampler.take()
+    finally:
+        sampler.stop()
+    if worker.is_alive():
+        raise ProbeRunnerError("frequency sampler did not stop; no measurement accepted")
+    return proc
+
+
+def run_measured_attempt(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    measured_cpus: list[int],
+    observer_cpus: list[int],
+    use_idle_gate: bool,
+    interval_s: float = FREQ_SAMPLE_INTERVAL_S,
+    frequency_module: Any = None,
+) -> tuple[subprocess.CompletedProcess, dict[str, Any], list[dict[str, Any]]]:
+    """Run one measured command through `campaign_toolkit.frequency.Sampler` (+ `run_pinned`).
+
+    Returns `(proc, report, accepted_samples)`. `report` keeps the phases apart: a `pre_check`
+    and `post_check` sysfs sample (informational, outside the window), the retry/rejection counts
+    parsed from `pinned.sh`, and the size of the accepted window. Only `accepted_samples` may be
+    used for the frequency floor; `run_pinned` discards the window of every rejected attempt.
+    """
+    if frequency_module is None:
+        from campaign_toolkit import frequency as frequency_module
+    freq = frequency_module
+    sampler = freq.Sampler(measured_cpus, observer=observer_cpus, interval=interval_s)
+    pre = freq.sample_once(cpus=measured_cpus)
+    if use_idle_gate:
+        try:
+            proc = freq.run_pinned(cmd, sampler=sampler, env=env, capture_output=True, text=True)
+        except RuntimeError as exc:
+            raise ProbeRunnerError(f"frequency boundary protocol failed; no measurement accepted: {exc}") from exc
+    else:
+        proc = _run_with_unpinned_gate(cmd, sampler=sampler, env=env)
+    post = freq.sample_once(cpus=measured_cpus)
+    accepted = list(sampler.samples) if proc.returncode == 0 else []
+    report: dict[str, Any] = {
+        "sampler": "campaign_toolkit.frequency.Sampler",
+        "boundary": "run_pinned/b1" if use_idle_gate else "unpinned-gate (idle_gate: skip)",
+        "interval_s": interval_s,
+        "observer_cpus": cpu_sets.fmt_cpu_list(observer_cpus) if observer_cpus else None,
+        "observer_pin_error": getattr(sampler, "pin_error", None),
+        "pre_check": pre,
+        "post_check": post,
+        "accepted_window_samples": len(accepted),
+        **parse_pinned_guard(proc.stderr if use_idle_gate else ""),
+    }
+    return proc, report, accepted
+
+
+def resolve_out_dir(out_arg: str | None, grid_id: str, stamp: str, *, root: pathlib.Path = ROOT) -> pathlib.Path:
+    """Resolve the run directory; never default into the checkout (or its worker slot).
+
+    `--out` is required unless `PROBE_RESULTS_BASE` names an external results base, in which case
+    the run goes to `$PROBE_RESULTS_BASE/<grid-id>/<UTC stamp>`. A directory inside the harness
+    checkout is refused either way.
+    """
+    if out_arg:
+        out_dir = pathlib.Path(out_arg).expanduser().resolve()
+    else:
+        base = os.environ.get("PROBE_RESULTS_BASE", "").strip()
+        if not base:
+            raise ProbeRunnerError(
+                "--out is required (or export PROBE_RESULTS_BASE=<results base outside the checkout>); "
+                "probe runs are never written inside the harness checkout"
+            )
+        out_dir = (pathlib.Path(base).expanduser() / grid_id / stamp).resolve()
+    root_r = pathlib.Path(root).resolve()
+    if out_dir == root_r or root_r in out_dir.parents:
+        raise ProbeRunnerError(f"output directory {out_dir} is inside the harness checkout {root_r}; use a results base outside it")
+    return out_dir
+
+
+def _online_cpus(sysfs_root: pathlib.Path) -> list[int]:
+    p = pathlib.Path(sysfs_root) / "sys" / "devices" / "system" / "cpu" / "online"
+    if not p.is_file():
+        raise ProbeRunnerError(f"cannot read online CPUs from {p}")
+    return cpu_sets.parse_cpu_list(p.read_text().strip())
+
+
+def t4p_policy_cpu_sets(width: int, default_measured: list[int], domains: list[list[int]]) -> dict[str, Any]:
+    """Per-policy CPU masks for one T4p width: `close` packs into the fewest L3 domains, `spread`
+    takes CPUs round-robin across L3 domains, `auto` is the profile's default row.
+
+    Refuses a host with fewer than two L3 domains (spread could not differ from close there).
+    """
+    domains = [sorted(d) for d in domains if d]
+    online = sorted(c for d in domains for c in d)
+    if len(domains) < 2:
+        raise ProbeRunnerError("T4p spread needs at least two L3 domains; this host has " f"{len(domains)}")
+    if width > len(online):
+        raise ProbeRunnerError(f"T4p width {width}T exceeds the {len(online)} CPUs in the L3 domains")
+    first = default_measured[0] if default_measured else online[0]
+    start = next(i for i, d in enumerate(domains) if first in d) if any(first in d for d in domains) else 0
+    order = domains[start:] + domains[:start]
+    close = [c for d in order for c in d][:width]
+    spread: list[int] = []
+    depth = 0
+    while len(spread) < width:
+        for d in order:
+            if depth < len(d) and len(spread) < width:
+                spread.append(d[depth])
+        depth += 1
+    auto = sorted(default_measured) if len(default_measured) == width else sorted(close)
+
+    def spanned(cpus: list[int]) -> list[int]:
+        return [i for i, d in enumerate(domains) if set(d) & set(cpus)]
+
+    def observer(cpus: list[int]) -> tuple[list[int], bool]:
+        touched = {c for i in spanned(cpus) for c in domains[i]}
+        outside = [c for c in online if c not in touched]
+        if outside:
+            return outside, True
+        return [c for c in online if c not in set(cpus)], False
+
+    sets = {"close": sorted(close), "spread": sorted(spread), "auto": auto}
+    out: dict[str, Any] = {"policies": {}}
+    for name, cpus in sets.items():
+        obs, l3_disjoint = observer(cpus)
+        out["policies"][name] = {
+            "measured": cpu_sets.fmt_cpu_list(cpus),
+            "l3_domains_spanned": len(spanned(cpus)),
+            "observer": cpu_sets.fmt_cpu_list(obs) if obs else "",
+            "observer_l3_disjoint": l3_disjoint,
         }
+    out["close_spread_distinct"] = sets["close"] != sets["spread"]
+    if not out["close_spread_distinct"]:
+        out["note"] = f"{width}T uses every CPU of the L3 domains, so close and spread name the same mask"
+    return out
 
 
 def build_probe_binary(
@@ -389,6 +544,110 @@ def build_c_records(
     return records
 
 
+def _target_of(d: dict[str, Any]) -> Any:
+    return d.get("primitive") or d.get("driver") or d.get("target")
+
+
+def cell_key(d: dict[str, Any]) -> tuple[Any, ...]:
+    """The cell a raw row or an expanded grid cell belongs to (candidate excluded)."""
+    return (_target_of(d), d.get("dtype"), d.get("m"), d.get("n"), d.get("k"), int(d["width_requested"]))
+
+
+def cell_id(key: tuple[Any, ...]) -> str:
+    target, dtype, m, n, k, w = key
+    parts = [str(target)]
+    if dtype:
+        parts.append(str(dtype))
+    if m is not None:
+        parts.append(f"m{m}n{n}" + (f"k{k}" if k is not None else ""))
+    parts.append(f"{w}T")
+    return "/".join(parts)
+
+
+def _failure(key: tuple[Any, ...], candidate: str, rep: int | None, reason: str, **extra: Any) -> dict[str, Any]:
+    out = {"cell_id": cell_id(key), "candidate": candidate, "rep": rep, "width_requested": key[5], "reason": reason}
+    out.update({k: v for k, v in extra.items() if v is not None})
+    out["_key"] = key
+    return out
+
+
+def reconcile_attempt_rows(
+    expected_cells: list[dict[str, Any]],
+    candidate_names: list[str],
+    rep: int,
+    rows: list[dict[str, Any]],
+    *,
+    attempt: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Check one accepted attempt's rows against the cells x candidates it was asked to run.
+
+    Returns `(good_rows, failures)`. A missing row, a row whose correctness check failed and a row
+    with no timing samples are failures (cell id + candidate + reason), never silently skipped. A
+    duplicated `(cell, candidate)`, a row from another rep or a row for a cell that was not asked
+    for means the attempt file mixes outputs (a rejected retry appended into it): refused.
+    """
+    expected = {cell_key(c) for c in expected_cells}
+    seen: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in rows:
+        key = cell_key(row)
+        cand = row.get("candidate")
+        if key not in expected or cand not in candidate_names:
+            raise ProbeRunnerError(f"{attempt}: row for {cell_id(key)} / {cand!r} was not requested by this attempt")
+        if int(row.get("rep", -1)) != rep:
+            raise ProbeRunnerError(f"{attempt}: row for {cell_id(key)} / {cand!r} carries rep={row.get('rep')!r}, expected {rep}")
+        if (key, cand) in seen:
+            raise ProbeRunnerError(
+                f"{attempt}: duplicate row for {cell_id(key)} / {cand!r}; the attempt file mixes several "
+                "executions (rejected pinned.sh attempt?); refusing to promote"
+            )
+        seen[(key, cand)] = row
+    good: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    for c in expected_cells:
+        key = cell_key(c)
+        for cand in candidate_names:
+            row = seen.get((key, cand))
+            if row is None:
+                failures.append(_failure(key, cand, rep, "no row emitted", attempt=attempt))
+            elif not row.get("passed", False):
+                failures.append(
+                    _failure(key, cand, rep, f"correctness check failed (residual={row.get('residual')!r})", attempt=attempt)
+                )
+            elif not row.get("samples_ns"):
+                failures.append(_failure(key, cand, rep, "no timing samples", attempt=attempt))
+            else:
+                row = dict(row)
+                row["attempt"] = attempt
+                row["attempt_status"] = "accepted"
+                good.append(row)
+    return good, failures
+
+
+def apply_on_failure(
+    grid: dict[str, Any], rows: list[dict[str, Any]], failures: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], str, list[dict[str, Any]]]:
+    """Apply `correctness.on_failure` to the failed cells of a run.
+
+    Returns `(kept_rows, status, failed_cells)`. `fail_run` keeps nothing (status `failed`);
+    `drop_candidate_from_cell` and `report` drop every rep of each failed `(cell, candidate)`, so a
+    candidate that failed in one rep never contributes its other reps (status `partial`).
+    """
+    policy = grid["correctness"].get("on_failure", "fail_run")
+    if not failures:
+        return rows, "ok", []
+    action = {"fail_run": "run_failed", "drop_candidate_from_cell": "dropped_candidate_from_cell", "report": "reported_and_dropped"}[policy]
+    public = []
+    for f in failures:
+        g = {k: v for k, v in f.items() if k != "_key"}
+        g["action"] = action
+        public.append(g)
+    if policy == "fail_run":
+        return [], "failed", public
+    drop = {(f["_key"], f["candidate"]) for f in failures}
+    kept = [r for r in rows if (cell_key(r), r.get("candidate")) not in drop]
+    return kept, "partial", public
+
+
 def build_timing_records(
     grid: dict[str, Any],
     raw_rows: list[dict[str, Any]],
@@ -411,11 +670,23 @@ def build_timing_records(
     interleave = grid["repetitions"]["interleave"]
 
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    seen_rep: set[tuple[Any, ...]] = set()
     for row in raw_rows:
-        if not row.get("passed", False):
-            continue
-        if not row.get("samples_ns"):
-            continue
+        status = row.get("attempt_status", "accepted")
+        if status != "accepted":
+            raise ProbeRunnerError(f"row from a {status!r} attempt ({row.get('attempt')!r}) cannot become a record")
+        if not row.get("passed", False) or not row.get("samples_ns"):
+            raise ProbeRunnerError(
+                f"row {cell_id(cell_key(row))} / {row.get('candidate')!r} rep={row.get('rep')!r} failed or has no "
+                "samples; reconcile it into failed_cells (apply_on_failure) before building records"
+            )
+        rep_key = (cell_key(row), row.get("candidate"), row.get("knob_value"), row.get("layout_class"), row.get("rep"))
+        if rep_key in seen_rep:
+            raise ProbeRunnerError(
+                f"duplicate row for {cell_id(cell_key(row))} / {row.get('candidate')!r} rep={row.get('rep')!r}; "
+                "rows of a rejected attempt must not be merged into the accepted one"
+            )
+        seen_rep.add(rep_key)
         key = (
             row.get("primitive"),
             row.get("driver"),
@@ -443,8 +714,10 @@ def build_timing_records(
         timing = probe_record.summarize_timing(by_rep, order=interleave)
         w = int(first["width_requested"])
         w_key = str(w)
-        cset = resolved_cpu_sets.get(w_key) or {}
-        obs = observed_affinity.get(w_key) or {}
+        # T4p runs each policy under its own mask, keyed "<width>:<candidate>".
+        pk = f"{w}:{first['candidate']}"
+        cset = resolved_cpu_sets.get(pk) or resolved_cpu_sets.get(w_key) or {}
+        obs = observed_affinity.get(pk) or observed_affinity.get(w_key) or {}
         cpus = obs.get("Cpus_allowed_list") or obs.get("cpus_allowed") or cset.get("measured")
         eff_mode = obs.get("placement") or placement_mode
         if eff_mode not in ("declared", "allocated"):
@@ -465,14 +738,20 @@ def build_timing_records(
         if colmat_dirty:
             revs["colmat_dirty"] = True
 
-        freq_info = freq_by_width.get(w_key) or {}
+        freq_info = freq_by_width.get(pk) or freq_by_width.get(w_key) or {}
         rule = probe_record.CLASS_RULES[cls]
 
         if rule.requires_matrix:
             strides = first["strides"]
             lc = first.get("layout_class") or "col-major"
-            rs = first.get("row_stride")
-            cs = first.get("col_stride")
+            # The output operand's strides are what the binary actually used; the flat
+            # row_stride/col_stride fields of some binaries assume column-major.
+            c_strides = (strides or {}).get("c") if isinstance(strides, dict) else None
+            if isinstance(c_strides, (list, tuple)) and len(c_strides) == 2:
+                rs, cs = int(c_strides[0]), int(c_strides[1])
+            else:
+                rs = first.get("row_stride")
+                cs = first.get("col_stride")
             flags: dict[str, Any] = {"order": first.get("order", "f")}
             if cls == "B2":
                 flags["ld_pad"] = int(first["knob_value"])
@@ -559,7 +838,12 @@ def _make_base_parser(grid_default: pathlib.Path, description: str, *, counting:
     ap = argparse.ArgumentParser(description=description)
     ap.add_argument("--grid", default=str(grid_default), help="path to declared probe grid YAML")
     ap.add_argument("--dry-run", action="store_true", help="validate grid and print execution plan only")
-    ap.add_argument("--out", default=None, help="output directory (default: target/probes/<grid-id>/<UTC-ts>)")
+    ap.add_argument(
+        "--out",
+        default=None,
+        help="run directory outside the checkout (required unless $PROBE_RESULTS_BASE is set; then "
+        "$PROBE_RESULTS_BASE/<grid-id>/<UTC-ts>)",
+    )
     ap.add_argument("--binary", default=None, help="prebuilt fbench probe binary path")
     ap.add_argument("--colmat-checkout", default=None, help="path to colmat fork checkout (uses build_for_faer_rev.sh)")
     ap.add_argument("--upstream-checkout", default=None, help="path to upstream faer checkout (with --colmat-checkout)")
@@ -583,6 +867,7 @@ def _make_base_parser(grid_default: pathlib.Path, description: str, *, counting:
         ap.add_argument("--pinned-idle-seconds", type=int, default=None, help="override PINNED_IDLE_SECONDS")
         ap.add_argument("--allow-host-mismatch", action="store_true", help="skip host-model guard (dev only)")
         ap.add_argument("--allow-boost", action="store_true", help="allow CPU boost on (dev only)")
+        ap.add_argument("--sysfs-root", default="/", help="sysfs root for L3 topology (T4p policy masks)")
     return ap
 
 
@@ -609,12 +894,33 @@ def _print_dry_run(plan: dict[str, Any], grid_path: pathlib.Path) -> None:
             print(f"  {w}T: cpus={cs['measured']} observer={cs['observer'] or '(none)'} ({cs['source']})")
 
 
+def _validate_for_promotion(records: list[dict[str, Any]], grid: dict[str, Any], *, allow_dirty: bool) -> list[str]:
+    """Full validation; `--allow-dirty` waives only the dirty-revision refusal, nothing else."""
+    errs = validate_records_strict(records, grid)
+    if allow_dirty:
+        errs = [e for e in errs if "_dirty=true is refused" not in e]
+    return errs
+
+
+def _write_manifest(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _require_binary_identity(args: argparse.Namespace) -> None:
+    if args.binary and not args.colmat_rev and not args.colmat_checkout:
+        raise ProbeRunnerError(
+            "--binary needs --colmat-rev <40-hex> (or --colmat-checkout): the colmat revision a prebuilt "
+            "binary was linked against is not assumed from pins/colmat.rev"
+        )
+
+
 def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
     """Entrypoint for `C-contract` (`scripts/probe_c.py`)."""
     default_grid = root / "benchmarks" / "probes" / "C-contract.yaml"
     ap = _make_base_parser(default_grid, "Run C-contract conformance counting probe (#281)", counting=True)
     args = ap.parse_args(argv)
 
+    _check_no_native_env(args.target_cpu)
     grid_path = pathlib.Path(args.grid).resolve()
     grid = probe_grid.load_probe_grid(grid_path)
     if grid["class"] != "C":
@@ -625,7 +931,9 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
         _print_dry_run(plan, grid_path)
         return 0
 
-    _check_no_native_env(args.target_cpu)
+    _require_binary_identity(args)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
     harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
     if harness_dirty and not args.allow_dirty:
         raise ProbeRunnerError(
@@ -648,11 +956,10 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
     cells = probe_grid.expand_probe_cells(grid, **filters)
     tol = grid["correctness"]["tol"] or 1.0e-10
 
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_dir = pathlib.Path(args.out).resolve() if args.out else (root / "target" / "probes" / grid["id"] / stamp)
     out_dir.mkdir(parents=True, exist_ok=True)
     cells_tsv = out_dir / "cells.tsv"
     raw_jsonl = out_dir / "raw.jsonl"
+    raw_jsonl.unlink(missing_ok=True)
 
     lines: list[str] = []
     for c in cells:
@@ -674,29 +981,27 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
     if not raw_rows:
         raise ProbeRunnerError("probe_c emitted 0 rows")
 
+    # Every requested cell must come back exactly once, and a failed conformance row is a failed cell.
+    failures: list[dict[str, Any]] = []
+    by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for row in raw_rows:
+        by_key[cell_key(row)].append(row)
+    for c in cells:
+        key = cell_key(c)
+        got = by_key.get(key, [])
+        if not got:
+            failures.append(_failure(key, grid["candidates"][0]["name"], None, "no row emitted"))
+        for row in got:
+            if not row.get("passed"):
+                failures.append(
+                    _failure(key, grid["candidates"][0]["name"], None,
+                             f"conformance check failed (residual={row.get('residual')!r})")
+                )
+
     isa = raw_rows[0]["isa"]
     host_rec, host_class = _collect_host_class(isa, None)
     toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
-
-    records = build_c_records(
-        grid,
-        raw_rows,
-        harness_rev=harness_rev,
-        colmat_rev=build_info["colmat_commit"],
-        harness_dirty=harness_dirty,
-        colmat_dirty=build_info["colmat_dirty"],
-        toolchain=toolchain,
-        binary_sha256=build_info["sha256"],
-        host_class=host_class,
-    )
-    if not args.allow_dirty:
-        val_errs = validate_records_strict(records, grid)
-        if val_errs:
-            raise ProbeRunnerError("validation failed:\n  " + "\n  ".join(val_errs))
-
-    records_path = out_dir / "records.jsonl"
-    records_path.write_text("\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n", encoding="utf-8")
-    manifest = {
+    manifest: dict[str, Any] = {
         "schema": SCHEMA_PROBE_MANIFEST,
         "grid_id": grid["id"],
         "class": grid["class"],
@@ -707,11 +1012,42 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
         "host_class": host_class,
         "toolchain": toolchain,
         "binary": build_info,
-        "records_count": len(records),
-        "failed_cells": [],
-        "status": "ok",
+        "allow_dirty": bool(args.allow_dirty),
+        "on_failure": grid["correctness"].get("on_failure"),
     }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    kept_rows, status, failed_cells = apply_on_failure(grid, raw_rows, failures)
+    manifest["failed_cells"] = failed_cells
+    manifest["status"] = status
+    if status == "failed":
+        manifest["records_count"] = 0
+        _write_manifest(out_dir, manifest)
+        raise ProbeRunnerError(
+            f"{len(failed_cells)} failed cell(s) (on_failure=fail_run); nothing promoted, see {out_dir / 'manifest.json'}"
+        )
+
+    records = build_c_records(
+        grid,
+        kept_rows,
+        harness_rev=harness_rev,
+        colmat_rev=build_info["colmat_commit"],
+        harness_dirty=harness_dirty,
+        colmat_dirty=build_info["colmat_dirty"],
+        toolchain=toolchain,
+        binary_sha256=build_info["sha256"],
+        host_class=host_class,
+    )
+    val_errs = _validate_for_promotion(records, grid, allow_dirty=args.allow_dirty)
+    if val_errs:
+        raise ProbeRunnerError("validation failed:\n  " + "\n  ".join(val_errs))
+
+    records_path = out_dir / "records.jsonl"
+    records_path.write_text("\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n", encoding="utf-8")
+    manifest["records_count"] = len(records)
+    _write_manifest(out_dir, manifest)
+    if status != "ok":
+        print(f"PARTIAL: {len(records)} C-contract record(s) written to {records_path}; "
+              f"{len(failed_cells)} failed cell(s) listed in the manifest", file=sys.stderr)
+        return 1
     print(f"OK: {len(records)} C-contract record(s) written to {records_path}")
     return 0
 
@@ -874,6 +1210,33 @@ def _write_timing_cells_and_args(
     raise ProbeRunnerError(f"unsupported timing probe class {cls!r}")
 
 
+def _check_affinity(observed: dict[str, str], expected_spec: str, placement_mode: str, where: str) -> None:
+    """The CPU set the measured process reported must be the one this attempt was launched on."""
+    got_s = observed.get("Cpus_allowed_list") or observed.get("cpus_allowed")
+    if not got_s:
+        raise ProbeRunnerError(f"{where}: the binary wrote no Cpus_allowed_list; the placement cannot be verified")
+    got = set(cpu_sets.parse_cpu_list(got_s))
+    want = set(cpu_sets.parse_cpu_list(expected_spec))
+    if placement_mode == "declared" and got != want:
+        raise ProbeRunnerError(f"{where}: measured process ran on {got_s!r}, declared {expected_spec!r}")
+    if placement_mode != "declared" and len(got) != len(want):
+        raise ProbeRunnerError(
+            f"{where}: allocated process got {len(got)} CPUs ({got_s!r}), expected {len(want)}"
+        )
+
+
+def _merge_freq(prev: dict[str, Any] | None, cur: dict[str, Any], min_freq_khz: int) -> dict[str, Any]:
+    if prev is None:
+        return {k: v for k, v in cur.items() if k != "per_cpu_peak_khz"}
+    p1, p2 = prev["freq_active_peak_min_khz"], cur["freq_active_peak_min_khz"]
+    return {
+        "freq_active_peak_min_khz": min(p1, p2) if (p1 is not None and p2 is not None) else None,
+        "freq_active_core_ok": bool(prev["freq_active_core_ok"] and cur["freq_active_core_ok"]),
+        "min_freq_khz": min_freq_khz,
+        "sample_count": int(prev.get("sample_count", 0)) + int(cur.get("sample_count", 0)),
+    }
+
+
 def run_timing_probe(
     expected_class: str,
     bin_name: str,
@@ -887,6 +1250,7 @@ def run_timing_probe(
     ap = _make_base_parser(default_grid, f"Run {expected_class} timing probe ({bin_name})", counting=False)
     args = ap.parse_args(argv)
 
+    _check_no_native_env(args.target_cpu)
     grid_path = pathlib.Path(args.grid).resolve()
     grid = probe_grid.load_probe_grid(grid_path)
     if grid["class"] != expected_class:
@@ -904,8 +1268,10 @@ def run_timing_probe(
         _print_dry_run(plan, grid_path)
         return 0
 
-    _check_no_native_env(args.target_cpu)
     slurm_job_id = _preflight_slurm_job_id(args.slurm_job_id)
+    _require_binary_identity(args)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
 
     harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
     if harness_dirty and not args.allow_dirty:
@@ -920,13 +1286,30 @@ def run_timing_probe(
         eff_profile, active_widths, grid=grid, root=root
     )
 
+    # T4p: one mask per placement policy, so close/spread/auto never collapse onto one taskset.
+    policy_sets: dict[str, dict[str, Any]] = {}
+    if expected_class == "T4p":
+        if placement_mode != "declared":
+            raise ProbeRunnerError("T4p needs placement 'declared': each policy runs on its own declared mask")
+        domains = cpu_sets.l3_domains(pathlib.Path(args.sysfs_root))
+        for w in active_widths:
+            policy_sets[str(w)] = t4p_policy_cpu_sets(
+                w, cpu_sets.parse_cpu_list(resolved_cpu_sets[str(w)]["measured"]), domains
+            )
+            for pol, ps in policy_sets[str(w)]["policies"].items():
+                resolved_cpu_sets[f"{w}:{pol}"] = {
+                    "measured": ps["measured"],
+                    "observer": ps["observer"],
+                    "source": f"t4p_policy_{pol}",
+                }
+
     host_record = tune_sweep._collect_host_record()
     if not args.allow_host_mismatch:
         import record_run
 
         record_run.require_host(profile_obj)
 
-    from campaign_toolkit import hostinfo
+    from campaign_toolkit import frequency, hostinfo
 
     boost = hostinfo.boost_decision(host_record.get("power"))
     if boost["disabled"] is False and not args.allow_boost:
@@ -966,130 +1349,184 @@ def run_timing_probe(
         if build_info["colmat_dirty"] and not args.allow_dirty:
             raise ProbeRunnerError("colmat checkout is dirty; refusing native measurement")
 
-        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        out_dir = (
-            pathlib.Path(args.out).resolve()
-            if args.out
-            else (root / "target" / "probes" / grid["id"] / stamp)
-        )
         attempts_dir = out_dir / "attempts"
         attempts_dir.mkdir(parents=True, exist_ok=True)
 
         env = tune_sweep._clean_measured_env(root, placement_mode, args.pinned_idle_seconds)
         pinned_sh = root / "benchmarks" / "scripts" / "pinned.sh"
         use_idle_gate = probe_grid.requires_idle_gate(grid)
+        pinned_identity = frequency.script_identity(pinned_sh) if use_idle_gate else None
 
         cells_by_width: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for cell in cells:
             cells_by_width[cell["width_requested"]].append(cell)
 
         raw_rows: list[dict[str, Any]] = []
+        failures: list[dict[str, Any]] = []
         observed_affinity: dict[str, dict[str, str]] = {}
         freq_by_width: dict[str, dict[str, Any]] = {}
+        attempt_reports: list[dict[str, Any]] = []
 
         for rep in range(rep_cfg["sets"]):
             for width in active_widths:
-                w_key = str(width)
                 width_cells = cells_by_width[width]
                 base_cands = width_cells[0]["candidates"]
                 ordered_cands = tune_sweep.candidate_order_for_rep(
                     base_cands, rep, interleave=rep_cfg["interleave"]
                 )
-
-                cells_file = attempts_dir / f"cells-{width}T-rep{rep}.tsv"
-                attempt_jsonl = attempts_dir / f"attempt-{width}T-rep{rep}.jsonl"
-                affinity_file = attempts_dir / f"affinity-{width}T-rep{rep}.txt"
-                guard_log = attempts_dir / f"guard-{width}T-rep{rep}.log"
-
-                inner_cmd = _write_timing_cells_and_args(
-                    expected_class,
-                    build_info["path"],
-                    width,
-                    width_cells,
-                    ordered_cands,
-                    rep,
-                    rep_cfg,
-                    grid["correctness"].get("tol"),
-                    cells_file,
-                    attempt_jsonl,
-                    affinity_file,
-                )
-
-                measured_cpus_str = resolved_cpu_sets[w_key]["measured"]
-                measured_cpus = cpu_sets.parse_cpu_list(measured_cpus_str)
-
-                if use_idle_gate:
-                    cmd = ["bash", str(pinned_sh), measured_cpus_str, "--", *inner_cmd]
-                elif placement_mode == "allocated":
-                    if not shutil.which("srun"):
-                        raise ProbeRunnerError("placement='allocated' requires srun")
-                    cmd = [
-                        "srun",
-                        "--ntasks=1",
-                        f"--cpus-per-task={len(measured_cpus)}",
-                        "--exact",
-                        *inner_cmd,
-                    ]
+                if expected_class == "T4p":
+                    invocations = [([c], f"{width}:{c['name']}", f"{width}T-rep{rep}-{c['name']}") for c in ordered_cands]
                 else:
-                    cmd = ["taskset", "-c", measured_cpus_str, *inner_cmd]
+                    invocations = [(ordered_cands, str(width), f"{width}T-rep{rep}")]
 
-                sampler = ActiveFreqSampler(measured_cpus)
-                sampler.start()
-                try:
-                    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
-                finally:
-                    sampler.stop()
-                guard_log.write_text(proc.stderr, encoding="utf-8")
+                for inv_cands, set_key, stem in invocations:
+                    cells_file = attempts_dir / f"cells-{stem}.tsv"
+                    attempt_jsonl = attempts_dir / f"attempt-{stem}.jsonl"
+                    affinity_file = attempts_dir / f"affinity-{stem}.txt"
+                    guard_log = attempts_dir / f"guard-{stem}.log"
+                    # A fresh file per attempt: the binary truncates it on every execution and
+                    # pinned.sh archives a rejected execution's copy (PINNED_CSV) before retrying.
+                    attempt_jsonl.unlink(missing_ok=True)
+                    affinity_file.unlink(missing_ok=True)
 
-                if proc.returncode != 0:
-                    raise ProbeRunnerError(
-                        f"{bin_name} failed for width={width}T rep={rep} (exit {proc.returncode}); "
-                        f"attempt archived at {attempts_dir}; see {guard_log}\n{proc.stderr}"
+                    inner_cmd = _write_timing_cells_and_args(
+                        expected_class,
+                        build_info["path"],
+                        width,
+                        width_cells,
+                        inv_cands,
+                        rep,
+                        rep_cfg,
+                        grid["correctness"].get("tol"),
+                        cells_file,
+                        attempt_jsonl,
+                        affinity_file,
                     )
 
-                freq_summary = sampler.summarize(min_freq_khz)
-                prev_f = freq_by_width.get(w_key)
-                if prev_f is None:
-                    freq_by_width[w_key] = freq_summary
-                else:
-                    p1 = prev_f["freq_active_peak_min_khz"]
-                    p2 = freq_summary["freq_active_peak_min_khz"]
-                    comb_min = min(p1, p2) if (p1 is not None and p2 is not None) else None
-                    freq_by_width[w_key] = {
-                        "freq_active_peak_min_khz": comb_min,
-                        "freq_active_core_ok": bool(
-                            prev_f["freq_active_core_ok"] and freq_summary["freq_active_core_ok"]
-                        ),
-                        "min_freq_khz": min_freq_khz,
-                    }
-                if not freq_by_width[w_key]["freq_active_core_ok"]:
-                    raise ProbeRunnerError(
-                        f"active-core frequency check failed for width={width}T rep={rep}: "
-                        f"{freq_by_width[w_key]} (attempt retained in {attempts_dir})"
+                    measured_cpus_str = resolved_cpu_sets[set_key]["measured"]
+                    measured_cpus = cpu_sets.parse_cpu_list(measured_cpus_str)
+                    observer_cpus = _cpus_from_spec(resolved_cpu_sets[set_key].get("observer"))
+                    run_env = dict(env)
+
+                    if use_idle_gate:
+                        cmd = ["bash", str(pinned_sh), measured_cpus_str, "--", *inner_cmd]
+                        run_env["PINNED_CSV"] = str(attempt_jsonl)
+                    elif placement_mode == "allocated":
+                        if not shutil.which("srun"):
+                            raise ProbeRunnerError("placement='allocated' requires srun")
+                        cmd = [
+                            "srun",
+                            "--ntasks=1",
+                            f"--cpus-per-task={len(measured_cpus)}",
+                            "--exact",
+                            *inner_cmd,
+                        ]
+                    else:
+                        cmd = ["taskset", "-c", measured_cpus_str, *inner_cmd]
+
+                    proc, freq_report, accepted_samples = run_measured_attempt(
+                        cmd,
+                        env=run_env,
+                        measured_cpus=measured_cpus,
+                        observer_cpus=observer_cpus,
+                        use_idle_gate=use_idle_gate,
+                        frequency_module=frequency,
                     )
+                    guard_log.write_text(proc.stderr, encoding="utf-8")
+                    freq_report.update({"attempt": stem, "cpus": measured_cpus_str, "exit": proc.returncode})
+                    attempt_reports.append(freq_report)
 
-                if w_key not in observed_affinity:
-                    observed_affinity[w_key] = tune_sweep._parse_affinity_file(affinity_file)
+                    if proc.returncode in (74, 75):
+                        raise ProbeRunnerError(
+                            f"{bin_name}: no valid measurement for {stem} (pinned.sh exit {proc.returncode}: "
+                            f"guard/protocol verdict); see {guard_log}"
+                        )
+                    if proc.returncode != 0:
+                        # Failed cell (#163): every (cell, candidate) of this execution is failed and
+                        # reported; the run goes on to the next execution.
+                        reason = f"{bin_name} exited {proc.returncode}"
+                        for c in width_cells:
+                            for cand in inv_cands:
+                                failures.append(
+                                    _failure(cell_key(c), cand["name"], rep, reason, attempt=stem,
+                                             archive=freq_report.get("failed_archive"), guard_log=str(guard_log))
+                                )
+                        continue
 
-                attempt_rows = [
-                    json.loads(line)
-                    for line in attempt_jsonl.read_text(encoding="utf-8").splitlines()
-                    if line.strip()
-                ]
-                raw_rows.extend(attempt_rows)
+                    freq_summary = summarize_frequency(accepted_samples, measured_cpus, min_freq_khz)
+                    freq_report["accepted_window"] = freq_summary
+                    freq_by_width[set_key] = _merge_freq(freq_by_width.get(set_key), freq_summary, min_freq_khz)
+                    if not freq_summary["freq_active_core_ok"]:
+                        raise ProbeRunnerError(
+                            f"active-core frequency check failed for {stem}: {freq_summary} "
+                            f"(attempt retained in {attempts_dir})"
+                        )
 
-        if not raw_rows:
-            raise ProbeRunnerError(f"{bin_name} produced 0 rows across all attempts")
+                    observed = tune_sweep._parse_affinity_file(affinity_file)
+                    _check_affinity(observed, measured_cpus_str, placement_mode, stem)
+                    prev_obs = observed_affinity.get(set_key)
+                    if prev_obs is not None and prev_obs.get("Cpus_allowed_list") != observed.get("Cpus_allowed_list"):
+                        raise ProbeRunnerError(
+                            f"{stem}: Cpus_allowed_list {observed.get('Cpus_allowed_list')!r} differs from an earlier "
+                            f"rep's {prev_obs.get('Cpus_allowed_list')!r}"
+                        )
+                    observed_affinity[set_key] = observed
 
-        isa = raw_rows[0]["isa"]
+                    attempt_rows = [
+                        json.loads(line)
+                        for line in attempt_jsonl.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ] if attempt_jsonl.exists() else []
+                    good, bad = reconcile_attempt_rows(
+                        width_cells, [c["name"] for c in inv_cands], rep, attempt_rows, attempt=stem
+                    )
+                    raw_rows.extend(good)
+                    failures.extend(bad)
+
+        manifest: dict[str, Any] = {
+            "schema": SCHEMA_PROBE_MANIFEST,
+            "grid_id": grid["id"],
+            "class": grid["class"],
+            "probe": grid["probe"],
+            "mode": "timing",
+            "profile": eff_profile,
+            "placement": placement_mode,
+            "slurm_job_id": slurm_job_id,
+            "created_utc": stamp,
+            "host": host_record,
+            "binary": build_info,
+            "pinned_script": pinned_identity,
+            "cpu_sets": resolved_cpu_sets,
+            "frequency": freq_by_width,
+            "attempts": attempt_reports,
+            "allow_dirty": bool(args.allow_dirty),
+            "on_failure": grid["correctness"].get("on_failure"),
+        }
+        if policy_sets:
+            manifest["placement_policy_cpu_sets"] = policy_sets
+
+        kept_rows, status, failed_cells = apply_on_failure(grid, raw_rows, failures)
+        manifest["failed_cells"] = failed_cells
+        manifest["status"] = status
+        if status == "failed" or not kept_rows:
+            manifest["status"] = "failed"
+            manifest["records_count"] = 0
+            _write_manifest(out_dir, manifest)
+            raise ProbeRunnerError(
+                f"{bin_name}: {len(failed_cells)} failed cell(s) (on_failure="
+                f"{grid['correctness'].get('on_failure')}) and nothing promotable; see {out_dir / 'manifest.json'}"
+            )
+
+        isa = kept_rows[0]["isa"]
         host_class = probe_record.derive_host_class(isa=isa, host=host_record, profile=eff_profile)
         if not host_class:
             raise ProbeRunnerError("could not derive canonical host_class")
         toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
+        manifest.update({"host_class": host_class, "toolchain": toolchain})
 
         records = build_timing_records(
             grid,
-            raw_rows,
+            kept_rows,
             harness_rev=harness_rev,
             colmat_rev=build_info["colmat_commit"],
             harness_dirty=harness_dirty,
@@ -1103,36 +1540,25 @@ def run_timing_probe(
             freq_by_width=freq_by_width,
             slurm_job_id=slurm_job_id,
         )
-        if not args.allow_dirty:
-            val_errs = validate_records_strict(records, grid)
-            if val_errs:
-                raise ProbeRunnerError("promotion refused (validation failed):\n  " + "\n  ".join(val_errs))
+        val_errs = _validate_for_promotion(records, grid, allow_dirty=args.allow_dirty)
+        if val_errs:
+            manifest["status"] = "failed"
+            manifest["validation_errors"] = val_errs
+            _write_manifest(out_dir, manifest)
+            raise ProbeRunnerError("promotion refused (validation failed):\n  " + "\n  ".join(val_errs))
 
         records_path = out_dir / "records.jsonl"
         records_path.write_text(
             "\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n", encoding="utf-8"
         )
-        manifest = {
-            "schema": SCHEMA_PROBE_MANIFEST,
-            "grid_id": grid["id"],
-            "class": grid["class"],
-            "probe": grid["probe"],
-            "mode": "timing",
-            "profile": eff_profile,
-            "placement": placement_mode,
-            "slurm_job_id": slurm_job_id,
-            "created_utc": stamp,
-            "host": host_record,
-            "host_class": host_class,
-            "toolchain": toolchain,
-            "binary": build_info,
-            "frequency": freq_by_width,
-            "records_count": len(records),
-            "failed_cells": [],
-            "status": "ok",
-        }
-        (out_dir / "manifest.json").write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        manifest["records_count"] = len(records)
+        _write_manifest(out_dir, manifest)
+        if status != "ok":
+            print(
+                f"PARTIAL: {len(records)} {grid['id']} record(s) promoted to {records_path}; "
+                f"{len(failed_cells)} failed cell(s) dropped and listed in the manifest",
+                file=sys.stderr,
+            )
+            return 1
         print(f"OK: {len(records)} {grid['id']} record(s) promoted to {records_path}")
         return 0
