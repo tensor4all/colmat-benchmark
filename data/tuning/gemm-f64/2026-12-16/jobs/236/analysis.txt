@@ -1,0 +1,22 @@
+=== Tuning Sweep Analysis ===
+provenance=valid grid=gemm-f64 profile=evo2-zen5-16c-smt-off placement=allocated colmat=7b9ad9af145a harness=8bc1f0c8caf6
+frequency ok=True 1T:min=2.956GHz/med=2.976GHz/mean=2.976GHz(ok)
+rule=pair_feature_arms_v1 set_stat=median spread=range_over_median min_sets=2 non_overlapping=True min_ratio_margin=0.0
+samples=6487 cells=11 dropped_events=0 statuses={'single': 11} crossovers=0
+
+--- Per-cell winners ---
+cell                                 status       winner                    median  spread runner_up    ratio  candidates
+gemm/f64 4x512x512 f @1T             single       (team-1)                58.65 us    6.5% -                -  team-1=58.65 us(6.5%,n=5)
+gemm/f64 8x512x512 f @1T             single       (team-1)                55.54 us    9.9% -                -  team-1=55.54 us(9.9%,n=5)
+gemm/f64 16x512x512 f @1T            single       (team-1)                92.48 us    3.1% -                -  team-1=92.48 us(3.1%,n=5)
+gemm/f64 448x448x448 f @1T           single       (team-1)                1.996 ms    0.7% -                -  team-1=1.996 ms(0.7%,n=5)
+gemm/f64 480x480x480 f @1T           single       (team-1)                2.417 ms    0.6% -                -  team-1=2.417 ms(0.6%,n=5)
+gemm/f64 512x4x512 f @1T             single       (team-1)                38.41 us   17.1% -                -  team-1=38.41 us(17.1%,n=5)
+gemm/f64 512x8x512 f @1T             single       (team-1)                76.43 us   17.3% -                -  team-1=76.43 us(17.3%,n=5)
+gemm/f64 512x16x512 f @1T            single       (team-1)               124.70 us    4.7% -                -  team-1=124.70 us(4.7%,n=5)
+gemm/f64 512x512x512 f @1T           single       (team-1)                2.938 ms    0.5% -                -  team-1=2.938 ms(0.5%,n=5)
+gemm/f64 544x544x544 f @1T           single       (team-1)                3.557 ms    0.5% -                -  team-1=3.557 ms(0.5%,n=5)
+gemm/f64 576x576x576 f @1T           single       (team-1)                4.238 ms    0.6% -                -  team-1=4.238 ms(0.6%,n=5)
+
+--- Crossovers per axis ---
+(no decisive crossovers found)
