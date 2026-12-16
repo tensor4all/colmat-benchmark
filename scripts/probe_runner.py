@@ -12,7 +12,8 @@ Reuses the repository's existing infrastructure:
 Fail-closed guarantees:
   - Refuses `-C target-cpu=native` in CLI flags or `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS`.
   - Refuses native timing runs without a valid positive `SLURM_JOB_ID` (never fabricates one).
-  - Samples active-core frequency during timing runs and refuses below-floor or unreadable reads.
+  - Samples active-core frequency through `campaign_toolkit.frequency.Sampler` (+ `run_pinned` under
+    the idle gate) from the observer CPUs; only the accepted window counts, below-floor is refused.
   - Holds `target/campaign.lock` across build and timing runs.
   - Writes timing attempts under `attempts/` and promotes into `records.jsonl` only after the run
     succeeds and every record passes `validate_probe_record` and `check_record_against_grid`.

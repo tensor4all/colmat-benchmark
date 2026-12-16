@@ -82,6 +82,33 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
+## Running a wired producer (`scripts/probe_runner.py`)
+
+- **Output.** `--out DIR` is required (or `PROBE_RESULTS_BASE`, then the run goes to
+  `$PROBE_RESULTS_BASE/<grid-id>/<UTC stamp>`); a directory inside the harness checkout is refused.
+- **One attempt, one file.** Each `(width, rep)` execution (each `(width, rep, policy)` for `T4p`)
+  writes its own `attempts/attempt-<stem>.jsonl`; the binaries truncate `--out` on every execution
+  and `pinned.sh` gets `PINNED_CSV` set to that file, so a rejected attempt is archived as
+  `attempt-<stem>.jsonl.rejected.*/result.csv` before the retry and never merged. The runner refuses
+  an attempt file with a duplicated `(cell, candidate)` or a row from another rep.
+- **Failed cells.** A missing row, a failed correctness check, a row without samples or an execution
+  that exits non-zero is a failed cell: the manifest lists it in `failed_cells` with `cell_id`,
+  `candidate`, `rep`, `reason` and the `action` taken. `correctness.on_failure: fail_run` promotes
+  nothing (`status: failed`, non-zero exit); `drop_candidate_from_cell` / `report` drop every rep of
+  the failed `(cell, candidate)` and promote the rest (`status: partial`, exit 1).
+- **Frequency.** Sampling uses `campaign_toolkit.frequency.Sampler` pinned to the row's observer
+  CPUs; with the idle gate it runs under `frequency.run_pinned` (boundary protocol b1), so only the
+  accepted window counts for `freq_active_peak_min_khz`. The manifest's `attempts[]` keeps the
+  pre-check and post-check samples, the busy-before retries, the rejected attempts (with archives)
+  and the accepted window's sample count apart.
+- **T4p masks.** `close` packs the width into the fewest L3 domains, `spread` takes CPUs round-robin
+  across L3 domains, and `auto` runs on the profile's default row; each policy is launched on its own
+  mask (from `--sysfs-root`'s L3 topology) and the masks, observers and whether close and spread
+  differ are recorded under `placement_policy_cpu_sets` in the manifest. A host with one L3 domain
+  is refused. The process's reported `Cpus_allowed_list` must equal the mask on every rep.
+- `--binary` needs `--colmat-rev` (or `--colmat-checkout`); `--allow-dirty` waives only the
+  dirty-revision refusal of the validator, not the rest of it.
+
 ## Counting probes (`S1`, `F1`, `C`)
 
 Counting probes carry deterministic counters and **no timing** (`timing: null`), declare
