@@ -271,7 +271,7 @@ fn main() -> ExitCode {
 
     let isa = detect_isa();
     let mut writer: Box<dyn Write> = match out_path {
-        Some(p) => match OpenOptions::new().create(true).append(true).open(&p) {
+        Some(p) => match OpenOptions::new().create(true).write(true).truncate(true).open(&p) {
             Ok(f) => Box::new(io::BufWriter::new(f)),
             Err(e) => {
                 eprintln!("probe_b2: cannot open {}: {e}", p.display());

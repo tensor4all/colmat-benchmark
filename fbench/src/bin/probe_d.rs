@@ -199,12 +199,24 @@ fn parse_cells_file(path: &PathBuf) -> Result<Vec<CellSpec>, String> {
                 lineno + 1
             ));
         }
-        out.push(CellSpec {
+        let cell = CellSpec {
             driver: cols[0].to_owned(),
             m: cols[1].parse().map_err(|e| format!("bad m: {e}"))?,
             n: cols[2].parse().map_err(|e| format!("bad n: {e}"))?,
             group: cols[3].to_owned(),
-        });
+        };
+        // The drivers factor an n x n matrix built from `m`; a non-square cell would be
+        // recorded with an `n` that was never measured, so refuse it instead.
+        if cell.m != cell.n {
+            return Err(format!(
+                "{}:{}: probe_d drivers are square; got m={} n={}",
+                path.display(),
+                lineno + 1,
+                cell.m,
+                cell.n
+            ));
+        }
+        out.push(cell);
     }
     Ok(out)
 }
@@ -304,7 +316,7 @@ fn main() -> ExitCode {
 
     let isa = detect_isa();
     let mut writer: Box<dyn Write> = match out_path {
-        Some(p) => match OpenOptions::new().create(true).append(true).open(&p) {
+        Some(p) => match OpenOptions::new().create(true).write(true).truncate(true).open(&p) {
             Ok(f) => Box::new(io::BufWriter::new(f)),
             Err(e) => {
                 eprintln!("probe_d: cannot open {}: {e}", p.display());
