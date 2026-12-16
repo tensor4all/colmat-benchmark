@@ -73,11 +73,7 @@ fn run_with(
             let alive = group_members(group);
             // Cleanup: the harness is the writer of its rows, so anything it left behind is the
             // orphan this test is looking for.
-            let _ = Command::new("kill")
-                .args(["-KILL", &format!("-{group}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            kill_group(group);
             break alive;
         }
         assert!(
@@ -96,6 +92,38 @@ fn run_with(
         csv: records(&text),
         stderr,
         survivors,
+    }
+}
+
+/// The process group a cleanup may signal, or `None` when the id is not a group this test created.
+///
+/// `0` names our own group and `1` names init's, so signalling either takes down more than this
+/// test. The id must also fit `pid_t`: a wider `u32` would wrap negative and name some other group.
+fn group_to_signal(group: u32) -> Option<libc::pid_t> {
+    (group > 1 && group <= libc::pid_t::MAX as u32).then_some(group as libc::pid_t)
+}
+
+/// Kill the harness's process group, which `run` made the group leader with `process_group(0)`.
+///
+/// Not the external `kill` binary: on evo the owner's auditd recorded the `kill -KILL -<pgid>` form
+/// arriving as `kill(-1, SIGKILL)` (`a0=0xffffffff`, tensor4all/colmat-benchmark#291), which signals
+/// every process the user may signal. That mangling did not reproduce on ubuntu-24.04 CI, so its
+/// cause is host-specific and unverified; `killpg` removes the argument parsing regardless, because
+/// it takes the group as an integer.
+fn kill_group(group: u32) {
+    let Some(pgid) = group_to_signal(group) else {
+        return;
+    };
+    // SAFETY: `killpg` only reads its arguments; `group_to_signal` keeps our own group and init
+    // out, so the signal cannot reach this process's group.
+    let rc = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    if rc == 0 {
+        return;
+    }
+    let err = std::io::Error::last_os_error();
+    // `ESRCH` is the group already gone: the harness reaped its last cell before the cleanup.
+    if err.raw_os_error() != Some(libc::ESRCH) {
+        eprintln!("child_cells: killpg({pgid}) failed: {err}");
     }
 }
 
@@ -509,4 +537,70 @@ fn an_omission_with_a_row_axis_skips_only_that_row() {
         .collect();
     assert!(rows.contains(&("colmat".into(), "ok".into())), "{rows:?}");
     assert!(rows.contains(&("faer".into(), "skipped".into())), "{rows:?}");
+}
+
+/// The cleanup's guard (#291): ids that are not a group this test created are never signalled.
+#[test]
+fn cleanup_never_signals_the_own_group_or_init() {
+    assert_eq!(group_to_signal(0), None, "0 names this test's own group");
+    assert_eq!(group_to_signal(1), None, "1 names init's group");
+    assert_eq!(group_to_signal(2), Some(2));
+    assert_eq!(
+        group_to_signal(u32::MAX),
+        None,
+        "wider than `pid_t` would wrap negative and name some other group"
+    );
+}
+
+/// `kill_group` signals through the kernel (#291): a group this test created dies, member and leader.
+/// `group_members` skips the leader, so the `sh` leader spawns one `sleep` member for the assertion.
+#[test]
+fn kill_group_kills_a_group_it_created() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("sh")
+        .args(["-c", "sleep 5 & wait"])
+        .process_group(0)
+        .spawn()
+        .expect("spawn the group leader");
+    let group = child.id();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while group_members(group).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !group_members(group).is_empty(),
+        "the fixture left no member to kill"
+    );
+    kill_group(group);
+    let status = child.wait().expect("wait the group leader");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "kill_group did not SIGKILL the group leader"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !group_members(group).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        group_members(group).is_empty(),
+        "kill_group left {:?} running",
+        group_members(group)
+    );
+}
+
+/// The regression itself (#291): the cleanup must not go through an external `kill` process, whose
+/// argument parsing turned `-<pgid>` into `-1` on evo. The literal is split so this assertion does
+/// not match its own text in the source it reads.
+#[test]
+fn cleanup_spawns_no_external_kill() {
+    let source = include_str!("child_cells.rs");
+    let external = concat!("Command::new(", "\"kill\")");
+    assert!(
+        !source.contains(external),
+        "the cleanup must call killpg directly: {external} is the kill(-1, SIGKILL) route"
+    );
 }
