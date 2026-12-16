@@ -34,12 +34,15 @@ EXPECTED = {
     'colmat-kernels': {
         'threads': [1, 4, 8],
         'evo2_threads': [1, 4, 8, 16],
-        'evo2_cpu_sets': ['0', '0-3', '0-7', '0-15'],
+        'evo2_cpu_sets': {
+            'evo2-zen5-16c': ['1', '0-3', '0-7', '0-15'],
+            'evo2-zen5-16c-smt-off': ['0', '0-3', '0-7', '0-15'],
+        },
     },
     'colmat-kernels-large': {
         'threads': [4, 8],
         'evo2_threads': [4, 8, 16],
-        'evo2_cpu_sets': ['0-3', '0-7', '0-15'],
+        'evo2_cpu_sets': {profile: ['0-3', '0-7', '0-15'] for profile in EVO2_PROFILES},
     },
 }
 
@@ -97,7 +100,7 @@ class ProfileThreadRowsTest(unittest.TestCase):
             sets = run['cpu_sets']
             self.assertIsInstance(sets, dict, f'{name}: the evo2 rows pin their own CPUs')
             for profile in EVO2_PROFILES:
-                self.assertEqual(sets[profile], expected['evo2_cpu_sets'], f'{name}: {profile}')
+                self.assertEqual(sets[profile], expected['evo2_cpu_sets'][profile], f'{name}: {profile}')
                 self.assertEqual(len(sets[profile]), len(expected['evo2_threads']),
                                  f'{name}: {profile} gives one CPU set per declared budget')
                 for threads, declared in zip(expected['evo2_threads'], sets[profile]):
