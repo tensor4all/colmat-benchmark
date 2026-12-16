@@ -552,6 +552,46 @@ fn cleanup_never_signals_the_own_group_or_init() {
     );
 }
 
+/// `kill_group` signals through the kernel (#291): a group this test created dies, member and leader.
+/// `group_members` skips the leader, so the `sh` leader spawns one `sleep` member for the assertion.
+#[test]
+fn kill_group_kills_a_group_it_created() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("sh")
+        .args(["-c", "sleep 5 & wait"])
+        .process_group(0)
+        .spawn()
+        .expect("spawn the group leader");
+    let group = child.id();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while group_members(group).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !group_members(group).is_empty(),
+        "the fixture left no member to kill"
+    );
+    kill_group(group);
+    let status = child.wait().expect("wait the group leader");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "kill_group did not SIGKILL the group leader"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !group_members(group).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        group_members(group).is_empty(),
+        "kill_group left {:?} running",
+        group_members(group)
+    );
+}
+
 /// The regression itself (#291): the cleanup must not go through an external `kill` process, whose
 /// argument parsing turned `-<pgid>` into `-1` on evo. The literal is split so this assertion does
 /// not match its own text in the source it reads.
