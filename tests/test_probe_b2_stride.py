@@ -146,6 +146,70 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                 with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "target/probes"):
                     probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML)], root=ROOT)
 
+    def test_allocated_dry_run_checks_cpu_outside_profile(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}):
+            host = _make_fake_evo2_root(pathlib.Path(td), cpus=17)
+            (host / probe_b2_stride.CPU_SYSFS / "cpu16/cpufreq/scaling_cur_freq").unlink()
+            with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "scaling_cur_freq.*CPU 16"):
+                probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML), "--dry-run"], host_root=host)
+
+    def test_runner_fails_closed_on_bad_affinity_or_incomplete_attempts(self):
+        for case in ("unchecked CPU", "incomplete matrix", "missing frequency"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                host = _make_fake_evo2_root(root / "host")
+                out = root / "out"
+
+                def run(cmd, **kwargs):
+                    rep = int(cmd[cmd.index("--rep") + 1])
+                    cpu = "16" if case == "unchecked CPU" else "15"
+                    pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
+                        json.dumps({"Cpus_allowed_list": cpu, "placement": "allocated"})
+                    )
+                    rows = []
+                    for name, pad in (arg.split(":") for arg in cmd[cmd.index("--candidates") + 1].split(",")):
+                        if case == "incomplete matrix" and (name == "ld-512" or (name == "ld-520" and rep == 0)):
+                            continue
+                        rows.append(dict(primitive="trsm_unit_lower", dtype="f64", m=16, n=16, k=16,
+                                         order="f", shape_group="upanel-b16", candidate=name, knob_value=int(pad),
+                                         rep=rep, passed=not (case == "incomplete matrix" and name == "ld-1023" and rep == 1),
+                                         samples_ns=[] if case == "incomplete matrix" and name == "ld-1024" and rep == 2 else [100]))
+                    pathlib.Path(cmd[cmd.index("--out") + 1]).write_text("\n".join(map(json.dumps, rows)))
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                with mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}), \
+                     mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                     mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                     mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                     mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
+                     mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                    sampler.return_value.stop.side_effect = lambda: (
+                        [] if case == "missing frequency" and sampler.call_count == 1
+                        else [{"freq_khz": {"15": 3000000}}]
+                    )
+                    needle = "outside telemetry-checked CPUs" if case == "unchecked CPU" else "frequency check ok="
+                    with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, needle):
+                        probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                                              "--slurm-job-id", "4242"], host_root=host)
+                    self.assertIn(15, sampler.call_args.args[0])
+                self.assertFalse((out / "records.jsonl").exists())
+                if case == "unchecked CPU":
+                    manifest = json.loads((out / "manifest.json").read_text())
+                    self.assertEqual(manifest["status"], "failed")
+                    self.assertEqual(len(manifest["failed_cells"]), 30)
+                    self.assertIn("outside telemetry-checked CPUs", manifest["execution_error"])
+                    continue
+                manifest = json.loads((out / "manifest.json").read_text())
+                self.assertEqual(manifest["status"], "failed")
+                if case == "incomplete matrix":
+                    self.assertEqual({(c["candidate"], c["rep"], c["reason"]) for c in manifest["failed_cells"]},
+                                     {("ld-512", rep, "missing row") for rep in range(5)} |
+                                     {("ld-520", 0, "missing row"), ("ld-1023", 1, "numerical validation failed"),
+                                      ("ld-1024", 2, "no timing samples")})
+                else:
+                    self.assertFalse(manifest["frequency"]["freq_active_core_ok"])
+                    self.assertEqual(manifest["failed_cells"], [])
+
     def test_native_target_cpu_and_missing_slurm_refused(self):
         with self.assertRaises(probe_b2_stride.ProbeB2Error):
             probe_b2_stride._check_no_native_env("native")
@@ -282,6 +346,33 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("refusing out_dir", proc.stderr)
                     self.assertFalse(bad.exists())
+
+    def test_output_guards_resolve_relative_paths_from_checkout(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = pathlib.Path(td)
+            checkout = cwd / "checkout"
+            checkout.mkdir()
+            bad_parent = checkout / "target" / "probes"
+            (checkout / "results").symlink_to(bad_parent, target_is_directory=True)
+            env = {**os.environ, "EVO2_CHECKOUT": str(checkout)}
+            proc = subprocess.run(
+                ["bash", str(ROOT / "scripts/evo2/probe.sbatch"), "scripts/probe_b2_stride.py",
+                 str(B2_UPANEL_YAML), "results/out"],
+                cwd=cwd, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(f"refusing out_dir inside target/probes: {bad_parent / 'out'}", proc.stderr)
+            self.assertFalse(bad_parent.exists())
+            for out_args in ([], ["--out", "checkout/results/out", "--dry-run"]):
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/probe_b2_stride.py"), "--grid", str(B2_UPANEL_YAML),
+                     "--slurm-job-id", "4242", *out_args],
+                    cwd=cwd, env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                reason = "target/probes" if out_args else "(?:target/probes|a worker slot)"
+                self.assertRegex(proc.stderr, rf"refusing --out .*inside {reason}")
+                self.assertFalse(bad_parent.exists())
 
     def test_probe_sbatch_refuses_outside_slurm(self):
         sbatch = ROOT / "scripts" / "evo2" / "probe.sbatch"

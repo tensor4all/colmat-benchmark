@@ -54,15 +54,26 @@ evo2_run_probe_job() {
         extra_args=("$@")
     fi
 
-    local out_real home_real workers_real
-    out_real=$(realpath -m -- "$out_dir")
+    local arg
+    for arg in "${extra_args[@]}"; do
+        case "$arg" in
+            --o|--o=*|--ou|--ou=*|--out|--out=*) evo2_die "pass out_dir positionally, not via --out" ;;
+        esac
+    done
+
+    local checkout=${EVO2_CHECKOUT:-$PWD}
+    [[ -d "$checkout" ]] || evo2_die "checkout directory does not exist: $checkout"
+    checkout=$(realpath -- "$checkout")
+    local home_real workers_real
+    [[ "$out_dir" == /* ]] || out_dir="$checkout/$out_dir"
+    out_dir=$(realpath -m -- "$out_dir")
     home_real=$(realpath -m -- "${HOME:-/nonexistent}")
     workers_real=$(realpath -m -- "$home_real/projects/workers")
-    if [[ "$out_real" == "$workers_real" || "$out_real" == "$workers_real"/* ]]; then
-        evo2_die "refusing out_dir inside a worker slot: $out_real (workers root $workers_real)"
+    if [[ "$out_dir" == "$workers_real" || "$out_dir" == "$workers_real"/* ]]; then
+        evo2_die "refusing out_dir inside a worker slot: $out_dir (workers root $workers_real)"
     fi
-    if [[ "$out_real" == */target/probes || "$out_real" == */target/probes/* ]]; then
-        evo2_die "refusing out_dir inside target/probes: $out_real; pass a campaign result directory outside the checkout"
+    if [[ "$out_dir" == */target/probes || "$out_dir" == */target/probes/* ]]; then
+        evo2_die "refusing out_dir inside target/probes: $out_dir; pass a campaign result directory outside the checkout"
     fi
 
     local host_root=${EVO2_HOST_ROOT:-/}
@@ -85,8 +96,6 @@ evo2_run_probe_job() {
     local allocated_cpus
     allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
 
-    local checkout=${EVO2_CHECKOUT:-$PWD}
-    [[ -d "$checkout" ]] || evo2_die "checkout directory does not exist: $checkout"
     cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
     [[ -r "$probe_script" ]] || evo2_die "probe script not found: $probe_script"
     [[ -r "$grid_yaml" ]] || evo2_die "probe grid YAML not found: $grid_yaml"

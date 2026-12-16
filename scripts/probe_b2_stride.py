@@ -28,6 +28,7 @@ from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -187,7 +188,9 @@ def preflight_power_telemetry(
                 )
             boost_decided_by = "intel_pstate"
 
-    cpus = sorted(set(measured_cpus or []))
+    # Slurm step binding can differ from the launcher's affinity; when no
+    # declared mask is supplied, cover every online placement candidate.
+    cpus = online if measured_cpus is None else sorted(set(measured_cpus))
     if not cpus:
         raise ProbeB2Error("power preflight: no measured CPUs declared for active-core MHz telemetry")
     not_online = [cpu for cpu in cpus if cpu not in online]
@@ -327,24 +330,21 @@ def summarize_freq_reps(
     rep_samples: list[list[dict[str, Any]]],
     *,
     min_freq_khz: int = probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ,
-    active_cpus: list[int] | None = None,
+    rep_cpus: list[list[int]] | None = None,
 ) -> dict[str, Any]:
     """Compute per-rep peak active-core frequency and verify >= min_freq_khz."""
-    cpu_filter = {str(c) for c in active_cpus} if active_cpus else None
     rep_peaks: list[int] = []
-    all_freqs: list[int] = []
     all_temps: list[float] = []
-    for samples in rep_samples:
+    for rep, samples in enumerate(rep_samples):
+        cpu_filter = {str(c) for c in rep_cpus[rep]} if rep_cpus is not None else None
         vals: list[int] = []
         for s in samples:
             fmap = s.get("freq_khz") or {}
             for cpu_key, v in fmap.items():
                 if cpu_filter is not None and str(cpu_key) not in cpu_filter:
                     continue
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-                    iv = int(round(v))
-                    vals.append(iv)
-                    all_freqs.append(iv)
+                if type(v) in (int, float) and math.isfinite(v) and v >= 1:
+                    vals.append(round(v))
             t = s.get("temp_max_c")
             if isinstance(t, (int, float)) and not isinstance(t, bool):
                 all_temps.append(float(t))
@@ -367,7 +367,7 @@ def summarize_freq_reps(
         "freq_active_peak_min_khz": peak_min,
         "freq_active_peak_max_khz": peak_max,
         "freq_active_peak_mean_mhz": peak_mean_mhz,
-        "freq_active_core_ok": peak_min >= int(min_freq_khz),
+        "freq_active_core_ok": len(rep_peaks) == len(rep_samples) and peak_min >= int(min_freq_khz),
         "rep_peaks_khz": rep_peaks,
         "temp_max_c": round(max(all_temps), 2) if all_temps else None,
         "sample_count": sum(len(s) for s in rep_samples),
@@ -463,6 +463,30 @@ def flops_for_cell(primitive: str, m: int, n: int, k: int) -> float:
     if primitive in ("gemmt", "syrk"):
         return float(m) * float(m + 1) * float(k)
     return 0.0
+
+
+def check_rep_rows(cells, candidates, rep, rows):
+    fields = ("primitive", "dtype", "m", "n", "k", "order", "shape_group", "candidate", "knob_value", "rep")
+    expected = {
+        (c["primitive"], c["dtype"], c["m"], c["n"], c["k"], c["order"], c["group"],
+         cand["name"], cand["knob_value"], rep): "missing row"
+        for c in cells for cand in candidates
+    }
+    seen = set()
+    for row in rows:
+        key = tuple(row.get(field) for field in fields)
+        if key not in expected:
+            expected[key] = "unexpected row"
+        elif key in seen:
+            expected[key] = "duplicate row"
+        elif row.get("passed") is not True:
+            expected[key] = "numerical validation failed"
+        elif not row.get("samples_ns"):
+            expected[key] = "no timing samples"
+        else:
+            expected[key] = None
+        seen.add(key)
+    return [dict(zip(fields, key), reason=reason) for key, reason in expected.items() if reason]
 
 
 def build_records(
@@ -667,6 +691,9 @@ def main(
             raise ProbeB2Error(f"undeclared primitive(s) {sorted(unknown)}; declared: {sorted(declared)}")
         cells = [c for c in cells if c["primitive"] in wanted]
 
+    if not cells:
+        raise ProbeB2Error("no cells requested")
+    placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"] or "declared"
     profile_name = plan["profile"]
     profile_obj = tune_sweep.resolve_profile(profile_name, root=root)
     active_measured_cpus = sorted(
@@ -682,7 +709,7 @@ def main(
             validate_out_dir(explicit_out, root=root)
         preflight = preflight_power_telemetry(
             host_root=host_root,
-            measured_cpus=active_measured_cpus,
+            measured_cpus=None if placement_mode == "allocated" else active_measured_cpus,
             profile=profile_obj,
         )
         print(f"grid: {plan['grid_id']} ({grid_path})")
@@ -707,10 +734,8 @@ def main(
     cpu_set_info = plan["cpu_sets"]["1"]
     measured_cpus_spec = str(cpu_set_info["measured"])
     observer_cpus_spec = str(cpu_set_info.get("observer") or "")
-    measured_cpus = _parse_cpu_list(measured_cpus_spec)
     observer_cpus = _parse_cpu_list(observer_cpus_spec)
 
-    placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"] or "declared"
     pinned_sh = root / "benchmarks" / "scripts" / "pinned.sh"
 
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -725,11 +750,12 @@ def main(
     if harness_dirty and not args.allow_dirty:
         raise ProbeB2Error("harness worktree is dirty; commit changes first or pass --allow-dirty")
 
-    preflight_power_telemetry(
+    preflight = preflight_power_telemetry(
         host_root=host_root,
-        measured_cpus=active_measured_cpus,
+        measured_cpus=None if placement_mode == "allocated" else active_measured_cpus,
         profile=profile_obj,
     )
+    sampler_cpus = sorted(preflight["active_core_cur_freq_khz"])
 
     if placement_mode == "declared" and observer_cpus and hasattr(os, "sched_setaffinity"):
         try:
@@ -743,13 +769,10 @@ def main(
     rep_cfg = grid["repetitions"]
     tol = grid["correctness"]["tol"] if grid["correctness"]["tol"] is not None else 1.0e-10
 
-    sampler_cpus = (
-        sorted(os.sched_getaffinity(0))
-        if placement_mode == "allocated" and hasattr(os, "sched_getaffinity")
-        else (measured_cpus or [0])
-    )
-
+    manifest_path = out_dir / "manifest.json"
     with campaign_lock(root):
+        manifest_path.unlink(missing_ok=True)
+        (out_dir / "records.jsonl").unlink(missing_ok=True)
         build_info = build_probe_binary(
             binary_override=args.binary,
             colmat_rev_override=args.colmat_rev,
@@ -768,6 +791,9 @@ def main(
         raw_rows: list[dict[str, Any]] = []
         observed_affinity: dict[str, str] = {}
         rep_freq_samples: list[list[dict[str, Any]]] = []
+        rep_cpus: list[list[int]] = []
+        failed_cells: list[dict[str, Any]] = []
+        execution_error = None
         cand_names = [c["name"] for c in grid["candidates"]]
         cand_by_name = {c["name"]: c for c in grid["candidates"]}
 
@@ -778,8 +804,8 @@ def main(
 
             attempt_jsonl = attempts_dir / f"rep-{rep}.jsonl"
             affinity_file = attempts_dir / f"rep-{rep}.affinity.json"
-            if attempt_jsonl.exists():
-                attempt_jsonl.unlink()
+            attempt_jsonl.unlink(missing_ok=True)
+            affinity_file.unlink(missing_ok=True)
 
             bin_cmd = [
                 build_info["path"],
@@ -820,25 +846,60 @@ def main(
                 samples = sampler.stop()
             rep_freq_samples.append(samples)
 
-            if proc.returncode != 0:
-                raise ProbeB2Error(
-                    f"rep {rep} exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-                )
-            if affinity_file.is_file():
-                observed_affinity = json.loads(affinity_file.read_text(encoding="utf-8"))
-            for line in attempt_jsonl.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    raw_rows.append(json.loads(line))
+            observed_cpus = []
+            try:
+                if proc.returncode != 0:
+                    raise ProbeB2Error(
+                        f"rep {rep} exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                    )
+                affinity = json.loads(affinity_file.read_text(encoding="utf-8"))
+                cpus = _parse_cpu_list(affinity.get("Cpus_allowed_list"))
+                if not cpus or not set(cpus).issubset(sampler_cpus):
+                    raise ProbeB2Error(f"measured affinity {cpus} is empty or outside telemetry-checked CPUs {sampler_cpus}")
+                if rep_cpus and cpus != rep_cpus[0]:
+                    raise ProbeB2Error(f"measured affinity changed: {rep_cpus[0]} -> {cpus}")
+                observed_affinity = affinity
+                observed_cpus = cpus
+            except (ProbeB2Error, OSError, ValueError, AttributeError) as exc:
+                execution_error = f"rep {rep}: {exc}"
+            rep_cpus.append(observed_cpus)
+            rows = []
+            if not execution_error and attempt_jsonl.is_file():
+                rows = [json.loads(line) for line in attempt_jsonl.read_text(encoding="utf-8").splitlines()
+                        if line.strip()]
+            failed_cells.extend(check_rep_rows(cells, ordered_cands, rep, rows))
+            raw_rows.extend(rows)
+            if execution_error:
+                for remaining_rep in range(rep + 1, rep_cfg["sets"]):
+                    failed_cells.extend(check_rep_rows(cells, ordered_cands, remaining_rep, []))
+                break
 
-    if not raw_rows:
-        raise ProbeB2Error("probe_b2_stride emitted 0 rows")
-
-    observed_cpus = _parse_cpu_list(observed_affinity.get("Cpus_allowed_list")) or measured_cpus or [0]
-    freq_summary = summarize_freq_reps(
-        rep_freq_samples,
-        min_freq_khz=probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ,
-        active_cpus=observed_cpus,
-    )
+    freq_summary = summarize_freq_reps(rep_freq_samples, rep_cpus=rep_cpus)
+    manifest = {
+        "schema": SCHEMA_PROBE_MANIFEST,
+        "grid_id": grid["id"],
+        "class": grid["class"],
+        "probe": grid["probe"],
+        "mode": "timing",
+        "created_utc": stamp,
+        "profile": profile_name,
+        "slurm_job_id": slurm_job_id,
+        "binary": build_info,
+        "frequency": freq_summary,
+        "observed_affinity": observed_affinity,
+        "records_count": 0,
+        "failed_cells": failed_cells,
+        "status": "failed",
+    }
+    if execution_error:
+        manifest["execution_error"] = execution_error
+    if failed_cells or not freq_summary["freq_active_core_ok"]:
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        raise ProbeB2Error(
+            (f"{execution_error}\n" if execution_error else "")
+            + f"{len(failed_cells)} failed cell/candidate/repetition entries; "
+            f"frequency check ok={freq_summary['freq_active_core_ok']}; see {manifest_path}"
+        )
     isa = raw_rows[0]["isa"]
     try:
         meta = probe_grid.collect_probe_host_metadata(isa=isa, profile_name=profile_name)
@@ -885,26 +946,9 @@ def main(
         "\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n",
         encoding="utf-8",
     )
-    manifest = {
-        "schema": SCHEMA_PROBE_MANIFEST,
-        "grid_id": grid["id"],
-        "class": grid["class"],
-        "probe": grid["probe"],
-        "mode": "timing",
-        "created_utc": stamp,
-        "profile": profile_name,
-        "slurm_job_id": slurm_job_id,
-        "host": host_rec,
-        "host_class": host_class,
-        "toolchain": toolchain,
-        "binary": build_info,
-        "frequency": freq_summary,
-        "observed_affinity": observed_affinity,
-        "records_count": len(records),
-        "failed_cells": [],
-        "status": "ok",
-    }
-    (out_dir / "manifest.json").write_text(
+    manifest.update(host=host_rec, host_class=host_class, toolchain=toolchain,
+                    records_count=len(records), status="ok")
+    manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
