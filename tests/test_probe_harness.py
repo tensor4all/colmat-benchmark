@@ -1703,12 +1703,22 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 wired_ids.add(g["id"])
             else:
                 pending_ids.add(g["id"])
-                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#281")
+                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#290")
         self.assertEqual(
             wired_ids,
-            {"T3-width-choice", "V-driver-validation"},
+            {
+                "T3-width-choice",
+                "V-driver-validation",
+                "C-contract",
+                "M-machine-state",
+                "B2-stride-sensitivity",
+                "T1-team-sync",
+                "T1c-team-contention",
+                "T4p-placement-policy",
+                "D-driver-constants",
+            },
         )
-        self.assertEqual(len(pending_ids), 19)
+        self.assertEqual(len(pending_ids), 12)
         k1 = probe_grid.load_probe_grid(PROBES_DIR / "K1-register-tile.yaml")
         self.assertIn(k1["id"], pending_ids)
         self.assertEqual(k1["producer"]["requires"], ["slurm_job_id"])

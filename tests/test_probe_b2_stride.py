@@ -52,8 +52,9 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
         grid = probe_grid.load_probe_grid(B1_YAML)
         self.assertEqual(grid["class"], "B1")
         self.assertEqual(grid["producer"]["status"], "pending")
-        self.assertEqual(grid["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#281")
+        self.assertEqual(grid["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#290")
         self.assertIn("t4a-private-gemm-x86#41", grid["producer"]["needed"])
+        self.assertNotIn("Closes #270", B1_YAML.read_text(encoding="utf-8"))
 
     def test_b2_270_grid_validates_and_expands_all_primitives_and_orders(self):
         grid = probe_grid.load_probe_grid(B2_270_YAML)
@@ -209,6 +210,119 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                 else:
                     self.assertFalse(manifest["frequency"]["freq_active_core_ok"])
                     self.assertEqual(manifest["failed_cells"], [])
+
+    def test_runner_launch_exception_writes_failed_manifest_then_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            host = _make_fake_evo2_root(root / "host")
+            out = root / "out"
+            with mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}), \
+                 mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                 mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                 mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=FileNotFoundError("stub missing")), \
+                 mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                sampler.return_value.stop.return_value = []
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "probe launch failed"):
+                    probe_b2_stride.main(
+                        ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                         "--slurm-job-id", "4242"],
+                        host_root=host,
+                    )
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["status"], "failed")
+            self.assertIn("FileNotFoundError", manifest["execution_error"])
+            self.assertIn("stub missing", manifest["execution_error"])
+            self.assertEqual(len(manifest["failed_cells"]), 30)
+            self.assertFalse((out / "records.jsonl").exists())
+
+    def test_runner_truncated_jsonl_writes_failed_manifest_and_uses_valid_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            host = _make_fake_evo2_root(root / "host")
+            out = root / "out"
+
+            def run(cmd, **kwargs):
+                pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
+                    json.dumps({"Cpus_allowed_list": "15", "placement": "allocated"})
+                )
+                good = dict(primitive="trsm_unit_lower", dtype="f64", m=16, n=16, k=16,
+                            order="f", shape_group="upanel-b16", candidate="ld-512", knob_value=496,
+                            rep=0, passed=True, samples_ns=[100])
+                pathlib.Path(cmd[cmd.index("--out") + 1]).write_text(
+                    json.dumps(good) + "\n" + '{"primitive":'
+                )
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}), \
+                 mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                 mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                 mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
+                 mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                sampler.return_value.stop.return_value = [{"freq_khz": {"15": 3000000}}]
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "invalid JSON"):
+                    probe_b2_stride.main(
+                        ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                         "--slurm-job-id", "4242"],
+                        host_root=host,
+                    )
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["status"], "failed")
+            self.assertIn("rep 0 line 2: invalid JSON", manifest["execution_error"])
+            failed_keys = {(c["candidate"], c["rep"]) for c in manifest["failed_cells"]}
+            self.assertNotIn(("ld-512", 0), failed_keys)
+            self.assertIn(("ld-520", 0), failed_keys)
+            self.assertFalse((out / "records.jsonl").exists())
+
+    def test_runner_validation_failure_writes_failed_manifest_then_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            host = _make_fake_evo2_root(root / "host")
+            out = root / "out"
+
+            def run(cmd, **kwargs):
+                rep = int(cmd[cmd.index("--rep") + 1])
+                pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
+                    json.dumps({"Cpus_allowed_list": "15", "placement": "allocated"})
+                )
+                rows = []
+                for name, pad in (arg.split(":") for arg in cmd[cmd.index("--candidates") + 1].split(",")):
+                    rows.append(dict(primitive="trsm_unit_lower", dtype="f64", m=16, n=16, k=16,
+                                     order="f", shape_group="upanel-b16", candidate=name,
+                                     knob_value=int(pad), rep=rep, passed=True, samples_ns=[100],
+                                     isa="x86_64-v4"))
+                pathlib.Path(cmd[cmd.index("--out") + 1]).write_text("\n".join(map(json.dumps, rows)))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            meta = {
+                "host": {"power": {"governor": "performance", "scaling_max_freq_khz": 3000000,
+                                   "cpufreq_boost": 0}},
+                "host_class": "fake-evo2",
+            }
+            with mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}), \
+                 mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                 mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                 mock.patch.object(probe_b2_stride, "build_probe_binary",
+                                   return_value={"path": "stub", "target_cpu": "default", "sha256": "deadbeef",
+                                                 "colmat_commit": "b" * 40, "colmat_dirty": False}), \
+                 mock.patch.object(probe_b2_stride, "_rustc_version", return_value="rustc test"), \
+                 mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
+                 mock.patch.object(probe_b2_stride.probe_grid, "collect_probe_host_metadata", return_value=meta), \
+                 mock.patch.object(probe_b2_stride, "build_records", return_value=[{"fake": 1}]), \
+                 mock.patch.object(probe_b2_stride, "validate_records_strict", return_value=["record[1] schema: boom"]), \
+                 mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                sampler.return_value.stop.return_value = [{"freq_khz": {"15": 3000000}}]
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "record validation failed"):
+                    probe_b2_stride.main(
+                        ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                         "--slurm-job-id", "4242"],
+                        host_root=host,
+                    )
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["status"], "failed")
+            self.assertEqual(manifest["validation_errors"], ["record[1] schema: boom"])
+            self.assertFalse((out / "records.jsonl").exists())
 
     def test_native_target_cpu_and_missing_slurm_refused(self):
         with self.assertRaises(probe_b2_stride.ProbeB2Error):

@@ -840,33 +840,57 @@ def main(
 
             sampler = ActiveFreqSampler(sampler_cpus, interval_s=0.2)
             sampler.start()
+            proc = None
+            launch_error = None
             try:
-                proc = subprocess.run(cmd, env=run_env, capture_output=True, text=True)
+                try:
+                    proc = subprocess.run(cmd, env=run_env, capture_output=True, text=True)
+                except OSError as exc:
+                    launch_error = exc
             finally:
                 samples = sampler.stop()
             rep_freq_samples.append(samples)
 
             observed_cpus = []
-            try:
-                if proc.returncode != 0:
-                    raise ProbeB2Error(
-                        f"rep {rep} exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-                    )
-                affinity = json.loads(affinity_file.read_text(encoding="utf-8"))
-                cpus = _parse_cpu_list(affinity.get("Cpus_allowed_list"))
-                if not cpus or not set(cpus).issubset(sampler_cpus):
-                    raise ProbeB2Error(f"measured affinity {cpus} is empty or outside telemetry-checked CPUs {sampler_cpus}")
-                if rep_cpus and cpus != rep_cpus[0]:
-                    raise ProbeB2Error(f"measured affinity changed: {rep_cpus[0]} -> {cpus}")
-                observed_affinity = affinity
-                observed_cpus = cpus
-            except (ProbeB2Error, OSError, ValueError, AttributeError) as exc:
-                execution_error = f"rep {rep}: {exc}"
+            if launch_error is not None:
+                execution_error = (
+                    f"rep {rep}: probe launch failed: "
+                    f"{type(launch_error).__name__}: {launch_error}"
+                )
+            else:
+                try:
+                    if proc.returncode != 0:
+                        raise ProbeB2Error(
+                            f"rep {rep} exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                        )
+                    affinity = json.loads(affinity_file.read_text(encoding="utf-8"))
+                    cpus = _parse_cpu_list(affinity.get("Cpus_allowed_list"))
+                    if not cpus or not set(cpus).issubset(sampler_cpus):
+                        raise ProbeB2Error(f"measured affinity {cpus} is empty or outside telemetry-checked CPUs {sampler_cpus}")
+                    if rep_cpus and cpus != rep_cpus[0]:
+                        raise ProbeB2Error(f"measured affinity changed: {rep_cpus[0]} -> {cpus}")
+                    observed_affinity = affinity
+                    observed_cpus = cpus
+                except (ProbeB2Error, OSError, ValueError, AttributeError) as exc:
+                    execution_error = f"rep {rep}: {exc}"
             rep_cpus.append(observed_cpus)
             rows = []
             if not execution_error and attempt_jsonl.is_file():
-                rows = [json.loads(line) for line in attempt_jsonl.read_text(encoding="utf-8").splitlines()
-                        if line.strip()]
+                json_errors = []
+                try:
+                    lines = attempt_jsonl.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeDecodeError) as exc:
+                    json_errors.append(f"rep {rep}: cannot read attempt JSONL: {exc}")
+                    lines = []
+                for lineno, line in enumerate(lines, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        rows.append(json.loads(line))
+                    except json.JSONDecodeError as exc:
+                        json_errors.append(f"rep {rep} line {lineno}: invalid JSON: {exc}")
+                if json_errors:
+                    execution_error = "; ".join(json_errors)
             failed_cells.extend(check_rep_rows(cells, ordered_cands, rep, rows))
             raw_rows.extend(rows)
             if execution_error:
@@ -939,6 +963,13 @@ def main(
     if not args.allow_dirty:
         errs = validate_records_strict(records, grid)
         if errs:
+            manifest["status"] = "failed"
+            manifest["records_count"] = 0
+            manifest["validation_errors"] = errs
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
             raise ProbeB2Error("record validation failed:\n  " + "\n  ".join(errs))
 
     records_path = out_dir / "records.jsonl"
