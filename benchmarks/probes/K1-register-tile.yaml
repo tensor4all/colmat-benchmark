@@ -1,4 +1,5 @@
-# Probe class K1: register tile microkernel (docs/design/colmat-benchmark-probes.md §3).
+# Probe class K1: register tile microkernel. This grid supersedes the K1 residency
+# values in tensor4all-meta:docs/design/colmat-benchmark-probes.md §3.
 # Producer: scripts/probe_k1.py -> fbench probe_k1 (t4a-private-gemm-x86, runtime ISA dispatch).
 schema: colmat-probe-grid/1
 schema_version: 1
@@ -6,8 +7,11 @@ id: K1-register-tile
 class: K1
 probe: microkernel-register-tile
 producer:
-  status: wired
+  status: pending
   entrypoint: scripts/probe_k1.py
+  requires: [slurm_job_id]
+  tracking_issue: tensor4all/colmat-benchmark#281
+  needed: A declared Slurm profile or a non-Slurm timing provenance contract
 description: >-
   Single-call register-tile microkernel sweep on pre-packed A and B, at the four cache
   residencies of colmat-rs#278 (l1, l2, cstream, ccold), emitting colmat-probe/1 records with
@@ -29,9 +33,11 @@ orders:
     layout_class: packed
 shapes:
   # Production register tiles per dtype and ISA, with the L1 depth kc computed from a
-  # 48 KiB L1d (the Zen 5 / i9-13900HX L1d) and the gemm depth block kc=512 for
+  # 48 KiB L1d and the gemm depth block kc=512 for
   # l2/cstream/ccold. f32 (96x4, 48x8, 24x4) and c64 (24x4, 12x8, 6x4) share any duplicate
   # (m, n, k) entry with f64 because the grid shape key has no dtype.
+  # L1 depths are fixed for this grid: on other L1d sizes, mismatched L1 cells
+  # are skipped (see the attempt's skipped reasons), not regenerated.
   production-tiles:
     # f64: AVX-512 48x4 (512x4), AVX-512 24x8 (512x8), AVX2 12x4 (256)
     - {m: 48, n: 4, k: 56}

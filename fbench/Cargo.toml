@@ -110,5 +110,6 @@ openblas-src-system = { package = "openblas-src", version = "0.10", default-feat
 # time from the linked crate; the build itself uses the default compiler target.
 # Target-gated so non-x86/aarch64 builds of the rest of fbench keep working.
 [target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
-t4a-private-gemm-x86 = { version = "0.1.30", default-features = false }
+# K1's find_tile depends on the ordering of the exported kernel tables.
+t4a-private-gemm-x86 = { version = "=0.1.30", default-features = false }
 libc = "0.2"

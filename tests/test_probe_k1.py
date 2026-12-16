@@ -104,11 +104,12 @@ def _raw_set(dtype: str, *, kernel="avx512-f64-512x4-48x4", isa="avx512", mr=48,
 
 
 class TestK1Grid(unittest.TestCase):
-    def test_declared_k1_grid_is_wired_for_all_dtypes_and_residencies(self):
+    def test_pending_k1_grid_declares_all_dtypes_and_residencies(self):
         grid = probe_grid.load_probe_grid(K1_GRID_PATH)
         self.assertEqual(grid["id"], "K1-register-tile")
         self.assertEqual(grid["class"], "K1")
-        self.assertEqual(grid["producer"]["status"], "wired")
+        self.assertEqual(grid["producer"]["status"], "pending")
+        self.assertEqual(grid["producer"]["requires"], ["slurm_job_id"])
         self.assertEqual(grid["producer"]["entrypoint"], "scripts/probe_k1.py")
         self.assertEqual(grid["dtypes"], ["f64", "f32", "c64"])
         self.assertEqual(
@@ -128,9 +129,22 @@ class TestK1Grid(unittest.TestCase):
         self.assertNotIn("target-cpu=native", json.dumps(grid))
 
 
+class TestObserverCpus(unittest.TestCase):
+    def test_parse_observer_cpus(self):
+        self.assertEqual(probe_k1._parse_observer_cpus("8-15,24-31"),
+                         list(range(8, 16)) + list(range(24, 32)))
+        self.assertEqual(probe_k1._parse_observer_cpus("12"), [12])
+        self.assertEqual(probe_k1._parse_observer_cpus([8, 9]), [8, 9])
+        for bad in ("8-15,bad", "8,15-12", "8,", "8-", None, 8, [8, True], [8, "9"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                probe_k1._parse_observer_cpus(bad)
+
+
 class TestK1RecordBuilder(unittest.TestCase):
     def setUp(self):
         self.grid = probe_grid.load_probe_grid(K1_GRID_PATH)
+        # Exercise structural grid checks separately from the pending producer gate.
+        self.grid["producer"]["status"] = "wired"
         self.cell = {
             "class": "K1",
             "probe": self.grid["probe"],
@@ -247,7 +261,7 @@ class TestK1RecordBuilder(unittest.TestCase):
                 probe_k1.build_binary(ROOT)
             self.assertIn("target-cpu=native", str(cm.exception))
 
-    def test_records_file_validates_through_cli_validator(self):
+    def test_pending_grid_refuses_records_through_cli_validator(self):
         raw_sets = {rep: _raw_set("f64") for rep in range(self.grid["repetitions"]["sets"])}
         rec = probe_k1.build_probe_record(
             grid=self.grid,
@@ -259,7 +273,7 @@ class TestK1RecordBuilder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = pathlib.Path(tmp)
             (run_dir / "records.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
-            self.assertEqual(probe_k1.main(["--validate", str(run_dir)]), 0)
+            self.assertEqual(probe_k1.main(["--validate", str(run_dir)]), 1)
 
 
 if __name__ == "__main__":

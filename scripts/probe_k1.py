@@ -169,6 +169,20 @@ def _parse_cpu_list(cpu_list: str | None) -> list[int]:
     return out
 
 
+def _parse_observer_cpus(value: Any) -> list[int]:
+    # The normalized plan can already contain CPU IDs rather than a CPU-list string.
+    if isinstance(value, list) and all(type(cpu) is int and cpu >= 0 for cpu in value):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*", value):
+        for part in value.split(","):
+            lo, dash, hi = part.partition("-")
+            if dash and int(lo) > int(hi):
+                break
+        else:
+            return _parse_cpu_list(value)
+    raise ValueError(f"invalid frequency observer CPU list: {value!r}")
+
+
 def _fmt_cpus(cpus: list[int]) -> str:
     out: list[str] = []
     vals = sorted(set(cpus))
@@ -488,7 +502,7 @@ def _run_binary(
     samples: int,
     sample_ms: int,
     prime_ms: int,
-) -> tuple[int, dict[str, Any] | None, str]:
+) -> tuple[int, dict[str, Any] | None, str, str]:
     cmd = [
         str(binary),
         "--dtype", dtype,
@@ -605,7 +619,15 @@ def run_inner(
         from campaign_toolkit import frequency as frequency_mod  # noqa: F811
 
         measured_cpus = allowed or _parse_cpu_list(context["placement"].get("cpus"))
-        observer = [int(x) for x in (context.get("frequency_observer_cpus") or [])]
+        try:
+            observer = _parse_observer_cpus(context.get("frequency_observer_cpus"))
+        except ValueError as exc:
+            _write_failure(
+                attempt_dir, context=context, skipped=skipped,
+                failure={"kind": "frequency_preflight", "reason": str(exc)},
+            )
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         if not measured_cpus or not observer:
             _write_failure(
                 attempt_dir, context=context, skipped=skipped,
@@ -948,6 +970,9 @@ def main(argv: list[str] | None = None) -> int:
             "ERROR: K1 timing records require a Slurm job id (SLURM_JOB_ID) under the "
             "colmat-probe/1 contract; refusing before building or timing"
         )
+
+    if grid["producer"]["status"] != "wired":
+        raise SystemExit(f"ERROR: {grid['id']} is producer-pending: {grid['producer']['needed']}")
 
     lock_path = ROOT / "target" / "campaign.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
