@@ -928,7 +928,10 @@ def main(
     try:
         meta = probe_grid.collect_probe_host_metadata(isa=isa, profile_name=profile_name)
     except Exception as exc:
-        raise ProbeB2Error(f"host metadata collection failed: {exc}") from exc
+        msg = f"host metadata collection failed: {exc}"
+        manifest["execution_error"] = msg
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        raise ProbeB2Error(msg) from exc
     host_rec = meta["host"]
     host_class = meta["host_class"]
     power = host_rec.get("power") or {}
@@ -937,10 +940,13 @@ def main(
         or not power.get("scaling_max_freq_khz")
         or not ("cpufreq_boost" in power or "intel_no_turbo" in power)
     ):
-        raise ProbeB2Error(
+        msg = (
             "host metadata is missing required governor/boost/scaling_max_freq telemetry: "
             f"{power!r}"
         )
+        manifest["execution_error"] = msg
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        raise ProbeB2Error(msg)
 
     toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
     records = build_records(

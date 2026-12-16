@@ -324,6 +324,46 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
             self.assertEqual(manifest["validation_errors"], ["record[1] schema: boom"])
             self.assertFalse((out / "records.jsonl").exists())
 
+    def test_runner_missing_host_power_telemetry_writes_failed_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            host = _make_fake_evo2_root(root / "host")
+            out = root / "out"
+
+            def run(cmd, **kwargs):
+                rep = int(cmd[cmd.index("--rep") + 1])
+                pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
+                    json.dumps({"Cpus_allowed_list": "15", "placement": "allocated"})
+                )
+                rows = []
+                for name, pad in (arg.split(":") for arg in cmd[cmd.index("--candidates") + 1].split(",")):
+                    rows.append(dict(primitive="trsm_unit_lower", dtype="f64", m=16, n=16, k=16,
+                                     order="f", shape_group="upanel-b16", candidate=name,
+                                     knob_value=int(pad), rep=rep, passed=True, samples_ns=[100],
+                                     isa="x86_64-v4"))
+                pathlib.Path(cmd[cmd.index("--out") + 1]).write_text("\n".join(map(json.dumps, rows)))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            meta = {"host": {"power": {}}, "host_class": "fake-evo2"}
+            with mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "allocated"}), \
+                 mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                 mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                 mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
+                 mock.patch.object(probe_b2_stride.probe_grid, "collect_probe_host_metadata", return_value=meta), \
+                 mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                sampler.return_value.stop.return_value = [{"freq_khz": {"15": 3000000}}]
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "missing required governor"):
+                    probe_b2_stride.main(
+                        ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                         "--slurm-job-id", "4242"],
+                        host_root=host,
+                    )
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["status"], "failed")
+            self.assertIn("missing required governor", manifest["execution_error"])
+            self.assertFalse((out / "records.jsonl").exists())
+
     def test_native_target_cpu_and_missing_slurm_refused(self):
         with self.assertRaises(probe_b2_stride.ProbeB2Error):
             probe_b2_stride._check_no_native_env("native")
