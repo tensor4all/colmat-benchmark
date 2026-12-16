@@ -1719,6 +1719,10 @@ class TestDeclaredProbeGrids(unittest.TestCase):
             },
         )
         self.assertEqual(len(pending_ids), 12)
+        k1 = probe_grid.load_probe_grid(PROBES_DIR / "K1-register-tile.yaml")
+        self.assertIn(k1["id"], pending_ids)
+        self.assertEqual(k1["producer"]["requires"], ["slurm_job_id"])
+        self.assertEqual(k1["producer"]["entrypoint"], "scripts/probe_k1.py")
 
         # check_record_against_grid must refuse records for any producer-pending grid.
         b1_grid = probe_grid.load_probe_grid(PROBES_DIR / "B1-cache-blocking.yaml")

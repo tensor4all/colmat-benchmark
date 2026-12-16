@@ -38,7 +38,9 @@ One flat JSON object per record (no per-class schema forks; class-specific requi
   uppercase hex, `*_dirty: true` on native records, and missing keys are refused), `toolchain`
   (`-C target-cpu=native` in `rustc`, `target_cpu`, `rustflags`, etc. is refused),
   `binary_sha256` (required 64-char hex on native records; `null` is only permitted on legacy
-  imports unless `--strict-sha` is set).
+  imports unless `--strict-sha` is set). For K1, `revisions.colmat` is campaign context from
+  `pins/colmat.rev`, not the measured kernel's provenance: use `kernel_crate` for the
+  `t4a-private-gemm-x86` version and checksum.
 - **Measurement gate evidence (fail closed on timing records):**
   - `slurm_job_id` (or `slurm.job_id`): required positive Slurm job id (e.g. `"4242"` or `"4242_1"`)
     naming the `sbatch` allocation that produced the measurement.
@@ -76,9 +78,11 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
   - `D-driver-constants.yaml` (`probe: driver-block-sweep`, entrypoint `scripts/probe_d.py`, binary `probe_d`)
 - **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **12 classes**
-  (`K1`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending (`K1` is owned by #268;
-  the other 11 depend on upstream kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or
-  `colmat-next-rs`; their `producer.tracking_issue` is the follow-up #290 (split from #281), umbrella #273).
+  (`K1`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending (`K1` has a wired
+  entrypoint `scripts/probe_k1.py` but declares `producer.requires: [slurm_job_id]`, so it stays
+  pending while its only declared profile is non-Slurm; the other 11 depend on upstream
+  kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs`; their
+  `producer.tracking_issue` is the follow-up #290 (split from #281), umbrella #273).
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
@@ -115,6 +119,25 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
 - `--binary` needs `--colmat-rev` (or `--colmat-checkout`); `--allow-dirty` waives only the
   dirty-revision refusal of the validator, not the rest of it.
+
+## K1 producer (`scripts/probe_k1.py`)
+
+K1 declares `producer.requires: [slurm_job_id]` because timing requires a valid `SLURM_JOB_ID`,
+so the grid remains pending while its only declared profile (`evo2-zen5-16c-smt-off`) is non-Slurm.
+
+`scripts/probe_k1.py` expands `benchmarks/probes/K1-register-tile.yaml`, runs `fbench`'s
+`probe_k1` binary (built with `--locked` and the default compiler target, no `-C target-cpu`),
+and writes `records.jsonl` plus `manifest.json`. The binary picks AVX-512F or AVX2+FMA kernels
+of `t4a-private-gemm-x86` at run time and times one microkernel call on pre-packed A and B at
+`l1`, `l2`, `cstream` and `ccold` (the residencies of `colmat-rs#278`) for `f64`, `f32` and
+`c64`; these values supersede §3 of the design for K1 residency only. Besides the standard timing block each record carries `flop_per_cycle` (median/Q1/Q3
+from the cycle counter samples), `cycles_source`, `kc`, `mr`, `ldc` and the kernel table/crate
+identity. Sets must use the same cycle source to be pooled; `cycle_measurements_by_set`
+records each set's source and before/after calibration in GHz (null for PMU samples).
+Active-core frequency is sampled during the measurement from the profile's observer CPUs, records
+are written under `attempts/` and promoted only after `pinned.sh` accepts the run, and the
+`target/campaign.lock` is held across the build and timing.
+`python3 scripts/probe_k1.py --dry-run` prints the plan without building or measuring.
 
 ## Counting probes (`S1`, `F1`, `C`)
 
