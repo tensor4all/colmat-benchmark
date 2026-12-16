@@ -1,4 +1,5 @@
 #!/bin/bash
+# LEGACY / UNUSED: superseded by scripts/ohtaka/campaign/common.sh (ohk_vendor mkl).
 # colmat-benchmark#101: MKL arm on ohtaka-fat. Sourced by the build job and by every record_run, so the
 # recorder's own build inside a job resolves to the same cargo fingerprint. Mirrors the #143 env-openblas.sh.
 type module >/dev/null 2>&1 || source /usr/share/Modules/init/bash
