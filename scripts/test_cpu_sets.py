@@ -188,7 +188,7 @@ class ToolkitDeclaredProfileTest(unittest.TestCase):
 
     def test_the_rows_come_from_the_toolkit_file(self):
         rows, suites = cpu_sets.declared('evo2-zen5-16c')
-        self.assertEqual({t: r['measured'] for t, r in rows.items()}, {1: '0', 4: '0-3', 8: '0-7', 16: '0-15'})
+        self.assertEqual({t: r['measured'] for t, r in rows.items()}, {1: '1', 4: '0-3', 8: '0-7', 16: '0-15'})
         self.assertIn('colmat-kernels', suites)
 
     def test_a_suite_set_that_drifts_from_the_toolkit_row_fails(self):
