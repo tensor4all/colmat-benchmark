@@ -1,4 +1,6 @@
 #!/bin/bash
+# LEGACY / UNUSED: superseded by scripts/ohtaka/campaign/ (the one definition of an ohtaka job).
+# Kept as the record of how the 2026-11/12 ohtaka-fat pages were produced; do not submit from here.
 #SBATCH -p F2fat
 #SBATCH -N 1
 #SBATCH -n 1

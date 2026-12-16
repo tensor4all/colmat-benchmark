@@ -1,4 +1,6 @@
 #!/bin/bash
+# LEGACY / UNUSED: superseded by scripts/ohtaka/campaign/ (the one definition of an ohtaka job).
+# Kept as the record of the one build-only job (#101); do not submit from here.
 #SBATCH -p i1fat
 #SBATCH -N 1
 #SBATCH -n 1

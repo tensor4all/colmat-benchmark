@@ -1,4 +1,5 @@
 #!/bin/bash
+# LEGACY / UNUSED: superseded by scripts/ohtaka/campaign/common.sh (ohk_vendor openblas).
 # colmat-benchmark#143: OpenBLAS arm on ohtaka-cpu, against the distribution's OpenBLAS. Sourced by the
 # build job and by every record_run, so the recorder's own build inside a job resolves to the same cargo
 # fingerprint. Mirrors scripts/ohtaka-fat/env-mkl.sh.
