@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """p100 evo2 Slurm measurements: colmat-rs #372/#281/#315 and tcontract-rs #159.
 
-Every measurement runs in one Slurm job (perf partition, <=30 min), samples
-scaling_cur_freq from the measured CPUs while the command runs, and writes the
-sampled MHz and nproc onto every result row.
+Every measurement runs in one Slurm job (perf partition, <=30 min). Frequency is
+sampled repeatedly from the measured CPUs, only inside the accepted pinned.sh cell
+window: APERF/MPERF effective frequency (excluding halted/idle time) when readable,
+otherwise multi-sample scaling_cur_freq. Prep, idle-guard gaps, retries and teardown
+are never attributed to a cell. A cell with zero active in-computation samples is
+recorded as UNMEASURED, never PASS. A below-floor sample is recorded with its values,
+min/median and verdict; it does not fail or truncate the measurement job.
 """
 from __future__ import annotations
 
@@ -21,13 +25,40 @@ import sys
 import threading
 import time
 
-THREAD_CPUS = {1: "0", 4: "0-3", 8: "0-7", 16: "0-15"}
-OBSERVER = {1: "8-15", 4: "8-15", 8: "8-15", 16: None}
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEFAULT_PROFILE = "evo2-zen5-16c-smt-off"
 CPU_ROOT = pathlib.Path(os.environ.get("P100_CPU_ROOT", "/sys/devices/system/cpu"))
+MSR_ROOT = pathlib.Path(os.environ.get("P100_MSR_ROOT", "/dev/cpu"))
+TSC_KHZ_OVERRIDE = os.environ.get("P100_TSC_KHZ")
 FREQ_THRESHOLD_KHZ = 2_850_000
-IDLE_FREQ_KHZ = 2_000_000  # scaling_min_freq: a sample read off an idle CPU
+IDLE_FREQ_KHZ = 2_000_000  # scaling_min_freq: a scaling_cur_freq sample read off an idle CPU
+MSR_APERF = 0xE7
+MSR_MPERF = 0xE8
+MSR_MASK = (1 << 64) - 1
 ORIG_AFFINITY = sorted(os.sched_getaffinity(0))
 ALLOC_NPROC = len(ORIG_AFFINITY)
+
+
+def load_profile_thread_rows(profile_name: str = DEFAULT_PROFILE,
+                             root: pathlib.Path = ROOT) -> tuple[dict[int, str], dict[int, str | None]]:
+    """Read the measured/observer CPU sets from the profile (never hardcode cpu0)."""
+    data = yaml.safe_load((root / "benchmarks/profiles.yaml").read_text())
+    prof = next((p for p in data.get("profiles", [])
+                 if isinstance(p, dict) and p.get("name") == profile_name), None)
+    if prof is None or not prof.get("thread_rows"):
+        raise SystemExit(f"profile {profile_name!r} has no thread_rows in benchmarks/profiles.yaml")
+    cpus: dict[int, str] = {}
+    observers: dict[int, str | None] = {}
+    for row in prof["thread_rows"]:
+        threads = int(row["threads"])
+        cpus[threads] = str(row["measured"])
+        observers[threads] = row.get("observer") or None
+    return cpus, observers
+
+
+THREAD_CPUS, OBSERVER = load_profile_thread_rows()
 
 
 def parse_cpus(spec: str) -> list[int]:
@@ -49,51 +80,178 @@ def nproc_now() -> int:
     return ALLOC_NPROC
 
 
-def read_freq_khz(cpus: list[int]) -> dict[str, int]:
+def read_freq_khz(cpus: list[int], cpu_root: pathlib.Path | None = None) -> dict[str, int]:
+    root = CPU_ROOT if cpu_root is None else pathlib.Path(cpu_root)
     out = {}
     for c in cpus:
         try:
-            out[str(c)] = int((CPU_ROOT / f"cpu{c}/cpufreq/scaling_cur_freq").read_text().strip())
+            out[str(c)] = int((root / f"cpu{c}/cpufreq/scaling_cur_freq").read_text().strip())
         except OSError:
             pass
     return out
 
 
-class FreqSampler:
-    """Sample scaling_cur_freq and attribute samples to pinned.sh cell boundaries.
+def detect_tsc_khz(cpus: list[int], cpu_root: pathlib.Path | None = None) -> int | None:
+    if TSC_KHZ_OVERRIDE:
+        try:
+            val = int(TSC_KHZ_OVERRIDE)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    root = CPU_ROOT if cpu_root is None else pathlib.Path(cpu_root)
+    for rel in ("cpufreq/base_frequency", "cpufreq/cpuinfo_max_freq", "cpufreq/scaling_max_freq"):
+        for c in cpus:
+            try:
+                val = int((root / f"cpu{c}" / rel).read_text().strip())
+            except OSError:
+                continue
+            if val > 0:
+                return val
+    return None
 
-    Each pinned.sh attempt sends start, then stop, then accept/discard through
-    PINNED_BOUNDARY_FD. Samples outside [start, stop] (idle-guard waits, retry
-    sleeps, post-checks) are never attributed to a cell. Rejected attempts are
-    discarded; only the accepted attempt's in-cell samples are reported.
+
+def _read_msr(cpu: int, reg: int, msr_root: pathlib.Path | None = None) -> int:
+    root = MSR_ROOT if msr_root is None else pathlib.Path(msr_root)
+    fd = os.open(str(root / f"cpu{cpu}" / "msr"), os.O_RDONLY)
+    try:
+        raw = os.pread(fd, 8, reg)
+    finally:
+        os.close(fd)
+    if len(raw) != 8:
+        raise OSError(f"short MSR read for cpu{cpu} reg {reg:#x}")
+    return int.from_bytes(raw, "little")
+
+
+def aperf_mperf_freq_khz(prev: dict[str, tuple[int, int]],
+                         cur: dict[str, tuple[int, int]],
+                         tsc_khz: int,
+                         cpus: list[int]) -> dict[str, int]:
+    """Effective frequency per CPU from APERF/MPERF deltas (halted intervals have dm=0)."""
+    out: dict[str, int] = {}
+    for c in cpus:
+        key = str(c)
+        if key not in prev or key not in cur:
+            continue
+        a0, m0 = prev[key]
+        a1, m1 = cur[key]
+        da = (a1 - a0) & MSR_MASK
+        dm = (m1 - m0) & MSR_MASK
+        if dm == 0:
+            continue
+        out[key] = int(round(da * tsc_khz / dm))
+    return out
+
+
+class FreqSampler:
+    """Multi-sample frequency attribution to pinned.sh cell boundaries.
+
+    Preferred source is APERF/MPERF effective frequency (delta_APERF / delta_MPERF *
+    TSC), which excludes halted time; if MSRs are unreadable it falls back to repeated
+    scaling_cur_freq reads. Each pinned.sh attempt sends start, then stop, then
+    accept/discard through PINNED_BOUNDARY_FD. Samples outside [start, stop] (prep,
+    idle-guard waits, retry sleeps, post-checks, teardown) are never attributed to a
+    cell, and rejected attempts are discarded. Zero active samples yields UNMEASURED.
     """
 
-    def __init__(self, cpus: list[int], interval: float = 0.05):
-        self.cpus = cpus
+    def __init__(self, cpus: list[int], interval: float = 0.05, *,
+                 source: str | None = None,
+                 cpu_root: pathlib.Path | None = None,
+                 msr_root: pathlib.Path | None = None,
+                 tsc_khz: int | None = None,
+                 reader=None):
+        self.cpus = list(cpus)
         self.interval = interval
+        self.cpu_root = CPU_ROOT if cpu_root is None else pathlib.Path(cpu_root)
+        self.msr_root = MSR_ROOT if msr_root is None else pathlib.Path(msr_root)
+        self._reader = reader
         self.all_samples: list[dict[str, int]] = []
         self.lock = threading.Lock()
         self.current: dict | None = None
         self.pending: dict | None = None
         self.accepted: dict | None = None
         self.boundary_seen = False
+        self._prev_msr: dict[str, tuple[int, int]] | None = None
+        self.interval_samples = 0
         self.stop_evt = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
+        if source is None:
+            source = self._detect_source(tsc_khz)
+        if source not in ("aperf_mperf", "scaling_cur_freq"):
+            raise ValueError(f"unknown frequency source {source!r}")
+        self.source = source
+        if self.source == "aperf_mperf":
+            self.tsc_khz = int(tsc_khz) if tsc_khz is not None else detect_tsc_khz(self.cpus, self.cpu_root)
+            if not self.tsc_khz:
+                raise ValueError("APERF/MPERF source requires a readable TSC frequency")
+        else:
+            self.tsc_khz = None
+
+    def _msr_sample(self) -> dict[str, tuple[int, int]]:
+        if self._reader is not None:
+            raw = self._reader(self.cpus) or {}
+        else:
+            raw = {
+                str(c): (_read_msr(c, MSR_APERF, self.msr_root), _read_msr(c, MSR_MPERF, self.msr_root))
+                for c in self.cpus
+            }
+        return {str(k): (int(v[0]), int(v[1])) for k, v in raw.items()}
+
+    def _detect_source(self, tsc_khz: int | None) -> str:
+        tsc = tsc_khz if tsc_khz is not None else detect_tsc_khz(self.cpus, self.cpu_root)
+        if tsc:
+            try:
+                snap = self._msr_sample()
+                if all(str(c) in snap for c in self.cpus):
+                    return "aperf_mperf"
+            except OSError:
+                pass
+        return "scaling_cur_freq"
+
+    def _prime_aperf(self) -> None:
+        try:
+            self._prev_msr = self._msr_sample()
+        except OSError:
+            self._prev_msr = None
+
+    def sample_once(self) -> dict[str, int]:
+        """Take one sample; called by the background thread and by fixed-input tests."""
+        with self.lock:
+            if self.source == "aperf_mperf":
+                if self._prev_msr is None:
+                    self._prime_aperf()
+                    return {}
+                try:
+                    cur = self._msr_sample()
+                except OSError:
+                    return {}
+                prev = self._prev_msr
+                self._prev_msr = cur
+                freqs = aperf_mperf_freq_khz(prev, cur, int(self.tsc_khz), self.cpus)
+            else:
+                if self._reader is not None:
+                    freqs = {str(k): int(v) for k, v in (self._reader(self.cpus) or {}).items()}
+                else:
+                    freqs = read_freq_khz(self.cpus, self.cpu_root)
+            if not freqs:
+                return {}
+            self.all_samples.append(freqs)
+            if self.current is not None:
+                self.current["ticks"].append(freqs)
+            return freqs
 
     def _run(self) -> None:
         while not self.stop_evt.is_set():
-            s = read_freq_khz(self.cpus)
-            if s:
-                with self.lock:
-                    self.all_samples.append(s)
-                    if self.current is not None:
-                        self.current["ticks"].append(s)
+            self.sample_once()
             self.stop_evt.wait(self.interval)
 
     def begin_attempt(self, injected_khz: list[int] | None = None) -> None:
         with self.lock:
             self.boundary_seen = True
             self.current = {"ticks": [], "injected_khz": list(injected_khz or [])}
+            # Start APERF/MPERF deltas at the boundary, never across the preceding gap.
+            if self.source == "aperf_mperf":
+                self._prime_aperf()
 
     def end_attempt(self) -> None:
         with self.lock:
@@ -111,6 +269,8 @@ class FreqSampler:
 
     def __enter__(self):
         self.t0 = time.monotonic()
+        if self.source == "aperf_mperf":
+            self._prime_aperf()
         self.thread.start()
         return self
 
@@ -119,8 +279,8 @@ class FreqSampler:
         self.thread.join(timeout=2)
         self.wall_s = time.monotonic() - self.t0
 
-    def stats(self) -> dict[str, float | int | str | None]:
-        wall = getattr(self, "wall_s", round(time.monotonic() - self.t0, 3))
+    def stats(self) -> dict:
+        wall = getattr(self, "wall_s", round(time.monotonic() - getattr(self, "t0", time.monotonic()), 3))
         if self.boundary_seen:
             attempt = self.accepted or {"ticks": [], "injected_khz": []}
             ticks = attempt["ticks"]
@@ -128,16 +288,37 @@ class FreqSampler:
         else:
             ticks = self.all_samples
             injected = []
-        vals = [v for tick in ticks for v in tick.values()] + list(injected)
-        idle_vals = [v for v in vals if v == IDLE_FREQ_KHZ]
-        active_vals = [v for v in vals if v != IDLE_FREQ_KHZ]
-        verdict = "FAIL" if (active_vals and min(active_vals) < FREQ_THRESHOLD_KHZ) else "PASS"
+        active_vals: list[int] = []
+        idle_vals: list[int] = []
+        for tick in ticks:
+            for val in tick.values():
+                # scaling_cur_freq at the idle P-state is an idle artifact; APERF/MPERF
+                # effective readings are already active-time measurements.
+                if self.source == "scaling_cur_freq" and val == IDLE_FREQ_KHZ:
+                    idle_vals.append(val)
+                else:
+                    active_vals.append(int(val))
+        for val in injected:
+            if val == IDLE_FREQ_KHZ:
+                idle_vals.append(int(val))
+            else:
+                active_vals.append(int(val))
+        if not active_vals:
+            verdict = "UNMEASURED"
+        elif min(active_vals) < FREQ_THRESHOLD_KHZ:
+            verdict = "FAIL"
+        else:
+            verdict = "PASS"
         base = {
+            "freq_source": self.source,
+            "freq_tsc_khz": self.tsc_khz,
             "freq_samples": len(ticks),
             "active_samples": len(active_vals),
             "idle_samples": len(idle_vals),
             "freq_threshold_khz": FREQ_THRESHOLD_KHZ,
             "freq_verdict": verdict,
+            "freq_floor_ok": verdict == "PASS",
+            "freq_active_samples_khz": active_vals,
             "wall_s": round(wall, 3),
         }
         if not active_vals:
@@ -181,12 +362,15 @@ def _serve_boundary(sock: socket.socket, fs: FreqSampler, injected_khz: list[int
 
 def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[str, str] | None = None,
                 harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None,
-                injected_khz: list[int] | None = None) -> tuple[int, dict]:
+                injected_khz: list[int] | None = None,
+                observer_spec: str | None = None) -> tuple[int, dict]:
     """Run cmd through pinned.sh, attributing MHz samples only to its accepted cell."""
     cpus_l = parse_cpus(cpus)
     threads = len(cpus_l)
     # Keep the orchestrator off the measured L3 domain when the profile has an observer row.
-    obs = parse_cpus(OBSERVER[threads]) if OBSERVER.get(threads) else None
+    if observer_spec is None:
+        observer_spec = OBSERVER.get(threads)
+    obs = parse_cpus(observer_spec) if observer_spec else None
     set_affinity(obs)
     env = os.environ.copy()
     if env_extra:
@@ -224,11 +408,12 @@ def _cell_row_fields(meta: dict) -> dict:
         "mhz_min": meta.get("mhz_min"),
         "mhz_median": meta.get("mhz_median"),
         "mhz_max": meta.get("mhz_max"),
+        "freq_source": meta.get("freq_source"),
         "freq_samples": meta.get("freq_samples", 0),
         "active_samples": meta.get("active_samples", 0),
         "idle_samples": meta.get("idle_samples", 0),
         "freq_threshold_khz": meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
-        "freq_verdict": meta.get("freq_verdict", "FAIL"),
+        "freq_verdict": meta.get("freq_verdict", "UNMEASURED"),
     }
 
 
@@ -253,6 +438,35 @@ class CellStore:
     def save(self, cell_id: str, meta: dict, rows: list[dict]) -> None:
         write_json(self._path(cell_id), {"cell_id": cell_id, "meta": meta, "rows": rows})
 
+    def write_manifest(self, extra: dict | None = None) -> pathlib.Path:
+        """Persist every cell's frequency samples/min/median/verdict as out/manifest.json."""
+        cells: dict[str, dict] = {}
+        for path in sorted(self.dir.glob("*.json")):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            cell_id = data.get("cell_id", path.stem)
+            meta = data.get("meta", {})
+            cells[cell_id] = {
+                "mhz_min": meta.get("mhz_min"),
+                "mhz_median": meta.get("mhz_median"),
+                "mhz_max": meta.get("mhz_max"),
+                "freq_source": meta.get("freq_source"),
+                "freq_tsc_khz": meta.get("freq_tsc_khz"),
+                "freq_samples": meta.get("freq_samples", 0),
+                "active_samples": meta.get("active_samples", 0),
+                "idle_samples": meta.get("idle_samples", 0),
+                "freq_threshold_khz": meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
+                "freq_verdict": meta.get("freq_verdict", "UNMEASURED"),
+                "freq_active_samples_khz": meta.get("freq_active_samples_khz", []),
+                "rows": len(data.get("rows", [])),
+            }
+        payload = {"schema": "p100-measure-manifest/1", **(extra or {}), "cells": cells}
+        path = self.dir.parent / "manifest.json"
+        write_json(path, payload)
+        return path
+
     def summary(self, cell_id: str, meta: dict, state: str) -> None:
         print(
             "cell={} state={} mhz_min={} mhz_median={} mhz_max={} freq_samples={} "
@@ -261,7 +475,7 @@ class CellStore:
                 meta.get("mhz_max"), meta.get("freq_samples", 0),
                 meta.get("active_samples", 0), meta.get("idle_samples", 0),
                 meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
-                meta.get("freq_verdict", "FAIL")),
+                meta.get("freq_verdict", "UNMEASURED")),
             flush=True)
 
 
@@ -344,12 +558,14 @@ def cmd_colmat_fbench(a) -> int:
     only_fail = bool(a.only_fail or a.resume)
     store = CellStore(out)
     threads_list = [int(x) for x in a.threads.split(",")]
+    profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     print(f"colmat-fbench repo={repo} out={out} threads={threads_list} only_fail={only_fail}", flush=True)
     binp = build_fbench(harness, repo, upstream, out / "build", a.profile, a.vendor)
     rev = shell_source(out / "build/build.env", ["FAER_FORK_REV"])["FAER_FORK_REV"]
     rows: list[dict] = []
     for t in threads_list:
-        cpus = a.cpus_override or THREAD_CPUS[t]
+        cpus = a.cpus_override or profile_cpus[t]
+        obs_spec = profile_obs.get(t)
         # verify the same grid before timing
         vid = f"verify-t{t}"
         run, saved_meta, _ = _cell_gate(store, vid, only_fail)
@@ -361,7 +577,8 @@ def cmd_colmat_fbench(a) -> int:
             vcmd = [str(binp), "verify", "--threads", str(t), "--n", a.shapes,
                     "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                     "--rows", a.rows]
-            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", harness=harness)
+            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", harness=harness,
+                                   observer_spec=obs_spec)
             store.save(vid, meta, [])
             store.summary(vid, meta, "run")
             if rc != 0:
@@ -381,7 +598,7 @@ def cmd_colmat_fbench(a) -> int:
                    "--rows", a.rows, "--reps", str(a.reps), "--prime-ms", str(a.prime_ms),
                    "--statistic", "median", "--csv", str(csv_path)]
             rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", harness=harness,
-                                   pinned_csv=csv_path)
+                                   pinned_csv=csv_path, observer_spec=obs_spec)
             write_json(out / f"run-t{t}-r{rep}.json", meta)
             if rc != 0 or not csv_path.exists():
                 raise SystemExit(f"run failed t={t} rep={rep} rc={rc}")
@@ -400,8 +617,10 @@ def cmd_colmat_fbench(a) -> int:
             store.summary(cid, meta, "run")
             rows.extend(cell_rows)
     write_rows_csv(out / "rows.csv", rows)
+    store.write_manifest({"job": "colmat-fbench", "repo_rev": rev})
     fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
-    print(f"done rows={len(rows)} fail_rows={len(fails)}", flush=True)
+    unmeasured = [r for r in rows if r.get("freq_verdict") == "UNMEASURED"]
+    print(f"done rows={len(rows)} fail_rows={len(fails)} unmeasured_rows={len(unmeasured)}", flush=True)
     return 0
 
 
@@ -411,10 +630,11 @@ def cmd_colmat_llt_281(a) -> int:
     out.mkdir(parents=True, exist_ok=True)
     only_fail = bool(a.only_fail or a.resume)
     store = CellStore(out)
+    profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     env = os.environ.copy()
     env["CARGO_BUILD_JOBS"] = str(nproc_now())
     build_log = out / "build.log"
-    with FreqSampler([0]) as fs:
+    with FreqSampler(parse_cpus(profile_cpus[min(int(x) for x in a.threads.split(","))])) as fs:
         proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
                                "--features", "bench-internals", "--example", "llt_route_bench"],
                               cwd=repo, env=env, text=True, capture_output=True)
@@ -426,7 +646,8 @@ def cmd_colmat_llt_281(a) -> int:
     binp = repo / "target/release/examples/llt_route_bench"
     rows = []
     for t in [int(x) for x in a.threads.split(",")]:
-        cpus = THREAD_CPUS[t]
+        cpus = profile_cpus[t]
+        obs_spec = profile_obs.get(t)
         for kind, extra in [("check", []), ("route", ["--reps", str(a.reps), "--warmup", str(a.warmup),
                                                       "--n", a.n, "--bs", a.bs])]:
             cid = f"llt-{kind}-t{t}"
@@ -438,7 +659,7 @@ def cmd_colmat_llt_281(a) -> int:
                 continue
             cmd = [str(binp), kind, str(t), *extra]
             log = out / f"{kind}-t{t}.log"
-            rc, meta = run_guarded(cmd, cpus, log)
+            rc, meta = run_guarded(cmd, cpus, log, observer_spec=obs_spec)
             write_json(out / f"{kind}-t{t}.json", meta)
             if rc != 0:
                 raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
@@ -460,8 +681,10 @@ def cmd_colmat_llt_281(a) -> int:
             rows.extend(cell_rows)
     write_json(out / "rows.json", {"rev": rev, "build": bmeta, "rows": rows})
     write_rows_csv(out / "rows.csv", rows)
+    store.write_manifest({"job": "colmat-llt-281", "repo_rev": rev})
     fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
-    print(f"done rows={len(rows)} fail_rows={len(fails)}", flush=True)
+    unmeasured = [r for r in rows if r.get("freq_verdict") == "UNMEASURED"]
+    print(f"done rows={len(rows)} fail_rows={len(fails)} unmeasured_rows={len(unmeasured)}", flush=True)
     return 0
 
 
@@ -624,6 +847,7 @@ def cmd_tcontract_159(a) -> int:
     rows = []
     only_fail = bool(a.only_fail or a.resume)
     store = CellStore(out)
+    profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     unsets = ["RAYON_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
               "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"]
     for s in range(1, a.sessions + 1):
@@ -634,7 +858,8 @@ def cmd_tcontract_159(a) -> int:
                 store.summary(cid, saved_meta, "skip")
                 rows.extend(saved_rows)
                 continue
-            cpus = THREAD_CPUS[t]
+            cpus = profile_cpus[t]
+            obs_spec = profile_obs.get(t)
             csvp = out / f"raw-s{s}-t{t}.csv"
             if csvp.exists():
                 csvp.unlink()
@@ -643,7 +868,8 @@ def cmd_tcontract_159(a) -> int:
             # Unset ambient thread variables: the binary asserts any value that parses != threads.
             old = {k: os.environ.pop(k, None) for k in unsets}
             try:
-                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", pinned_csv=csvp)
+                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", pinned_csv=csvp,
+                                       observer_spec=obs_spec)
             finally:
                 for k, v in old.items():
                     if v is not None:
@@ -664,8 +890,10 @@ def cmd_tcontract_159(a) -> int:
             store.summary(cid, meta, "run")
             rows.extend(cell_rows)
     write_rows_csv(out / "rows.csv", rows)
+    store.write_manifest({"job": "tcontract-159", "repo_rev": rev})
     fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
-    print(f"done rows={len(rows)} fail_rows={len(fails)}", flush=True)
+    unmeasured = [r for r in rows if r.get("freq_verdict") == "UNMEASURED"]
+    print(f"done rows={len(rows)} fail_rows={len(fails)} unmeasured_rows={len(unmeasured)}", flush=True)
     return 0
 
 
@@ -675,8 +903,10 @@ def cmd_dryrun(a) -> int:
     out.mkdir(parents=True, exist_ok=True)
     store = CellStore(out)
     threads = [int(x) for x in a.threads.split(",")]
+    profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     t = threads[0]
-    cpus = THREAD_CPUS[t]
+    cpus = profile_cpus[t]
+    obs_spec = profile_obs.get(t)
     busy = [sys.executable, "-c",
             "import time\nend=time.monotonic()+{dur}\n"
             "while time.monotonic()<end:\n    pass\n".format(dur=a.duration)]
@@ -687,7 +917,8 @@ def cmd_dryrun(a) -> int:
     ]
 
     def run_cell(cid: str, injected: list[int]) -> dict:
-        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", injected_khz=injected)
+        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", injected_khz=injected,
+                               observer_spec=obs_spec)
         if rc != 0:
             raise SystemExit(f"dryrun cell {cid} command failed rc={rc}")
         row = {"cell_id": cid, "cpus": cpus, "nproc": meta["nproc"],
@@ -712,7 +943,7 @@ def cmd_dryrun(a) -> int:
     selected = []
     for cid, _ in specs:
         saved = store.load(cid) or {}
-        if saved.get("meta", {}).get("freq_verdict") == "FAIL":
+        if saved.get("meta", {}).get("freq_verdict") != "PASS":
             selected.append(cid)
     print(f"dryrun phase=only-fail selected={selected}", flush=True)
     for cid in selected:
@@ -724,6 +955,7 @@ def cmd_dryrun(a) -> int:
         saved = store.load(cid) or {}
         final_rows.extend(saved.get("rows", []))
     write_rows_csv(out / "rows.csv", final_rows)
+    store.write_manifest({"job": "dryrun"})
     verdicts = {r["cell_id"]: (r.get("idle_samples"), r.get("freq_verdict")) for r in final_rows}
     print(f"dryrun done rows={len(final_rows)} cells={verdicts}", flush=True)
     return 0
@@ -738,7 +970,7 @@ def main(argv=None) -> int:
     f.add_argument("--repo", required=True)
     f.add_argument("--upstream", required=True)
     f.add_argument("--out", required=True)
-    f.add_argument("--profile", default="evo2-zen5-16c-smt-off")
+    f.add_argument("--profile", default=DEFAULT_PROFILE)
     f.add_argument("--vendor", default="openblas")
     f.add_argument("--threads", default="1,4,8,16")
     f.add_argument("--cpus-override", default=None)
@@ -757,6 +989,7 @@ def main(argv=None) -> int:
     l = sub.add_parser("colmat-llt-281")
     l.add_argument("--repo", required=True)
     l.add_argument("--out", required=True)
+    l.add_argument("--profile", default=DEFAULT_PROFILE)
     l.add_argument("--threads", default="1,4,8,16")
     l.add_argument("--n", default="512,1024,2048")
     l.add_argument("--bs", default="32,64")
@@ -769,6 +1002,7 @@ def main(argv=None) -> int:
     t = sub.add_parser("tcontract-159")
     t.add_argument("--repo", required=True)
     t.add_argument("--out", required=True)
+    t.add_argument("--profile", default=DEFAULT_PROFILE)
     t.add_argument("--threads", default="1,4,8,16")
     t.add_argument("--sessions", type=int, default=3)
     t.add_argument("--reps", type=int, default=5)
@@ -779,6 +1013,7 @@ def main(argv=None) -> int:
 
     d = sub.add_parser("dryrun")
     d.add_argument("--out", required=True)
+    d.add_argument("--profile", default=DEFAULT_PROFILE)
     d.add_argument("--threads", default="1")
     d.add_argument("--duration", type=float, default=4.0)
     d.set_defaults(func=cmd_dryrun)
