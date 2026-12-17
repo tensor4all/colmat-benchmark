@@ -25,11 +25,12 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | --- | --- | --- | --- |
 | 0 | CLI arguments | requires `--suite` and `--vendor`; refuses unknown suites/vendors | `2` |
 | 1 | pin reachability | resolves `HEAD` (harness) and `pins/colmat.rev` (library checkout `extern/colmat`) to commits and runs `git branch -r --contains <sha>` in each repo; also checks every requested per-cell checkout's HEAD (must equal the harness HEAD and be on a pushed remote ref) and its `extern/colmat` HEAD (must equal the pushed pin); an unreachable SHA stops the run | `3` |
+| 1a | `campaign_toolkit` import / placement gate | runs the placement-resolution probe (`campaign_toolkit.descriptor` + `allocation.PLACEMENTS`) under the target interpreter before any sbatch; an interpreter that cannot import the pinned toolkit or resolve placement stops the run | `8` |
 | 1b | host profile / job fields | requires metadata (`cell`, grid file) and every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
 | 2 | walltime estimate | reads a recorded run matching profile / suite / vendor under `record_dir.history` whose declared grid covers the current production grid, aggregates the `run0-*.csv` rows into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), and checks the partition maximum. Missing/incomplete records or insufficient headroom stop before any `sbatch` | `4` |
-| 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, applies the profile's safe smoke budget (`smoke.threads: max` on evo2 selects the declared unobserved 16T row so the unpinned recorder is admitted), takes the minimum, and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder has no order filter, so both declared layouts remain for the chosen cell | `2` |
-| 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step) | `5` |
-| 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation | `6` |
+| 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder has no order filter, so both declared layouts remain for the chosen cell | `2` |
+| 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step). Any other state prints the failing smoke job id and stops | `5` |
+| 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
 | 6 | production submission | submits every requested `(suite, vendor)` job with `--dependency=afterok:<smoke job id>` at `sbatch` time; each later production job adds all previous production job ids (`afterok:<smoke>:<job1>:...`). Never uses `scontrol update ... Dependency=`. Prints only the smoke and production job id lines on success | `7` |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
@@ -91,6 +92,7 @@ incomplete records, or records with no positive timed rows, also exit `4` and pr
 | `5` | smoke job failed accounting (`FAILED`, timeout, non-zero exit, accounting error) |
 | `6` | smoke job COMPLETED but produced no new run or its output failed the validator |
 | `7` | `sbatch` failed or returned no/invalid job id |
+| `8` | campaign_toolkit import / placement-resolution gate failed under the target interpreter |
 
 ## Tests
 
@@ -102,14 +104,16 @@ directory (no real Slurm, no allocation, no network):
 | `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on a pushed remote ref -> exit `3`, no sbatch |
 | `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD not on a pushed remote ref -> exit `3`, no sbatch |
 | `test_ambient_checkout_override_is_refused_before_sbatch` | ambient `EVO2_CHECKOUT` refused before sbatch -> exit `2` |
+| `test_missing_campaign_toolkit_import_stops_before_sbatch` | toolkit import/placement gate fails -> exit `8`, no sbatch |
+| `test_smoke_cell_is_derived_from_grid_and_cli_cell_is_refused` | no `--cell` CLI option; smoke filters are the derived minimal cell and recorder gets observer pin |
 | `test_walltime_shortage_prints_split_plan_and_stops_before_sbatch` | estimated walltime over max -> full-identity `split_plan` lines, exit `4`, no sbatch |
 | `test_missing_records_stops_before_sbatch` | no record to estimate from -> exit `4`, no sbatch |
 | `test_newer_partial_record_falls_back_to_complete_record` | newer partial smoke record skipped, older complete record used -> success |
 | `test_record_missing_production_engine_stops_before_sbatch` | record omits a production engine -> exit `4`, no sbatch |
 | `test_failed_timing_row_stops_before_sbatch` | a failed/invalid timing row in the record -> exit `4`, no sbatch |
 | `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
-| `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, no production sbatch |
-| `test_failed_smoke_job_blocks_production_submission` | smoke `FAILED` -> exit `5`, no production sbatch |
+| `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, prints smoke job id and first validator error, no production sbatch |
+| `test_failed_smoke_job_blocks_production_submission` | smoke `FAILED` -> exit `5`, prints failing job id, no production sbatch |
 | `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok` | auto-selected smallest grid cell; smoke id in production `--dependency=afterok:<id>`; production jobs chained afterok; same argv builder for smoke/production |
 
 Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
@@ -117,9 +121,9 @@ Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 
 ## Tests and local gates run for this change
 
-- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (12 tests, all pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (14 tests, all pass)
 - `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, 36 tests pass)
-- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (58 tests pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (60 tests pass)
 - `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`
 - `bash -n scripts/evo2/run.sbatch scripts/evo2/common.sh`
 - `git diff --check`

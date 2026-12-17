@@ -113,6 +113,13 @@ class Fixture:
             path = self.repo / "benchmarks" / "suites" / f"{suite_id}.yaml"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(SUITE_YAML.format(suite_id=suite_id))
+        (self.repo / "benchmarks" / "profiles.yaml").write_text(
+            "schema_version: 1\nprofiles:\n"
+            f"  - name: {PROFILE_NAME}\n"
+            "    thread_rows:\n"
+            "      - {threads: 1, measured: \"0\", observer: \"8-15\"}\n"
+            "      - {threads: 4, measured: \"0-3\", observer: \"8-15\"}\n"
+        )
 
     def _make_history(self, history_rows, total_ms):
         if history_rows <= 0:
@@ -184,7 +191,9 @@ class Fixture:
             is_smoke = any(a.startswith("--job-name=") and "-smoke-" in a for a in argv)
             with (state / "sbatch_calls.jsonl").open("a") as handle:
                 handle.write(json.dumps({{"id": str(job_id), "argv": argv,
-                                           "cwd": cwd, "smoke": is_smoke}}) + "\\n")
+                                           "cwd": cwd, "smoke": is_smoke,
+                                           "observer_env": os.environ.get(
+                                               "EVO2_RECORDER_TASKSET")}}) + "\\n")
             if is_smoke:
                 chdir = next(a.split("=", 1)[1] for a in argv if a.startswith("--chdir="))
                 profile = os.environ["TEST_PROFILE"]
@@ -222,9 +231,27 @@ class Fixture:
             sys.exit(rc)
         """.replace("{python}", sys.executable)))
         validator.chmod(0o755)
+
+        toolkit_ok = self.bin / "fake-python-ok"
+        toolkit_ok.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo \"$*\" >> \"$TEST_STATE_DIR/toolkit_python_calls.log\"\n"
+            "echo declared\n"
+            "exit 0\n"
+        )
+        toolkit_ok.chmod(0o755)
+        toolkit_fail = self.bin / "fake-python-fail"
+        toolkit_fail.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo \"ModuleNotFoundError: No module named 'campaign_toolkit'\" >&2\n"
+            "exit 1\n"
+        )
+        toolkit_fail.chmod(0o755)
         self.sbatch = sbatch
         self.sacct = sacct
         self.validator = validator
+        self.toolkit_ok = toolkit_ok
+        self.toolkit_fail = toolkit_fail
 
     def _write_profile(self, walltime):
         profile = {
@@ -268,6 +295,9 @@ class Fixture:
                 "poll_interval_sec": 0,
                 "smoke_timeout_sec": 5,
             },
+            "toolkit": {
+                "python": [str(self.toolkit_ok)],
+            },
             "validator": {
                 "command": [sys.executable, str(self.validator), "{record}"],
             },
@@ -283,7 +313,9 @@ class Fixture:
                 "round_up_sec": 300,
                 "production_timing": {"aa": 3, "reps": 5, "prime_ms": 250},
             },
-            "smoke": {"threads": "max", "extra_passthrough": ["--no-publish"]},
+            "profiles_file": "benchmarks/profiles.yaml",
+            "smoke": {"observer_env": "EVO2_RECORDER_TASKSET",
+                      "extra_passthrough": ["--no-publish"]},
         }
         profile["walltime"].update(walltime)
         path = self.root / "profile.json"
@@ -367,7 +399,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(6, done.returncode, done.stderr)
-        self.assertIn("failed the validator", done.stderr)
+        self.assertIn("smoke job 500", done.stderr)
+        self.assertIn("synthetic validator failure", done.stderr)
         calls = fixture.sbatch_calls()
         self.assertEqual(1, len(calls), calls)
         self.assertTrue(calls[0]["smoke"])
@@ -379,6 +412,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(5, done.returncode, done.stderr)
+        self.assertIn("smoke job 500", done.stderr)
         self.assertIn("ended in state 'FAILED'", done.stderr)
         calls = fixture.sbatch_calls()
         self.assertEqual(1, len(calls), calls)
@@ -425,6 +459,33 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(4, done.returncode, done.stderr)
         self.assertIn("production engine", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
+
+    def test_missing_campaign_toolkit_import_stops_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["toolkit"]["python"] = [str(fixture.toolkit_fail)]
+        fixture.profile.write_text(json.dumps(profile))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(8, done.returncode, done.stderr)
+        self.assertIn("campaign_toolkit", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_smoke_cell_is_derived_from_grid_and_cli_cell_is_refused(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        refused = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                                 "--cell", "small")
+        self.assertEqual(2, refused.returncode, refused.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        smoke = fixture.sbatch_calls()[0]
+        tail = smoke["argv"][smoke["argv"].index("--") + 1:]
+        self.assertEqual(
+            ["--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
+             "--dtypes", "f64", "--threads", "1", "--no-publish"], tail)
+        self.assertEqual("8-15", smoke["observer_env"])
 
     def test_failed_timing_row_stops_before_sbatch(self):
         fixture = Fixture(self)
@@ -489,13 +550,15 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("--time=01:00:00", smoke["argv"])
         self.assertIn("--job-name=colmat-evo2-smoke-small-mkl", smoke["argv"])
         self.assertIn("--chdir=" + str(fixture.repo / "work" / "small-mkl"), smoke["argv"])
+        self.assertEqual("8-15", smoke["observer_env"])
+        self.assertTrue((fixture.state / "toolkit_python_calls.log").exists())
         # The grid definition has 32x32x32 gemm (work 32768) and 32 lu (work 1024):
         # linalg-small/lu/32 at 1T is the mechanically smallest cell.
         self.assertIn("--", smoke["argv"])
         tail = smoke["argv"][smoke["argv"].index("--") + 1:]
         self.assertEqual(
             ["--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
-             "--dtypes", "f64", "--threads", "4", "--no-publish"],
+             "--dtypes", "f64", "--threads", "1", "--no-publish"],
             tail,
         )
         self.assertIn("scripts/evo2/run.sbatch", smoke["argv"])

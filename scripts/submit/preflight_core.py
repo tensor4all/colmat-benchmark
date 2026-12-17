@@ -39,6 +39,7 @@ EXIT_WALLTIME = 4
 EXIT_SMOKE = 5
 EXIT_VALIDATOR = 6
 EXIT_SUBMIT = 7
+EXIT_TOOLKIT = 8
 
 
 class PreflightError(Exception):
@@ -175,6 +176,43 @@ def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
         fail(EXIT_USAGE, "host profile library.pin_checks is empty")
     for check in checks:
         check_one_pin(check, repo_root)
+
+
+def check_toolkit_import(profile: dict, repo_root: pathlib.Path) -> None:
+    """Fail closed unless the placement interpreter can import the pinned toolkit and resolve placement."""
+    target_profile = profile.get("target_profile")
+    if not target_profile:
+        fail(EXIT_USAGE, "host profile target_profile is empty")
+    python_cmd = command_list((profile.get("toolkit") or {}).get("python") or sys.executable)
+    probe = """\
+import sys
+from campaign_toolkit import allocation, descriptor
+descriptor.set_root(sys.argv[1])
+name = sys.argv[2]
+for declared in descriptor.current().profiles():
+    if declared.get("name") == name:
+        value = declared.get("placement", "allocated")
+        if value not in allocation.PLACEMENTS:
+            raise SystemExit(f"profile {name!r} declares invalid placement {value!r}")
+        print(value)
+        break
+else:
+    raise SystemExit(f"profile {name!r} is not declared by {sys.argv[1]}")
+"""
+    argv = python_cmd + ["-c", probe, str(repo_root), target_profile]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_TOOLKIT, f"cannot run campaign_toolkit placement gate under "
+                           f"{' '.join(python_cmd)}: {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        fail(EXIT_TOOLKIT, f"campaign_toolkit import/placement gate failed under "
+                           f"{' '.join(python_cmd)}: {detail}")
+    placement = result.stdout.strip().splitlines()[-1].strip() if result.stdout.strip() else ""
+    if not placement:
+        fail(EXIT_TOOLKIT, f"campaign_toolkit import/placement gate printed no placement under "
+                           f"{' '.join(python_cmd)}")
 
 
 def load_yaml(path: pathlib.Path, what: str) -> dict:
@@ -517,12 +555,17 @@ def build_sbatch_argv(profile: dict, named: dict,
 
 
 def submit_sbatch(profile: dict, named: dict,
-                  extra_script_args: list[str] | None = None) -> str:
+                  extra_script_args: list[str] | None = None,
+                  env_overrides: dict[str, str] | None = None) -> str:
     argv, cwd = build_sbatch_argv(profile, named, extra_script_args)
     if not pathlib.Path(cwd).is_dir():
         fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
+    env = None
+    if env_overrides:
+        env = dict(os.environ)
+        env.update(env_overrides)
     try:
-        result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+        result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
     except OSError as exc:
         fail(EXIT_SUBMIT, f"cannot run sbatch {' '.join(argv)}: {exc}")
     if result.returncode != 0:
@@ -653,6 +696,27 @@ def smoke_candidates(profile: dict, candidates: list[dict]) -> list[dict]:
     return filtered
 
 
+def smoke_observer_cpus(profile: dict, repo_root: pathlib.Path,
+                        target_profile: str, threads: str) -> str | None:
+    path = resolve_path(profile.get("profiles_file") or "benchmarks/profiles.yaml", repo_root)
+    if not path.is_file():
+        return None
+    data = load_yaml(path, "profiles declaration")
+    entry = next((p for p in data.get("profiles") or []
+                  if isinstance(p, dict) and p.get("name") == target_profile), None)
+    if not entry:
+        return None
+    rows = entry.get("thread_rows") or []
+    if not rows:
+        return None
+    for row in rows:
+        if str(row.get("threads")) == str(threads):
+            observer = str(row.get("observer") or "").strip()
+            return observer or None
+    fail(EXIT_USAGE, f"profile {target_profile!r} declares no thread row for "
+                     f"smoke threads={threads}")
+
+
 def select_smoke(profile: dict, jobs: list[dict],
                  profiles_by_suite: dict[str, dict]) -> tuple[dict, dict]:
     best: tuple[tuple, dict, dict] | None = None
@@ -732,6 +796,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     target_profile = profile.get("target_profile")
     if not target_profile:
         fail(EXIT_USAGE, "host profile target_profile is empty")
+    # 1a. Placement resolution must run under an interpreter that can import the pinned toolkit.
+    check_toolkit_import(profile, repo_root)
     sb = profile.get("sbatch") or {}
     script = sb.get("script")
     if not script:
@@ -840,8 +906,16 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         checkout=smoke_job["checkout"], target_profile=target_profile,
         suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
     before = list_run_yamls(smoke_record_dir)
+    smoke_env: dict[str, str] = {}
+    observer_env = (profile.get("smoke") or {}).get("observer_env")
+    if observer_env:
+        observer = smoke_observer_cpus(profile, repo_root, target_profile,
+                                       smoke_cell["threads"])
+        if observer:
+            smoke_env[str(observer_env)] = observer
 
-    smoke_id = submit_sbatch(profile, smoke_named, passthrough)
+    smoke_id = submit_sbatch(profile, smoke_named, passthrough,
+                             env_overrides=smoke_env or None)
     print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
           f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
           file=sys.stderr)
@@ -857,8 +931,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     smoke_run = new_runs[-1]
     errors = validate_record(profile, repo_root, profile_dir, smoke_run)
     if errors:
-        fail(EXIT_VALIDATOR, f"smoke output {smoke_run} failed the validator:\n  "
-                             + "\n  ".join(errors))
+        fail(EXIT_VALIDATOR, f"smoke job {smoke_id} output {smoke_run} failed the validator: "
+                             f"{errors[0]}")
 
     # 5. Production submissions, chained afterok behind the smoke and each other.
     prior_ids = [smoke_id]
