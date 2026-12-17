@@ -340,7 +340,7 @@ def apply_target(profile, root, environ=None, target_cpu=None, target_features=N
     return target
 
 
-def harness_order(suite, ambient):
+def harness_order(suite, ambient, layout=None):
     """The `FBENCH_ORDER` the harness gets for `suite`: its one declared order, or None for both.
 
     Derived from the declaration, never taken from the caller's shell: an exported value the
@@ -353,6 +353,10 @@ def harness_order(suite, ambient):
         sys.exit(f"ERROR: FBENCH_ORDER={ambient} is set in this shell, but suite {suite['id']!r} "
                  f"declares order {order or 'unset (both)'}; scripts/record_run.py sets the "
                  f"variable from the declaration, so unset it. Nothing was written.")
+    if layout is not None:
+        if layout not in ('c', 'f') or layout not in (order or ['c', 'f']):
+            sys.exit(f"ERROR: layout {layout!r} is not available in suite {suite['id']!r}")
+        return layout
     return wanted
 
 
@@ -613,6 +617,14 @@ def main(argv=None, root=None, host_root="/"):
     if "-h" in before_dd or "--help" in before_dd:
         with _shim_help():
             return record_run_main(["--help"], root=root)
+    layout = None
+    if "--layout" in before_dd:
+        index = before_dd.index("--layout")
+        if (before_dd.count("--layout") != 1 or index + 1 >= len(before_dd)
+                or before_dd[index + 1] not in ("c", "f") or "--no-publish" not in before_dd):
+            sys.exit("ERROR: --layout requires exactly one c or f value and --no-publish")
+        layout = argv[index + 1]
+        del argv[index:index + 2]
     profiles = descriptor.set_root(root).profiles()
     # A sub-frozen timing budget is the operator's command line, so it is judged first (#151).
     argv = frozen_gate(argv)
@@ -643,8 +655,10 @@ def main(argv=None, root=None, host_root="/"):
     for name in ("FBENCH_CELL_CAPS", "FBENCH_CELL_OMIT",
                  "FBENCH_TARGET_CPU", "FBENCH_TARGET_FEATURES"):
         os.environ.pop(name, None)
+    if layout is not None and not suites:
+        sys.exit("ERROR: --layout requires a declared suite")
     if suites:
-        order = harness_order(load(d.suite_path(suites[0])), os.environ.get("FBENCH_ORDER"))
+        order = harness_order(load(d.suite_path(suites[0])), os.environ.get("FBENCH_ORDER"), layout)
         if order:
             os.environ["FBENCH_ORDER"] = order
         else:

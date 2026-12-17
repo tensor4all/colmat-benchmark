@@ -517,7 +517,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         smoke = fixture.sbatch_calls()[0]
         tail = smoke["argv"][smoke["argv"].index("--") + 1:]
         self.assertEqual(
-            ["--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
+            ["--layout", "c", "--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
              "--dtypes", "f64", "--threads", "1", "--no-publish"], tail)
         self.assertEqual("8-15", smoke["observer_env"])
 
@@ -602,7 +602,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("--", smoke["argv"])
         tail = smoke["argv"][smoke["argv"].index("--") + 1:]
         self.assertEqual(
-            ["--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
+            ["--layout", "c", "--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
              "--dtypes", "f64", "--threads", "1", "--no-publish"],
             tail,
         )

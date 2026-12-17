@@ -917,7 +917,10 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         "job_name": (f"{sb.get('job_name_prefix', 'colmat')}-smoke-"
                      f"{smoke_job['cell']}-{smoke_job['vendor']}"),
     }
+    if smoke_cell["order"] not in ("c", "f"):
+        fail(EXIT_USAGE, f"smoke requires one c or f layout: {cell_label(smoke_cell)}")
     passthrough = [
+        "--layout", smoke_cell["order"],
         "--regimes", smoke_cell["regime"],
         "--families", smoke_cell["family"],
         "--shapes", smoke_cell["shape"],
