@@ -225,12 +225,11 @@ main() {
     fi
 
     local -a selected=()
-    local j seen
+    local j seen want_all=0
     for j in "${wanted[@]}"; do
         case "$j" in
             all)
-                selected=("${P269_ALL_JOBS[@]}")
-                break
+                want_all=1
                 ;;
             t1|t1c|t3|t4p)
                 seen=0
@@ -245,6 +244,9 @@ main() {
                 ;;
         esac
     done
+    if [[ $want_all -eq 1 ]]; then
+        selected=("${P269_ALL_JOBS[@]}")
+    fi
 
     [[ -d "$checkout" ]] || die "checkout directory does not exist: $checkout"
     checkout=$(realpath -- "$checkout")
@@ -261,16 +263,21 @@ main() {
         bash -n "$sc" || die "bash -n failed on $sc"
     done
 
-    # Enforce perf partition 30m ceiling using scripts/evo2/common.sh's time parser.
-    if [[ "$partition" == "perf" ]]; then
+    # Validate explicit --time and enforce perf partition 30m ceiling using common.sh's time parser.
+    if [[ -n "$walltime_override" || "$partition" == "perf" ]]; then
         # shellcheck source=scripts/evo2/common.sh
         source "$checkout/scripts/evo2/common.sh"
-        for j in "${selected[@]}"; do
-            local wt=${walltime_override:-$(job_walltime "$j")}
-            local sec
-            sec=$(evo2_parse_slurm_time_sec "$wt") || die "invalid walltime '$wt' for perf partition"
-            (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || die "job '$j' walltime '$wt' (${sec}s) exceeds perf 30m ceiling (1800s); use --partition bench or pass --time <= 00:30:00"
-        done
+        if [[ -n "$walltime_override" ]]; then
+            evo2_parse_slurm_time_sec "$walltime_override" >/dev/null || die "invalid --time value '$walltime_override'"
+        fi
+        if [[ "$partition" == "perf" ]]; then
+            for j in "${selected[@]}"; do
+                local wt=${walltime_override:-$(job_walltime "$j")}
+                local sec
+                sec=$(evo2_parse_slurm_time_sec "$wt") || die "invalid walltime '$wt' for perf partition"
+                (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || die "job '$j' walltime '$wt' (${sec}s) exceeds perf 30m ceiling (1800s); use --partition bench or pass --time <= 00:30:00"
+            done
+        fi
     fi
 
     if [[ $dry_run -eq 1 ]]; then

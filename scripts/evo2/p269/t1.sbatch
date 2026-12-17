@@ -58,10 +58,10 @@ p269_die() {
 p269_repo_root() {
     if [[ -n "${EVO2_CHECKOUT:-}" ]]; then
         printf '%s\n' "$EVO2_CHECKOUT"
-    elif [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/evo2/common.sh" ]]; then
-        printf '%s\n' "$SLURM_SUBMIT_DIR"
     elif [[ -f "$PWD/scripts/evo2/common.sh" ]]; then
         printf '%s\n' "$PWD"
+    elif [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/evo2/common.sh" ]]; then
+        printf '%s\n' "$SLURM_SUBMIT_DIR"
     else
         cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd
     fi
@@ -72,8 +72,8 @@ evo2_locate_common() {
     for dir in \
         "${EVO2_SCRIPTS_DIR:-}" \
         "${EVO2_CHECKOUT:+$EVO2_CHECKOUT/scripts/evo2}" \
-        "${SLURM_SUBMIT_DIR:+$SLURM_SUBMIT_DIR/scripts/evo2}" \
         "$PWD/scripts/evo2" \
+        "${SLURM_SUBMIT_DIR:+$SLURM_SUBMIT_DIR/scripts/evo2}" \
         "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; do
         if [[ -n "$dir" && -r "$dir/common.sh" ]]; then
             printf '%s\n' "$dir/common.sh"
@@ -210,6 +210,9 @@ main() {
             --colmat-checkout|--colmat-checkout=*|--upstream-checkout|--upstream-checkout=*)
                 p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead"
                 ;;
+            --allow-host-mismatch|--allow-boost)
+                p269_die "refusing $arg on evo2 measurement job"
+                ;;
         esac
     done
 
@@ -270,6 +273,7 @@ main() {
 
     local profile allocated_cpus
     profile=$(evo2_detect_profile "$host_root")
+    [[ "$profile" == "evo2-zen5-16c-smt-off" ]] || evo2_die "p269-t1 L3-domain placement labels require SMT-off profile 'evo2-zen5-16c-smt-off' (got '$profile')"
     allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
 
     cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
