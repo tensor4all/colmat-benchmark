@@ -217,11 +217,25 @@ def suite_grid(repo_root: pathlib.Path, suite_meta: dict, target_profile: str, v
     groups = suite.get("family_groups") or {}
     vendor_families = (run.get("vendor_families") or {}).get(vendor)
     populations = run.get("populations") or []
-    regimes: list[str] = []
+    engines = [str(e) for e in (run.get("engines") or [])]
+    expected_engines: list[str] = []
+    if engines:
+        campaign_path = repo_root / "benchmarks" / "campaign.yaml"
+        if campaign_path.is_file():
+            campaign = load_yaml(campaign_path, "campaign descriptor")
+            providers = set(campaign.get("vendor_providers") or [])
+            engine_map = campaign.get("engines") or {}
+            expected_engines = [
+                e for e in engines
+                if engine_map.get(e) not in providers or engine_map.get(e) == vendor
+            ]
+        else:
+            expected_engines = [
+                e for e in engines if not e.startswith("lapack-") or e.endswith("-" + vendor)
+            ]
     candidates: list[dict] = []
     for pi, pop in enumerate(populations):
         regime = str(pop.get("regime"))
-        regimes.append(regime)
         families: list[str] = []
         for group in pop.get("groups") or []:
             for family in groups.get(group) or []:
@@ -248,7 +262,7 @@ def suite_grid(repo_root: pathlib.Path, suite_meta: dict, target_profile: str, v
     if not candidates:
         fail(EXIT_USAGE, f"suite {suite_path} declares no grid cells for vendor {vendor}")
     candidates.sort(key=lambda c: c["sort_key"])
-    return {"path": suite_path, "data": suite, "regimes": regimes, "candidates": candidates}
+    return {"engines": expected_engines, "candidates": candidates}
 
 
 def cell_label(cell: dict) -> str:
@@ -303,7 +317,7 @@ def parse_shape(row: dict) -> str:
 
 
 def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, vendor: str,
-                          grid_candidates: list[dict]) -> list[dict]:
+                          grid_candidates: list[dict], expected_engines: list[str]) -> list[dict]:
     record_cfg = profile.get("record_dir") or {}
     history = resolve_path(record_cfg.get("history", "data/results"), repo_root)
     target_profile = profile["target_profile"]
@@ -316,84 +330,107 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                             f"no recorded run under {history} matches "
                             f"{target_profile}/{suite}/{vendor}")
-    chosen: tuple[pathlib.Path, dict, list[str]] | None = None
-    missing_reason = ""
+    last_reason = "no record covers the production grid"
     for run_yaml, manifest in candidates:
-        manifest_units = record_grid_units(manifest)
-        missing_spec = expected_units - manifest_units
+        spec = manifest.get("run_spec") or {}
+        missing_spec = expected_units - record_grid_units(manifest)
         if missing_spec:
-            missing_reason = (f"{run_yaml} does not cover the production grid "
-                              f"({len(missing_spec)} missing grid unit(s), e.g. "
-                              f"{sorted(missing_spec)[0]})")
+            last_reason = (f"{run_yaml} does not cover the production grid "
+                           f"({len(missing_spec)} missing grid unit(s), e.g. "
+                           f"{sorted(missing_spec)[0]})")
             continue
+        if expected_engines:
+            missing_engines = set(expected_engines) - set(spec.get("engines") or [])
+            if missing_engines:
+                last_reason = (f"{run_yaml} does not cover the production engine(s) "
+                               f"{sorted(missing_engines)}")
+                continue
         result_files = [str(n) for n in (manifest.get("result_files") or [])]
         run_files = [n for n in result_files if re.match(r"^run\d+-.*\.csv$", n)]
         run0_files = [n for n in run_files if n.startswith("run0-")]
         selected = run0_files or run_files
         if not selected:
-            missing_reason = f"{run_yaml} names no run CSV result files"
+            last_reason = f"{run_yaml} names no run CSV result files"
             continue
-        chosen = (run_yaml, manifest, selected)
-        break
-    if chosen is None:
-        fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
-                            f"no usable record covers the production grid; newest: {missing_reason}")
-    run_yaml, manifest, selected = chosen
-    run_dir = run_yaml.parent
-    policy = manifest.get("timing_policy") or {}
-    production_timing = (profile.get("walltime") or {}).get("production_timing") or {}
-    prime_ms = float(production_timing.get(
-        "prime_ms", policy.get("minimum_untimed_priming_ms", 250)))
-    reps = int(production_timing.get(
-        "reps", policy.get("repetitions", 5)))
-    aa = int(production_timing.get(
-        "aa", (manifest.get("run_spec") or {}).get("aa", 1)))
-    units: dict[tuple[str, str, str, str, str, str], dict] = {}
-    seen_units: set[tuple[str, str, str, str, str, str]] = set()
-    seq = 0
-    for name in selected:
-        csv_path = run_dir / name
-        if not csv_path.is_file():
-            missing_reason = f"{run_yaml} names missing CSV {name}"
-            break
-        with csv_path.open(newline="") as handle:
-            for row in csv.DictReader(handle):
-                unit = (row.get("regime", ""), row.get("family", ""), parse_shape(row),
-                        row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
-                seen_units.add(unit)
-                if row.get("status", "ok") != "ok":
-                    continue
-                try:
-                    total_ms = float(row.get("total_ms") or "")
-                except (TypeError, ValueError):
-                    continue
-                if not math.isfinite(total_ms) or total_ms <= 0:
-                    continue
-                cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
-                if unit not in units:
-                    units[unit] = {
-                        "regime": unit[0], "family": unit[1], "shape": unit[2],
-                        "dtype": unit[3], "order": unit[4], "threads": unit[5],
-                        "seconds": 0.0, "seq": seq,
-                    }
-                    seq += 1
-                units[unit]["seconds"] += cell_sec
-    if missing_reason or not (expected_units <= seen_units):
-        missing_cells = expected_units - seen_units
-        detail = missing_reason or (f"missing {len(missing_cells)} grid unit(s) from CSV rows, "
-                                   f"e.g. {sorted(missing_cells)[0]}")
-        fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
-                            f"record {run_yaml} is incomplete: {detail}")
-    cells = [cell for unit, cell in units.items() if unit in expected_units]
-    if not cells or sum(c["seconds"] for c in cells) <= 0:
-        fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
-                            f"record {run_yaml} has no positive timed rows for the grid")
-    regimes = [c["regime"] for c in grid_candidates]
-    order = {}
-    for regime in regimes:
-        order.setdefault(regime, len(order))
-    cells.sort(key=lambda c: (order.get(c["regime"], len(order)), c["seq"]))
-    return cells
+        policy = manifest.get("timing_policy") or {}
+        production_timing = (profile.get("walltime") or {}).get("production_timing") or {}
+        prime_ms = float(production_timing.get(
+            "prime_ms", policy.get("minimum_untimed_priming_ms", 250)))
+        reps = int(production_timing.get(
+            "reps", policy.get("repetitions", 5)))
+        aa = int(production_timing.get(
+            "aa", (manifest.get("run_spec") or {}).get("aa", 1)))
+        run_dir = run_yaml.parent
+        units: dict[tuple[str, str, str, str, str, str], dict] = {}
+        seen_cells: set[tuple[tuple[str, str, str, str, str, str], str]] = set()
+        seen_units: set[tuple[str, str, str, str, str, str]] = set()
+        seq = 0
+        error = ""
+        for name in selected:
+            csv_path = run_dir / name
+            if not csv_path.is_file():
+                error = f"{run_yaml} names missing CSV {name}"
+                break
+            with csv_path.open(newline="") as handle:
+                for row in csv.DictReader(handle):
+                    unit = (row.get("regime", ""), row.get("family", ""), parse_shape(row),
+                            row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
+                    engine = row.get("row", "")
+                    status = row.get("status", "")
+                    if status == "skipped":
+                        seen_cells.add((unit, engine))
+                        seen_units.add(unit)
+                        continue
+                    if status != "ok":
+                        error = (f"{run_yaml}: row {unit}/{engine} "
+                                 f"has status {status!r}")
+                        break
+                    try:
+                        total_ms = float(row.get("total_ms") or "")
+                    except (TypeError, ValueError):
+                        total_ms = float("nan")
+                    if not math.isfinite(total_ms) or total_ms <= 0:
+                        error = f"{run_yaml}: ok row for {unit}/{engine} has invalid total_ms"
+                        break
+                    seen_cells.add((unit, engine))
+                    seen_units.add(unit)
+                    cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
+                    if unit not in units:
+                        units[unit] = {
+                            "regime": unit[0], "family": unit[1], "shape": unit[2],
+                            "dtype": unit[3], "order": unit[4], "threads": unit[5],
+                            "seconds": 0.0, "seq": seq,
+                        }
+                        seq += 1
+                    units[unit]["seconds"] += cell_sec
+                if error:
+                    break
+        if error:
+            last_reason = error
+            continue
+        if expected_engines:
+            missing_cells = {(unit, engine) for unit in expected_units
+                             for engine in expected_engines} - seen_cells
+            if missing_cells:
+                last_reason = (f"{run_yaml} has no CSV row for {len(missing_cells)} "
+                               f"grid-unit/engine cell(s), e.g. {sorted(missing_cells)[0]}")
+                continue
+        missing_units = expected_units - seen_units
+        if missing_units:
+            last_reason = (f"{run_yaml} has no CSV row for {len(missing_units)} "
+                           f"grid unit(s), e.g. {sorted(missing_units)[0]}")
+            continue
+        cells = [cell for unit, cell in units.items() if unit in expected_units]
+        if not cells or sum(c["seconds"] for c in cells) <= 0:
+            last_reason = f"{run_yaml} has no positive timed rows for the grid"
+            continue
+        order: dict[str, int] = {}
+        for candidate in grid_candidates:
+            order.setdefault(candidate["regime"], len(order))
+        cells.sort(key=lambda c: (order.get(c["regime"], len(order)), c["seq"]))
+        return cells
+    fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
+                        f"no usable record covers the production grid; newest: {last_reason}")
 
 
 def required_walltime_sec(profile: dict, raw_cell_seconds: float) -> int:
@@ -423,13 +460,10 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
             current_raw = trial_raw
     if current:
         chunks.append(current)
-    def label(cell: dict) -> str:
-        return (f"{cell['regime']}/{cell['family']}/{cell['shape']}/"
-                f"{cell['dtype']}/{cell['order']}/{cell['threads']}T")
     for index, chunk in enumerate(chunks, 1):
         raw = sum(c["seconds"] for c in chunk)
         need = required_walltime_sec(profile, raw)
-        boundary = f"{label(chunk[0])}..{label(chunk[-1])}"
+        boundary = f"{cell_label(chunk[0])}..{cell_label(chunk[-1])}"
         over = " OVER_MAX" if need > max_sec else ""
         lines.append(
             f"split_plan suite={suite} vendor={vendor} job={index} "
@@ -685,6 +719,13 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     suites = normalize_selection(args.suite, allowed_suites, "suite")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
 
+    # Refuse ambient checkout/path overrides that would make the job run another tree than
+    # the one whose pin was checked (Slurm exports the submitter environment by default).
+    for name in profile.get("sbatch", {}).get("refuse_env") or []:
+        if os.environ.get(str(name)):
+            fail(EXIT_USAGE, f"refusing ambient {name}={os.environ.get(str(name))!r}: "
+                             f"it would redirect the job away from the checked checkout")
+
     # 1. Pin reachability: every measured harness/pin commit must be on a pushed remote ref.
     check_pins(profile, repo_root)
 
@@ -750,10 +791,9 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     for job in jobs:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
         cells = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
-                                      grid["candidates"])
+                                      grid["candidates"], grid.get("engines") or [])
         raw = sum(c["seconds"] for c in cells)
         need = required_walltime_sec(profile, raw)
-        job["estimated_sec"] = need
         job["walltime"] = format_duration(need)
         job["named"]["walltime"] = job["walltime"]
         if need > max_sec:

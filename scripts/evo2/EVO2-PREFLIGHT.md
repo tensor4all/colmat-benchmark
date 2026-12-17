@@ -101,8 +101,11 @@ directory (no real Slurm, no allocation, no network):
 | --- | --- |
 | `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on a pushed remote ref -> exit `3`, no sbatch |
 | `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD not on a pushed remote ref -> exit `3`, no sbatch |
+| `test_ambient_checkout_override_is_refused_before_sbatch` | ambient `EVO2_CHECKOUT` refused before sbatch -> exit `2` |
 | `test_walltime_shortage_prints_split_plan_and_stops_before_sbatch` | estimated walltime over max -> full-identity `split_plan` lines, exit `4`, no sbatch |
 | `test_missing_records_stops_before_sbatch` | no record to estimate from -> exit `4`, no sbatch |
+| `test_newer_partial_record_falls_back_to_complete_record` | newer partial smoke record skipped, older complete record used -> success |
+| `test_failed_timing_row_stops_before_sbatch` | a failed/invalid timing row in the record -> exit `4`, no sbatch |
 | `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
 | `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, no production sbatch |
 | `test_failed_smoke_job_blocks_production_submission` | smoke `FAILED` -> exit `5`, no production sbatch |
@@ -113,9 +116,9 @@ Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 
 ## Tests and local gates run for this change
 
-- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (8 tests, all pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (11 tests, all pass)
 - `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, 36 tests pass)
-- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (54 tests pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (57 tests pass)
 - `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`
 - `bash -n scripts/evo2/run.sbatch scripts/evo2/common.sh`
 - `git diff --check`

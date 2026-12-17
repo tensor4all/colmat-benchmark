@@ -375,6 +375,56 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual([], fixture.validator_calls())
         self.assertNotIn("production_job_id", done.stdout)
 
+    def test_newer_partial_record_falls_back_to_complete_record(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        partial = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / "20261231T000000Z-smoke-mkl"
+        partial.mkdir(parents=True)
+        (partial / "run.yaml").write_text(json.dumps({
+            "target_profile": PROFILE_NAME,
+            "suite_id": "colmat-kernels",
+            "vendor": {"name": "mkl"},
+            "timestamp": "2026-12-31T00:00:00Z",
+            "threads": {"counts": [4]},
+            "timing_policy": {"minimum_untimed_priming_ms": 250, "repetitions": 5},
+            "run_spec": {"aa": 3, "dtypes": ["f64"], "order": ["c"],
+                         "populations": [{"regime": "linalg-small", "families": ["lu"],
+                                          "n": ["32"], "batch": [1]}]},
+            "result_files": ["run0-cells.csv"],
+        }))
+        (partial / "run0-cells.csv").write_text(
+            "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,"
+            "per_item_us,status,note,samples_ms\n"
+            "linalg-small,lu,f64,c,32,32,,1,colmat,4,1.0,1000,\"ok\",,\"[1,1,1,1,1]\"\n"
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(2, len(fixture.sbatch_calls()))
+
+    def test_failed_timing_row_stops_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        csv_path = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" /
+                    "20260101T000000Z-mkl" / "run0-cells.csv")
+        csv_path.write_text(csv_path.read_text() +
+                            "gemm-small,gemm,f64,c,64,64,64,1,colmat,1,1.0,1000,failed,,[1]\n")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("failed", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_ambient_checkout_override_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["sbatch"]["refuse_env"] = ["EVO2_CHECKOUT"]
+        fixture.profile.write_text(json.dumps(profile))
+        fixture.env["EVO2_CHECKOUT"] = "/tmp/somewhere-else"
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("refusing ambient EVO2_CHECKOUT", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_unreachable_job_checkout_head_stops_before_sbatch(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))
