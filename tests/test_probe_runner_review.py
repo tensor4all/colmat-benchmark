@@ -492,12 +492,33 @@ FAKE_PROBE_M = textwrap.dedent(
 
 def _fake_measured_attempt(cmd, *, env, measured_cpus, observer_cpus, use_idle_gate, frequency_module=None,
                            interval_s=None):
-    """Run the inner command of `pinned.sh CPUS -- CMD` under taskset; report a clean accepted window."""
+    """Run the inner command of `pinned.sh CPUS -- CMD`; report a clean accepted window.
+
+    Placement is mocked: use `taskset` when the test host has the declared CPUs, otherwise run
+    with the host affinity and write the declared CPU set into the probe's affinity sidecar.
+    The M pairing test must not require evo2 CPU 8 to exist on a small CI runner.
+    """
+    declared = None
     if use_idle_gate:
         cpus = cmd[2]
+        declared = cpus
         inner = cmd[cmd.index("--") + 1:]
-        cmd = ["taskset", "-c", cpus, *inner]
+        try:
+            available = set(os.sched_getaffinity(0))
+        except AttributeError:
+            available = set()
+        if all(c in available for c in probe_runner.cpu_sets.parse_cpu_list(cpus)):
+            cmd = ["taskset", "-c", cpus, *inner]
+        else:
+            cmd = inner
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if declared is not None and "--affinity-out" in cmd:
+        affinity = pathlib.Path(cmd[cmd.index("--affinity-out") + 1])
+        if affinity.exists():
+            lines = affinity.read_text().splitlines()
+            affinity.write_text("\n".join(
+                f"Cpus_allowed_list: {declared}" if line.startswith("Cpus_allowed_list:") else line
+                for line in lines) + "\n")
     report = {"pre_check": None, "post_check": None, "accepted_window_samples": 1,
               **probe_runner.parse_pinned_guard("")}
     samples = [{"timestamp": 0.0, "freq_khz": {str(c): 3_000_000 for c in measured_cpus}, "temp_max_c": None}]

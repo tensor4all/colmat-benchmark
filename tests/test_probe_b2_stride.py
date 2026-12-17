@@ -94,7 +94,9 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
             ("boost", "boost", lambda cpu_root: [
                 (cpu_root / f"cpu{c}" / "cpufreq" / "boost").unlink() for c in range(16)
             ] + [(cpu_root / "cpufreq" / "boost").unlink()]),
-            ("active MHz", "scaling_cur_freq", lambda cpu_root: (cpu_root / "cpu0" / "cpufreq" / "scaling_cur_freq").unlink()),
+            ("active MHz", "scaling_cur_freq", lambda cpu_root: [
+                (cpu_root / f"cpu{c}" / "cpufreq" / "scaling_cur_freq").unlink() for c in range(16)
+            ]),
             ("max MHz", "scaling_max_freq", lambda cpu_root: (cpu_root / "cpu0" / "cpufreq" / "scaling_max_freq").unlink()),
         )
         for label, needle, break_telemetry in cases:
