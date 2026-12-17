@@ -1414,13 +1414,15 @@ with open(opts["--out"], "a") as fout:
     def test_sampler_starts_only_after_the_pinned_idle_gate(self):
         """#152: no frequency sample may be taken before `pinned.sh`'s pre-run idle gate has passed.
 
-        `campaign_toolkit.frequency.Sampler` takes sample 0 the moment it is created - before the
-        gate, at the idle CPUs' P-state - and only then every 10 s, so a gate-spanning run records
-        the idle reading as the cell's frequency (jobs 238-243, 2026-12-16). The active-window
-        sampler must therefore (a) be wired so that its `start_marker` is written by the command
-        *inside* `pinned.sh`, and (b) take every sample only while that marker exists. Both are
-        asserted here: the gate file below is written by the fake `pinned.sh` when its gate passes,
-        and the fake sampler records whether it already existed at each sample.
+        A sampler that takes sample 0 the moment it is created would sample the idle CPUs' P-state
+        before the gate. The committed active-window sampler must therefore (a) be wired so that
+        its `start_marker` is written by the command *inside* `pinned.sh`, and (b) take every
+        sample only while that marker exists. Both are asserted here: the gate file below is
+        written by the fake `pinned.sh` when its gate passes, and the fake sampler records whether
+        it already existed at each sample. This test guards the wiring; it does not explain the
+        recorded FAIL of jobs 238-243, whose manifests carry this active-window sampler
+        (`interval_s: 0.05`) and whose below-floor ticks are idle-thread P-state readings
+        (`REPORT.md`).
         """
         from unittest import mock
 
