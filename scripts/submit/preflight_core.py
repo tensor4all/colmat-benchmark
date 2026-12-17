@@ -117,18 +117,24 @@ def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
             rev = read_pin_token(resolve_path(check["pin_file"], repo_root))
         else:
             fail(EXIT_USAGE, f"{name}: pin check needs 'rev' or 'pin_file'")
-        resolved = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--verify", f"{rev}^{{commit}}"],
-            text=True, capture_output=True,
-        )
+        try:
+            resolved = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--verify", f"{rev}^{{commit}}"],
+                text=True, capture_output=True,
+            )
+        except OSError as exc:
+            fail(EXIT_PIN, f"{name}: cannot run git in {repo}: {exc}")
         if resolved.returncode != 0:
             fail(EXIT_PIN, f"{name}: {rev!r} does not resolve to a commit in {repo}: "
                            f"{resolved.stderr.strip()}")
         sha = resolved.stdout.strip()
-        contains = subprocess.run(
-            ["git", "-C", str(repo), "branch", "-r", "--contains", sha],
-            text=True, capture_output=True,
-        )
+        try:
+            contains = subprocess.run(
+                ["git", "-C", str(repo), "branch", "-r", "--contains", sha],
+                text=True, capture_output=True,
+            )
+        except OSError as exc:
+            fail(EXIT_PIN, f"{name}: cannot run git branch in {repo}: {exc}")
         refs = [line.strip() for line in contains.stdout.splitlines() if line.strip()]
         if contains.returncode != 0 or not refs:
             detail = contains.stderr.strip() or "no remote-tracking branch contains it"
@@ -418,7 +424,10 @@ def submit_sbatch(profile: dict, repo_root: pathlib.Path, named: dict,
     argv, cwd = build_sbatch_argv(profile, repo_root, named, extra_script_args)
     if not pathlib.Path(cwd).is_dir():
         fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
-    result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+    try:
+        result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SUBMIT, f"cannot run sbatch {' '.join(argv)}: {exc}")
     if result.returncode != 0:
         fail(EXIT_SUBMIT, f"sbatch failed (rc={result.returncode}): {' '.join(argv)}\n"
                           f"{result.stderr.strip()}")
@@ -440,7 +449,10 @@ def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | Non
     placeholders = {"job_id": job_id}
     argv = command_list(command, placeholders)
     argv.extend(command_list(args, placeholders))
-    result = subprocess.run(argv, text=True, capture_output=True)
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SMOKE, f"cannot run accounting command for job {job_id}: {exc}")
     if result.returncode != 0:
         fail(EXIT_SMOKE, f"accounting command failed for job {job_id} (rc={result.returncode}): "
                          f"{result.stderr.strip()}")
@@ -491,7 +503,10 @@ def validate_record(profile: dict, repo_root: pathlib.Path, profile_dir: pathlib
     }
     if "command" in validator:
         argv = command_list(validator["command"], placeholders)
-        result = subprocess.run(argv, cwd=str(repo_root), text=True, capture_output=True)
+        try:
+            result = subprocess.run(argv, cwd=str(repo_root), text=True, capture_output=True)
+        except OSError as exc:
+            return [f"cannot run validator {' '.join(argv)}: {exc}"]
         if result.returncode != 0:
             output = (result.stderr or result.stdout or "").strip()
             return [output or f"validator exited {result.returncode}"]
@@ -561,7 +576,10 @@ def normalize_selection(values: list[str], allowed: list[str], kind: str) -> lis
 
 def run(argv: list[str], profile_path: pathlib.Path) -> int:
     profile_dir = profile_path.resolve().parent
-    profile = json.loads(profile_path.read_text())
+    try:
+        profile = json.loads(profile_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(EXIT_USAGE, f"cannot read host profile {profile_path}: {exc}")
     repo_root = resolve_path(profile.get("repo_root", "."), profile_dir)
     grid_cfg = profile.get("grid") or {}
     suites_cfg = grid_cfg.get("suites") or {}

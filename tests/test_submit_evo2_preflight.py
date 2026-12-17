@@ -49,7 +49,7 @@ def run_cmd(argv, cwd, env=None):
 
 
 class Fixture:
-    def __init__(self, testcase, *, reachable=True, history_rows=4, total_ms=1.0,
+    def __init__(self, testcase, *, history_rows=4, total_ms=1.0,
                  walltime=None, validator_rc=0, sacct_state="COMPLETED", sacct_exit="0:0"):
         self.tmp = tempfile.TemporaryDirectory(prefix="evo2-preflight-test-")
         testcase.addCleanup(self.tmp.cleanup)
@@ -94,8 +94,6 @@ class Fixture:
         good = self._git("rev-parse", "HEAD").stdout.strip()
         self._git("update-ref", "refs/remotes/origin/main", good)
         self.good_sha = good
-        if not getattr(self, "_reachable", True):
-            pass
 
     def make_unreachable_head(self):
         (self.repo / "README").write_text("unpushed\n")
