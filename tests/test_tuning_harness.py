@@ -1034,6 +1034,35 @@ with open(opts["--out"], "a") as fout:
 
 
 class TestActiveCellFrequencySampler(unittest.TestCase):
+    @staticmethod
+    def wait_for(predicate, timeout=5.0):
+        """Wait for a condition on the sampler thread. A fixed sleep is a flake under load."""
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.005)
+        return predicate()
+
+    @staticmethod
+    def _idle_for(sampler, stable_s=0.15, timeout=5.0):
+        """True once the sampler has added no sample for `stable_s` seconds (it saw the cell end)."""
+        import time
+
+        last = len(sampler.samples)
+        since = time.monotonic()
+        deadline = since + timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.01)
+            count = len(sampler.samples)
+            if count != last:
+                last, since = count, time.monotonic()
+            elif time.monotonic() - since >= stable_s:
+                return True
+        return False
+
     def test_excludes_pre_and_post_idle_samples_and_uses_observed_cpus(self):
         import time
 
@@ -1079,7 +1108,7 @@ class TestActiveCellFrequencySampler(unittest.TestCase):
                 start_marker.write_text("", encoding="utf-8")
                 affinity_file.write_text("observed_cpus: 4\nwidth_requested: 1\n", encoding="utf-8")
                 state["active"] = True
-                time.sleep(0.09)
+                self.assertTrue(self.wait_for(lambda: len(sampler.samples) >= 3), sampler.samples)
 
                 # Cell exits; CPU immediately drops back to 2.0 GHz during post-run idle gate.
                 end_marker.write_text("", encoding="utf-8")
@@ -1144,8 +1173,6 @@ class TestActiveCellFrequencySampler(unittest.TestCase):
             self.assertTrue(any("2000000" in p and "2850000" in p for p in problems))
 
     def test_retry_attempt_resets_samples_from_rejected_attempt(self):
-        import time
-
         from campaign_toolkit import frequency
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1176,19 +1203,26 @@ class TestActiveCellFrequencySampler(unittest.TestCase):
                 # Attempt 1 (will be rejected by pinned.sh post-idle check).
                 start_marker.write_text("", encoding="utf-8")
                 affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
-                time.sleep(0.06)
+                self.assertTrue(self.wait_for(lambda: len(sampler.samples) >= 2), sampler.samples)
                 end_marker.write_text("", encoding="utf-8")
-                time.sleep(0.03)
+                # The next attempt's wrapper removes the markers at once; the sampler only resets
+                # when it sees a fresh active cell, so it has to have seen this cell end first.
+                self.assertTrue(self._idle_for(sampler, 0.15), sampler.samples)
 
                 # Attempt 2 clears markers in wrapper order (start, affinity, end) then starts fresh.
                 attempt["id"] = 2
                 start_marker.unlink(missing_ok=True)
                 affinity_file.unlink(missing_ok=True)
                 end_marker.unlink(missing_ok=True)
-                time.sleep(0.02)
                 start_marker.write_text("", encoding="utf-8")
                 affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
-                time.sleep(0.07)
+                self.assertTrue(
+                    self.wait_for(
+                        lambda: len(sampler.samples) >= 2
+                        and all(s["freq_khz"]["0"] == 2990000 for s in sampler.samples)
+                    ),
+                    sampler.samples,
+                )
                 end_marker.write_text("", encoding="utf-8")
             finally:
                 sampler.stop()
@@ -1376,6 +1410,152 @@ with open(opts["--out"], "a") as fout:
             report = tune_analyze.format_report(tune_analyze.analyze_records(samples, provenance=prov))
             self.assertIn("frequency ok=False", report)
             self.assertIn("med=", report)
+
+    def test_sampler_starts_only_after_the_pinned_idle_gate(self):
+        """#152: no frequency sample may be taken before `pinned.sh`'s pre-run idle gate has passed.
+
+        `campaign_toolkit.frequency.Sampler` takes sample 0 the moment it is created - before the
+        gate, at the idle CPUs' P-state - and only then every 10 s, so a gate-spanning run records
+        the idle reading as the cell's frequency (jobs 238-243, 2026-12-16). The active-window
+        sampler must therefore (a) be wired so that its `start_marker` is written by the command
+        *inside* `pinned.sh`, and (b) take every sample only while that marker exists. Both are
+        asserted here: the gate file below is written by the fake `pinned.sh` when its gate passes,
+        and the fake sampler records whether it already existed at each sample.
+        """
+        from unittest import mock
+
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys, time
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: declared\\n")
+time.sleep(0.12)
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 4, "n": 512, "k": 512, "shape_group": "skinny-m",
+        "row_stride": 1, "col_stride": 4, "strides": {{"a": [1, 4], "b": [1, 512], "c": [1, 4]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        # The gate passes when this file exists; `pinned.sh` writes it before it launches the cell.
+        fake_pinned = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "shift\n"
+            "[[ ${1:-} == -- ]] && shift\n"
+            ": > \"${PINNED_GATE_FILE:?}\"\n"
+            "exec \"$@\"\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_slow_freq.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            fake_root = tmp_path / "root"
+            (fake_root / "benchmarks" / "scripts").mkdir(parents=True)
+            pinned_copy = fake_root / "benchmarks" / "scripts" / "pinned.sh"
+            pinned_copy.write_text(fake_pinned, encoding="utf-8")
+            pinned_copy.chmod(pinned_copy.stat().st_mode | stat.S_IXUSR)
+            (fake_root / "pins").mkdir(parents=True)
+            (fake_root / "pins" / "colmat.rev").write_text(
+                (ROOT / "pins" / "colmat.rev").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            run_dir = tmp_path / "gated_run"
+            gate_file = tmp_path / "gate-passed"
+            seen: list[tuple[object, bool]] = []
+
+            def fake_sample_once(root=None, cpus=(), now=None):
+                seen.append((now, gate_file.exists()))
+                return {
+                    "timestamp": 1000.0 if now is None else now,
+                    "freq_khz": {str(c): 2_980_000 for c in cpus},
+                    "temp_max_c": 40.0,
+                }
+
+            def gated_env(root, placement, pinned_idle_seconds):
+                env = dict(os.environ)
+                env["PINNED_GATE_FILE"] = str(gate_file)
+                return env
+
+            orig_resolve = tune_sweep.resolve_profile_cpu_sets
+
+            def resolve_with_real_root(profile_name, widths, grid=None, root=ROOT):
+                resolved, _placement, profile_obj = orig_resolve(profile_name, widths, grid=grid, root=ROOT)
+                return resolved, "declared", profile_obj
+
+            executed: list[list[str]] = []
+            real_run = subprocess.run
+
+            def capture_run(cmd, *args, **kwargs):
+                if len(cmd) > 1 and cmd[0] == "bash" and str(cmd[1]).endswith("pinned.sh"):
+                    executed.append(list(cmd))
+                return real_run(cmd, *args, **kwargs)
+
+            orig_sampler_cls = tune_sweep.ActiveCellFrequencySampler
+
+            def fast_sampler(*a, **kw):
+                kw["settle_s"] = 0.01
+                kw["interval"] = 0.02
+                kw["observer"] = ()
+                return orig_sampler_cls(*a, **kw)
+
+            with (
+                mock.patch("campaign_toolkit.frequency.sample_once", side_effect=fake_sample_once),
+                mock.patch.object(tune_sweep, "resolve_profile_cpu_sets", side_effect=resolve_with_real_root),
+                mock.patch.object(tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_SETTLE_S", 0.01),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_INTERVAL_S", 0.02),
+                mock.patch.object(tune_sweep, "_clean_measured_env", side_effect=gated_env),
+                mock.patch.object(tune_sweep, "ActiveCellFrequencySampler", side_effect=fast_sampler),
+                mock.patch("subprocess.run", side_effect=capture_run),
+                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc = tune_sweep.run_sweep(
+                    tune_sweep.build_parser().parse_args(
+                        [
+                            "--grid", str(GRID_PATH),
+                            "--profile", "evo2-zen5-16c-smt-off",
+                            "--binary", str(stub),
+                            "--widths", "1",
+                            "--groups", "skinny-m",
+                            "--orders", "f",
+                            "--sets", "1",
+                            "--samples", "1",
+                            "--prime-ms", "0",
+                            "--allow-host-mismatch",
+                            "--allow-boost",
+                            "--out", str(run_dir),
+                        ]
+                    ),
+                    root=fake_root,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(executed), 1)
+            cmd = executed[0]
+            # The marker wrapper is the command `pinned.sh` runs, not something outside it: a
+            # wrapper around the whole pinned invocation would write `start_marker` before the gate.
+            self.assertEqual(cmd[:2], ["bash", str(fake_root / "benchmarks" / "scripts" / "pinned.sh")])
+            guard = cmd.index("--")
+            self.assertEqual(cmd[guard + 1], "sh", cmd)
+            self.assertIn(".freq-start-1T-rep0", " ".join(cmd[guard + 1 :]))
+            # Sampling happened, and only after the gate had passed (no idle-reading sample).
+            self.assertGreaterEqual(len(seen), 1, seen)
+            self.assertTrue(all(gate for _now, gate in seen), seen)
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(manifest["frequency"]["ok"], manifest["frequency"])
 
 
 if __name__ == "__main__":
