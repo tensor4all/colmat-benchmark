@@ -536,7 +536,9 @@ def build_fbench(harness: pathlib.Path, repo: pathlib.Path, upstream: pathlib.Pa
     cmd = [str(harness / "scripts/build_for_faer_rev.sh"), "--checkout", str(repo),
            "--upstream", str(upstream), "--vendor", vendor, "--out", str(env_file),
            "--bin", "fbench", "--target-profile", profile]
-    with FreqSampler([0]) as fs:
+    profile_cpus, _ = load_profile_thread_rows(profile)
+    build_cpus = parse_cpus(profile_cpus[min(profile_cpus)])
+    with FreqSampler(build_cpus) as fs:
         proc = subprocess.run(cmd, env=env, text=True, capture_output=True)
     meta = fs.stats()
     (out_dir / "build.log").write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)

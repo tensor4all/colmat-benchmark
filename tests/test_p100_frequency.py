@@ -6,9 +6,11 @@ effective-frequency sampling, profile-driven 1T core placement, and below-floor
 records that keep samples/min/median and do not abort the job.
 """
 import collections
+import csv
 import importlib.util
 import json
 import pathlib
+import statistics
 import sys
 import tempfile
 import unittest
@@ -97,6 +99,70 @@ class P100FrequencyVerdictTest(unittest.TestCase):
             self.assertAlmostEqual(saved["rows"][0]["mhz_median"], 2950.0)
             should_run, _, _ = measure._cell_gate(store, "c1", only_fail=True)
             self.assertTrue(should_run)
+
+    def test_fail_cell_does_not_abort_measurement_loop(self):
+        # A below-floor cell must be recorded and the caller must continue to later cells.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        def meta(verdict, active):
+            return {
+                "freq_source": "scaling_cur_freq",
+                "freq_tsc_khz": None,
+                "freq_samples": len(active),
+                "active_samples": len(active),
+                "idle_samples": 0,
+                "freq_threshold_khz": FLOOR,
+                "freq_verdict": verdict,
+                "freq_floor_ok": verdict == "PASS",
+                "freq_active_samples_khz": active,
+                "mhz_min": min(active) / 1000.0 or None,
+                "mhz_median": statistics.median(active) / 1000.0 or None,
+                "mhz_max": max(active) / 1000.0 or None,
+                "wall_s": 0.1,
+                "nproc": 1,
+                "cpus": "8",
+                "rc": 0,
+            }
+
+        def fake_build(harness, repo, upstream, out_dir, profile, vendor="openblas"):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "build.env").write_text("FAER_FORK_REV=deadbeef\n")
+            return out_dir / "fbench"
+
+        timed_verdicts = ["FAIL", "PASS"]
+        timed_calls = []
+
+        def fake_run_guarded(cmd, cpus, log, *args, pinned_csv=None, **kwargs):
+            if cmd[1] == "verify":
+                return 0, meta("PASS", [2_950_000])
+            verdict = timed_verdicts[len(timed_calls)]
+            timed_calls.append(verdict)
+            pinned_csv.write_text("metric,value\nx,1\n")
+            return 0, meta(verdict, [2_400_000] if verdict == "FAIL" else [2_950_000])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out"
+            args = SimpleNamespace(
+                harness=pathlib.Path(tmp) / "harness",
+                repo=pathlib.Path(tmp) / "repo",
+                upstream=pathlib.Path(tmp) / "upstream",
+                out=str(out), profile="evo2-zen5-16c-smt-off",
+                vendor="openblas", threads="1", cpus_override=None,
+                families="gemm", shapes="16", dtypes="f64",
+                rows="colmat", regime="p100", repeats=2, reps=1,
+                prime_ms=0, resume=False, only_fail=False)
+            with mock.patch.object(measure, "build_fbench", fake_build), \
+                    mock.patch.object(measure, "run_guarded", fake_run_guarded):
+                rc = measure.cmd_colmat_fbench(args)
+            self.assertEqual(rc, 0)
+            self.assertEqual(timed_calls, ["FAIL", "PASS"])
+            with (out / "rows.csv").open(newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r["freq_verdict"] for r in rows], ["FAIL", "PASS"])
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["cells"]["fbench-t1-r1"]["freq_verdict"], "FAIL")
+            self.assertEqual(manifest["cells"]["fbench-t1-r2"]["freq_verdict"], "PASS")
 
     def test_prep_gap_and_teardown_low_values_are_not_judged(self):
         # (d) Low values before start, in a discarded attempt, between attempts and after
