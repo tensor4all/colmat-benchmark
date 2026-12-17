@@ -28,7 +28,7 @@ runs:
     profile_threads:
       evo2-zen5-16c-smt-off: [1, 4]
     dtypes: [f64, c64]
-    order: [c]
+    order: [c, f]
     vendor_families:
       openblas: [gemm]
     populations:
@@ -109,7 +109,12 @@ class Fixture:
     def _make_history(self, history_rows, total_ms):
         if history_rows <= 0:
             return
+        populations = [
+            ("gemm-small", "gemm", ["64x64x64", "32x32x32"]),
+            ("linalg-small", "lu", ["128", "32"]),
+        ]
         for vendor in ("mkl", "openblas", "aocl"):
+            pops = populations[:1] if vendor == "openblas" else populations
             for suite_id in ("colmat-kernels", "colmat-kernels-large"):
                 run_dir = (self.repo / "history" / PROFILE_NAME / suite_id /
                            f"20260101T000000Z-{vendor}")
@@ -120,7 +125,17 @@ class Fixture:
                     "vendor": {"name": vendor},
                     "timestamp": "2026-01-01T00:00:00Z",
                     "timing_policy": {"minimum_untimed_priming_ms": 250, "repetitions": 5},
-                    "run_spec": {"aa": 3},
+                    "threads": {"counts": [1, 4]},
+                    "run_spec": {
+                        "aa": 3,
+                        "dtypes": ["f64", "c64"],
+                        "order": ["c", "f"],
+                        "populations": [
+                            {"regime": regime, "families": [family],
+                             "n": shapes, "batch": [1]}
+                            for regime, family, shapes in pops
+                        ],
+                    },
                     "result_files": ["run0-cells.csv"],
                 }
                 (run_dir / "run.yaml").write_text(json.dumps(manifest))
@@ -128,16 +143,20 @@ class Fixture:
                     "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,"
                     "per_item_us,status,note,samples_ms"
                 ]
-                regimes = ["gemm-small", "linalg-small"]
-                for index in range(history_rows):
-                    regime = regimes[index % len(regimes)]
-                    family = "gemm" if regime == "gemm-small" else "lu"
-                    shape = "32x32x32" if family == "gemm" else "32"
-                    m, n, k = ("32", "32", "32") if family == "gemm" else ("32", "32", "")
-                    lines.append(
-                        f"{regime},{family},f64,c,{m},{n},{k},1,colmat,1,{total_ms},"
-                        f"{total_ms * 1000},\"ok\",,\"[1, 1, 1, 1, 1]\""
-                    )
+                for regime, family, shapes in pops:
+                    for shape in shapes:
+                        for dtype in ("f64", "c64"):
+                            for order in ("c", "f"):
+                                for threads in (1, 4):
+                                    if family == "gemm":
+                                        m, n, k = shape.split("x")
+                                    else:
+                                        m, n, k = shape, shape, ""
+                                    lines.append(
+                                        f"{regime},{family},{dtype},{order},{m},{n},{k},1,"
+                                        f"colmat,{threads},{total_ms},{total_ms * 1000},"
+                                        f"\"ok\",,\"[1, 1, 1, 1, 1]\""
+                                    )
                 (run_dir / "run0-cells.csv").write_text("\n".join(lines) + "\n")
 
     def _make_fakes(self, validator_rc):
@@ -229,7 +248,6 @@ class Fixture:
                 "job_name_prefix": "colmat-evo2",
                 "work_root": "work",
                 "checkout_template": "{work_root}/{cell}-{vendor}",
-                "log_dir_template": "{work_root}/logs",
             },
             "slurm": {
                 "accounting_command": [str(self.sacct)],
@@ -252,8 +270,9 @@ class Fixture:
                 "max_sec": 43200,
                 "smoke_sec": 3600,
                 "round_up_sec": 300,
+                "production_timing": {"aa": 3, "reps": 5, "prime_ms": 250},
             },
-            "smoke": {"extra_passthrough": ["--no-publish"]},
+            "smoke": {"threads": "max", "extra_passthrough": ["--no-publish"]},
         }
         profile["walltime"].update(walltime)
         path = self.root / "profile.json"
@@ -294,8 +313,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
     def test_walltime_shortage_prints_split_plan_and_stops_before_sbatch(self):
         fixture = Fixture(
             self,
-            history_rows=20,
-            total_ms=500.0,
+            total_ms=1000.0,
             walltime={"safety_factor": 1.0, "fixed_overhead_sec": 100,
                       "max_sec": 250, "round_up_sec": 1, "smoke_sec": 100},
         )
@@ -357,6 +375,27 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual([], fixture.validator_calls())
         self.assertNotIn("production_job_id", done.stdout)
 
+    def test_unreachable_job_checkout_head_stops_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        checkout = fixture.repo / "work" / "small-mkl"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        for args in (("config", "user.email", "test@example.invalid"),
+                     ("config", "user.name", "test")):
+            subprocess.run(["git", "-C", str(checkout), *args], check=True)
+        (checkout / "file").write_text("unpushed\n")
+        subprocess.run(["git", "-C", str(checkout), "add", "file"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "commit", "-q", "-m", "local"], check=True)
+        profile = json.loads(fixture.profile.read_text())
+        profile["library"]["job_pin_checks"] = [
+            {"name": "job-harness", "repo": "{checkout}", "rev": "HEAD"},
+        ]
+        fixture.profile.write_text(json.dumps(profile))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(3, done.returncode, done.stderr)
+        self.assertIn("job-harness", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
@@ -381,7 +420,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         tail = smoke["argv"][smoke["argv"].index("--") + 1:]
         self.assertEqual(
             ["--regimes", "linalg-small", "--families", "lu", "--shapes", "32",
-             "--dtypes", "f64", "--threads", "1", "--no-publish"],
+             "--dtypes", "f64", "--threads", "4", "--no-publish"],
             tail,
         )
         self.assertIn("scripts/evo2/run.sbatch", smoke["argv"])

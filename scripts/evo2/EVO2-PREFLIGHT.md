@@ -23,10 +23,11 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 
 | # | check | what the script does automatically | failure exit |
 | --- | --- | --- | --- |
-| 0 | arguments / host profile | requires `--suite` and `--vendor`; requires every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
-| 1 | pin reachability | resolves `HEAD` (harness) and `pins/colmat.rev` (library checkout `extern/colmat`) to commits and runs `git branch -r --contains <sha>` in each repo; an unreachable SHA stops the run | `3` |
-| 2 | walltime estimate | reads the newest recorded run matching profile / suite / vendor under `record_dir.history`, sums per-cell times from its `run.csv` rows (`aa * (prime_ms/1000 + reps * total_ms/1000)`), adds the fixed overhead and safety factor, and checks the partition maximum. Missing records or insufficient headroom stop before any `sbatch` | `4` |
-| 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the minimum, and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime | `2` |
+| 0 | CLI arguments | requires `--suite` and `--vendor`; refuses unknown suites/vendors | `2` |
+| 1 | pin reachability | resolves `HEAD` (harness) and `pins/colmat.rev` (library checkout `extern/colmat`) to commits and runs `git branch -r --contains <sha>` in each repo; also checks every requested per-cell checkout's HEAD (must equal the harness HEAD and be on a pushed remote ref) and its `extern/colmat` HEAD (must equal the pushed pin); an unreachable SHA stops the run | `3` |
+| 1b | host profile / job fields | requires metadata (`cell`, grid file) and every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
+| 2 | walltime estimate | reads a recorded run matching profile / suite / vendor under `record_dir.history` whose declared grid covers the current production grid, aggregates the `run0-*.csv` rows into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), and checks the partition maximum. Missing/incomplete records or insufficient headroom stop before any `sbatch` | `4` |
+| 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, applies the profile's safe smoke budget (`smoke.threads: max` on evo2 selects the declared unobserved 16T row so the unpinned recorder is admitted), takes the minimum, and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder has no order filter, so both declared layouts remain for the chosen cell | `2` |
 | 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step) | `5` |
 | 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation | `6` |
 | 6 | production submission | submits every requested `(suite, vendor)` job with `--dependency=afterok:<smoke job id>` at `sbatch` time; each later production job adds all previous production job ids (`afterok:<smoke>:<job1>:...`). Never uses `scontrol update ... Dependency=`. Prints only the smoke and production job id lines on success | `7` |
@@ -54,25 +55,29 @@ checkout directory to exist before calling `sbatch` (fail-closed `2`).
 
 ## Walltime estimate and split plan
 
-Records come from `record_dir.history` (default `data/results`). The newest matching `run.yaml`'s
-`run0-*.csv` rows supply per-cell times:
+Records come from `record_dir.history` (default `data/results`). A recorded `run.yaml` is usable only
+when its declared `run_spec` covers every current production grid unit and its `run0-*.csv` rows
+contain those units (a newer partial smoke record therefore cannot become the estimate). Rows are
+aggregated by selectable grid unit `(regime, family, shape, dtype, order, threads)` before
+splitting, and the production timing budget is used:
 
 ```text
-cell_seconds = run_spec.aa * (timing_policy.minimum_untimed_priming_ms / 1000
-                              + len(samples_ms) * total_ms / 1000)
-required     = round_up(fixed_overhead_sec + safety_factor * sum(cell_seconds), round_up_sec)
+timing       = walltime.production_timing ({aa: 3, reps: 5, prime_ms: 250} on evo2)
+unit_seconds = timing.aa * (timing.prime_ms / 1000 + timing.reps * total_ms / 1000)
+required     = round_up(fixed_overhead_sec + safety_factor * sum(unit_seconds), round_up_sec)
 ```
 
 Defaults in `scripts/submit/hosts/evo2.json`: `safety_factor=2.0`, `fixed_overhead_sec=3600`,
 `round_up_sec=300`, `max_sec=43200` (12 h), `smoke_sec=3600`. If `required > max_sec` the script
-greedily chunks the ordered grid cells into jobs that fit and prints one line per chunk:
+greedily chunks the ordered grid units into jobs that fit and prints one line per chunk with the
+full boundary identity:
 
 ```text
-split_plan suite=<suite> vendor=<vendor> job=<n> boundary=<first cell>..<last cell> cells=<n> walltime=<HH:MM:SS>
+split_plan suite=<suite> vendor=<vendor> job=<n> boundary=<first unit>..<last unit> cells=<n> walltime=<HH:MM:SS>
 ```
 
-and exits `4` without submitting. A single cell that cannot fit is marked `OVER_MAX`. Missing
-records, or records with no positive timed rows, also exit `4` and print
+and exits `4` without submitting. A single unit that cannot fit is marked `OVER_MAX`. Missing or
+incomplete records, or records with no positive timed rows, also exit `4` and print
 `cannot estimate walltime`.
 
 ## Exit codes
@@ -95,7 +100,8 @@ directory (no real Slurm, no allocation, no network):
 | test | case |
 | --- | --- |
 | `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on a pushed remote ref -> exit `3`, no sbatch |
-| `test_walltime_shortage_prints_split_plan_and_stops_before_sbatch` | estimated walltime over max -> `split_plan` lines, exit `4`, no sbatch |
+| `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD not on a pushed remote ref -> exit `3`, no sbatch |
+| `test_walltime_shortage_prints_split_plan_and_stops_before_sbatch` | estimated walltime over max -> full-identity `split_plan` lines, exit `4`, no sbatch |
 | `test_missing_records_stops_before_sbatch` | no record to estimate from -> exit `4`, no sbatch |
 | `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
 | `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, no production sbatch |
@@ -103,12 +109,14 @@ directory (no real Slurm, no allocation, no network):
 | `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok` | auto-selected smallest grid cell; smoke id in production `--dependency=afterok:<id>`; production jobs chained afterok; same argv builder for smoke/production |
 
 Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
-`scripts/test_evo2_sbatch.py`, and the other repository test suites.
+`tests/test_evo2_sbatch.py`, and the other repository test suites.
 
 ## Tests and local gates run for this change
 
-- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (7 tests, all pass)
-- `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, all pass)
-- `python3 -m unittest discover -s tests -v` (whole repository suite; run in the PR preparation)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (8 tests, all pass)
+- `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, 36 tests pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (54 tests pass)
 - `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`
 - `bash -n scripts/evo2/run.sbatch scripts/evo2/common.sh`
+- `git diff --check`
+- The full `python3 -m unittest discover -s tests -v` gate is left to CI (a local run hit its 420 s timeout in pre-existing slow publication tests; no new-file failure appeared before the timeout).

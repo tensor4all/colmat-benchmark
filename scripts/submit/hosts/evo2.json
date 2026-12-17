@@ -20,6 +20,10 @@
     "pin_checks": [
       {"name": "harness", "repo": ".", "rev": "HEAD"},
       {"name": "library", "repo": "extern/colmat", "pin_file": "pins/colmat.rev"}
+    ],
+    "job_pin_checks": [
+      {"name": "job-harness", "repo": "{checkout}", "rev": "HEAD", "matches_repo": "{repo_root}"},
+      {"name": "job-library", "repo": "{checkout}/extern/colmat", "pin_file": "{repo_root}/pins/colmat.rev", "equals_head": true}
     ]
   },
   "sbatch": {
@@ -36,8 +40,7 @@
     "allowed_cells": ["small", "large"],
     "job_name_prefix": "colmat-evo2",
     "work_root": "$HOME/work/colmat-evo2",
-    "checkout_template": "{work_root}/{cell}-{vendor}",
-    "log_dir_template": "{work_root}/logs"
+    "checkout_template": "{work_root}/{cell}-{vendor}"
   },
   "slurm": {
     "accounting_command": "sacct",
@@ -59,9 +62,11 @@
     "fixed_overhead_sec": 3600,
     "max_sec": 43200,
     "smoke_sec": 3600,
-    "round_up_sec": 300
+    "round_up_sec": 300,
+    "production_timing": {"aa": 3, "reps": 5, "prime_ms": 250}
   },
   "smoke": {
+    "threads": "max",
     "extra_passthrough": ["--no-publish"]
   }
 }

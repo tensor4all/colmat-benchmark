@@ -15,7 +15,6 @@ host profile.
 from __future__ import annotations
 
 import argparse
-import ast
 import csv
 import importlib
 import json
@@ -102,44 +101,80 @@ def read_pin_token(path: pathlib.Path) -> str:
     fail(EXIT_PIN, f"pin file is empty: {path}")
 
 
+def _template(value: Any, placeholders: dict[str, str]) -> str:
+    text = str(value)
+    for key, val in placeholders.items():
+        text = text.replace("{" + key + "}", str(val))
+    return text
+
+
+def _git_sha(repo: pathlib.Path, rev: str, name: str) -> str:
+    try:
+        resolved = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", f"{rev}^{{commit}}"],
+            text=True, capture_output=True,
+        )
+    except OSError as exc:
+        fail(EXIT_PIN, f"{name}: cannot run git in {repo}: {exc}")
+    if resolved.returncode != 0:
+        fail(EXIT_PIN, f"{name}: {rev!r} does not resolve to a commit in {repo}: "
+                       f"{resolved.stderr.strip()}")
+    return resolved.stdout.strip()
+
+
+def _require_reachable(repo: pathlib.Path, sha: str, rev: str, name: str) -> None:
+    try:
+        contains = subprocess.run(
+            ["git", "-C", str(repo), "branch", "-r", "--contains", sha],
+            text=True, capture_output=True,
+        )
+    except OSError as exc:
+        fail(EXIT_PIN, f"{name}: cannot run git branch in {repo}: {exc}")
+    refs = [line.strip() for line in contains.stdout.splitlines() if line.strip()]
+    if contains.returncode != 0 or not refs:
+        detail = contains.stderr.strip() or "no remote-tracking branch contains it"
+        fail(EXIT_PIN, f"{name}: {rev} ({sha}) is not reachable from any pushed remote ref "
+                       f"in {repo}: {detail}")
+
+
+def check_one_pin(check: dict, repo_root: pathlib.Path,
+                  placeholders: dict[str, str] | None = None) -> None:
+    placeholders = {"repo_root": str(repo_root), **(placeholders or {})}
+    name = _template(check.get("name", "pin"), placeholders)
+    repo = resolve_path(_template(check.get("repo", "."), placeholders), repo_root)
+    if not (repo / ".git").exists():
+        fail(EXIT_PIN, f"{name}: repository checkout not found: {repo}")
+    if "rev" in check:
+        rev = _template(check["rev"], placeholders)
+        sha = _git_sha(repo, rev, name)
+        if check.get("matches_repo"):
+            other = resolve_path(_template(check["matches_repo"], placeholders), repo_root)
+            other_rev = _template(check.get("matches_rev", "HEAD"), placeholders)
+            other_sha = _git_sha(other, other_rev, name)
+            if sha != other_sha:
+                fail(EXIT_PIN, f"{name}: {repo} {rev} ({sha}) does not match "
+                               f"{other} {other_rev} ({other_sha})")
+    elif "pin_file" in check:
+        pin_path = resolve_path(_template(check["pin_file"], placeholders), repo_root)
+        rev = read_pin_token(pin_path)
+        sha = _git_sha(repo, rev, name)
+        if check.get("equals_head"):
+            head = _git_sha(repo, "HEAD", name)
+            if head != sha:
+                fail(EXIT_PIN, f"{name}: {repo} HEAD ({head}) is not the pinned commit "
+                               f"{rev} ({sha})")
+            rev = "HEAD"
+    else:
+        fail(EXIT_USAGE, f"{name}: pin check needs 'rev' or 'pin_file'")
+    _require_reachable(repo, sha, rev, name)
+
+
 def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
     checks = (profile.get("library") or {}).get("pin_checks") or []
     if not checks:
         fail(EXIT_USAGE, "host profile library.pin_checks is empty")
     for check in checks:
-        name = check.get("name", "pin")
-        repo = resolve_path(check.get("repo", "."), repo_root)
-        if not (repo / ".git").exists():
-            fail(EXIT_PIN, f"{name}: repository checkout not found: {repo}")
-        if "rev" in check:
-            rev = str(check["rev"])
-        elif "pin_file" in check:
-            rev = read_pin_token(resolve_path(check["pin_file"], repo_root))
-        else:
-            fail(EXIT_USAGE, f"{name}: pin check needs 'rev' or 'pin_file'")
-        try:
-            resolved = subprocess.run(
-                ["git", "-C", str(repo), "rev-parse", "--verify", f"{rev}^{{commit}}"],
-                text=True, capture_output=True,
-            )
-        except OSError as exc:
-            fail(EXIT_PIN, f"{name}: cannot run git in {repo}: {exc}")
-        if resolved.returncode != 0:
-            fail(EXIT_PIN, f"{name}: {rev!r} does not resolve to a commit in {repo}: "
-                           f"{resolved.stderr.strip()}")
-        sha = resolved.stdout.strip()
-        try:
-            contains = subprocess.run(
-                ["git", "-C", str(repo), "branch", "-r", "--contains", sha],
-                text=True, capture_output=True,
-            )
-        except OSError as exc:
-            fail(EXIT_PIN, f"{name}: cannot run git branch in {repo}: {exc}")
-        refs = [line.strip() for line in contains.stdout.splitlines() if line.strip()]
-        if contains.returncode != 0 or not refs:
-            detail = contains.stderr.strip() or "no remote-tracking branch contains it"
-            fail(EXIT_PIN, f"{name}: {rev} ({sha}) is not reachable from any pushed remote ref "
-                           f"in {repo}: {detail}")
+        check_one_pin(check, repo_root)
 
 
 def load_yaml(path: pathlib.Path, what: str) -> dict:
@@ -221,10 +256,10 @@ def cell_label(cell: dict) -> str:
             f"{cell.get('dtype')}/{cell.get('order')}/{cell.get('threads')}T")
 
 
-def latest_matching_run(history_dir: pathlib.Path, target_profile: str, suite: str,
-                        vendor: str) -> tuple[pathlib.Path, dict] | None:
+def matching_runs(history_dir: pathlib.Path, target_profile: str, suite: str,
+                  vendor: str) -> list[tuple[pathlib.Path, dict]]:
     if not history_dir.is_dir():
-        return None
+        return []
     matches = []
     for run_yaml in history_dir.rglob("run.yaml"):
         try:
@@ -235,63 +270,97 @@ def latest_matching_run(history_dir: pathlib.Path, target_profile: str, suite: s
             continue
         if data.get("target_profile") != target_profile or data.get("suite_id") != suite:
             continue
-        run_vendor = (data.get("vendor") or {}).get("name")
-        if run_vendor != vendor:
+        if (data.get("vendor") or {}).get("name") != vendor:
             continue
         timestamp = str(data.get("timestamp") or "")
         matches.append((timestamp, run_yaml.stat().st_mtime, str(run_yaml), run_yaml, data))
-    if not matches:
-        return None
-    matches.sort(key=lambda item: (item[0], item[1], item[2]))
-    chosen = matches[-1]
-    return chosen[3], chosen[4]
+    matches.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [(item[3], item[4]) for item in matches]
 
 
-def samples_repetitions(row: dict) -> int:
-    raw = row.get("samples_ms")
-    if not raw:
-        return 0
-    try:
-        values = json.loads(raw)
-    except Exception:
-        try:
-            values = ast.literal_eval(raw)
-        except Exception:
-            return 0
-    return len(values) if isinstance(values, list) else 0
+def record_grid_units(manifest: dict) -> set[tuple[str, str, str, str, str, str]]:
+    spec = manifest.get("run_spec") or {}
+    counts = (manifest.get("threads") or {}).get("counts") or []
+    dtypes = spec.get("dtypes") or []
+    orders = spec.get("order") or [""]
+    units = set()
+    for pop in spec.get("populations") or []:
+        for family in pop.get("families") or []:
+            for shape in pop.get("n") or []:
+                for dtype in dtypes:
+                    for order in orders:
+                        for threads in counts:
+                            units.add((str(pop.get("regime")), str(family), str(shape),
+                                       str(dtype), str(order), str(threads)))
+    return units
+
+
+def parse_shape(row: dict) -> str:
+    m, n, k = row.get("m", ""), row.get("n", ""), row.get("k", "")
+    if k:
+        return f"{m}x{k}x{n}"
+    return str(n) if m == n else f"{m}x{n}"
 
 
 def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, vendor: str,
-                          regime_order: list[str]) -> list[dict]:
+                          grid_candidates: list[dict]) -> list[dict]:
     record_cfg = profile.get("record_dir") or {}
     history = resolve_path(record_cfg.get("history", "data/results"), repo_root)
     target_profile = profile["target_profile"]
-    found = latest_matching_run(history, target_profile, suite, vendor)
-    if found is None:
+    expected_units = {
+        (c["regime"], c["family"], c["shape"], c["dtype"], c["order"], c["threads"])
+        for c in grid_candidates
+    }
+    candidates = matching_runs(history, target_profile, suite, vendor)
+    if not candidates:
         fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                             f"no recorded run under {history} matches "
                             f"{target_profile}/{suite}/{vendor}")
-    run_yaml, manifest = found
-    run_dir = run_yaml.parent
-    result_files = [str(n) for n in (manifest.get("result_files") or [])]
-    run_files = [n for n in result_files if re.match(r"^run\d+-.*\.csv$", n)]
-    run0_files = [n for n in run_files if n.startswith("run0-")]
-    selected = run0_files or run_files
-    if not selected:
+    chosen: tuple[pathlib.Path, dict, list[str]] | None = None
+    missing_reason = ""
+    for run_yaml, manifest in candidates:
+        manifest_units = record_grid_units(manifest)
+        missing_spec = expected_units - manifest_units
+        if missing_spec:
+            missing_reason = (f"{run_yaml} does not cover the production grid "
+                              f"({len(missing_spec)} missing grid unit(s), e.g. "
+                              f"{sorted(missing_spec)[0]})")
+            continue
+        result_files = [str(n) for n in (manifest.get("result_files") or [])]
+        run_files = [n for n in result_files if re.match(r"^run\d+-.*\.csv$", n)]
+        run0_files = [n for n in run_files if n.startswith("run0-")]
+        selected = run0_files or run_files
+        if not selected:
+            missing_reason = f"{run_yaml} names no run CSV result files"
+            continue
+        chosen = (run_yaml, manifest, selected)
+        break
+    if chosen is None:
         fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
-                            f"{run_yaml} names no run CSV result files")
+                            f"no usable record covers the production grid; newest: {missing_reason}")
+    run_yaml, manifest, selected = chosen
+    run_dir = run_yaml.parent
     policy = manifest.get("timing_policy") or {}
-    prime_ms = float(policy.get("minimum_untimed_priming_ms", 250))
-    default_reps = int(policy.get("repetitions", 5))
-    aa = int((manifest.get("run_spec") or {}).get("aa", 1))
-    cells: list[dict] = []
+    production_timing = (profile.get("walltime") or {}).get("production_timing") or {}
+    prime_ms = float(production_timing.get(
+        "prime_ms", policy.get("minimum_untimed_priming_ms", 250)))
+    reps = int(production_timing.get(
+        "reps", policy.get("repetitions", 5)))
+    aa = int(production_timing.get(
+        "aa", (manifest.get("run_spec") or {}).get("aa", 1)))
+    units: dict[tuple[str, str, str, str, str, str], dict] = {}
+    seen_units: set[tuple[str, str, str, str, str, str]] = set()
     seq = 0
     for name in selected:
         csv_path = run_dir / name
         if not csv_path.is_file():
-            continue
+            missing_reason = f"{run_yaml} names missing CSV {name}"
+            break
         with csv_path.open(newline="") as handle:
             for row in csv.DictReader(handle):
+                unit = (row.get("regime", ""), row.get("family", ""), parse_shape(row),
+                        row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
+                seen_units.add(unit)
                 if row.get("status", "ok") != "ok":
                     continue
                 try:
@@ -300,32 +369,29 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                     continue
                 if not math.isfinite(total_ms) or total_ms <= 0:
                     continue
-                reps = samples_repetitions(row) or default_reps or 1
                 cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
-                m, n, k = row.get("m", ""), row.get("n", ""), row.get("k", "")
-                if k:
-                    shape = f"{m}x{k}x{n}"
-                elif m == n:
-                    shape = str(n)
-                else:
-                    shape = f"{m}x{n}"
-                cell = {
-                    "regime": row.get("regime", ""),
-                    "family": row.get("family", ""),
-                    "shape": shape,
-                    "dtype": row.get("dtype", ""),
-                    "order": row.get("order", ""),
-                    "threads": row.get("threads", ""),
-                    "engine": row.get("row", ""),
-                    "seconds": cell_sec,
-                    "seq": seq,
-                }
-                cells.append(cell)
-                seq += 1
-    if not cells:
+                if unit not in units:
+                    units[unit] = {
+                        "regime": unit[0], "family": unit[1], "shape": unit[2],
+                        "dtype": unit[3], "order": unit[4], "threads": unit[5],
+                        "seconds": 0.0, "seq": seq,
+                    }
+                    seq += 1
+                units[unit]["seconds"] += cell_sec
+    if missing_reason or not (expected_units <= seen_units):
+        missing_cells = expected_units - seen_units
+        detail = missing_reason or (f"missing {len(missing_cells)} grid unit(s) from CSV rows, "
+                                   f"e.g. {sorted(missing_cells)[0]}")
         fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
-                            f"the latest record {run_yaml} has no positive timed rows")
-    order = {regime: index for index, regime in enumerate(regime_order)}
+                            f"record {run_yaml} is incomplete: {detail}")
+    cells = [cell for unit, cell in units.items() if unit in expected_units]
+    if not cells or sum(c["seconds"] for c in cells) <= 0:
+        fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
+                            f"record {run_yaml} has no positive timed rows for the grid")
+    regimes = [c["regime"] for c in grid_candidates]
+    order = {}
+    for regime in regimes:
+        order.setdefault(regime, len(order))
     cells.sort(key=lambda c: (order.get(c["regime"], len(order)), c["seq"]))
     return cells
 
@@ -357,13 +423,13 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
             current_raw = trial_raw
     if current:
         chunks.append(current)
+    def label(cell: dict) -> str:
+        return (f"{cell['regime']}/{cell['family']}/{cell['shape']}/"
+                f"{cell['dtype']}/{cell['order']}/{cell['threads']}T")
     for index, chunk in enumerate(chunks, 1):
         raw = sum(c["seconds"] for c in chunk)
         need = required_walltime_sec(profile, raw)
-        first = chunk[0]
-        last = chunk[-1]
-        boundary = (f"{first['regime']}/{first['family']}/{first['shape']}@{first['threads']}T"
-                    f"..{last['regime']}/{last['family']}/{last['shape']}@{last['threads']}T")
+        boundary = f"{label(chunk[0])}..{label(chunk[-1])}"
         over = " OVER_MAX" if need > max_sec else ""
         lines.append(
             f"split_plan suite={suite} vendor={vendor} job={index} "
@@ -372,7 +438,7 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
     return lines
 
 
-def job_paths(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> tuple[str, str]:
+def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> str:
     sb = profile["sbatch"]
     work_root = expand_env(sb.get("work_root", ""))
     if not work_root:
@@ -380,14 +446,11 @@ def job_paths(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) ->
     work_root_path = pathlib.Path(work_root)
     if not work_root_path.is_absolute():
         work_root_path = (repo_root / work_root_path).resolve()
-    checkout = expand_env(sb.get("checkout_template", "")).format(
+    return expand_env(sb.get("checkout_template", "")).format(
         work_root=str(work_root_path), cell=cell, vendor=vendor)
-    log_dir = expand_env(sb.get("log_dir_template", "")).format(
-        work_root=str(work_root_path), cell=cell, vendor=vendor)
-    return checkout, log_dir
 
 
-def build_sbatch_argv(profile: dict, repo_root: pathlib.Path, named: dict,
+def build_sbatch_argv(profile: dict, named: dict,
                       extra_script_args: list[str] | None = None) -> tuple[list[str], str]:
     required = ("cell", "vendor", "suite", "checkout", "walltime", "script", "job_name")
     missing = [key for key in required if not str(named.get(key, "")).strip()]
@@ -419,9 +482,9 @@ def build_sbatch_argv(profile: dict, repo_root: pathlib.Path, named: dict,
     return argv, checkout
 
 
-def submit_sbatch(profile: dict, repo_root: pathlib.Path, named: dict,
-                  extra_script_args: list[str] | None = None) -> tuple[str, list[str], str]:
-    argv, cwd = build_sbatch_argv(profile, repo_root, named, extra_script_args)
+def submit_sbatch(profile: dict, named: dict,
+                  extra_script_args: list[str] | None = None) -> str:
+    argv, cwd = build_sbatch_argv(profile, named, extra_script_args)
     if not pathlib.Path(cwd).is_dir():
         fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
     try:
@@ -437,7 +500,7 @@ def submit_sbatch(profile: dict, repo_root: pathlib.Path, named: dict,
     job_id = line.split(";", 1)[0].strip()
     if not re.fullmatch(r"[0-9A-Za-z_.-]+", job_id):
         fail(EXIT_SUBMIT, f"sbatch returned an invalid job id {job_id!r}")
-    return job_id, argv, cwd
+    return job_id
 
 
 def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | None]:
@@ -541,11 +604,28 @@ def validate_record(profile: dict, repo_root: pathlib.Path, profile_dir: pathlib
     fail(EXIT_USAGE, "host profile validator needs 'command' or 'module'")
 
 
-def select_smoke(jobs: list[dict], profiles_by_suite: dict[str, dict]) -> tuple[dict, dict]:
+def smoke_candidates(profile: dict, candidates: list[dict]) -> list[dict]:
+    selector = (profile.get("smoke") or {}).get("threads", "min")
+    if selector == "min":
+        value = min(int(c["threads"]) for c in candidates)
+        return [c for c in candidates if int(c["threads"]) == value]
+    if selector == "max":
+        value = max(int(c["threads"]) for c in candidates)
+        return [c for c in candidates if int(c["threads"]) == value]
+    allowed = {item.strip() for item in str(selector).split(",") if item.strip()}
+    filtered = [c for c in candidates if str(c["threads"]) in allowed]
+    if not filtered:
+        fail(EXIT_USAGE, f"host profile smoke.threads={selector!r} matches no grid cell")
+    return filtered
+
+
+def select_smoke(profile: dict, jobs: list[dict],
+                 profiles_by_suite: dict[str, dict]) -> tuple[dict, dict]:
     best: tuple[tuple, dict, dict] | None = None
     for job_index, job in enumerate(jobs):
         grid = profiles_by_suite[job["suite"]]["grids"][job["vendor"]]
-        candidate = grid["candidates"][0]
+        pool = smoke_candidates(profile, grid["candidates"])
+        candidate = pool[0]
         key = (candidate["work"], int(candidate["threads"]), job_index) + candidate["sort_key"][2:]
         if best is None or key < best[0]:
             best = (key, job, candidate)
@@ -636,13 +716,12 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     for suite in suites:
         meta = suite_state[suite]["meta"]
         for vendor in vendors:
-            checkout, log_dir = job_paths(profile, repo_root, meta["cell"], vendor)
+            checkout = job_checkout(profile, repo_root, meta["cell"], vendor)
             named = {
                 "cell": meta["cell"],
                 "vendor": vendor,
                 "suite": suite,
                 "checkout": checkout,
-                "log_dir": log_dir,
                 "script": script,
                 "job_name": f"{sb.get('job_name_prefix', 'colmat')}-{meta['cell']}-{vendor}",
             }
@@ -655,12 +734,23 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                 "named": named,
             })
 
+    # 1b. The per-cell checkouts that actually run are checked too: an unpushed HEAD or a
+    # library checkout not at the pushed pin must not reach sbatch.
+    for job in jobs:
+        placeholders = {
+            "repo_root": str(repo_root), "checkout": job["checkout"],
+            "cell": job["cell"], "vendor": job["vendor"], "suite": job["suite"],
+        }
+        for check in (profile.get("library") or {}).get("job_pin_checks") or []:
+            check_one_pin(check, repo_root, placeholders)
+
     # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
     shortage_plans: list[str] = []
     for job in jobs:
-        regimes = suite_state[job["suite"]]["grids"][job["vendor"]]["regimes"]
-        cells = estimate_from_records(profile, repo_root, job["suite"], job["vendor"], regimes)
+        grid = suite_state[job["suite"]]["grids"][job["vendor"]]
+        cells = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
+                                      grid["candidates"])
         raw = sum(c["seconds"] for c in cells)
         need = required_walltime_sec(profile, raw)
         job["estimated_sec"] = need
@@ -677,11 +767,11 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
 
     # Validate every production job's static required arguments before smoke submission.
     for job in jobs:
-        build_sbatch_argv(profile, repo_root, job["named"])
+        build_sbatch_argv(profile, job["named"])
 
     # 3. Carve the smoke cell mechanically from the requested grid definition.
     smoke_job, smoke_cell = select_smoke(
-        jobs, {s: {"grids": suite_state[s]["grids"]} for s in suites})
+        profile, jobs, {s: {"grids": suite_state[s]["grids"]} for s in suites})
     smoke_walltime = format_duration(int((profile.get("walltime") or {}).get("smoke_sec", 3600)))
     smoke_named = {
         "cell": smoke_job["cell"],
@@ -701,7 +791,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         "--threads", smoke_cell["threads"],
     ]
     passthrough.extend(str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", []))
-    build_sbatch_argv(profile, repo_root, smoke_named, passthrough)
+    build_sbatch_argv(profile, smoke_named, passthrough)
 
     record_template = (profile.get("record_dir") or {}).get("job_template")
     if not record_template:
@@ -711,7 +801,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
     before = list_run_yamls(smoke_record_dir)
 
-    smoke_id, _, _ = submit_sbatch(profile, repo_root, smoke_named, passthrough)
+    smoke_id = submit_sbatch(profile, smoke_named, passthrough)
     print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
           f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
           file=sys.stderr)
@@ -736,7 +826,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         dependency = "afterok:" + ":".join(prior_ids)
         named = dict(job["named"])
         named["dependency"] = dependency
-        job_id, _, _ = submit_sbatch(profile, repo_root, named)
+        job_id = submit_sbatch(profile, named)
         prior_ids.append(job_id)
         job["job_id"] = job_id
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
