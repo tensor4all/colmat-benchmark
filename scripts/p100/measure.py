@@ -14,6 +14,7 @@ import os
 import pathlib
 import re
 import shlex
+import socket
 import statistics
 import subprocess
 import sys
@@ -22,7 +23,9 @@ import time
 
 THREAD_CPUS = {1: "0", 4: "0-3", 8: "0-7", 16: "0-15"}
 OBSERVER = {1: "8-15", 4: "8-15", 8: "8-15", 16: None}
-CPU_ROOT = pathlib.Path("/sys/devices/system/cpu")
+CPU_ROOT = pathlib.Path(os.environ.get("P100_CPU_ROOT", "/sys/devices/system/cpu"))
+FREQ_THRESHOLD_KHZ = 2_850_000
+IDLE_FREQ_KHZ = 2_000_000  # scaling_min_freq: a sample read off an idle CPU
 ORIG_AFFINITY = sorted(os.sched_getaffinity(0))
 ALLOC_NPROC = len(ORIG_AFFINITY)
 
@@ -57,9 +60,23 @@ def read_freq_khz(cpus: list[int]) -> dict[str, int]:
 
 
 class FreqSampler:
-    def __init__(self, cpus: list[int]):
+    """Sample scaling_cur_freq and attribute samples to pinned.sh cell boundaries.
+
+    Each pinned.sh attempt sends start, then stop, then accept/discard through
+    PINNED_BOUNDARY_FD. Samples outside [start, stop] (idle-guard waits, retry
+    sleeps, post-checks) are never attributed to a cell. Rejected attempts are
+    discarded; only the accepted attempt's in-cell samples are reported.
+    """
+
+    def __init__(self, cpus: list[int], interval: float = 0.05):
         self.cpus = cpus
-        self.samples: list[dict[str, int]] = []
+        self.interval = interval
+        self.all_samples: list[dict[str, int]] = []
+        self.lock = threading.Lock()
+        self.current: dict | None = None
+        self.pending: dict | None = None
+        self.accepted: dict | None = None
+        self.boundary_seen = False
         self.stop_evt = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -67,8 +84,30 @@ class FreqSampler:
         while not self.stop_evt.is_set():
             s = read_freq_khz(self.cpus)
             if s:
-                self.samples.append(s)
-            self.stop_evt.wait(0.05)
+                with self.lock:
+                    self.all_samples.append(s)
+                    if self.current is not None:
+                        self.current["ticks"].append(s)
+            self.stop_evt.wait(self.interval)
+
+    def begin_attempt(self, injected_khz: list[int] | None = None) -> None:
+        with self.lock:
+            self.boundary_seen = True
+            self.current = {"ticks": [], "injected_khz": list(injected_khz or [])}
+
+    def end_attempt(self) -> None:
+        with self.lock:
+            self.pending = self.current
+            self.current = None
+
+    def accept_attempt(self) -> None:
+        with self.lock:
+            self.accepted = self.pending
+            self.pending = None
+
+    def discard_attempt(self) -> None:
+        with self.lock:
+            self.pending = None
 
     def __enter__(self):
         self.t0 = time.monotonic()
@@ -80,24 +119,70 @@ class FreqSampler:
         self.thread.join(timeout=2)
         self.wall_s = time.monotonic() - self.t0
 
-    def stats(self) -> dict[str, float | int | None]:
-        vals = [v for s in self.samples for v in s.values()]
+    def stats(self) -> dict[str, float | int | str | None]:
         wall = getattr(self, "wall_s", round(time.monotonic() - self.t0, 3))
-        if not vals:
-            return {"mhz_min": None, "mhz_median": None, "mhz_max": None,
-                    "freq_samples": 0, "wall_s": round(wall, 3)}
-        return {
-            "mhz_min": round(min(vals) / 1000.0, 3),
-            "mhz_median": round(statistics.median(vals) / 1000.0, 3),
-            "mhz_max": round(max(vals) / 1000.0, 3),
-            "freq_samples": len(self.samples),
+        if self.boundary_seen:
+            attempt = self.accepted or {"ticks": [], "injected_khz": []}
+            ticks = attempt["ticks"]
+            injected = attempt.get("injected_khz", [])
+        else:
+            ticks = self.all_samples
+            injected = []
+        vals = [v for tick in ticks for v in tick.values()] + list(injected)
+        idle_vals = [v for v in vals if v == IDLE_FREQ_KHZ]
+        active_vals = [v for v in vals if v != IDLE_FREQ_KHZ]
+        verdict = "FAIL" if (active_vals and min(active_vals) < FREQ_THRESHOLD_KHZ) else "PASS"
+        base = {
+            "freq_samples": len(ticks),
+            "active_samples": len(active_vals),
+            "idle_samples": len(idle_vals),
+            "freq_threshold_khz": FREQ_THRESHOLD_KHZ,
+            "freq_verdict": verdict,
             "wall_s": round(wall, 3),
+        }
+        if not active_vals:
+            return {**base, "mhz_min": None, "mhz_median": None, "mhz_max": None}
+        return {
+            **base,
+            "mhz_min": round(min(active_vals) / 1000.0, 3),
+            "mhz_median": round(statistics.median(active_vals) / 1000.0, 3),
+            "mhz_max": round(max(active_vals) / 1000.0, 3),
         }
 
 
+def _serve_boundary(sock: socket.socket, fs: FreqSampler, injected_khz: list[int] | None) -> None:
+    buf = b""
+    try:
+        while True:
+            data = sock.recv(4096)
+            if not data:
+                break
+            buf += data
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                marker = raw.decode("utf-8", "replace").strip()
+                if marker == "start":
+                    fs.begin_attempt(injected_khz)
+                elif marker == "stop":
+                    fs.end_attempt()
+                elif marker == "accept":
+                    fs.accept_attempt()
+                elif marker == "discard":
+                    fs.discard_attempt()
+                sock.sendall(b"ok\n")
+    except OSError:
+        pass
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[str, str] | None = None,
-                harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None) -> tuple[int, dict]:
-    """Run cmd through benchmarks/scripts/pinned.sh on cpus, sampling MHz + nproc."""
+                harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None,
+                injected_khz: list[int] | None = None) -> tuple[int, dict]:
+    """Run cmd through pinned.sh, attributing MHz samples only to its accepted cell."""
     cpus_l = parse_cpus(cpus)
     threads = len(cpus_l)
     # Keep the orchestrator off the measured L3 domain when the profile has an observer row.
@@ -114,15 +199,98 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[st
         env["PINNED_CSV"] = str(pinned_csv)
     pinned = (harness or pathlib.Path(__file__).resolve().parents[2]) / "benchmarks/scripts/pinned.sh"
     args = ["bash", str(pinned), cpus, "--", *cmd]
+    child_sock, parent_sock = socket.socketpair()
+    env["PINNED_BOUNDARY_FD"] = str(child_sock.fileno())
     with FreqSampler(cpus_l) as fs:
-        proc = subprocess.run(args, env=env, text=True, capture_output=True)
+        proc = subprocess.Popen(args, env=env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, pass_fds=(child_sock.fileno(),))
+        child_sock.close()
+        boundary_thread = threading.Thread(target=_serve_boundary,
+                                           args=(parent_sock, fs, injected_khz), daemon=True)
+        boundary_thread.start()
+        stdout, stderr = proc.communicate()
+        boundary_thread.join(timeout=2)
         meta = fs.stats()
     meta.update({"nproc": nproc_now(), "cpus": cpus, "cmd": " ".join(shlex.quote(x) for x in cmd),
                  "rc": proc.returncode, "wall_s": round(meta["wall_s"], 3)})
     log.write_text("=== cmd ===\n" + meta["cmd"] + "\n=== rc ===\n" + str(proc.returncode) +
-                   "\n=== stdout ===\n" + proc.stdout + "\n=== stderr ===\n" + proc.stderr)
+                   "\n=== stdout ===\n" + stdout + "\n=== stderr ===\n" + stderr)
     set_affinity(None)
     return proc.returncode, meta
+
+
+def _cell_row_fields(meta: dict) -> dict:
+    return {
+        "mhz_min": meta.get("mhz_min"),
+        "mhz_median": meta.get("mhz_median"),
+        "mhz_max": meta.get("mhz_max"),
+        "freq_samples": meta.get("freq_samples", 0),
+        "active_samples": meta.get("active_samples", 0),
+        "idle_samples": meta.get("idle_samples", 0),
+        "freq_threshold_khz": meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
+        "freq_verdict": meta.get("freq_verdict", "FAIL"),
+    }
+
+
+class CellStore:
+    def __init__(self, out: pathlib.Path):
+        self.dir = out / "cells"
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, cell_id: str) -> pathlib.Path:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", cell_id)
+        return self.dir / f"{safe}.json"
+
+    def load(self, cell_id: str) -> dict | None:
+        path = self._path(cell_id)
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def save(self, cell_id: str, meta: dict, rows: list[dict]) -> None:
+        write_json(self._path(cell_id), {"cell_id": cell_id, "meta": meta, "rows": rows})
+
+    def summary(self, cell_id: str, meta: dict, state: str) -> None:
+        print(
+            "cell={} state={} mhz_min={} mhz_median={} mhz_max={} freq_samples={} "
+            "active_samples={} idle_samples={} threshold_khz={} verdict={}".format(
+                cell_id, state, meta.get("mhz_min"), meta.get("mhz_median"),
+                meta.get("mhz_max"), meta.get("freq_samples", 0),
+                meta.get("active_samples", 0), meta.get("idle_samples", 0),
+                meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
+                meta.get("freq_verdict", "FAIL")),
+            flush=True)
+
+
+def _cell_gate(store: CellStore, cell_id: str, only_fail: bool) -> tuple[bool, dict | None, list[dict]]:
+    """Return (should_run, saved_meta, saved_rows) under resume/--only-fail."""
+    if not only_fail:
+        return True, None, []
+    saved = store.load(cell_id)
+    if saved is None:
+        return True, None, []
+    meta = saved.get("meta", {})
+    rows = saved.get("rows", [])
+    if meta.get("freq_verdict") == "PASS":
+        return False, meta, rows
+    return True, meta, rows
+
+
+def write_rows_csv(path: pathlib.Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    keys: list[str] = []
+    for row in rows:
+        for k in row.keys():
+            if k not in keys:
+                keys.append(k)
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=keys)
+        w.writeheader()
+        w.writerows(rows)
 
 
 def shell_source(var_file: pathlib.Path, names: list[str]) -> dict[str, str]:
@@ -173,20 +341,38 @@ def cmd_colmat_fbench(a) -> int:
     upstream = pathlib.Path(a.upstream).resolve()
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    only_fail = bool(a.only_fail or a.resume)
+    store = CellStore(out)
     threads_list = [int(x) for x in a.threads.split(",")]
-    print(f"colmat-fbench repo={repo} out={out} threads={threads_list}", flush=True)
+    print(f"colmat-fbench repo={repo} out={out} threads={threads_list} only_fail={only_fail}", flush=True)
     binp = build_fbench(harness, repo, upstream, out / "build", a.profile, a.vendor)
+    rev = shell_source(out / "build/build.env", ["FAER_FORK_REV"])["FAER_FORK_REV"]
     rows: list[dict] = []
     for t in threads_list:
         cpus = a.cpus_override or THREAD_CPUS[t]
         # verify the same grid before timing
-        vcmd = [str(binp), "verify", "--threads", str(t), "--n", a.shapes,
-                "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
-                "--rows", a.rows]
-        rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", harness=harness)
-        if rc != 0:
-            raise SystemExit(f"verify failed t={t} rc={rc}; see {out}/verify-t{t}.log")
+        vid = f"verify-t{t}"
+        run, saved_meta, _ = _cell_gate(store, vid, only_fail)
+        if not run:
+            store.summary(vid, saved_meta, "skip")
+            if saved_meta.get("rc", 0) != 0:
+                raise SystemExit(f"verify marked failed t={t}; see {out}/{vid}.log")
+        else:
+            vcmd = [str(binp), "verify", "--threads", str(t), "--n", a.shapes,
+                    "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
+                    "--rows", a.rows]
+            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", harness=harness)
+            store.save(vid, meta, [])
+            store.summary(vid, meta, "run")
+            if rc != 0:
+                raise SystemExit(f"verify failed t={t} rc={rc}; see {out}/verify-t{t}.log")
         for rep in range(1, a.repeats + 1):
+            cid = f"fbench-t{t}-r{rep}"
+            run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
+            if not run:
+                store.summary(cid, saved_meta, "skip")
+                rows.extend(saved_rows)
+                continue
             csv_path = out / f"raw-t{t}-r{rep}.csv"
             if csv_path.exists():
                 csv_path.unlink()
@@ -199,24 +385,23 @@ def cmd_colmat_fbench(a) -> int:
             write_json(out / f"run-t{t}-r{rep}.json", meta)
             if rc != 0 or not csv_path.exists():
                 raise SystemExit(f"run failed t={t} rep={rep} rc={rc}")
+            cell_rows: list[dict] = []
             with csv_path.open(newline="") as f:
                 for row in csv.DictReader(f):
                     row.update({
-                        "repo_rev": shell_source(out / "build/build.env", ["FAER_FORK_REV"])["FAER_FORK_REV"],
+                        "repo_rev": rev, "cell_id": cid,
                         "threads_req": t, "cpus": cpus, "repeat": rep,
-                        "nproc": meta["nproc"], "mhz_min": meta["mhz_min"],
-                        "mhz_median": meta["mhz_median"], "mhz_max": meta["mhz_max"],
-                        "run_wall_s": meta["wall_s"],
+                        "nproc": meta["nproc"], "run_wall_s": meta["wall_s"],
                         "pin": meta["cpus"], "governor": "performance", "boost": "0",
+                        **_cell_row_fields(meta),
                     })
-                    rows.append(row)
-    if rows:
-        keys = list(rows[0].keys())
-        with (out / "rows.csv").open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=keys)
-            w.writeheader()
-            w.writerows(rows)
-    print(f"done rows={len(rows)}", flush=True)
+                    cell_rows.append(row)
+            store.save(cid, meta, cell_rows)
+            store.summary(cid, meta, "run")
+            rows.extend(cell_rows)
+    write_rows_csv(out / "rows.csv", rows)
+    fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
+    print(f"done rows={len(rows)} fail_rows={len(fails)}", flush=True)
     return 0
 
 
@@ -224,6 +409,8 @@ def cmd_colmat_llt_281(a) -> int:
     repo = pathlib.Path(a.repo).resolve()
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    only_fail = bool(a.only_fail or a.resume)
+    store = CellStore(out)
     env = os.environ.copy()
     env["CARGO_BUILD_JOBS"] = str(nproc_now())
     build_log = out / "build.log"
@@ -242,26 +429,39 @@ def cmd_colmat_llt_281(a) -> int:
         cpus = THREAD_CPUS[t]
         for kind, extra in [("check", []), ("route", ["--reps", str(a.reps), "--warmup", str(a.warmup),
                                                       "--n", a.n, "--bs", a.bs])]:
+            cid = f"llt-{kind}-t{t}"
+            run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
+            if not run:
+                store.summary(cid, saved_meta, "skip")
+                if kind == "route":
+                    rows.extend(saved_rows)
+                continue
             cmd = [str(binp), kind, str(t), *extra]
             log = out / f"{kind}-t{t}.log"
             rc, meta = run_guarded(cmd, cpus, log)
             write_json(out / f"{kind}-t{t}.json", meta)
             if rc != 0:
                 raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
+            cell_rows: list[dict] = []
             if kind == "route":
                 text = log.read_text()
                 for line in text.splitlines():
                     if not line.startswith("route "):
                         continue
-                    d = {"repo_rev": rev, "line": line, "threads_req": t, "cpus": cpus,
-                         "nproc": meta["nproc"], "mhz_min": meta["mhz_min"],
-                         "mhz_median": meta["mhz_median"], "mhz_max": meta["mhz_max"],
-                         "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0"}
+                    d = {"repo_rev": rev, "cell_id": cid, "line": line,
+                         "threads_req": t, "cpus": cpus, "nproc": meta["nproc"],
+                         "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0",
+                         **_cell_row_fields(meta)}
                     for k, v in re.findall(r"(\w+)=([^\s]+)", line):
                         d[f"f_{k}"] = v
-                    rows.append(d)
+                    cell_rows.append(d)
+            store.save(cid, meta, cell_rows)
+            store.summary(cid, meta, "run")
+            rows.extend(cell_rows)
     write_json(out / "rows.json", {"rev": rev, "build": bmeta, "rows": rows})
-    print(f"done rows={len(rows)}", flush=True)
+    write_rows_csv(out / "rows.csv", rows)
+    fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
+    print(f"done rows={len(rows)} fail_rows={len(fails)}", flush=True)
     return 0
 
 
@@ -422,10 +622,18 @@ def cmd_tcontract_159(a) -> int:
     rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     binp = repo / "target-p100/release/faer-limit-sweep"
     rows = []
+    only_fail = bool(a.only_fail or a.resume)
+    store = CellStore(out)
     unsets = ["RAYON_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
               "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"]
     for s in range(1, a.sessions + 1):
         for t in [int(x) for x in a.threads.split(",")]:
+            cid = f"tcontract-s{s}-t{t}"
+            run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
+            if not run:
+                store.summary(cid, saved_meta, "skip")
+                rows.extend(saved_rows)
+                continue
             cpus = THREAD_CPUS[t]
             csvp = out / f"raw-s{s}-t{t}.csv"
             if csvp.exists():
@@ -443,21 +651,81 @@ def cmd_tcontract_159(a) -> int:
             write_json(out / f"run-s{s}-t{t}.json", meta)
             if rc != 0 or not csvp.exists():
                 raise SystemExit(f"tcontract run session={s} t={t} rc={rc}")
+            cell_rows: list[dict] = []
             with csvp.open(newline="") as f:
                 for row in csv.DictReader(f):
-                    row.update({"repo_rev": rev, "threads_req": t, "cpus": cpus,
+                    row.update({"repo_rev": rev, "cell_id": cid, "threads_req": t, "cpus": cpus,
                                 "session": s, "nproc": meta["nproc"],
-                                "mhz_min": meta["mhz_min"], "mhz_median": meta["mhz_median"],
-                                "mhz_max": meta["mhz_max"], "run_wall_s": meta["wall_s"],
-                                "governor": "performance", "boost": "0"})
-                    rows.append(row)
-    if rows:
-        keys = list(rows[0].keys())
-        with (out / "rows.csv").open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=keys)
-            w.writeheader()
-            w.writerows(rows)
-    print(f"done rows={len(rows)}", flush=True)
+                                "run_wall_s": meta["wall_s"],
+                                "governor": "performance", "boost": "0",
+                                **_cell_row_fields(meta)})
+                    cell_rows.append(row)
+            store.save(cid, meta, cell_rows)
+            store.summary(cid, meta, "run")
+            rows.extend(cell_rows)
+    write_rows_csv(out / "rows.csv", rows)
+    fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
+    print(f"done rows={len(rows)} fail_rows={len(fails)}", flush=True)
+    return 0
+
+
+def cmd_dryrun(a) -> int:
+    """Slurm dry run: prove per-cell MHz attribution, idle exclusion, FAIL + rerun."""
+    out = pathlib.Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    store = CellStore(out)
+    threads = [int(x) for x in a.threads.split(",")]
+    t = threads[0]
+    cpus = THREAD_CPUS[t]
+    busy = [sys.executable, "-c",
+            "import time\nend=time.monotonic()+{dur}\n"
+            "while time.monotonic()<end:\n    pass\n".format(dur=a.duration)]
+    specs = [
+        ("dry-cell-good", []),
+        ("dry-cell-idle-artifact", [IDLE_FREQ_KHZ, IDLE_FREQ_KHZ]),
+        ("dry-cell-degraded", [IDLE_FREQ_KHZ, 2_400_000]),
+    ]
+
+    def run_cell(cid: str, injected: list[int]) -> dict:
+        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", injected_khz=injected)
+        if rc != 0:
+            raise SystemExit(f"dryrun cell {cid} command failed rc={rc}")
+        row = {"cell_id": cid, "cpus": cpus, "nproc": meta["nproc"],
+               "wall_s": meta["wall_s"], "rc": rc, **_cell_row_fields(meta)}
+        store.save(cid, meta, [row])
+        store.summary(cid, meta, "run")
+        return meta
+
+    print(f"dryrun phase=first cells={[c[0] for c in specs]} threads={t} cpus={cpus}", flush=True)
+    first: dict[str, dict] = {}
+    for cid, injected in specs:
+        first[cid] = run_cell(cid, injected)
+    failed = [cid for cid in first if first[cid]["freq_verdict"] == "FAIL"]
+    print(f"dryrun first pass failed={failed}", flush=True)
+    if "dry-cell-degraded" not in failed:
+        raise SystemExit("dryrun invariant failed: injected degraded cell did not FAIL")
+    if first["dry-cell-idle-artifact"].get("idle_samples", 0) < 1:
+        raise SystemExit("dryrun invariant failed: idle artifact samples not counted")
+    if first["dry-cell-idle-artifact"]["freq_verdict"] != "PASS":
+        raise SystemExit("dryrun invariant failed: idle artifact cell was not PASS")
+
+    selected = []
+    for cid, _ in specs:
+        saved = store.load(cid) or {}
+        if saved.get("meta", {}).get("freq_verdict") == "FAIL":
+            selected.append(cid)
+    print(f"dryrun phase=only-fail selected={selected}", flush=True)
+    for cid in selected:
+        # Rerun the failed cell without the synthetic degradation injection.
+        run_cell(cid, [])
+
+    final_rows = []
+    for cid, _ in specs:
+        saved = store.load(cid) or {}
+        final_rows.extend(saved.get("rows", []))
+    write_rows_csv(out / "rows.csv", final_rows)
+    verdicts = {r["cell_id"]: (r.get("idle_samples"), r.get("freq_verdict")) for r in final_rows}
+    print(f"dryrun done rows={len(final_rows)} cells={verdicts}", flush=True)
     return 0
 
 
@@ -482,6 +750,8 @@ def main(argv=None) -> int:
     f.add_argument("--repeats", type=int, default=3)
     f.add_argument("--reps", type=int, default=5)
     f.add_argument("--prime-ms", type=int, default=250)
+    f.add_argument("--resume", action="store_true", help="skip PASS cells in --out/cells, rerun FAIL/missing")
+    f.add_argument("--only-fail", action="store_true", help="rerun only FAIL cells recorded under --out/cells")
     f.set_defaults(func=cmd_colmat_fbench)
 
     l = sub.add_parser("colmat-llt-281")
@@ -492,6 +762,8 @@ def main(argv=None) -> int:
     l.add_argument("--bs", default="32,64")
     l.add_argument("--reps", type=int, default=15)
     l.add_argument("--warmup", type=int, default=3)
+    l.add_argument("--resume", action="store_true", help="skip PASS cells in --out/cells, rerun FAIL/missing")
+    l.add_argument("--only-fail", action="store_true", help="rerun only FAIL cells recorded under --out/cells")
     l.set_defaults(func=cmd_colmat_llt_281)
 
     t = sub.add_parser("tcontract-159")
@@ -501,7 +773,15 @@ def main(argv=None) -> int:
     t.add_argument("--sessions", type=int, default=3)
     t.add_argument("--reps", type=int, default=5)
     t.add_argument("--prime-ms", type=int, default=500)
+    t.add_argument("--resume", action="store_true", help="skip PASS cells in --out/cells, rerun FAIL/missing")
+    t.add_argument("--only-fail", action="store_true", help="rerun only FAIL cells recorded under --out/cells")
     t.set_defaults(func=cmd_tcontract_159)
+
+    d = sub.add_parser("dryrun")
+    d.add_argument("--out", required=True)
+    d.add_argument("--threads", default="1")
+    d.add_argument("--duration", type=float, default=4.0)
+    d.set_defaults(func=cmd_dryrun)
 
     a = p.parse_args(argv)
     return a.func(a)

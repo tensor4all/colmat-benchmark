@@ -24,7 +24,7 @@ def reachable(repo: pathlib.Path, rev: str) -> tuple[bool, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--job", choices=["colmat-fbench", "colmat-llt-281", "tcontract-159"], required=True)
+    ap.add_argument("--job", choices=["colmat-fbench", "colmat-llt-281", "tcontract-159", "dryrun"], required=True)
     ap.add_argument("--repo", required=True, type=pathlib.Path)
     ap.add_argument("--upstream", type=pathlib.Path)
     ap.add_argument("--rev", default="HEAD")
@@ -84,6 +84,9 @@ def main() -> int:
                 "shapes": a.shapes, "threads": a.threads, "out": str(a.out)}
     elif a.job == "colmat-llt-281":
         plan = {"job": a.job, "rev": info, "threads": a.threads, "out": str(a.out)}
+    elif a.job == "dryrun":
+        plan = {"job": a.job, "rev": info, "threads": a.threads, "out": str(a.out),
+                "note": "dry-run only: synthetic cells through pinned.sh boundary sampler"}
     else:
         plan = {"job": a.job, "rev": info, "threads": a.threads, "sessions": a.sessions,
                 "out": str(a.out)}
