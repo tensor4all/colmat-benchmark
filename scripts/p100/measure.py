@@ -149,10 +149,10 @@ def build_fbench(harness: pathlib.Path, repo: pathlib.Path, upstream: pathlib.Pa
     env = os.environ.copy()
     env["BENCH_VENDOR"] = vendor
     env["CARGO_BUILD_JOBS"] = str(nproc_now())
-    if vendor == "openblas":
-        syslib = pathlib.Path("/lib/x86_64-linux-gnu/libopenblas.so")
-        if syslib.exists():
-            env["FBENCH_OPENBLAS_SYSTEM"] = str(syslib)
+    # Default to the from-source OpenBLAS arm (DYNAMIC_ARCH=1, LAPACKE linked).
+    # An operator can still name a threaded system library explicitly.
+    if vendor == "openblas" and env.get("P100_OPENBLAS_SYSTEM"):
+        env["FBENCH_OPENBLAS_SYSTEM"] = env["P100_OPENBLAS_SYSTEM"]
     cmd = [str(harness / "scripts/build_for_faer_rev.sh"), "--checkout", str(repo),
            "--upstream", str(upstream), "--vendor", vendor, "--out", str(env_file),
            "--bin", "fbench", "--target-profile", profile]
