@@ -1713,6 +1713,7 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 expected_tracking = {
                     "B1-cache-blocking": "tensor4all/t4a-private-gemm-x86#41",
                     "T4-placement": "tensor4all/colmat-next-rs#79",
+                    "K2-leaf-kernels": "tensor4all/colmat-next-rs#78",
                 }.get(g["id"], "tensor4all/colmat-benchmark#290")
                 self.assertEqual(g["producer"]["tracking_issue"], expected_tracking)
         self.assertEqual(
