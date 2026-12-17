@@ -624,6 +624,7 @@ evo2_run_job() {
 
     local host_root=${EVO2_HOST_ROOT:-/}
     local python_bin=${EVO2_PYTHON:-python3}
+    echo "evo2 walltime estimate: ${EVO2_WALLTIME_ESTIMATE:-<not supplied>}"
 
     # Log the sourced common.sh path and every effective override/test hook on line 1 so any
     # non-default setting is always visible in the job log (pass or fail).

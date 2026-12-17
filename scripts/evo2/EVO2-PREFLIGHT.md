@@ -29,8 +29,8 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | # | check | what the script does automatically | failure exit |
 | --- | --- | --- | --- |
 | 0 | CLI arguments | requires `--suite` and `--vendor`; refuses unknown suites/vendors | `2` |
-| 1 | pin reachability | resolves `HEAD` (harness) and `pins/colmat.rev` (library checkout `extern/colmat`) to commits and runs `git branch -r --contains <sha>` in each repo; also checks every requested per-cell checkout's HEAD (must equal the harness HEAD and be on a pushed remote ref) and its `extern/colmat` HEAD (must equal the pushed pin); an unreachable SHA stops the run | `3` |
-| 1a | `campaign_toolkit` import / placement gate | runs the placement-resolution probe (`campaign_toolkit.descriptor` + `allocation.PLACEMENTS`) under the target interpreter before any sbatch; an interpreter that cannot import the pinned toolkit or resolve placement stops the run | `8` |
+| 1 | pin reachability | checks the harness HEAD, `pins/colmat.rev`, `pins/upstream-faer.rev`, and the toolkit commit in `requirements.txt`. For each checkout use its GitHub `origin` (for the upstream baseline, the GitHub materialization made by `scripts/setup_extern_deps.sh`); for the toolkit use the URL in `requirements.txt`. Read the default branch with `gh api repos/<owner>/<repo> --jq .default_branch`, explicitly `git fetch --no-tags <url> <branch>`, check the resolved pin's type with `git cat-file -t`, then run `git merge-base --is-ancestor <pin> FETCH_HEAD`. Each job checkout must pass the same reachability checks and match the harness and library pins. A feature-branch-only commit or unrecognized origin fails closed. | `3` |
+| 1a | `campaign_toolkit` import / placement gate | runs the placement-resolution probe (`campaign_toolkit.descriptor` + `allocation.PLACEMENTS`) under the target interpreter before any sbatch; an interpreter that cannot import the toolkit or resolve placement stops the run; the exact interpreter path is exported as `EVO2_PYTHON` to both smoke and production (launch the preflight from the environment installed from `requirements.txt`)  | `8` |
 | 1b | host profile / job fields | requires metadata (`cell`, grid file) and every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
 | 2 | walltime estimate | reads a recorded run matching profile / suite / vendor under `record_dir.history` whose declared grid covers the current production grid, aggregates the `run0-*.csv` rows into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), and checks the partition maximum. Missing/incomplete records or insufficient headroom stop before any `sbatch` | `4` |
 | 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder has no order filter, so both declared layouts remain for the chosen cell | `2` |
@@ -94,7 +94,7 @@ incomplete records, or records with no positive timed rows, also exit `4` and pr
 | --- | --- |
 | `0` | smoke passed validation and all production jobs were submitted |
 | `2` | usage / missing required argument / invalid host profile or grid |
-| `3` | harness or pin SHA is not reachable from a pushed remote ref (`git branch -r --contains`) |
+| `3` | harness or pin is not a commit reachable from the freshly fetched default branch, or its repository/default branch cannot be verified |
 | `4` | walltime cannot be estimated from records, or exceeds the partition maximum (split plan printed) |
 | `5` | smoke job failed accounting (`FAILED`, timeout, non-zero exit, accounting error) |
 | `6` | smoke job COMPLETED but produced no new run or its output failed the validator |
@@ -108,8 +108,8 @@ directory (no real Slurm, no allocation, no network):
 
 | test | case |
 | --- | --- |
-| `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on a pushed remote ref -> exit `3`, no sbatch |
-| `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD not on a pushed remote ref -> exit `3`, no sbatch |
+| `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on the default branch -> exit `3`, no sbatch |
+| `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD cannot be verified -> exit `3`, no sbatch |
 | `test_ambient_checkout_override_is_refused_before_sbatch` | ambient `EVO2_CHECKOUT` refused before sbatch -> exit `2` |
 | `test_missing_campaign_toolkit_import_stops_before_sbatch` | toolkit import/placement gate fails -> exit `8`, no sbatch |
 | `test_smoke_cell_is_derived_from_grid_and_cli_cell_is_refused` | no `--cell` CLI option; smoke filters are the derived minimal cell and recorder gets observer pin |

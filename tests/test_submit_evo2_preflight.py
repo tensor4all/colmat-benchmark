@@ -69,6 +69,8 @@ class Fixture:
         self.env = dict(os.environ)
         self.env.update({
             "EVO2_SUBMIT_PROFILE": str(self.profile),
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "EVO2_PYTHON": "/ambient/python",
             "TEST_STATE_DIR": str(self.state),
             "TEST_SACCT_STATE": sacct_state,
             "TEST_SACCT_EXIT": sacct_exit,
@@ -93,7 +95,17 @@ class Fixture:
         self._git("add", "README")
         self._git("commit", "-q", "-m", "fixture")
         good = self._git("rev-parse", "HEAD").stdout.strip()
-        self._git("update-ref", "refs/remotes/origin/main", good)
+        url = "https://github.com/example/campaign-toolkit"
+        remote = self.root / "remote.git"
+        self._git("clone", "-q", "--bare", ".", str(remote))
+        self._git("remote", "add", "origin", url)
+        self._git("config", f"url.{remote}.insteadOf", url)
+        (self.repo / "requirements.txt").write_text(
+            f"-e git+{url}@{good}#egg=campaign-toolkit\n")
+
+    def publish_feature_only(self):
+        self._git("push", "origin", "HEAD:refs/heads/feature")
+        self._git("fetch", "origin", "feature")
 
     def make_unreachable_head(self):
         (self.repo / "README").write_text("unpushed\n")
@@ -178,6 +190,12 @@ class Fixture:
                 (run_dir / "run0-cells.csv").write_text("\n".join(lines) + "\n")
 
     def _make_fakes(self):
+        gh = self.bin / "gh"
+        gh.write_text('''#!/bin/sh
+[ "$1 $2 $3 $4" = 'api repos/example/campaign-toolkit --jq .default_branch' ] || exit 1
+printf 'main\\n'
+''')
+        gh.chmod(0o755)
         sbatch = self.bin / "fake-sbatch"
         sbatch.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
@@ -192,6 +210,8 @@ class Fixture:
             with (state / "sbatch_calls.jsonl").open("a") as handle:
                 handle.write(json.dumps({{"id": str(job_id), "argv": argv,
                                            "cwd": cwd, "smoke": is_smoke,
+                                           "python": os.environ.get("EVO2_PYTHON"),
+                                           "estimate": os.environ.get("EVO2_WALLTIME_ESTIMATE"),
                                            "observer_env": os.environ.get(
                                                "EVO2_RECORDER_TASKSET")}}) + "\\n")
             if is_smoke:
@@ -349,9 +369,23 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(3, done.returncode, done.stderr)
-        self.assertIn("not reachable from any pushed remote ref", done.stderr)
+        self.assertIn("not reachable from the default branch", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
         self.assertEqual("", done.stdout)
+
+    def test_feature_only_toolkit_pin_is_refused(self):
+        fixture = Fixture(self)
+        default = fixture._git("rev-parse", "HEAD").stdout.strip()
+        fixture.make_unreachable_head()
+        fixture.publish_feature_only()
+        feature = fixture._git("rev-parse", "refs/remotes/origin/feature").stdout.strip()
+        fixture._git("reset", "--hard", default)
+        requirements = fixture.repo / "requirements.txt"
+        requirements.write_text(requirements.read_text().replace(default, feature))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(3, done.returncode, done.stderr)
+        self.assertIn(f"pin={feature} branch=main: not reachable", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
 
     def test_walltime_shortage_prints_split_plan_and_stops_before_sbatch(self):
         fixture = Fixture(
@@ -560,6 +594,9 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("--chdir=" + str(fixture.repo / "work" / "small-mkl"), smoke["argv"])
         self.assertEqual("8-15", smoke["observer_env"])
         self.assertTrue((fixture.state / "toolkit_python_calls.log").exists())
+        for call in fixture.sbatch_calls():
+            self.assertEqual(str(fixture.toolkit_ok), call["python"])
+            self.assertIn(f"--time={call['estimate']}", call["argv"])
         # The grid definition has 32x32x32 gemm (work 32768) and 32 lu (work 1024):
         # linalg-small/lu/32 at 1T is the mechanically smallest cell.
         self.assertIn("--", smoke["argv"])

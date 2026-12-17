@@ -123,19 +123,32 @@ def _git_sha(repo: pathlib.Path, rev: str, name: str) -> str:
     return resolved.stdout.strip()
 
 
-def _require_reachable(repo: pathlib.Path, sha: str, rev: str, name: str) -> None:
+def _pin_command(argv: list[str], context: str) -> str:
     try:
-        contains = subprocess.run(
-            ["git", "-C", str(repo), "branch", "-r", "--contains", sha],
-            text=True, capture_output=True,
-        )
+        result = subprocess.run(argv, text=True, capture_output=True)
     except OSError as exc:
-        fail(EXIT_PIN, f"{name}: cannot run git branch in {repo}: {exc}")
-    refs = [line.strip() for line in contains.stdout.splitlines() if line.strip()]
-    if contains.returncode != 0 or not refs:
-        detail = contains.stderr.strip() or "no remote-tracking branch contains it"
-        fail(EXIT_PIN, f"{name}: {rev} ({sha}) is not reachable from any pushed remote ref "
-                       f"in {repo}: {detail}")
+        fail(EXIT_PIN, f"{context}: {exc}")
+    if result.returncode != 0:
+        fail(EXIT_PIN, f"{context}: {result.stderr.strip() or 'command failed'}")
+    return result.stdout.strip()
+
+
+def _require_reachable(repo: pathlib.Path, pin: str, url: str, name: str) -> None:
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url)
+    context = f"{name}: repo={url} pin={pin}"
+    if not match:
+        fail(EXIT_PIN, f"{context} branch=<unknown>: expected a GitHub repository URL")
+    branch = _pin_command(["gh", "api", f"repos/{match[1]}", "--jq", ".default_branch"],
+                          f"{context} branch=<unknown>: cannot read default branch")
+    git = ["git", "--no-replace-objects", "-C", str(repo)]
+    context += f" branch={branch or '<unknown>'}"
+    if not branch or branch == "null":
+        fail(EXIT_PIN, f"{context}: no default branch")
+    _pin_command(git + ["fetch", "--no-tags", url, branch], context)
+    if _pin_command(git + ["cat-file", "-t", pin], context) != "commit":
+        fail(EXIT_PIN, f"{context}: pin object is not a commit")
+    _pin_command(git + ["merge-base", "--is-ancestor", pin, "FETCH_HEAD"],
+                 f"{context}: not reachable from the default branch")
 
 
 def check_one_pin(check: dict, repo_root: pathlib.Path,
@@ -167,7 +180,9 @@ def check_one_pin(check: dict, repo_root: pathlib.Path,
             rev = "HEAD"
     else:
         fail(EXIT_USAGE, f"{name}: pin check needs 'rev' or 'pin_file'")
-    _require_reachable(repo, sha, rev, name)
+    url = _pin_command(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+                       f"{name}: repo={repo} pin={sha} branch=<unknown>: cannot read origin")
+    _require_reachable(repo, sha, url, name)
 
 
 def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
@@ -176,14 +191,26 @@ def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
         fail(EXIT_USAGE, "host profile library.pin_checks is empty")
     for check in checks:
         check_one_pin(check, repo_root)
+    requirements = repo_root / "requirements.txt"
+    if not requirements.is_file():
+        fail(EXIT_PIN, f"toolkit pin file not found: {requirements}")
+    pins = re.findall(r"^\s*(?:-e )?git\+(https://github\.com/[\w.-]+/[\w.-]+)"
+                      r"@([0-9a-f]{40})#egg=campaign-toolkit\s*$",
+                      requirements.read_text(), re.MULTILINE)
+    if len(pins) != 1:
+        fail(EXIT_PIN, f"expected one full campaign-toolkit Git pin in {requirements}")
+    url, pin = pins[0]
+    _require_reachable(repo_root, pin, url, "campaign-toolkit")
 
 
-def check_toolkit_import(profile: dict, repo_root: pathlib.Path) -> None:
+def check_toolkit_import(profile: dict, repo_root: pathlib.Path) -> str:
     """Fail closed unless the placement interpreter can import the pinned toolkit and resolve placement."""
     target_profile = profile.get("target_profile")
     if not target_profile:
         fail(EXIT_USAGE, "host profile target_profile is empty")
     python_cmd = command_list((profile.get("toolkit") or {}).get("python") or sys.executable)
+    if len(python_cmd) != 1 or not pathlib.Path(python_cmd[0]).is_absolute():
+        fail(EXIT_TOOLKIT, "toolkit.python must name one absolute interpreter path")
     probe = """\
 import sys
 from campaign_toolkit import allocation, descriptor
@@ -213,6 +240,7 @@ else:
     if not placement:
         fail(EXIT_TOOLKIT, f"campaign_toolkit import/placement gate printed no placement under "
                            f"{' '.join(python_cmd)}")
+    return python_cmd[0]
 
 
 def load_yaml(path: pathlib.Path, what: str) -> dict:
@@ -560,10 +588,8 @@ def submit_sbatch(profile: dict, named: dict,
     argv, cwd = build_sbatch_argv(profile, named, extra_script_args)
     if not pathlib.Path(cwd).is_dir():
         fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
-    env = None
-    if env_overrides:
-        env = dict(os.environ)
-        env.update(env_overrides)
+    env = {**os.environ, **(env_overrides or {}),
+           "EVO2_WALLTIME_ESTIMATE": str(named["walltime"])}
     try:
         result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
     except OSError as exc:
@@ -792,14 +818,14 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             fail(EXIT_USAGE, f"refusing ambient {name}={os.environ.get(str(name))!r}: "
                              f"it would redirect the job away from the checked checkout")
 
-    # 1. Pin reachability: every measured harness/pin commit must be on a pushed remote ref.
+    # 1. Every campaign pin must be reachable from its repository's default branch.
     check_pins(profile, repo_root)
 
     target_profile = profile.get("target_profile")
     if not target_profile:
         fail(EXIT_USAGE, "host profile target_profile is empty")
     # 1a. Placement resolution must run under an interpreter that can import the pinned toolkit.
-    check_toolkit_import(profile, repo_root)
+    job_env = {"EVO2_PYTHON": check_toolkit_import(profile, repo_root)}
     sb = profile.get("sbatch") or {}
     script = sb.get("script")
     if not script:
@@ -907,7 +933,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     smoke_record_dir = pathlib.Path(record_template.format(
         checkout=smoke_job["checkout"], target_profile=target_profile,
         suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
-    smoke_env: dict[str, str] = {}
+    smoke_env = dict(job_env)
     observer_env = (profile.get("smoke") or {}).get("observer_env")
     if observer_env:
         observer = smoke_observer_cpus(profile, repo_root, target_profile,
@@ -951,7 +977,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         dependency = f"afterok:{previous_id}" if previous_id else None
         if dependency:
             named["dependency"] = dependency
-        job_id = submit_sbatch(profile, named)
+        job_id = submit_sbatch(profile, named, env_overrides=job_env)
         previous_id = job_id
         job["job_id"] = job_id
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
