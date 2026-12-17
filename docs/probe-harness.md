@@ -66,7 +66,7 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **11 grids** are wired:
+  records for this grid end-to-end today. Currently **12 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
@@ -79,12 +79,13 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   - `T1c-team-contention.yaml` (`probe: team-sync-contention`, entrypoint `scripts/probe_t1c.py`, binary `probe_t1c`)
   - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
   - `D-driver-constants.yaml` (`probe: driver-block-sweep`, entrypoint `scripts/probe_d.py`, binary `probe_d`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **12 classes**
-  (`K1`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending (`K1` has a wired
-  entrypoint `scripts/probe_k1.py` but declares `producer.requires: [slurm_job_id]`, so it stays
-  pending while its only declared profile is non-Slurm; the other 11 depend on upstream
-  kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs`; their
-  `producer.tracking_issue` is the follow-up #290 (split from #281), umbrella #273).
+  - `K1-register-tile.yaml` (`probe: microkernel-register-tile`, entrypoint `scripts/probe_k1.py`, binary `probe_k1`; declares `producer.requires: [slurm_job_id]`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **11 classes**
+  (`K2`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending because the upstream
+  kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing at the
+  pinned revision. `B1-cache-blocking` tracks `tensor4all/t4a-private-gemm-x86#41` and
+  `T4-placement` tracks `tensor4all/colmat-next-rs#79`; the other nine have no matching upstream
+  issue and keep the follow-up #290 (split from #281), umbrella #273.
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
@@ -124,8 +125,9 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
 
 ## K1 producer (`scripts/probe_k1.py`)
 
-K1 declares `producer.requires: [slurm_job_id]` because timing requires a valid `SLURM_JOB_ID`,
-so the grid remains pending while its only declared profile (`evo2-zen5-16c-smt-off`) is non-Slurm.
+K1 is wired with `producer.requires: [slurm_job_id]` because timing requires a valid
+`SLURM_JOB_ID`; the grid's default profile (`evo2-zen5-16c-smt-off`) is non-Slurm, so a timed run
+needs a Slurm profile/job allocation.
 
 `scripts/probe_k1.py` expands `benchmarks/probes/K1-register-tile.yaml`, runs `fbench`'s
 `probe_k1` binary (built with `--locked` and the default compiler target, no `-C target-cpu`),

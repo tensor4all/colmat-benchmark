@@ -1710,7 +1710,11 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 wired_ids.add(g["id"])
             else:
                 pending_ids.add(g["id"])
-                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#290")
+                expected_tracking = {
+                    "B1-cache-blocking": "tensor4all/t4a-private-gemm-x86#41",
+                    "T4-placement": "tensor4all/colmat-next-rs#79",
+                }.get(g["id"], "tensor4all/colmat-benchmark#290")
+                self.assertEqual(g["producer"]["tracking_issue"], expected_tracking)
         self.assertEqual(
             wired_ids,
             {
@@ -1723,11 +1727,13 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 "T1c-team-contention",
                 "T4p-placement-policy",
                 "D-driver-constants",
+                "K1-register-tile",
             },
         )
-        self.assertEqual(len(pending_ids), 12)
+        self.assertEqual(len(pending_ids), 11)
         k1 = probe_grid.load_probe_grid(PROBES_DIR / "K1-register-tile.yaml")
-        self.assertIn(k1["id"], pending_ids)
+        self.assertNotIn(k1["id"], pending_ids)
+        self.assertEqual(k1["producer"]["status"], "wired")
         self.assertEqual(k1["producer"]["requires"], ["slurm_job_id"])
         self.assertEqual(k1["producer"]["entrypoint"], "scripts/probe_k1.py")
 
