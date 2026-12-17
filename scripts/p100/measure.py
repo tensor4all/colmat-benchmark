@@ -301,7 +301,11 @@ def cmd_tcontract_159(a) -> int:
     repo = pathlib.Path(a.repo).resolve()
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    main_rs = repo / "experiments/faer-limit-sweep/src/main.rs"
+    # Keep the disposable measurement checkout at the pinned HEAD before patching.
+    subprocess.run(["git", "-C", str(repo), "checkout", "--",
+                    "experiments/faer-limit-sweep"], check=True)
+    exp = repo / "experiments/faer-limit-sweep"
+    main_rs = exp / "src/main.rs"
     orig = main_rs.read_text()
     start = orig.index("fn cases() -> Vec<Case> {")
     end = orig.index("// ---------------------------------------------------------------------------\n// Shapes, data, oracle")
@@ -323,9 +327,87 @@ def cmd_tcontract_159(a) -> int:
             dispatch::<C64>(
                 case, mode, threads, exec, arms, reps, prime_ms, timing, rows, checks,
             );""")
+    # The experiment predates the threadteam Pool / &mut Exec API (tcontract 0.22).
+    patched = patched.replace("exec: &Exec<'_>,", "exec: &mut Exec<'_>,")
+    patched = patched.replace("""    if threads == 1 {
+        let exec = Exec::serial();
+        run_all(
+            &cases,
+            threads,
+            &exec,
+            &arms,
+            reps,
+            prime_ms,
+            timing,
+            &mut rows,
+            &mut checks,
+        );
+    } else {
+        let tp = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("the host pool builds");
+        assert_eq!(tp.current_num_threads(), threads, "pool width");
+        let pool = Pool::borrow(&tp);
+        let exec = Exec::rayon(&pool);
+        assert_eq!(exec.budget(), threads, "exec budget");
+        run_all(
+            &cases,
+            threads,
+            &exec,
+            &arms,
+            reps,
+            prime_ms,
+            timing,
+            &mut rows,
+            &mut checks,
+        );
+    }""", """    if threads == 1 {
+        let mut exec = Exec::serial();
+        run_all(
+            &cases,
+            threads,
+            &mut exec,
+            &arms,
+            reps,
+            prime_ms,
+            timing,
+            &mut rows,
+            &mut checks,
+        );
+    } else {
+        let tp = threadteam::Pool::builder()
+            .threads(threads)
+            .build()
+            .expect("the host pool builds");
+        assert_eq!(tp.width().get(), threads, "pool width");
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, threads).expect("the exec builds");
+        assert_eq!(exec.budget(), threads, "exec budget");
+        run_all(
+            &cases,
+            threads,
+            &mut exec,
+            &arms,
+            reps,
+            prime_ms,
+            timing,
+            &mut rows,
+            &mut checks,
+        );
+    }""")
     if patched == orig:
         raise SystemExit("tcontract patch did not change main.rs")
     main_rs.write_text(patched)
+    cargo_toml = exp / "Cargo.toml"
+    ct = cargo_toml.read_text()
+    ct = ct.replace('rayon = "1.10"', 'threadteam = "0.6"')
+    ct = ct.replace('strided-view = { git = "https://github.com/tensor4all/strided-rs.git", rev = "12ff2de906f4d894a4329f7dbf195b0f874f846e", version = "=0.4.6" }',
+                    'strided-view = "0.18.0"')
+    cargo_toml.write_text(ct)
+    lock = exp / "Cargo.lock"
+    if lock.exists():
+        lock.unlink()
     diff = subprocess.run(["git", "-C", str(repo), "diff"], text=True, capture_output=True).stdout
     (out / "tcontract-filter.patch").write_text(diff)
     env = os.environ.copy()
