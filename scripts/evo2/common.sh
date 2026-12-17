@@ -624,11 +624,12 @@ evo2_run_job() {
 
     local host_root=${EVO2_HOST_ROOT:-/}
     local python_bin=${EVO2_PYTHON:-python3}
-    echo "evo2 walltime estimate: ${EVO2_WALLTIME_ESTIMATE:-<not supplied>}"
 
     # Log the sourced common.sh path and every effective override/test hook on line 1 so any
     # non-default setting is always visible in the job log (pass or fail).
     echo "evo2 job init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_SCRIPTS_DIR=${EVO2_SCRIPTS_DIR:-<unset>} EVO2_HOST_ROOT=$host_root EVO2_IDLE_CPUS_SCRIPT=${EVO2_IDLE_CPUS_SCRIPT:-<default>} EVO2_IDLE_RETRIES=${EVO2_IDLE_RETRIES:-<default>} EVO2_PROFILE=${EVO2_PROFILE:-<auto>} EVO2_TIME_LIMIT=${EVO2_TIME_LIMIT:-<unset>} EVO2_DISABLE_SQUEUE=${EVO2_DISABLE_SQUEUE:-0} EVO2_PYTHON=$python_bin EVO2_BUILD_TIMEOUT=${EVO2_BUILD_TIMEOUT:-<default>} EVO2_CHECKOUT=${EVO2_CHECKOUT:-<auto>} EVO2_WORK_ROOT=${EVO2_WORK_ROOT:-<unset>} EVO2_EVIDENCE_ROOT=${EVO2_EVIDENCE_ROOT:-<default>} EVO2_FORK_CHECKOUT=${EVO2_FORK_CHECKOUT:-<default>} EVO2_UPSTREAM_CHECKOUT=${EVO2_UPSTREAM_CHECKOUT:-<default>} EVO2_RECORDER_TASKSET=${EVO2_RECORDER_TASKSET:-<unset>}"
+
+    echo "evo2 walltime estimate: ${EVO2_WALLTIME_ESTIMATE:-<not supplied>}"
 
     # 1. Fail-closed preflight checks before touching build or recorder.
     evo2_parse_args "$mode" "$@"

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import importlib
 import json
 import math
@@ -24,6 +25,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -152,7 +154,7 @@ def _require_reachable(repo: pathlib.Path, pin: str, url: str, name: str) -> Non
 
 
 def check_one_pin(check: dict, repo_root: pathlib.Path,
-                  placeholders: dict[str, str] | None = None) -> None:
+                  placeholders: dict[str, str] | None = None) -> str:
     placeholders = {"repo_root": str(repo_root), **(placeholders or {})}
     name = _template(check.get("name", "pin"), placeholders)
     repo = resolve_path(_template(check.get("repo", "."), placeholders), repo_root)
@@ -183,14 +185,14 @@ def check_one_pin(check: dict, repo_root: pathlib.Path,
     url = _pin_command(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
                        f"{name}: repo={repo} pin={sha} branch=<unknown>: cannot read origin")
     _require_reachable(repo, sha, url, name)
+    return sha
 
 
-def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
+def check_pins(profile: dict, repo_root: pathlib.Path) -> list[str]:
     checks = (profile.get("library") or {}).get("pin_checks") or []
     if not checks:
         fail(EXIT_USAGE, "host profile library.pin_checks is empty")
-    for check in checks:
-        check_one_pin(check, repo_root)
+    resolved = [check_one_pin(check, repo_root) for check in checks]
     requirements = repo_root / "requirements.txt"
     if not requirements.is_file():
         fail(EXIT_PIN, f"toolkit pin file not found: {requirements}")
@@ -201,9 +203,10 @@ def check_pins(profile: dict, repo_root: pathlib.Path) -> None:
         fail(EXIT_PIN, f"expected one full campaign-toolkit Git pin in {requirements}")
     url, pin = pins[0]
     _require_reachable(repo_root, pin, url, "campaign-toolkit")
+    return [*resolved, pin]
 
 
-def check_toolkit_import(profile: dict, repo_root: pathlib.Path) -> str:
+def check_toolkit_import(profile: dict, repo_root: pathlib.Path) -> tuple[str, str]:
     """Fail closed unless the placement interpreter can import the pinned toolkit and resolve placement."""
     target_profile = profile.get("target_profile")
     if not target_profile:
@@ -240,7 +243,7 @@ else:
     if not placement:
         fail(EXIT_TOOLKIT, f"campaign_toolkit import/placement gate printed no placement under "
                            f"{' '.join(python_cmd)}")
-    return python_cmd[0]
+    return python_cmd[0], placement
 
 
 def load_yaml(path: pathlib.Path, what: str) -> dict:
@@ -383,7 +386,8 @@ def parse_shape(row: dict) -> str:
 
 
 def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, vendor: str,
-                          grid_candidates: list[dict], expected_engines: list[str]) -> list[dict]:
+                          grid_candidates: list[dict], expected_engines: list[str]
+                          ) -> tuple[list[dict], list[str]]:
     record_cfg = profile.get("record_dir") or {}
     history = resolve_path(record_cfg.get("history", "data/results"), repo_root)
     target_profile = profile["target_profile"]
@@ -443,6 +447,11 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                             row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
                     engine = row.get("row", "")
                     status = row.get("status", "")
+                    if unit not in units:
+                        units[unit] = dict(zip(
+                            ("regime", "family", "shape", "dtype", "order", "threads"), unit),
+                            seconds=0.0, seq=seq)
+                        seq += 1
                     if status == "skipped":
                         seen_cells.add((unit, engine))
                         seen_units.add(unit)
@@ -461,13 +470,6 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                     seen_cells.add((unit, engine))
                     seen_units.add(unit)
                     cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
-                    if unit not in units:
-                        units[unit] = {
-                            "regime": unit[0], "family": unit[1], "shape": unit[2],
-                            "dtype": unit[3], "order": unit[4], "threads": unit[5],
-                            "seconds": 0.0, "seq": seq,
-                        }
-                        seq += 1
                     units[unit]["seconds"] += cell_sec
                 if error:
                     break
@@ -494,7 +496,10 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         for candidate in grid_candidates:
             order.setdefault(candidate["regime"], len(order))
         cells.sort(key=lambda c: (order.get(c["regime"], len(order)), c["seq"]))
-        return cells
+        evidence = [str(run_yaml), hashlib.sha256(run_yaml.read_bytes()).hexdigest()]
+        evidence.extend(hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
+                        for name in selected)
+        return cells, evidence
     fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                         f"no usable record covers the production grid; newest: {last_reason}")
 
@@ -816,6 +821,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="vendor arm, comma separated, or 'all'")
     parser.add_argument("--dry-run", action="store_true",
                         help="check pins, placement and walltime; never submit even the smoke")
+    parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True,
+                        help="write on successful dry run; require a match before submission")
     args = parser.parse_args(argv)
     suites = normalize_selection(args.suite, allowed_suites, "suite")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
@@ -828,13 +835,14 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                              f"it would redirect the job away from the checked checkout")
 
     # 1. Every campaign pin must be reachable from its repository's default branch.
-    check_pins(profile, repo_root)
+    pins = check_pins(profile, repo_root)
 
     target_profile = profile.get("target_profile")
     if not target_profile:
         fail(EXIT_USAGE, "host profile target_profile is empty")
     # 1a. Placement resolution must run under an interpreter that can import the pinned toolkit.
-    job_env = {"EVO2_PYTHON": check_toolkit_import(profile, repo_root)}
+    interpreter, placement = check_toolkit_import(profile, repo_root)
+    job_env = {"EVO2_PYTHON": interpreter}
     sb = profile.get("sbatch") or {}
     script = sb.get("script")
     if not script:
@@ -886,15 +894,16 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             "cell": job["cell"], "vendor": job["vendor"], "suite": job["suite"],
         }
         for check in (profile.get("library") or {}).get("job_pin_checks") or []:
-            check_one_pin(check, repo_root, placeholders)
+            pins.append(check_one_pin(check, repo_root, placeholders))
 
     # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
     shortage_plans: list[str] = []
     for job in jobs:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
-        cells = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
-                                      grid["candidates"], grid.get("engines") or [])
+        cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
+                                                grid["candidates"], grid.get("engines") or [])
+        job["timing_evidence"] = evidence
         raw = sum(c["seconds"] for c in cells)
         need = required_walltime_sec(profile, raw)
         job["walltime"] = format_duration(need)
@@ -909,8 +918,10 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                             f"nothing submitted")
 
     # Validate every production job's static required arguments before smoke submission.
-    for job in jobs:
-        build_sbatch_argv(profile, job["named"])
+    production_argv = [build_sbatch_argv(profile, job["named"]) for job in jobs]
+    for _, cwd in production_argv:
+        if not pathlib.Path(cwd).is_dir():
+            fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
 
     # 3. Carve the smoke cell mechanically from the requested grid definition.
     smoke_job, smoke_cell = select_smoke(
@@ -937,7 +948,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         "--threads", smoke_cell["threads"],
     ]
     passthrough.extend(str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", []))
-    build_sbatch_argv(profile, smoke_named, passthrough)
+    smoke_argv = build_sbatch_argv(profile, smoke_named, passthrough)
 
     record_template = (profile.get("record_dir") or {}).get("job_template")
     if not record_template:
@@ -953,11 +964,36 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         if observer:
             smoke_env[str(observer_env)] = observer
 
+    receipt = args.dry_run_receipt
+    inherited = {key: value for key, value in os.environ.items()
+                 if key.startswith(("EVO2_", "PINNED_", "FBENCH_", "MKL", "AOCL",
+                                    "OPENBLAS", "SBATCH_", "LD_", "PYTHON"))
+                 or key in {"PATH", "BENCHMARK_ALLOW_BUSY_HOST"}}
+    plan = [str(repo_root), profile, pins, placement, suite_state, jobs, production_argv,
+            smoke_argv, str(smoke_record_dir), inherited, job_env, smoke_env]
+    fingerprint = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() + "\n"
     if args.dry_run:
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, delete=False) as handle:
+                temp = pathlib.Path(handle.name)
+                handle.write(fingerprint)
+            temp.replace(receipt)
+        except OSError as exc:
+            fail(EXIT_USAGE, f"cannot write dry-run receipt {receipt}: {exc}")
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
         print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
         for job in jobs:
             print(f"dry_run suite={job['suite']} vendor={job['vendor']} walltime={job['walltime']}")
         return EXIT_OK
+    try:
+        matches = receipt.read_bytes() == fingerprint.encode()
+    except OSError:
+        matches = False
+    if not matches:
+        fail(EXIT_USAGE, f"no matching passing dry-run receipt at {receipt}; run with --dry-run first")
     before = list_run_yamls(smoke_record_dir)
 
     smoke_id = submit_sbatch(profile, smoke_named, passthrough,

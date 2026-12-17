@@ -347,7 +347,14 @@ printf 'main\\n'
             (self.repo / "work" / f"{cell}-{vendor}").mkdir(parents=True, exist_ok=True)
 
     def submit(self, *args):
-        return run_cmd([sys.executable, str(SUBMIT), *args], self.root, env=self.env)
+        return run_cmd([sys.executable, str(SUBMIT), "--dry-run-receipt",
+                        str(self.root / "receipt"), *args], self.root, env=self.env)
+
+    def submit_after_dry_run(self, *args):
+        dry = self.submit(*args, "--dry-run")
+        if dry.returncode or self.sbatch_calls():
+            raise AssertionError(f"dry run failed or submitted: {dry.stderr}")
+        return self.submit(*args)
 
     def sbatch_calls(self):
         path = self.state / "sbatch_calls.jsonl"
@@ -399,7 +406,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(4, done.returncode, done.stderr)
         plans = [dict(field.split("=", 1) for field in line.split()[1:])
                  for line in done.stdout.splitlines() if line.startswith("split_plan ")]
-        self.assertGreaterEqual(len(plans), 2)
+        self.assertEqual(["00:04:02"] * 10 + ["00:03:15"],
+                         [plan["walltime"] for plan in plans])
         kept = [json.loads(plan["keep"]) for plan in plans]
         all_kept = [cell for chunk in kept for cell in chunk]
         expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
@@ -412,7 +420,6 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         for i, plan in enumerate(plans):
             self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
                              json.loads(plan["defer"]))
-            self.assertLessEqual(plan["walltime"], "00:04:10")
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_individually_over_limit_cell_refuses_before_sbatch(self):
@@ -422,7 +429,9 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(4, done.returncode)
-        self.assertRegex(done.stderr, r"colmat-kernels/mkl cell \S+ alone requires .* partition maximum 00:01:41")
+        self.assertIn("colmat-kernels/mkl cell linalg-small/lu/128/f64/c/1T alone requires "
+                      "00:02:28, exceeding the partition maximum 00:01:41", done.stderr)
+        self.assertNotIn("OVER_MAX", done.stdout + done.stderr)
         self.assertNotIn("split_plan", done.stdout)
         self.assertEqual([], fixture.sbatch_calls())
 
@@ -454,7 +463,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
     def test_validator_failure_blocks_production_submission(self):
         fixture = Fixture(self, validator_rc=1)
         fixture.create_checkouts(("small", "mkl"))
-        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(6, done.returncode, done.stderr)
         self.assertIn("smoke job 500", done.stderr)
         self.assertIn("synthetic validator failure", done.stderr)
@@ -467,7 +476,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
     def test_failed_smoke_job_blocks_production_submission(self):
         fixture = Fixture(self, sacct_state="FAILED", sacct_exit="1:0")
         fixture.create_checkouts(("small", "mkl"))
-        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(5, done.returncode, done.stderr)
         self.assertIn("smoke job 500", done.stderr)
         self.assertIn("ended in state 'FAILED'", done.stderr)
@@ -500,7 +509,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             "per_item_us,status,note,samples_ms\n"
             "linalg-small,lu,f64,c,32,32,,1,colmat,4,1.0,1000,\"ok\",,\"[1,1,1,1,1]\"\n"
         )
-        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(2, len(fixture.sbatch_calls()))
 
@@ -535,7 +544,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                                  "--cell", "small")
         self.assertEqual(2, refused.returncode, refused.stderr)
         self.assertEqual([], fixture.sbatch_calls())
-        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
         smoke = fixture.sbatch_calls()[0]
         tail = smoke["argv"][smoke["argv"].index("--") + 1:]
@@ -597,10 +606,51 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("dry_run smoke=", done.stdout)
         self.assertEqual([], fixture.sbatch_calls())
 
+    def test_submit_requires_matching_dry_run_receipt(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
+        args = ("--suite", "colmat-kernels", "--vendor")
+        missing = fixture.submit(*args, "mkl")
+        self.assertEqual(2, missing.returncode, missing.stderr)
+        self.assertIn("no matching passing dry-run receipt", missing.stderr)
+        dry = fixture.submit(*args, "openblas", "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        wrong = fixture.submit(*args, "mkl")
+        self.assertEqual(2, wrong.returncode, wrong.stderr)
+        self.assertIn("no matching passing dry-run receipt", wrong.stderr)
+        dry = fixture.submit(*args, "mkl", "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        fixture.env["MKLROOT"] = "/different/mkl"
+        changed = fixture.submit(*args, "mkl")
+        self.assertEqual(2, changed.returncode, changed.stderr)
+        self.assertIn("no matching passing dry-run receipt", changed.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_split_retains_cell_whose_engines_all_skipped(self):
+        fixture = Fixture(self, total_ms=1000.0,
+                          walltime={"safety_factor": 1.0, "fixed_overhead_sec": 100,
+                                    "max_sec": 250, "round_up_sec": 1})
+        fixture.create_checkouts(("small", "mkl"))
+        csv_path = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" /
+                    "20260101T000000Z-mkl" / "run0-cells.csv")
+        prefix = "linalg-small,lu,c64,f,32,32,,1,"
+        rows = csv_path.read_text().splitlines()
+        csv_path.write_text("\n".join(
+            row.replace('"ok"', '"skipped"') if row.startswith(prefix) else row
+            for row in rows) + "\n")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(4, done.returncode, done.stderr)
+        kept = [cell for line in done.stdout.splitlines() if line.startswith("split_plan ")
+                for cell in json.loads(line.split(" keep=")[1].split(" defer=")[0])]
+        self.assertEqual(32, len(set(kept)))
+        self.assertIn("linalg-small/lu/32/c64/f/1T", kept)
+        self.assertIn("linalg-small/lu/32/c64/f/4T", kept)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
-        done = fixture.submit(
+        done = fixture.submit_after_dry_run(
             "--suite", "colmat-kernels",
             "--vendor", "mkl", "--vendor", "openblas",
         )

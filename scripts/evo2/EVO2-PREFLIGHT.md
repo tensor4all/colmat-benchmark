@@ -7,8 +7,8 @@ The same core takes an ohtaka host profile with a different grid, library pin li
 validator, Slurm query commands and record directory; the existing ohtaka scripts are untouched.
 
 ```sh
-scripts/submit/submit-evo2 --suite colmat-kernels --vendor mkl
-scripts/submit/submit-evo2 --suite all --vendor all
+scripts/submit/submit-evo2 --suite colmat-kernels --vendor mkl --dry-run-receipt "$HOME/evo2-preflight.receipt" --dry-run
+scripts/submit/submit-evo2 --suite colmat-kernels --vendor mkl --dry-run-receipt "$HOME/evo2-preflight.receipt"
 ```
 
 `--suite` and `--vendor` are required (comma-separated or repeated; `all` expands the host
@@ -21,8 +21,9 @@ definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>`
 
 Start with `--dry-run` using the intended suite and vendor selection. It runs the static
 preflight and prints estimated walltimes without submitting anything, including the smoke.
-A successful dry run does not authorize production; run without `--dry-run` to execute
-and validate the smoke before submitting measurements.
+A successful dry run writes the receipt. Submission repeats preflight and refuses to call
+`sbatch` unless the receipt matches the resolved plan and pins. The receipt does not replace
+smoke accounting or output validation; both must pass before production.
 
 Every row runs in this order. Any failure exits non-zero immediately and no later `sbatch` runs.
 
@@ -84,20 +85,26 @@ full boundary identity:
 split_plan suite=<suite> vendor=<vendor> job=<n> cells=<n> walltime=<HH:MM:SS> keep=<JSON array> defer=<JSON array>
 ```
 
-and exits `4` without submitting. A single unit that cannot fit is marked `OVER_MAX`. Missing or
-incomplete records, or records with no positive timed rows, also exit `4` and print
-`cannot estimate walltime`.
+and exits `4` without submitting. `keep` lists the exact cells in this chunk (including
+all-skipped cells at zero estimated cost); `defer` lists the cells still to assign after it.
+A cell that alone exceeds the cap is refused with its identity, required time, and cap, without
+emitting a chunk. Missing or incomplete records, or records without positive timed rows,
+also exit `4` and print `cannot estimate walltime`.
 
-`keep` lists the exact cells in this chunk; `defer` lists the cells still to assign after it.
-A cell that alone exceeds the partition maximum is rejected with its identity and required time.
-Plans are diagnostic: the pinned recorder cannot express arbitrary tuple subsets or record their coverage.
+Plans are diagnostic only. Split-chunk submission with distinct job, log, and result paths
+and `afterok` chaining is not implemented. The pinned campaign-toolkit lacks an exact cell
+selector over `(regime, family, shape, dtype, order, threads)` for arbitrary subsets.
+
+No live evo2 smoke was run: the previously attempted pin `a7fa1245` was not reachable from
+campaign-toolkit `main`. That blocked attempt is distinct from this head's `requirements.txt`
+toolkit pin. The rows are fixture evidence only.
 
 ## Exit codes
 
 | code | meaning |
 | --- | --- |
 | `0` | smoke passed validation and all production jobs were submitted |
-| `2` | usage / missing required argument / invalid host profile or grid |
+| `2` | usage / missing required argument / missing or mismatched dry-run receipt / invalid host profile or grid |
 | `3` | harness or pin is not a commit reachable from the freshly fetched default branch, or its repository/default branch cannot be verified |
 | `4` | walltime cannot be estimated from records, or exceeds the partition maximum (split plan printed) |
 | `5` | smoke job failed accounting (`FAILED`, timeout, non-zero exit, accounting error) |
@@ -118,6 +125,11 @@ directory (no real Slurm, no allocation, no network):
 | `test_missing_campaign_toolkit_import_stops_before_sbatch` | toolkit import/placement gate fails -> exit `8`, no sbatch |
 | `test_smoke_cell_is_derived_from_grid_and_cli_cell_is_refused` | no `--cell` CLI option; smoke filters are the derived minimal cell and recorder gets observer pin |
 | `test_walltime_shortage_prints_split_plan_and_stops_before_sbatch` | estimated walltime over max -> full-identity `split_plan` lines, exit `4`, no sbatch |
+| `test_individually_over_limit_cell_refuses_before_sbatch` | exact cell, required time and cap; no pseudo-chunk or sbatch |
+| `test_split_retains_cell_whose_engines_all_skipped` | all-skipped cells still appear in the split plan |
+| `test_feature_only_toolkit_pin_is_refused` | a feature-branch-only toolkit pin does not pass |
+| `test_dry_run_never_submits_even_smoke` | successful dry run calls no sbatch |
+| `test_submit_requires_matching_dry_run_receipt` | missing or mismatched receipt calls no sbatch |
 | `test_missing_records_stops_before_sbatch` | no record to estimate from -> exit `4`, no sbatch |
 | `test_newer_partial_record_falls_back_to_complete_record` | newer partial smoke record skipped, older complete record used -> success |
 | `test_record_missing_production_engine_stops_before_sbatch` | record omits a production engine -> exit `4`, no sbatch |
@@ -130,12 +142,12 @@ directory (no real Slurm, no allocation, no network):
 Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 `tests/test_evo2_sbatch.py`, and the other repository test suites.
 
-## Tests and local gates run for this change
+## Local verification commands
 
-- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (14 tests, all pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (19 offline tests)
 - `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, 36 tests pass)
-- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (60 tests pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (focused regression suite)
 - `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`
 - `bash -n scripts/evo2/run.sbatch scripts/evo2/common.sh`
 - `git diff --check`
-- The full `python3 -m unittest discover -s tests -v` gate is left to CI (a local run hit its 420 s timeout in pre-existing slow publication tests; no new-file failure appeared before the timeout).
+- Full `python3 -m unittest discover -s tests -v` is left to CI.
