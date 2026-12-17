@@ -674,7 +674,8 @@ class LandingPageTest(unittest.TestCase):
             self.assertIn(f"{m['arch']} (vs {gen_site._vendors(m['compared'])}", headline)
         # the denominator is the 13 families the machines recorded, not the 9 any machine compared
         self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 13 families compared)', headline)
-        self.assertIn('Intel Cascade Lake (vs MKL, 4 of 13 families compared)', headline)
+        fat_families = len(self.machines['ohtaka-fat']['families'])
+        self.assertIn(f'Intel Cascade Lake (vs MKL, {fat_families} of 13 families compared)', headline)
         self.assertIn('<code>lu</code>', headline)
         # the subline states the cell rule comparable() applies: every dimension, not n alone
         self.assertIn('F order, f64/c64, every dimension &ge; 256 &middot;', self.index)
@@ -719,24 +720,23 @@ class LandingPageTest(unittest.TestCase):
         self.assertEqual(sorted({t for a in m['arms'] for t in a.manifest['threads']['counts']}), [16, 32, 60])
         ohtaka = self.index.split('<div class="tile" id="ohtaka-fat">', 1)[1].split('</div>\n', 1)[0]
         self.assertIn('vs MKL (OpenBLAS not measured)', ohtaka)      # AOCL is an AMD-host arm
-        self.assertIn('<b>4 of 13 families compared</b>', ohtaka)
-        self.assertIn('below the timing baseline', ohtaka)
+        fat_families = len(self.machines['ohtaka-fat']['families'])
+        self.assertIn(f'<b>{fat_families} of 13 families compared</b>', ohtaka)
         # the 112T row measures every core: it is listed with the machine and never counted
         self.assertIn('16&ndash;64 threads', ohtaka)
         self.assertIn('112T row measures every core', ohtaka)
-        # and the below-baseline margin is the page's own rule, not a footnote
-        self.assertIn('ratio beyond 1.10&times;', ohtaka)
 
     def test_a_full_node_row_is_listed_and_not_counted(self):
         m = self.machines['ohtaka-fat']
         self.assertEqual(m['os_shared'], [112])
         self.assertNotIn(112, m['threads'])
-        # no counted cell comes from the os-shared row, and the share counts 24 cells, not 32
-        counted = [c for f in m['families'].values() for c in f['cells']]
-        self.assertTrue(counted)
-        self.assertTrue(all(c['at'][3] != 112 for c in counted))
-        self.assertEqual(sum(c['win'] + c['tie'] + c['lose'] for c in m['families'].values()),
-                         len(counted))
+        # No matrix cell comes from the full-node row. Cells without a verdict also do not
+        # contribute to the win/tie/lose share.
+        cells = [c for f in m['families'].values() for c in f['cells']]
+        self.assertTrue(cells)
+        self.assertTrue(all(c['at'][3] != 112 for c in cells))
+        for result in ('win', 'tie', 'lose'):
+            self.assertEqual(m['total'][result], sum(c['result'] == result for c in cells))
         evo2 = self.machines[PUBLISHED]
         self.assertEqual(evo2['os_shared'], [16])
         self.assertNotIn(16, evo2['threads'])
@@ -746,8 +746,10 @@ class LandingPageTest(unittest.TestCase):
 
     def test_a_below_baseline_run_applies_the_campaign_margin(self):
         fm = gen_site.family_matrix
-        arms = self.machines['ohtaka-fat']['arms']
-        arm = next(a for a in arms if a.suite == 'faer-kernels-ohtaka-fat-factor')
+        # Use the legacy factor recording even after a newer pin replaces it on the front page.
+        suite = 'faer-kernels-ohtaka-fat-factor'
+        row = next(r for r in self.history if r['suite'] == suite and r.get('below_baseline'))
+        arm = fm.Arm({'suite': suite, 'vendor': 'mkl', 'profile': 'ohtaka-fat'}, row)
         at = ('cholesky', (2048, 2048, ''), 'f64', 16)
         # 1.0666x: inside 1.10, so the page's rule calls it a tie, though it clears the 5% band
         self.assertFalse(arm.verdict(at))
@@ -823,14 +825,12 @@ class LandingPageTest(unittest.TestCase):
             # evo2-zen5-16c-smt-off (7b9ad9af) also measured eig, so only householder_apply is dashed
             self.assertEqual(tds[2] == ('na', 'no vendor cell'), family == 'householder_apply', family)
             self.assertNotEqual(tds[2], ('na', 'not measured'), family)
-            # ohtaka-fat recorded gemm, lu, cholesky and qr_factor only
-            self.assertEqual(tds[5] == ('na', 'not measured'),
-                             family not in ('gemm', 'lu', 'cholesky', 'qr_factor'), family)
-            # ohtaka-cpu's recordings change as pages are published for it (older pin: those four;
-            # the small family at the current pin: more), so its "not measured" cells are the
-            # families none of its arms has a row of, read from the recorded rows (`Arm.recorded`)
-            recorded = {f for a in self.machines['ohtaka-cpu']['arms'] for f in a.recorded}
-            self.assertEqual(tds[3] == ('na', 'not measured'), family not in recorded, family)
+            # Ohtaka's recordings change with each publication: "not measured" means none
+            # of the arms at the displayed pin recorded the family.
+            for column, profile in ((3, 'ohtaka-cpu'), (5, 'ohtaka-fat')):
+                recorded = {f for a in self.machines[profile]['arms'] for f in a.recorded}
+                self.assertEqual(tds[column] == ('na', 'not measured'), family not in recorded,
+                                 (profile, family))
         self.assertIn('title="no vendor cell (recorded; no vendor row at the cells colmat recorded)"',
                       rows['full_piv_lu'])
         self.assertIn('no row inside the cell rule', rows['householder_apply'])
@@ -879,19 +879,15 @@ class LandingPageTest(unittest.TestCase):
         self.assertIsNone(point['counts'])
         self.assertEqual(point['why'], 'recorded below the timing baseline (priming 100 ms < 250 ms; 3 reps < 5)')
         self.assertEqual(fm.pin_point('a' * 40, '2026-11-01', counts)['counts'], counts)
-        # through across_pins: an arm's current pin that is below the baseline is not a point with a
-        # share (ohtaka-fat's runs of #101 are), and one that is not below it keeps its share
-        seen = set()
-        for m in self.machines.values():
-            across = fm.across_pins(self.history, [m])
-            for vendor, v in m['vendors'].items():
-                last = across[(m['profile'], vendor)][-1]
-                self.assertEqual(last['commit'], v['commit'])
-                if v['below_baseline']:
-                    self.assertIsNone(last['counts'], (m['profile'], vendor))
-                    self.assertIn('below the timing baseline', last['why'])
-                    seen.add(m['profile'])
-        self.assertIn('ohtaka-fat', seen)
+        # The old ohtaka-fat factor recording must still have no share as a historical point.
+        fat = self.machines['ohtaka-fat']
+        points = fm.across_pins(self.history, [fat])[('ohtaka-fat', 'mkl')]
+        legacy = next(p for p in points if 'faer-kernels-ohtaka-fat-factor' in p['suites'])
+        self.assertIsNone(legacy['counts'])
+        self.assertIn('below the timing baseline', legacy['why'])
+        current = points[-1]
+        self.assertEqual(current['commit'], fat['vendors']['mkl']['commit'])
+        self.assertEqual(current['counts'], fat['vendors']['mkl']['total'])
         # and a line with one share and one below-baseline pin is not drawn: still one share
         below = fm.pin_point('b' * 40, '2026-11-02', counts, ['priming 100 ms < 250 ms'])
         keep = fm.pin_point('c' * 40, '2026-11-20', counts)
