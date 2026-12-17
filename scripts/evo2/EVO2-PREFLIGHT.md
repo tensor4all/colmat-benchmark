@@ -1,0 +1,114 @@
+# evo2 preflight and submission gate
+
+`scripts/submit/submit-evo2` is the only entry point that submits evo2 measurements. It passes
+the evo2 host profile (`scripts/submit/hosts/evo2.json`) to the shared core
+`scripts/submit/preflight_core.py`; no benchmark code lives in the core or calls Slurm itself.
+The same core takes an ohtaka host profile with a different grid, library pin list, sbatch argv,
+validator, Slurm query commands and record directory; the existing ohtaka scripts are untouched.
+
+```sh
+scripts/submit/submit-evo2 --suite colmat-kernels --vendor mkl
+scripts/submit/submit-evo2 --suite all --vendor all
+```
+
+`--suite` and `--vendor` are required (comma-separated or repeated; `all` expands the host
+profile's list). There is no cell option: the smoke cell is selected mechanically from the grid
+definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>` and one
+`production_job_id=<id>` per production job; progress goes to stderr. A walltime shortage prints
+`split_plan ...` lines to stdout and stops before any `sbatch`.
+
+## Order of the automatic checks
+
+Every row runs in this order. Any failure exits non-zero immediately and no later `sbatch` runs.
+
+| # | check | what the script does automatically | failure exit |
+| --- | --- | --- | --- |
+| 0 | arguments / host profile | requires `--suite` and `--vendor`; requires every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
+| 1 | pin reachability | resolves `HEAD` (harness) and `pins/colmat.rev` (library checkout `extern/colmat`) to commits and runs `git branch -r --contains <sha>` in each repo; an unreachable SHA stops the run | `3` |
+| 2 | walltime estimate | reads the newest recorded run matching profile / suite / vendor under `record_dir.history`, sums per-cell times from its `run.csv` rows (`aa * (prime_ms/1000 + reps * total_ms/1000)`), adds the fixed overhead and safety factor, and checks the partition maximum. Missing records or insufficient headroom stop before any `sbatch` | `4` |
+| 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the minimum, and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime | `2` |
+| 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step) | `5` |
+| 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation | `6` |
+| 6 | production submission | submits every requested `(suite, vendor)` job with `--dependency=afterok:<smoke job id>` at `sbatch` time; each later production job adds all previous production job ids (`afterok:<smoke>:<job1>:...`). Never uses `scontrol update ... Dependency=`. Prints only the smoke and production job id lines on success | `7` |
+
+Smoke failure and production chaining are structural: the script waits for the smoke job, judges
+`COMPLETED`/exit 0, validates its output, and only then submits production jobs. `scontrol update`
+is never called by this script.
+
+## sbatch argv assembly
+
+The core builds the argv from named fields; `run.sbatch` is never invoked by hand, and a missing
+required named field exits `2` before `sbatch`. For evo2 the builder produces:
+
+```text
+sbatch --parsable --partition=bench --nodes=1 --ntasks=1 --cpus-per-task=16 --exclusive \
+  --chdir=<work_root>/<cell>-<vendor> --job-name=<prefix>[-smoke]-<cell>-<vendor> \
+  --time=<HH:MM:SS> [--dependency=afterok:<smoke>[:<previous>...]] \
+  scripts/evo2/run.sbatch <cell> <vendor> [-- <smoke grid filters>]
+```
+
+The smoke job uses the same base args, script, checkout, cell/vendor positional pair and builder;
+only the walltime, job-name suffix, absence of a dependency and the grid-filter passthrough
+differ. Production jobs add `--dependency=` at submit time. The script requires each requested
+checkout directory to exist before calling `sbatch` (fail-closed `2`).
+
+## Walltime estimate and split plan
+
+Records come from `record_dir.history` (default `data/results`). The newest matching `run.yaml`'s
+`run0-*.csv` rows supply per-cell times:
+
+```text
+cell_seconds = run_spec.aa * (timing_policy.minimum_untimed_priming_ms / 1000
+                              + len(samples_ms) * total_ms / 1000)
+required     = round_up(fixed_overhead_sec + safety_factor * sum(cell_seconds), round_up_sec)
+```
+
+Defaults in `scripts/submit/hosts/evo2.json`: `safety_factor=2.0`, `fixed_overhead_sec=3600`,
+`round_up_sec=300`, `max_sec=43200` (12 h), `smoke_sec=3600`. If `required > max_sec` the script
+greedily chunks the ordered grid cells into jobs that fit and prints one line per chunk:
+
+```text
+split_plan suite=<suite> vendor=<vendor> job=<n> boundary=<first cell>..<last cell> cells=<n> walltime=<HH:MM:SS>
+```
+
+and exits `4` without submitting. A single cell that cannot fit is marked `OVER_MAX`. Missing
+records, or records with no positive timed rows, also exit `4` and print
+`cannot estimate walltime`.
+
+## Exit codes
+
+| code | meaning |
+| --- | --- |
+| `0` | smoke passed validation and all production jobs were submitted |
+| `2` | usage / missing required argument / invalid host profile or grid |
+| `3` | harness or pin SHA is not reachable from a pushed remote ref (`git branch -r --contains`) |
+| `4` | walltime cannot be estimated from records, or exceeds the partition maximum (split plan printed) |
+| `5` | smoke job failed accounting (`FAILED`, timeout, non-zero exit, accounting error) |
+| `6` | smoke job COMPLETED but produced no new run or its output failed the validator |
+| `7` | `sbatch` failed or returned no/invalid job id |
+
+## Tests
+
+`tests/test_submit_evo2_preflight.py` fakes `sbatch`, `sacct` and the validator in a temporary
+directory (no real Slurm, no allocation, no network):
+
+| test | case |
+| --- | --- |
+| `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on a pushed remote ref -> exit `3`, no sbatch |
+| `test_walltime_shortage_prints_split_plan_and_stops_before_sbatch` | estimated walltime over max -> `split_plan` lines, exit `4`, no sbatch |
+| `test_missing_records_stops_before_sbatch` | no record to estimate from -> exit `4`, no sbatch |
+| `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
+| `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, no production sbatch |
+| `test_failed_smoke_job_blocks_production_submission` | smoke `FAILED` -> exit `5`, no production sbatch |
+| `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok` | auto-selected smallest grid cell; smoke id in production `--dependency=afterok:<id>`; production jobs chained afterok; same argv builder for smoke/production |
+
+Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
+`scripts/test_evo2_sbatch.py`, and the other repository test suites.
+
+## Tests and local gates run for this change
+
+- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (7 tests, all pass)
+- `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, all pass)
+- `python3 -m unittest discover -s tests -v` (whole repository suite; run in the PR preparation)
+- `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`
+- `bash -n scripts/evo2/run.sbatch scripts/evo2/common.sh`
