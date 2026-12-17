@@ -15,11 +15,17 @@ def reachable(repo: pathlib.Path, rev: str) -> tuple[bool, str]:
     sha = p.stdout.strip()
     d = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD"],
                        text=True, capture_output=True)
-    ref = d.stdout.strip() if d.returncode == 0 and d.stdout.strip() else "refs/remotes/origin/main"
-    anc = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, ref])
-    if anc.returncode != 0:
-        return False, f"{sha} is not reachable from {ref} in {repo}"
-    return True, sha
+    refs = [d.stdout.strip() if d.returncode == 0 and d.stdout.strip() else "refs/remotes/origin/main"]
+    upstream = subprocess.run(["git", "-C", str(repo), "rev-parse", "--symbolic-full-name", "@{upstream}"],
+                              text=True, capture_output=True)
+    if upstream.returncode == 0 and upstream.stdout.strip():
+        up = upstream.stdout.strip()
+        refs.append(up if up.startswith("refs/") else f"refs/remotes/{up}")
+    for ref in refs:
+        anc = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, ref])
+        if anc.returncode == 0:
+            return True, sha
+    return False, f"{sha} is not reachable from {', '.join(refs)} in {repo}"
 
 
 def main() -> int:
