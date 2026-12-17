@@ -397,10 +397,33 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(4, done.returncode, done.stderr)
-        self.assertIn("split_plan", done.stdout)
-        self.assertIn("boundary=", done.stdout)
-        self.assertIn("walltime=", done.stdout)
-        self.assertGreaterEqual(done.stdout.count("split_plan "), 2)
+        plans = [dict(field.split("=", 1) for field in line.split()[1:])
+                 for line in done.stdout.splitlines() if line.startswith("split_plan ")]
+        self.assertGreaterEqual(len(plans), 2)
+        kept = [json.loads(plan["keep"]) for plan in plans]
+        all_kept = [cell for chunk in kept for cell in chunk]
+        expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
+                    for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
+                                                   ("gemm-small", "gemm", ("64x64x64", "32x32x32")))
+                    for shape in shapes for dtype in ("f64", "c64")
+                    for order in ("c", "f") for threads in (1, 4)}
+        self.assertEqual(expected, set(all_kept))
+        self.assertEqual(len(expected), len(all_kept))
+        for i, plan in enumerate(plans):
+            self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
+                             json.loads(plan["defer"]))
+            self.assertLessEqual(plan["walltime"], "00:04:10")
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_individually_over_limit_cell_refuses_before_sbatch(self):
+        fixture = Fixture(self, total_ms=1000.0,
+                          walltime={"safety_factor": 1.0, "fixed_overhead_sec": 100,
+                                    "max_sec": 101, "round_up_sec": 1})
+        fixture.create_checkouts(("small", "mkl"))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(4, done.returncode)
+        self.assertRegex(done.stderr, r"colmat-kernels/mkl cell \S+ alone requires .* partition maximum 00:01:41")
+        self.assertNotIn("split_plan", done.stdout)
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_missing_records_stops_before_sbatch(self):

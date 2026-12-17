@@ -81,12 +81,16 @@ greedily chunks the ordered grid units into jobs that fit and prints one line pe
 full boundary identity:
 
 ```text
-split_plan suite=<suite> vendor=<vendor> job=<n> boundary=<first unit>..<last unit> cells=<n> walltime=<HH:MM:SS>
+split_plan suite=<suite> vendor=<vendor> job=<n> cells=<n> walltime=<HH:MM:SS> keep=<JSON array> defer=<JSON array>
 ```
 
 and exits `4` without submitting. A single unit that cannot fit is marked `OVER_MAX`. Missing or
 incomplete records, or records with no positive timed rows, also exit `4` and print
 `cannot estimate walltime`.
+
+`keep` lists the exact cells in this chunk; `defer` lists the cells still to assign after it.
+A cell that alone exceeds the partition maximum is rejected with its identity and required time.
+Plans are diagnostic: the pinned recorder cannot express arbitrary tuple subsets or record their coverage.
 
 ## Exit codes
 

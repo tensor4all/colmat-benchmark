@@ -515,6 +515,11 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
     current: list[dict] = []
     current_raw = 0.0
     for cell in cells:
+        single = required_walltime_sec(profile, cell["seconds"])
+        if single > max_sec:
+            fail(EXIT_WALLTIME, f"{suite}/{vendor} cell {cell_label(cell)} alone requires "
+                                f"{format_duration(single)}, exceeding the partition maximum "
+                                f"{format_duration(max_sec)}")
         trial_raw = current_raw + cell["seconds"]
         trial = required_walltime_sec(profile, trial_raw)
         if current and trial > max_sec:
@@ -526,15 +531,19 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
             current_raw = trial_raw
     if current:
         chunks.append(current)
+    offset = 0
     for index, chunk in enumerate(chunks, 1):
-        raw = sum(c["seconds"] for c in chunk)
-        need = required_walltime_sec(profile, raw)
-        boundary = f"{cell_label(chunk[0])}..{cell_label(chunk[-1])}"
-        over = " OVER_MAX" if need > max_sec else ""
+        need = required_walltime_sec(profile, sum(c["seconds"] for c in chunk))
+        end = offset + len(chunk)
+        kept = [cell_label(c) for c in chunk]
+        deferred = [cell_label(c) for c in cells[end:]]
         lines.append(
             f"split_plan suite={suite} vendor={vendor} job={index} "
-            f"boundary={boundary} cells={len(chunk)} walltime={format_duration(need)}{over}"
+            f"cells={len(chunk)} walltime={format_duration(need)} "
+            f"keep={json.dumps(kept, separators=(',', ':'))} "
+            f"defer={json.dumps(deferred, separators=(',', ':'))}"
         )
+        offset = end
     return lines
 
 
