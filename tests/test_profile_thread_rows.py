@@ -36,7 +36,7 @@ EXPECTED = {
         'evo2_threads': [1, 4, 8, 16],
         'evo2_cpu_sets': {
             'evo2-zen5-16c': ['1', '0-3', '0-7', '0-15'],
-            'evo2-zen5-16c-smt-off': ['4', '0-3', '0-7', '0-15'],
+            'evo2-zen5-16c-smt-off': ['8', '0-3', '0-7', '0-15'],
         },
     },
     'colmat-kernels-large': {
