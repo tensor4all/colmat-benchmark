@@ -13,15 +13,12 @@ def reachable(repo: pathlib.Path, rev: str) -> tuple[bool, str]:
     if p.returncode != 0:
         return False, f"{rev} does not resolve in {repo}"
     sha = p.stdout.strip()
-    b = subprocess.run(["git", "-C", str(repo), "branch", "-r", "--contains", sha],
+    d = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD"],
                        text=True, capture_output=True)
-    if b.returncode != 0 or "origin/HEAD ->" not in b.stdout and "origin/main" not in b.stdout:
-        # origin/HEAD may not be set in clones; accept explicit default branch from refs
-        d = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD"],
-                           text=True, capture_output=True)
-        default = d.stdout.strip().rsplit("/", 1)[-1] if d.returncode == 0 else "main"
-        if f"origin/{default}" not in b.stdout and f"origin/main" not in b.stdout:
-            return False, f"{sha} is not reachable from origin/main in {repo}"
+    ref = d.stdout.strip() if d.returncode == 0 and d.stdout.strip() else "refs/remotes/origin/main"
+    anc = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, ref])
+    if anc.returncode != 0:
+        return False, f"{sha} is not reachable from {ref} in {repo}"
     return True, sha
 
 
@@ -36,7 +33,7 @@ def main() -> int:
     ap.add_argument("--families")
     ap.add_argument("--shapes")
     ap.add_argument("--threads", default="1,4,8,16")
-    ap.add_argument("--sessions", type=int, default=1)
+    ap.add_argument("--sessions", type=int, default=3)
     a = ap.parse_args()
     # walltime HH:MM:SS <= 30m
     try:
@@ -48,16 +45,36 @@ def main() -> int:
     if not (0 < sec <= 1800):
         print(f"DRY-RUN FAIL: walltime {a.walltime} exceeds 30 minutes")
         return 2
+    if not a.repo.is_dir():
+        print(f"DRY-RUN FAIL: repo missing {a.repo}")
+        return 2
+    head = subprocess.run(["git", "-C", str(a.repo), "rev-parse", "HEAD"],
+                          text=True, capture_output=True).stdout.strip()
     ok, info = reachable(a.repo, a.rev)
     if not ok:
         print(f"DRY-RUN FAIL: {info}")
         return 3
+    if a.rev not in ("HEAD", head):
+        print(f"DRY-RUN FAIL: --rev {a.rev} does not equal checkout HEAD {head}")
+        return 3
+    bad_threads = [x for x in a.threads.split(",") if x not in ("1", "4", "8", "16")]
+    if bad_threads:
+        print(f"DRY-RUN FAIL: unsupported thread budget(s) {bad_threads}; expected subset of 1,4,8,16")
+        return 2
     if a.job == "colmat-fbench":
         if not a.upstream or not a.upstream.is_dir():
             print("DRY-RUN FAIL: upstream checkout missing")
             return 2
         if not a.families or not a.shapes:
             print("DRY-RUN FAIL: --families and --shapes are required")
+            return 2
+        try:
+            for sh in a.shapes.split(","):
+                parts = [int(p) for p in sh.split("x")]
+                if len(parts) not in (1, 2, 3) or any(p <= 0 for p in parts):
+                    raise ValueError
+        except ValueError:
+            print(f"DRY-RUN FAIL: invalid shape list {a.shapes}")
             return 2
         oks, ups = reachable(a.upstream, "HEAD")
         if not oks:
@@ -70,9 +87,6 @@ def main() -> int:
     else:
         plan = {"job": a.job, "rev": info, "threads": a.threads, "sessions": a.sessions,
                 "out": str(a.out)}
-    if not a.repo.is_dir():
-        print(f"DRY-RUN FAIL: repo missing {a.repo}")
-        return 2
     plan["walltime"] = a.walltime
     plan["note"] = "dry-run only: no build or timing performed"
     print(json.dumps(plan, indent=2))

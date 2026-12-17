@@ -23,7 +23,6 @@ import time
 THREAD_CPUS = {1: "0", 4: "0-3", 8: "0-7", 16: "0-15"}
 OBSERVER = {1: "8-15", 4: "8-15", 8: "8-15", 16: None}
 CPU_ROOT = pathlib.Path("/sys/devices/system/cpu")
-SYS_CLK = 50_000_000  # 50 ms
 ORIG_AFFINITY = sorted(os.sched_getaffinity(0))
 ALLOC_NPROC = len(ORIG_AFFINITY)
 
@@ -97,15 +96,12 @@ class FreqSampler:
 
 
 def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[str, str] | None = None,
-                harness: pathlib.Path | None = None) -> tuple[int, dict]:
+                harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None) -> tuple[int, dict]:
     """Run cmd through benchmarks/scripts/pinned.sh on cpus, sampling MHz + nproc."""
     cpus_l = parse_cpus(cpus)
-    obs = None
-    # Keep the orchestrator off measured CPUs when the machine has an observer set.
-    ms = cpus_l
-    if len(cpus_l) < 16:
-        free = [c for c in range(16) if c not in set(ms)]
-        obs = free
+    threads = len(cpus_l)
+    # Keep the orchestrator off the measured L3 domain when the profile has an observer row.
+    obs = parse_cpus(OBSERVER[threads]) if OBSERVER.get(threads) else None
     set_affinity(obs)
     env = os.environ.copy()
     if env_extra:
@@ -114,6 +110,8 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[st
     env.setdefault("PINNED_RETRIES", "3")
     env.setdefault("PINNED_WAIT", "30")
     env.setdefault("PINNED_EVIDENCE_DIR", str(log.parent / "failed-evidence"))
+    if pinned_csv is not None:
+        env["PINNED_CSV"] = str(pinned_csv)
     pinned = (harness or pathlib.Path(__file__).resolve().parents[2]) / "benchmarks/scripts/pinned.sh"
     args = ["bash", str(pinned), cpus, "--", *cmd]
     with FreqSampler(cpus_l) as fs:
@@ -128,7 +126,7 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[st
 
 
 def shell_source(var_file: pathlib.Path, names: list[str]) -> dict[str, str]:
-    script = f"set -a; source {shlex.quote(str(var_file))}; " + " ".join(
+    script = f"set -a; source {shlex.quote(str(var_file))}; " + "; ".join(
         f"printf '%s\\t%s\\n' {n} \"${{{n}:-}}\"" for n in names)
     out = subprocess.check_output(["bash", "-c", script], text=True)
     res = {}
@@ -196,7 +194,8 @@ def cmd_colmat_fbench(a) -> int:
                    "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                    "--rows", a.rows, "--reps", str(a.reps), "--prime-ms", str(a.prime_ms),
                    "--statistic", "median", "--csv", str(csv_path)]
-            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", harness=harness)
+            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", harness=harness,
+                                   pinned_csv=csv_path)
             write_json(out / f"run-t{t}-r{rep}.json", meta)
             if rc != 0 or not csv_path.exists():
                 raise SystemExit(f"run failed t={t} rep={rep} rc={rc}")
@@ -433,12 +432,10 @@ def cmd_tcontract_159(a) -> int:
                 csvp.unlink()
             cmd = [str(binp), "--threads", str(t), "--arms", "default,packed,faer_forced",
                    "--reps", str(a.reps), "--prime-ms", str(a.prime_ms), "--csv", str(csvp)]
-            env_extra = {k: "" for k in unsets}
-            env_extra = {k: v for k, v in env_extra.items()}
-            # Do not export empty values: binary asserts if a var parses != threads; unset them.
+            # Unset ambient thread variables: the binary asserts any value that parses != threads.
             old = {k: os.environ.pop(k, None) for k in unsets}
             try:
-                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log")
+                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", pinned_csv=csvp)
             finally:
                 for k, v in old.items():
                     if v is not None:
