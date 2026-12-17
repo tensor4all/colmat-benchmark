@@ -532,6 +532,14 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("job-harness", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
+    def test_dry_run_never_submits_even_smoke(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("dry_run smoke=", done.stdout)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
@@ -567,7 +575,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
 
         self.assertFalse(prod1["smoke"])
         self.assertEqual("501", prod1["id"])
-        self.assertIn("--dependency=afterok:500", prod1["argv"])
+        self.assertFalse(any(a.startswith("--dependency=") for a in prod1["argv"]))
         self.assertIn("--time=01:05:00", prod1["argv"])
         self.assertEqual(
             "scripts/evo2/run.sbatch",
@@ -576,7 +584,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(["small", "mkl"], prod1["argv"][-2:])
 
         self.assertEqual("502", prod2["id"])
-        self.assertIn("--dependency=afterok:500:501", prod2["argv"])
+        self.assertIn("--dependency=afterok:501", prod2["argv"])
         self.assertEqual(["small", "openblas"], prod2["argv"][-2:])
         self.assertIn("--chdir=" + str(fixture.repo / "work" / "small-openblas"),
                       prod2["argv"])

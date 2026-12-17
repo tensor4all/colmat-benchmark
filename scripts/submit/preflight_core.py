@@ -779,6 +779,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="suite id, comma separated, or 'all'")
     parser.add_argument("--vendor", action="append", required=True,
                         help="vendor arm, comma separated, or 'all'")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="check pins, placement and walltime; never submit even the smoke")
     args = parser.parse_args(argv)
     suites = normalize_selection(args.suite, allowed_suites, "suite")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
@@ -905,7 +907,6 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     smoke_record_dir = pathlib.Path(record_template.format(
         checkout=smoke_job["checkout"], target_profile=target_profile,
         suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
-    before = list_run_yamls(smoke_record_dir)
     smoke_env: dict[str, str] = {}
     observer_env = (profile.get("smoke") or {}).get("observer_env")
     if observer_env:
@@ -913,6 +914,13 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                                        smoke_cell["threads"])
         if observer:
             smoke_env[str(observer_env)] = observer
+
+    if args.dry_run:
+        print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
+        for job in jobs:
+            print(f"dry_run suite={job['suite']} vendor={job['vendor']} walltime={job['walltime']}")
+        return EXIT_OK
+    before = list_run_yamls(smoke_record_dir)
 
     smoke_id = submit_sbatch(profile, smoke_named, passthrough,
                              env_overrides=smoke_env or None)
@@ -934,14 +942,17 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_VALIDATOR, f"smoke job {smoke_id} output {smoke_run} failed the validator: "
                              f"{errors[0]}")
 
-    # 5. Production submissions, chained afterok behind the smoke and each other.
-    prior_ids = [smoke_id]
+    # 5. The completed smoke is gated by sacct + validation, not afterok:
+    # this cluster refuses dependencies on already-completed jobs. Set time and
+    # dependency at submission; one scontrol update with TimeLimit and Dependency is rejected.
+    previous_id = None
     for job in jobs:
-        dependency = "afterok:" + ":".join(prior_ids)
         named = dict(job["named"])
-        named["dependency"] = dependency
+        dependency = f"afterok:{previous_id}" if previous_id else None
+        if dependency:
+            named["dependency"] = dependency
         job_id = submit_sbatch(profile, named)
-        prior_ids.append(job_id)
+        previous_id = job_id
         job["job_id"] = job_id
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
               f"job={job_id} dependency={dependency} walltime={job['walltime']}",

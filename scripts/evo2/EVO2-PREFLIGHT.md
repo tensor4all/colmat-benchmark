@@ -19,6 +19,11 @@ definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>`
 
 ## Order of the automatic checks
 
+Start with `--dry-run` using the intended suite and vendor selection. It runs the static
+preflight and prints estimated walltimes without submitting anything, including the smoke.
+A successful dry run does not authorize production; run without `--dry-run` to execute
+and validate the smoke before submitting measurements.
+
 Every row runs in this order. Any failure exits non-zero immediately and no later `sbatch` runs.
 
 | # | check | what the script does automatically | failure exit |
@@ -31,11 +36,13 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder has no order filter, so both declared layouts remain for the chosen cell | `2` |
 | 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step). Any other state prints the failing smoke job id and stops | `5` |
 | 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
-| 6 | production submission | submits every requested `(suite, vendor)` job with `--dependency=afterok:<smoke job id>` at `sbatch` time; each later production job adds all previous production job ids (`afterok:<smoke>:<job1>:...`). Never uses `scontrol update ... Dependency=`. Prints only the smoke and production job id lines on success | `7` |
+| 6 | production submission | submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
-`COMPLETED`/exit 0, validates its output, and only then submits production jobs. `scontrol update`
-is never called by this script.
+`COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
+job on evo2; check the smoke exit code with `sacct` instead. Slurm rejects
+`scontrol update JobId=<id> TimeLimit=<time> Dependency=afterok:A:B` in one command.
+This script sets time and dependencies in `sbatch`, not `scontrol update`.
 
 ## sbatch argv assembly
 
@@ -45,13 +52,13 @@ required named field exits `2` before `sbatch`. For evo2 the builder produces:
 ```text
 sbatch --parsable --partition=bench --nodes=1 --ntasks=1 --cpus-per-task=16 --exclusive \
   --chdir=<work_root>/<cell>-<vendor> --job-name=<prefix>[-smoke]-<cell>-<vendor> \
-  --time=<HH:MM:SS> [--dependency=afterok:<smoke>[:<previous>...]] \
+  --time=<HH:MM:SS> [--dependency=afterok:<previous-production-job>] \
   scripts/evo2/run.sbatch <cell> <vendor> [-- <smoke grid filters>]
 ```
 
 The smoke job uses the same base args, script, checkout, cell/vendor positional pair and builder;
 only the walltime, job-name suffix, absence of a dependency and the grid-filter passthrough
-differ. Production jobs add `--dependency=` at submit time. The script requires each requested
+differ. Production jobs after the first add `--dependency=` at submit time. The script requires each requested
 checkout directory to exist before calling `sbatch` (fail-closed `2`).
 
 ## Walltime estimate and split plan
@@ -114,7 +121,7 @@ directory (no real Slurm, no allocation, no network):
 | `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
 | `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, prints smoke job id and first validator error, no production sbatch |
 | `test_failed_smoke_job_blocks_production_submission` | smoke `FAILED` -> exit `5`, prints failing job id, no production sbatch |
-| `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok` | auto-selected smallest grid cell; smoke id in production `--dependency=afterok:<id>`; production jobs chained afterok; same argv builder for smoke/production |
+| `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok` | auto-selected smallest grid cell; completed smoke ID never used as a dependency; later production jobs chained afterok; same argv builder for smoke/production |
 
 Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 `tests/test_evo2_sbatch.py`, and the other repository test suites.
