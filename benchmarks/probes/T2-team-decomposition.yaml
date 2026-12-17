@@ -7,10 +7,14 @@ probe: gemm-decomposition
 producer:
   status: pending
   tracking_issue: tensor4all/colmat-benchmark#290
-  needed: "Fixed-width GEMM schedule comparison runner (tile_grid, job_grid, depth_split) emitting colmat-probe/1 (#269)"
+  needed: >-
+    Fixed-width GEMM schedule comparison runner (tile_grid, job_grid, depth_split) emitting
+    colmat-probe/1 (#269); blocked upstream because colmat::utils::team::{TILED_CEILING, tile_grid}
+    are pub(crate) in colmat 0.35.0/0.36.0 and matmul exposes no public schedule selector
 description: >-
-  At a fixed team width, compares tile grid against kernel job grid and depth split around the
-  small-GEMM tile ceiling (TILED_CEILING = 8 ms, colmat-rs#262/#263).
+  At a fixed team width, compares tile grid against kernel job grid and depth split across the
+  colmat-rs#262 small-GEMM crossover cells and the TILED_CEILING (8 ms) boundary including 480^3
+  and 512^3 in F and C order.
 target:
   primitive: gemm
 dtypes: [f64]
@@ -29,10 +33,19 @@ orders:
     ld_pad: 0
 shapes:
   small-team:
+    - {m: 32, n: 32, k: 32}
+    - {m: 48, n: 48, k: 48}
     - {m: 64, n: 64, k: 64}
+    - {m: 96, n: 96, k: 96}
     - {m: 128, n: 128, k: 128}
+    - {m: 192, n: 192, k: 192}
     - {m: 256, n: 256, k: 256}
+  tiled-ceiling:
+    - {m: 384, n: 384, k: 384}
+    - {m: 448, n: 448, k: 448}
+    - {m: 480, n: 480, k: 480}
     - {m: 512, n: 512, k: 512}
+    - {m: 544, n: 544, k: 544}
 candidates:
   - name: tile-grid
     knob_value: tile_grid
