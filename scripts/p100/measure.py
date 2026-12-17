@@ -83,15 +83,16 @@ class FreqSampler:
 
     def stats(self) -> dict[str, float | int | None]:
         vals = [v for s in self.samples for v in s.values()]
+        wall = getattr(self, "wall_s", round(time.monotonic() - self.t0, 3))
         if not vals:
             return {"mhz_min": None, "mhz_median": None, "mhz_max": None,
-                    "freq_samples": 0, "wall_s": round(self.wall_s, 3)}
+                    "freq_samples": 0, "wall_s": round(wall, 3)}
         return {
             "mhz_min": round(min(vals) / 1000.0, 3),
             "mhz_median": round(statistics.median(vals) / 1000.0, 3),
             "mhz_max": round(max(vals) / 1000.0, 3),
             "freq_samples": len(self.samples),
-            "wall_s": round(self.wall_s, 3),
+            "wall_s": round(wall, 3),
         }
 
 
@@ -157,7 +158,7 @@ def build_fbench(harness: pathlib.Path, repo: pathlib.Path, upstream: pathlib.Pa
            "--bin", "fbench", "--target-profile", profile]
     with FreqSampler([0]) as fs:
         proc = subprocess.run(cmd, env=env, text=True, capture_output=True)
-        meta = fs.stats()
+    meta = fs.stats()
     (out_dir / "build.log").write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
     if proc.returncode != 0:
         raise SystemExit(f"fbench build failed rc={proc.returncode}; see {out_dir/'build.log'}")
@@ -231,7 +232,7 @@ def cmd_colmat_llt_281(a) -> int:
         proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
                                "--features", "bench-internals", "--example", "llt_route_bench"],
                               cwd=repo, env=env, text=True, capture_output=True)
-        bmeta = fs.stats()
+    bmeta = fs.stats()
     build_log.write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
     if proc.returncode != 0:
         raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
