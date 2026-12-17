@@ -53,7 +53,7 @@ PASS_COLUMNS = [
     "mean_freq_khz",
     "temp_max_c",
     "sample_rows",
-    "below_floor_ticks",
+    "below_floor_readings",
     "min_freq_floor_khz",
 ]
 
@@ -107,8 +107,6 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
     passes: list[dict] = []
     jobs: list[dict] = []
     for job_id, job_dir in _job_dirs(page_dir):
-        if not (job_dir / "manifest.json").exists() or not (job_dir / "analysis.json").exists():
-            continue
         meta = scontrol.get(str(job_id), {})
         label = meta.get("JobName", "")
         manifest = json.loads((job_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -140,7 +138,7 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                         "mean_freq_khz": stats["mean_freq_khz"],
                         "temp_max_c": stats["temp_max_c"],
                         "sample_rows": stats["sample_rows"],
-                        "below_floor_ticks": below,
+                        "below_floor_readings": below,
                         "min_freq_floor_khz": floor,
                     }
                 )
@@ -157,7 +155,7 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                     "median_freq_khz": aggregate.get("median"),
                     "mean_freq_khz": aggregate.get("mean"),
                     "temp_max_c": row.get("temp_max_c"),
-                    "below_floor_ticks": row.get("below_floor_count"),
+                    "below_floor_readings": row.get("below_floor_count"),
                     "floor": "PASS" if frequency.get("ok") else "FAIL",
                 }
             )
@@ -205,14 +203,14 @@ def _mhz(khz: float | int | None) -> str:
 
 def _jobs_table(jobs: list[dict]) -> str:
     lines = [
-        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below 2.85 GHz ticks | Floor |",
+        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below 2.85 GHz CPU readings | Floor |",
         "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for job in jobs:
         lines.append(
             f"| `{job['job']}` | `{job['label']}` | {job['width']}T | {job['wall']} | {job['cells']} | "
             f"{job['samples']} | {_mhz(job['min_freq_khz'])} | {_mhz(job['median_freq_khz'])} | "
-            f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {job['below_floor_ticks']} | {job['floor']} |"
+            f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {job['below_floor_readings']} | {job['floor']} |"
         )
     return "\n".join(lines)
 
@@ -223,31 +221,41 @@ def _floor_verdict(jobs: list[dict]) -> str:
     passed_ids = ", ".join(f"`{job['job']}`" for job in passed) or "none"
     fail_ids = ", ".join(f"`{job['job']}`" for job in failed) or "none"
     pass_mins = " / ".join(f"{job['min_freq_khz']:,}" for job in passed) or "n/a"
-    below = "/".join(str(job["below_floor_ticks"]) for job in failed) or "0"
+    below = "/".join(str(job["below_floor_readings"]) for job in failed) or "0"
     medians = [job["median_freq_khz"] / 1000 for job in failed]
-    median_range = f"{min(medians):.1f}`-`{max(medians):.1f}" if medians else "n/a"
     temp_max = round(max((job["temp_max_c"] for job in failed), default=0.0), 1)
+    verdict = "FAIL" if failed else "PASS"
+    head = (
+        f"### Frequency floor verdict: **{verdict}** "
+        f"({len(failed)} of {len(jobs)} jobs; {fail_ids})"
+    )
+    if not failed:
+        return (
+            f"{head}\n\n{passed_ids} PASS: minimum `{pass_mins}` kHz, no CPU reading below the "
+            "recorded `min_freq_khz=2,850,000` kHz. These runs used the committed active-window "
+            "sampler (`manifest.frequency.sampling_rule`, `interval_s: 0.05`)."
+        )
     return (
-        f"### Frequency floor verdict: **{'FAIL' if failed else 'PASS'}** "
-        f"({len(failed)} of {len(jobs)} jobs; {fail_ids})\n\n"
-        f"{passed_ids} PASS: minimum `{pass_mins}` kHz, no sample below the recorded "
+        f"{head}\n\n"
+        f"{passed_ids} PASS: minimum `{pass_mins}` kHz, no CPU reading below the recorded "
         "`min_freq_khz=2,850,000` kHz. "
         f"{fail_ids} FAIL the recorded floor: their manifests carry `frequency.ok=false` "
-        f"and `status=below_min_freq` with `{below}` frequency-CSV ticks below `2,850,000` kHz "
-        "(per `(width, rep)` pass in the table below). **Every** below-floor reading in those jobs "
-        "is exactly `2,000,000` kHz (the idle CPU P-state), never any other value; the active-core "
-        f"medians are `{median_range}` MHz and max temperature is `{temp_max}` C. It is therefore "
-        "an idle-thread reading inside the measured width set, not a throttled active core - and it "
-        "is sustained (hundreds to thousands of 50 ms ticks), not a single isolated 2,000,000 kHz "
-        "sample. Under the manifest's `min_freq_khz` rule the verdict is FAIL. These runs used "
-        "the committed active-window sampler (`manifest.frequency.sampling_rule`, "
-        "`interval_s: 0.05`), not a pre-idle-gate sampler."
+        f"and `status=below_min_freq` with `{below}` below-floor frequency-CSV CPU readings "
+        "(per `(width, rep)` pass in the table below). **Every** below-floor reading in those "
+        "jobs is exactly `2,000,000` kHz (the lowest recorded P-state), never any other value; the "
+        f"medians over all sampled CPU readings are `{min(medians):.1f}-{max(medians):.1f}` MHz "
+        f"and max temperature is `{temp_max}` C. The sidecars record frequency, not CPU activity, "
+        "so these readings are consistent with idle CPUs in the measured width set and do not by "
+        "themselves distinguish an idle thread from throttling. Under the manifest's "
+        "`min_freq_khz` rule the verdict is FAIL. These runs used the committed active-window "
+        "sampler (`manifest.frequency.sampling_rule`, `interval_s: 0.05`), not a pre-idle-gate "
+        "sampler."
     )
 
 
 def _pass_table(passes: list[dict]) -> str:
     lines = [
-        "| Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor ticks |",
+        "| Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings |",
         "|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
     for item in passes:
@@ -255,7 +263,7 @@ def _pass_table(passes: list[dict]) -> str:
             f"| `{item['job']}` | `{item['label']}` | {item['width']}T | {item['rep']} | "
             f"`{item['file']}` | {item['sample_rows']} | {_mhz(item['min_freq_khz'])} | "
             f"{_mhz(item['median_freq_khz'])} | {_mhz(item['mean_freq_khz'])} | "
-            f"{item['temp_max_c']} | {item['below_floor_ticks']} |"
+            f"{item['temp_max_c']} | {item['below_floor_readings']} |"
         )
     return "\n".join(lines)
 

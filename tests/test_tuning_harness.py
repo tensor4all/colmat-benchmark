@@ -1421,8 +1421,8 @@ with open(opts["--out"], "a") as fout:
         written by the fake `pinned.sh` when its gate passes, and the fake sampler records whether
         it already existed at each sample. This test guards the wiring; it does not explain the
         recorded FAIL of jobs 238-243, whose manifests carry this active-window sampler
-        (`interval_s: 0.05`) and whose below-floor ticks are idle-thread P-state readings
-        (`REPORT.md`).
+        (`interval_s: 0.05`) and whose below-floor CPU readings are consistent with idle CPUs
+        (frequency sidecars record no CPU activity; see `REPORT.md`).
         """
         from unittest import mock
 
