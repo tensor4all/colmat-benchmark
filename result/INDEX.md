@@ -7,7 +7,7 @@ Older pages (56): [HISTORY.md](HISTORY.md).
 
 - Reference fork revision (`pins/colmat.rev`): `7b9ad9af145a9ee61eff22def10fdc9453562398`
 - Reference upstream revision (`pins/upstream-faer.rev`): `faer-v0.24.4`
-- Newest recorded run: `2026-12-11T20:01:01.218105Z`
+- Newest recorded run: `2026-12-16T09:12:29.918443Z`
 - Every page below is one `(suite, hardware profile, fork revision, upstream revision,
   vendor arm)` and carries its commits, its hardware and the vendor library it linked.
 
@@ -100,12 +100,12 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-factor` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-gemm` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-16 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-qr` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-fat-small` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
+| `faer-kernels-ohtaka-fat-small` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-small/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-small/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-xlarge` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-large` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
@@ -125,3 +125,6 @@ measured revision.
 the whole spec and the declaration has not moved since, `partial` when it covered a
 subset, and `declaration-changed` when the declaration itself changed after the
 measurement. A partial or declaration-changed page never displaces a full-coverage one.
+A `status` marked **boost-on** is a page recorded with `cpufreq_boost` enabled: clocks
+float above the campaign's fixed-frequency setting, so its cells are compared only with
+other boost-on runs, never with the boost-off pages here.

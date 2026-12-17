@@ -1,0 +1,1087 @@
+schema_version: 1
+target_profile: ohtaka-fat
+suite_id: faer-kernels-ohtaka-fat-small
+suite_file: benchmarks/suites/faer-kernels-ohtaka-fat-small.yaml
+suite_sha256: 93289e0c860abc40a4abd084a77ba3042bb7e35ad95b18f304e8f776306544e8
+timestamp: '2026-12-15T18:10:35.110520Z'
+command: scripts/record_run.py ohtaka-fat faer-kernels-ohtaka-fat-small --vendor mkl
+  --checkout /home/k0156/k015600/work/p3.1-5job/fat-1/extern/colmat --upstream /home/k0156/k015600/work/p3.1-5job/fat-1/extern/upstream-faer
+  --label p31-fat1-small-mkl --reps 5 --aa 2 --prime-ms 250
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 7b9ad9af145a9ee61eff22def10fdc9453562398
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/k0156/k015600/work/p3.1-5job/fat-1/extern/colmat
+  version: 0.35.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: faer-v0.24.4
+  dirty: false
+  measured_path: /home/k0156/k015600/work/p3.1-5job/fat-1/extern/upstream-faer
+vendor:
+  name: mkl
+  linkage: shared
+  version: '2025.2'
+  config: null
+  corename: null
+  parallel: null
+  procs: null
+  build_env: MKLROOT=/home/local/intel/oneapi/mkl/2025.2 MKL_THREADING_LIB=/home/local/intel/oneapi/compiler/2025.2/lib/libiomp5.so
+    vendor_trsyl3=yes
+harness:
+  commit: 9c6aac8b0cab73b228510d4d7badf8891a34298c
+  dirty: false
+  outputs_dirty: false
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: f
+  FBENCH_PROFILE: ohtaka-fat
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+toolkit:
+  commit: 750bc005739061161983de3b7e34116793398b7c
+  dirty: false
+  measured_path: /home/k0156/k015600/venv-cb143/src/campaign-toolkit
+binary:
+  path: /home/k0156/k015600/work/p3.1-5job/fat-1/target/faer-rev/7b9ad9af145a-mkl/release/fbench
+  sha256: 971c6ff553cc0a2d36b7b1ec691f809297825c4f973570ca7505b2cf66810029
+verification_files:
+- verify-gemm-ohtaka-16t.csv
+- verify-gemm-ohtaka-32t.csv
+- verify-gemm-ohtaka-64t.csv
+- verify-gemm-ohtaka-112t.csv
+- verify-linalg-ohtaka-16t.csv
+- verify-linalg-ohtaka-32t.csv
+- verify-linalg-ohtaka-64t.csv
+- verify-linalg-ohtaka-112t.csv
+- verify-linalg-ohtaka-tall-16t.csv
+- verify-linalg-ohtaka-tall-32t.csv
+- verify-linalg-ohtaka-tall-64t.csv
+- verify-linalg-ohtaka-tall-112t.csv
+- verify-linalg-ohtaka-wide-16t.csv
+- verify-linalg-ohtaka-wide-32t.csv
+- verify-linalg-ohtaka-wide-64t.csv
+- verify-linalg-ohtaka-wide-112t.csv
+- verify-linalg-ohtaka-boundary-16t.csv
+- verify-linalg-ohtaka-boundary-32t.csv
+- verify-linalg-ohtaka-boundary-64t.csv
+- verify-linalg-ohtaka-boundary-112t.csv
+host:
+  power:
+    intel_no_turbo: '0'
+    governor: performance
+    scaling_max_freq_khz: '4000000'
+    smt:
+      active: '0'
+      control: 'on'
+    boost_disabled: false
+  numa:
+    nodes: 4
+    cpulists:
+      '0': 0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,64,68,72,76,80,84,88,92,96,100,104,108
+      '1': 1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61,65,69,73,77,81,85,89,93,97,101,105,109
+      '2': 2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74,78,82,86,90,94,98,102,106,110
+      '3': 3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91,95,99,103,107,111
+    balancing: '1'
+  role: measurement
+  hostname: c18fat6
+  cpu: Intel Xeon Platinum 8280
+  os: Linux 4.18.0-372.9.1.el8.x86_64
+  arch: x86_64
+  logical_cpus: 112
+  l3: 39424K
+  l3_domains: '39424 KiB per socket: 4 domains of 28 CPUs, one per NUMA node, node
+    k = CPUs = k mod 4'
+  notes: '4x Intel Xeon Platinum 8280 (Cascade Lake), 112 physical / 112 logical cores
+    (SMT off), 4 NUMA nodes of 28 cores of 774 GB each, 39424 KiB of L3 per socket.
+    Rows below 112T are NUMA-symmetric over nodes 0-2 (colmat-benchmark#170): t threads
+    over s = 3 nodes take floor(t/3) or ceil(t/3) cores per node, the first t mod
+    3 nodes getting the extra one. 16T is 6/5/5 (nodes 0/1/2), 32T 11/11/10, 64T 22/21/21;
+    node 3 is the observer''s and no row below 112T measures on it. 112T is the whole
+    machine, 28/28/28/28. The 112T row measures every core, so no CPU is left for
+    the observing side: it is declared with no observer, and a run that includes it
+    records "observer unavailable" (the operating system, Slurm and the recorder share
+    the measured cores) for the whole invocation. Rows 16-64T span three L3 domains
+    (one per node), so none of them is L3-local. The definition before #170 filled
+    one node before the next (16T 16/0/0/0, 32T 28/4/0/0, 64T 28/28/8/0); pages recorded
+    under it say so.'
+build:
+  toolchain:
+    rustc: 'rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+      binary: rustc
+
+      commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+
+      commit-date: 2026-10-13
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.99.1
+
+      LLVM version: 23.1.1
+
+      '
+    rustc_release: 1.99.1
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 16
+  - 32
+  - 64
+  - 112
+  cpu_sets:
+    '16': 0,4,8,12,16,20,1,5,9,13,17,2,6,10,14,18
+    '32': 0,4,8,12,16,20,24,28,32,36,40,1,5,9,13,17,21,25,29,33,37,41,2,6,10,14,18,22,26,30,34,38
+    '64': 0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,64,68,72,76,80,84,1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61,65,69,73,77,81,2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74,78,82
+    '112': 0-111
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: declared
+    ok: true
+    rows:
+      '16':
+        placement: declared
+        declared: 0,4,8,12,16,20,1,5,9,13,17,2,6,10,14,18
+        recorded: 0-2,4-6,8-10,12-14,16-18,20
+        recorded_count: 16
+        nodes: 6/5/5/0
+        cells: 15
+        matches_declaration: true
+        symmetric: true
+        problems: []
+      '32':
+        placement: declared
+        declared: 0,4,8,12,16,20,24,28,32,36,40,1,5,9,13,17,21,25,29,33,37,41,2,6,10,14,18,22,26,30,34,38
+        recorded: 0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-41
+        recorded_count: 32
+        nodes: 11/11/10/0
+        cells: 15
+        matches_declaration: true
+        symmetric: true
+        problems: []
+      '64':
+        placement: declared
+        declared: 0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,64,68,72,76,80,84,1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61,65,69,73,77,81,2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74,78,82
+        recorded: 0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84
+        recorded_count: 64
+        nodes: 22/21/21/0
+        cells: 15
+        matches_declaration: true
+        symmetric: true
+        problems: []
+      '112':
+        placement: declared
+        declared: 0-111
+        recorded: 0-111
+        recorded_count: 112
+        nodes: 28/28/28/28
+        cells: 15
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 1.0
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    ok: true
+    frequency_below_floor: false
+    below_floor_count: 0
+    min_freq_khz: null
+    freq_khz:
+      min: 999206
+      median: 2969966.0
+      mean: 2920316.145
+    below_floor_cells: []
+    rows:
+      '16':
+        cpus: 0,4,8,12,16,20,1,5,9,13,17,2,6,10,14,18
+        observer_cpus: 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63,
+          67, 71, 75, 79, 83, 87, 91, 95, 99, 103, 107, 111
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: null
+        samples:
+        - run0-gemm-ohtaka-16t.freq.csv
+        - run0-linalg-ohtaka-16t.freq.csv
+        - run0-linalg-ohtaka-tall-16t.freq.csv
+        - run0-linalg-ohtaka-wide-16t.freq.csv
+        - run0-linalg-ohtaka-boundary-16t.freq.csv
+        - run1-gemm-ohtaka-16t.freq.csv
+        - run1-linalg-ohtaka-16t.freq.csv
+        - run1-linalg-ohtaka-tall-16t.freq.csv
+        - run1-linalg-ohtaka-wide-16t.freq.csv
+        - run1-linalg-ohtaka-boundary-16t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-ohtaka-16t.freq.csv
+          cell: run0-gemm-ohtaka-16t
+          round: 0
+          freq_khz:
+            min: 999757
+            median: 2499047.0
+            mean: 2387638.875
+          temp_max_c: 62.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-16t.freq.csv
+          cell: run0-linalg-ohtaka-16t
+          round: 0
+          freq_khz:
+            min: 999368
+            median: 3503241.0
+            mean: 3273233.935
+          temp_max_c: 76.0
+          sample_count: 75
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-tall-16t.freq.csv
+          cell: run0-linalg-ohtaka-tall-16t
+          round: 0
+          freq_khz:
+            min: 999753
+            median: 3501751.0
+            mean: 3184875.562
+          temp_max_c: 68.0
+          sample_count: 8
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-wide-16t.freq.csv
+          cell: run0-linalg-ohtaka-wide-16t
+          round: 0
+          freq_khz:
+            min: 999770
+            median: 3445114.0
+            mean: 3013513.078
+          temp_max_c: 57.0
+          sample_count: 4
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-boundary-16t.freq.csv
+          cell: run0-linalg-ohtaka-boundary-16t
+          round: 0
+          freq_khz:
+            min: 999349
+            median: 3481994.5
+            mean: 3207326.058
+          temp_max_c: 64.0
+          sample_count: 41
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-ohtaka-16t.freq.csv
+          cell: run1-gemm-ohtaka-16t
+          round: 1
+          freq_khz:
+            min: 999460
+            median: 1493600.0
+            mean: 2103374.333
+          temp_max_c: 68.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-16t.freq.csv
+          cell: run1-linalg-ohtaka-16t
+          round: 1
+          freq_khz:
+            min: 999324
+            median: 3550343.5
+            mean: 3239062.408
+          temp_max_c: 76.0
+          sample_count: 76
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-tall-16t.freq.csv
+          cell: run1-linalg-ohtaka-tall-16t
+          round: 1
+          freq_khz:
+            min: 999336
+            median: 3469639.5
+            mean: 3378201.672
+          temp_max_c: 67.0
+          sample_count: 8
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-wide-16t.freq.csv
+          cell: run1-linalg-ohtaka-wide-16t
+          round: 1
+          freq_khz:
+            min: 999592
+            median: 3437897.0
+            mean: 2822263.862
+          temp_max_c: 59.0
+          sample_count: 5
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-boundary-16t.freq.csv
+          cell: run1-linalg-ohtaka-boundary-16t
+          round: 1
+          freq_khz:
+            min: 999508
+            median: 3484526.0
+            mean: 3267987.723
+          temp_max_c: 64.0
+          sample_count: 41
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script: &id001
+          path: /home/k0156/k015600/work/p3.1-5job/fat-1/benchmarks/scripts/pinned.sh
+          sha256: 8736365d50de7ec16e856b1fc2012f0940ab1d9edeb90ce8882be72783a4c7ab
+          protocol: b1
+        cells: 10
+        freq_khz:
+          min: 999324
+          median: 3499999.0
+          mean: 3223346.964
+        temp_max_c: 76.0
+        sample_count: 262
+        status: ok
+        problems: []
+        frequency_below_floor: false
+        below_floor_count: 0
+      '32':
+        cpus: 0,4,8,12,16,20,24,28,32,36,40,1,5,9,13,17,21,25,29,33,37,41,2,6,10,14,18,22,26,30,34,38
+        observer_cpus: 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63,
+          67, 71, 75, 79, 83, 87, 91, 95, 99, 103, 107, 111
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: null
+        samples:
+        - run0-gemm-ohtaka-32t.freq.csv
+        - run0-linalg-ohtaka-32t.freq.csv
+        - run0-linalg-ohtaka-tall-32t.freq.csv
+        - run0-linalg-ohtaka-wide-32t.freq.csv
+        - run0-linalg-ohtaka-boundary-32t.freq.csv
+        - run1-gemm-ohtaka-32t.freq.csv
+        - run1-linalg-ohtaka-32t.freq.csv
+        - run1-linalg-ohtaka-tall-32t.freq.csv
+        - run1-linalg-ohtaka-wide-32t.freq.csv
+        - run1-linalg-ohtaka-boundary-32t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-ohtaka-32t.freq.csv
+          cell: run0-gemm-ohtaka-32t
+          round: 0
+          freq_khz:
+            min: 2834352
+            median: 3699997.5
+            mean: 3496230.625
+          temp_max_c: 60.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-32t.freq.csv
+          cell: run0-linalg-ohtaka-32t
+          round: 0
+          freq_khz:
+            min: 999291
+            median: 3500000.0
+            mean: 3184981.174
+          temp_max_c: 78.0
+          sample_count: 62
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-tall-32t.freq.csv
+          cell: run0-linalg-ohtaka-tall-32t
+          round: 0
+          freq_khz:
+            min: 1000553
+            median: 3559763.5
+            mean: 3349057.275
+          temp_max_c: 67.0
+          sample_count: 5
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-wide-32t.freq.csv
+          cell: run0-linalg-ohtaka-wide-32t
+          round: 0
+          freq_khz:
+            min: 1000232
+            median: 3540448.5
+            mean: 3461276.927
+          temp_max_c: 57.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-boundary-32t.freq.csv
+          cell: run0-linalg-ohtaka-boundary-32t
+          round: 0
+          freq_khz:
+            min: 999273
+            median: 3475828.0
+            mean: 3297337.477
+          temp_max_c: 63.0
+          sample_count: 33
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-ohtaka-32t.freq.csv
+          cell: run1-gemm-ohtaka-32t
+          round: 1
+          freq_khz:
+            min: 2790357
+            median: 3427550.0
+            mean: 3370079.094
+          temp_max_c: 66.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-32t.freq.csv
+          cell: run1-linalg-ohtaka-32t
+          round: 1
+          freq_khz:
+            min: 999392
+            median: 3500000.0
+            mean: 3237223.615
+          temp_max_c: 76.0
+          sample_count: 62
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-tall-32t.freq.csv
+          cell: run1-linalg-ohtaka-tall-32t
+          round: 1
+          freq_khz:
+            min: 1000131
+            median: 3534397.5
+            mean: 3393584.933
+          temp_max_c: 68.0
+          sample_count: 7
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-wide-32t.freq.csv
+          cell: run1-linalg-ohtaka-wide-32t
+          round: 1
+          freq_khz:
+            min: 1001030
+            median: 3347523.0
+            mean: 3227261.573
+          temp_max_c: 58.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-boundary-32t.freq.csv
+          cell: run1-linalg-ohtaka-boundary-32t
+          round: 1
+          freq_khz:
+            min: 999504
+            median: 3456573.0
+            mean: 3322330.439
+          temp_max_c: 63.0
+          sample_count: 35
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script: *id001
+        cells: 10
+        freq_khz:
+          min: 999273
+          median: 3493546.5
+          mean: 3258031.628
+        temp_max_c: 78.0
+        sample_count: 212
+        status: ok
+        problems: []
+        frequency_below_floor: false
+        below_floor_count: 0
+      '64':
+        cpus: 0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,64,68,72,76,80,84,1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61,65,69,73,77,81,2,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,66,70,74,78,82
+        observer_cpus: 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63,
+          67, 71, 75, 79, 83, 87, 91, 95, 99, 103, 107, 111
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: null
+        samples:
+        - run0-gemm-ohtaka-64t.freq.csv
+        - run0-linalg-ohtaka-64t.freq.csv
+        - run0-linalg-ohtaka-tall-64t.freq.csv
+        - run0-linalg-ohtaka-wide-64t.freq.csv
+        - run0-linalg-ohtaka-boundary-64t.freq.csv
+        - run1-gemm-ohtaka-64t.freq.csv
+        - run1-linalg-ohtaka-64t.freq.csv
+        - run1-linalg-ohtaka-tall-64t.freq.csv
+        - run1-linalg-ohtaka-wide-64t.freq.csv
+        - run1-linalg-ohtaka-boundary-64t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-ohtaka-64t.freq.csv
+          cell: run0-gemm-ohtaka-64t
+          round: 0
+          freq_khz:
+            min: 999704
+            median: 1000342.0
+            mean: 1595806.344
+          temp_max_c: 52.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-64t.freq.csv
+          cell: run0-linalg-ohtaka-64t
+          round: 0
+          freq_khz:
+            min: 999206
+            median: 2942848.0
+            mean: 2869514.0
+          temp_max_c: 81.0
+          sample_count: 50
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-tall-64t.freq.csv
+          cell: run0-linalg-ohtaka-tall-64t
+          round: 0
+          freq_khz:
+            min: 999949
+            median: 3235701.5
+            mean: 3100149.083
+          temp_max_c: 59.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-wide-64t.freq.csv
+          cell: run0-linalg-ohtaka-wide-64t
+          round: 0
+          freq_khz:
+            min: 999744
+            median: 2700000.0
+            mean: 2679492.375
+          temp_max_c: 54.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-boundary-64t.freq.csv
+          cell: run0-linalg-ohtaka-boundary-64t
+          round: 0
+          freq_khz:
+            min: 999312
+            median: 2938323.5
+            mean: 2935313.023
+          temp_max_c: 69.0
+          sample_count: 26
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-ohtaka-64t.freq.csv
+          cell: run1-gemm-ohtaka-64t
+          round: 1
+          freq_khz:
+            min: 999241
+            median: 1000634.0
+            mean: 1436070.078
+          temp_max_c: 54.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-64t.freq.csv
+          cell: run1-linalg-ohtaka-64t
+          round: 1
+          freq_khz:
+            min: 999248
+            median: 2942070.0
+            mean: 2863328.281
+          temp_max_c: 83.0
+          sample_count: 51
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-tall-64t.freq.csv
+          cell: run1-linalg-ohtaka-tall-64t
+          round: 1
+          freq_khz:
+            min: 999412
+            median: 3183332.0
+            mean: 2917803.176
+          temp_max_c: 66.0
+          sample_count: 4
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-wide-64t.freq.csv
+          cell: run1-linalg-ohtaka-wide-64t
+          round: 1
+          freq_khz:
+            min: 999451
+            median: 3021405.5
+            mean: 2722031.417
+          temp_max_c: 55.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-boundary-64t.freq.csv
+          cell: run1-linalg-ohtaka-boundary-64t
+          round: 1
+          freq_khz:
+            min: 999581
+            median: 2935345.0
+            mean: 2921743.8
+          temp_max_c: 70.0
+          sample_count: 27
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script: *id001
+        cells: 10
+        freq_khz:
+          min: 999206
+          median: 2944834.0
+          mean: 2869341.842
+        temp_max_c: 83.0
+        sample_count: 169
+        status: ok
+        problems: []
+        frequency_below_floor: false
+        below_floor_count: 0
+      '112':
+        cpus: 0-111
+        observer_cpus: null
+        observer_source: the profile's thread_rows
+        unobserved: true
+        min_freq_khz: null
+        samples:
+        - run0-gemm-ohtaka-112t.freq.csv
+        - run0-linalg-ohtaka-112t.freq.csv
+        - run0-linalg-ohtaka-tall-112t.freq.csv
+        - run0-linalg-ohtaka-wide-112t.freq.csv
+        - run0-linalg-ohtaka-boundary-112t.freq.csv
+        - run1-gemm-ohtaka-112t.freq.csv
+        - run1-linalg-ohtaka-112t.freq.csv
+        - run1-linalg-ohtaka-tall-112t.freq.csv
+        - run1-linalg-ohtaka-wide-112t.freq.csv
+        - run1-linalg-ohtaka-boundary-112t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-ohtaka-112t.freq.csv
+          cell: run0-gemm-ohtaka-112t
+          round: 0
+          freq_khz:
+            min: 999495
+            median: 1000710.5
+            mean: 1444547.804
+          temp_max_c: 51.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-112t.freq.csv
+          cell: run0-linalg-ohtaka-112t
+          round: 0
+          freq_khz:
+            min: 999206
+            median: 2847705.0
+            mean: 2755682.574
+          temp_max_c: 75.0
+          sample_count: 40
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-tall-112t.freq.csv
+          cell: run0-linalg-ohtaka-tall-112t
+          round: 0
+          freq_khz:
+            min: 999343
+            median: 3084366.5
+            mean: 2604202.667
+          temp_max_c: 58.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-wide-112t.freq.csv
+          cell: run0-linalg-ohtaka-wide-112t
+          round: 0
+          freq_khz:
+            min: 999881
+            median: 2728684.0
+            mean: 2697473.161
+          temp_max_c: 57.0
+          sample_count: 2
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-ohtaka-boundary-112t.freq.csv
+          cell: run0-linalg-ohtaka-boundary-112t
+          round: 0
+          freq_khz:
+            min: 999240
+            median: 2862574.5
+            mean: 2723031.908
+          temp_max_c: 65.0
+          sample_count: 20
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-ohtaka-112t.freq.csv
+          cell: run1-gemm-ohtaka-112t
+          round: 1
+          freq_khz:
+            min: 999385
+            median: 1001052.5
+            mean: 1410661.277
+          temp_max_c: 52.0
+          sample_count: 1
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-112t.freq.csv
+          cell: run1-linalg-ohtaka-112t
+          round: 1
+          freq_khz:
+            min: 999208
+            median: 2849086.0
+            mean: 2747255.018
+          temp_max_c: 76.0
+          sample_count: 41
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-tall-112t.freq.csv
+          cell: run1-linalg-ohtaka-tall-112t
+          round: 1
+          freq_khz:
+            min: 999396
+            median: 3071519.5
+            mean: 2541188.81
+          temp_max_c: 58.0
+          sample_count: 3
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-wide-112t.freq.csv
+          cell: run1-linalg-ohtaka-wide-112t
+          round: 1
+          freq_khz:
+            min: 999641
+            median: 2916664.0
+            mean: 2773903.951
+          temp_max_c: 56.0
+          sample_count: 2
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-ohtaka-boundary-112t.freq.csv
+          cell: run1-linalg-ohtaka-boundary-112t
+          round: 1
+          freq_khz:
+            min: 999270
+            median: 2863259.5
+            mean: 2748362.704
+          temp_max_c: 65.0
+          sample_count: 20
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script: *id001
+        cells: 10
+        freq_khz:
+          min: 999206
+          median: 2851626.0
+          mean: 2718246.531
+        temp_max_c: 76.0
+        sample_count: 133
+        status: ok
+        problems: []
+        frequency_below_floor: false
+        below_floor_count: 0
+  observer:
+    affinity: 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63, 67, 71,
+      75, 79, 83, 87, 91, 95, 99, 103, 107, 111
+    free_cpus: ''
+    source: os.sched_getaffinity(0) in the recording process
+    caveat: 'observer unavailable: no CPU lies outside the measured L3 domains'
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: '112'
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 8
+  sibling_aware: true
+  logs:
+  - run0-gemm-ohtaka-112t.guard
+  - run0-gemm-ohtaka-16t.guard
+  - run0-gemm-ohtaka-32t.guard
+  - run0-gemm-ohtaka-64t.guard
+  - run0-linalg-ohtaka-112t.guard
+  - run0-linalg-ohtaka-16t.guard
+  - run0-linalg-ohtaka-32t.guard
+  - run0-linalg-ohtaka-64t.guard
+  - run0-linalg-ohtaka-boundary-112t.guard
+  - run0-linalg-ohtaka-boundary-16t.guard
+  - run0-linalg-ohtaka-boundary-32t.guard
+  - run0-linalg-ohtaka-boundary-64t.guard
+  - run0-linalg-ohtaka-tall-112t.guard
+  - run0-linalg-ohtaka-tall-16t.guard
+  - run0-linalg-ohtaka-tall-32t.guard
+  - run0-linalg-ohtaka-tall-64t.guard
+  - run0-linalg-ohtaka-wide-112t.guard
+  - run0-linalg-ohtaka-wide-16t.guard
+  - run0-linalg-ohtaka-wide-32t.guard
+  - run0-linalg-ohtaka-wide-64t.guard
+  - run1-gemm-ohtaka-112t.guard
+  - run1-gemm-ohtaka-16t.guard
+  - run1-gemm-ohtaka-32t.guard
+  - run1-gemm-ohtaka-64t.guard
+  - run1-linalg-ohtaka-112t.guard
+  - run1-linalg-ohtaka-16t.guard
+  - run1-linalg-ohtaka-32t.guard
+  - run1-linalg-ohtaka-64t.guard
+  - run1-linalg-ohtaka-boundary-112t.guard
+  - run1-linalg-ohtaka-boundary-16t.guard
+  - run1-linalg-ohtaka-boundary-32t.guard
+  - run1-linalg-ohtaka-boundary-64t.guard
+  - run1-linalg-ohtaka-tall-112t.guard
+  - run1-linalg-ohtaka-tall-16t.guard
+  - run1-linalg-ohtaka-tall-32t.guard
+  - run1-linalg-ohtaka-tall-64t.guard
+  - run1-linalg-ohtaka-wide-112t.guard
+  - run1-linalg-ohtaka-wide-16t.guard
+  - run1-linalg-ohtaka-wide-32t.guard
+  - run1-linalg-ohtaka-wide-64t.guard
+  - verify-gemm-ohtaka-112t.guard
+  - verify-gemm-ohtaka-16t.guard
+  - verify-gemm-ohtaka-32t.guard
+  - verify-gemm-ohtaka-64t.guard
+  - verify-linalg-ohtaka-112t.guard
+  - verify-linalg-ohtaka-16t.guard
+  - verify-linalg-ohtaka-32t.guard
+  - verify-linalg-ohtaka-64t.guard
+  - verify-linalg-ohtaka-boundary-112t.guard
+  - verify-linalg-ohtaka-boundary-16t.guard
+  - verify-linalg-ohtaka-boundary-32t.guard
+  - verify-linalg-ohtaka-boundary-64t.guard
+  - verify-linalg-ohtaka-tall-112t.guard
+  - verify-linalg-ohtaka-tall-16t.guard
+  - verify-linalg-ohtaka-tall-32t.guard
+  - verify-linalg-ohtaka-tall-64t.guard
+  - verify-linalg-ohtaka-wide-112t.guard
+  - verify-linalg-ohtaka-wide-16t.guard
+  - verify-linalg-ohtaka-wide-32t.guard
+  - verify-linalg-ohtaka-wide-64t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: mkl
+  version: '2025.2'
+  commit: null
+  path: null
+  note: linked shared, kernel not reported by the vendor
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-gemm-ohtaka-16t.csv
+- run0-gemm-ohtaka-32t.csv
+- run0-gemm-ohtaka-64t.csv
+- run0-gemm-ohtaka-112t.csv
+- run0-linalg-ohtaka-16t.csv
+- run0-linalg-ohtaka-32t.csv
+- run0-linalg-ohtaka-64t.csv
+- run0-linalg-ohtaka-112t.csv
+- run0-linalg-ohtaka-tall-16t.csv
+- run0-linalg-ohtaka-tall-32t.csv
+- run0-linalg-ohtaka-tall-64t.csv
+- run0-linalg-ohtaka-tall-112t.csv
+- run0-linalg-ohtaka-wide-16t.csv
+- run0-linalg-ohtaka-wide-32t.csv
+- run0-linalg-ohtaka-wide-64t.csv
+- run0-linalg-ohtaka-wide-112t.csv
+- run0-linalg-ohtaka-boundary-16t.csv
+- run0-linalg-ohtaka-boundary-32t.csv
+- run0-linalg-ohtaka-boundary-64t.csv
+- run0-linalg-ohtaka-boundary-112t.csv
+- run1-gemm-ohtaka-16t.csv
+- run1-gemm-ohtaka-32t.csv
+- run1-gemm-ohtaka-64t.csv
+- run1-gemm-ohtaka-112t.csv
+- run1-linalg-ohtaka-16t.csv
+- run1-linalg-ohtaka-32t.csv
+- run1-linalg-ohtaka-64t.csv
+- run1-linalg-ohtaka-112t.csv
+- run1-linalg-ohtaka-tall-16t.csv
+- run1-linalg-ohtaka-tall-32t.csv
+- run1-linalg-ohtaka-tall-64t.csv
+- run1-linalg-ohtaka-tall-112t.csv
+- run1-linalg-ohtaka-wide-16t.csv
+- run1-linalg-ohtaka-wide-32t.csv
+- run1-linalg-ohtaka-wide-64t.csv
+- run1-linalg-ohtaka-wide-112t.csv
+- run1-linalg-ohtaka-boundary-16t.csv
+- run1-linalg-ohtaka-boundary-32t.csv
+- run1-linalg-ohtaka-boundary-64t.csv
+- run1-linalg-ohtaka-boundary-112t.csv
+run_spec:
+  populations:
+  - regime: gemm-ohtaka
+    families:
+    - gemm
+    n:
+    - 2048x2048x2048
+    batch:
+    - 1
+  - regime: linalg-ohtaka
+    families:
+    - lu
+    - cholesky
+    - solve
+    - triangular_solve
+    - full_piv_lu
+    - eigh
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    - householder_apply
+    n:
+    - '2048'
+    batch:
+    - 1
+  - regime: linalg-ohtaka-tall
+    families:
+    - lu
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    - householder_apply
+    n:
+    - 2048x128
+    batch:
+    - 1
+  - regime: linalg-ohtaka-wide
+    families:
+    - lu
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    n:
+    - 128x2048
+    batch:
+    - 1
+  - regime: linalg-ohtaka-boundary
+    families:
+    - lu
+    - cholesky
+    - solve
+    - triangular_solve
+    - full_piv_lu
+    - eigh
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    n:
+    - '1023'
+    - '1025'
+    batch:
+    - 1
+  dtypes:
+  - f64
+  order:
+  - f
+  engines:
+  - colmat
+  - lapack-mkl
+  aa: 2
+  covers_declared_suite: true

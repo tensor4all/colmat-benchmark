@@ -14,6 +14,8 @@ Two vendors, three hosts. The vendor arms follow the host's CPU.
 | `ohtaka-cpu` | 2× EPYC 7702 (Zen 2) | OpenBLAS 0.3.15 (the system package; see rule 1) | 1, 16, 32, 64, 128† | `small` (`faer-kernels-ohtaka-small`), `large` (`faer-kernels-ohtaka-large`), `c64` (`faer-kernels-ohtaka-c64`) |
 | `ohtaka-fat` | 4× Xeon Platinum 8280 (Cascade Lake) | **MKL only** | 16, 32, 64, 112† | `small` (`faer-kernels-ohtaka-fat-small`), `large` (`faer-kernels-ohtaka-fat-large`), `c64` (`faer-kernels-ohtaka-fat-c64`): the `ohtaka-cpu` shape grids at fat's own rows, in their own files |
 
+The 2026-12-16 `fat-1` publication (job 3257241) was blocked because the old validator compared CPU-list text instead of parsed CPU sets on the 16/32/64T rows; use the pinned toolkit with [campaign-toolkit#162](https://github.com/tensor4all/campaign-toolkit/pull/162) or later.
+
 † The top thread row has no observing CPU: `ohtaka-cpu`'s 128T and `ohtaka-fat`'s 112T measure every core
 (declared in `benchmarks/profiles.yaml`); `evo2`'s 16T (`0-15`) measures every physical core with SMT off
 (declared in `benchmarks/profiles.yaml` under `evo2-zen5-16c-smt-off`, and in `campaign_toolkit/profiles/evo2-zen5-16c.yaml`).
