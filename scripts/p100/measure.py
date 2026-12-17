@@ -24,6 +24,8 @@ THREAD_CPUS = {1: "0", 4: "0-3", 8: "0-7", 16: "0-15"}
 OBSERVER = {1: "8-15", 4: "8-15", 8: "8-15", 16: None}
 CPU_ROOT = pathlib.Path("/sys/devices/system/cpu")
 SYS_CLK = 50_000_000  # 50 ms
+ORIG_AFFINITY = sorted(os.sched_getaffinity(0))
+ALLOC_NPROC = len(ORIG_AFFINITY)
 
 
 def parse_cpus(spec: str) -> list[int]:
@@ -38,13 +40,11 @@ def parse_cpus(spec: str) -> list[int]:
 
 
 def set_affinity(cpus: list[int] | None) -> None:
-    if cpus is None:
-        return
-    os.sched_setaffinity(0, set(cpus))
+    os.sched_setaffinity(0, set(ORIG_AFFINITY if cpus is None else cpus))
 
 
 def nproc_now() -> int:
-    return int(subprocess.check_output(["nproc"], text=True).strip())
+    return ALLOC_NPROC
 
 
 def read_freq_khz(cpus: list[int]) -> dict[str, int]:
