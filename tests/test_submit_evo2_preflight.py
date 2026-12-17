@@ -29,6 +29,7 @@ runs:
       evo2-zen5-16c-smt-off: [1, 4]
     dtypes: [f64, c64]
     order: [c, f]
+    engines: [colmat, faer, lapack-openblas, lapack-mkl, lapack-aocl]
     vendor_families:
       openblas: [gemm]
     populations:
@@ -63,7 +64,7 @@ class Fixture:
         (self.repo / "work").mkdir()
         self._make_suites()
         self._make_history(history_rows, total_ms)
-        self._make_fakes(validator_rc)
+        self._make_fakes()
         self.profile = self._write_profile(walltime or {})
         self.env = dict(os.environ)
         self.env.update({
@@ -93,7 +94,6 @@ class Fixture:
         self._git("commit", "-q", "-m", "fixture")
         good = self._git("rev-parse", "HEAD").stdout.strip()
         self._git("update-ref", "refs/remotes/origin/main", good)
-        self.good_sha = good
 
     def make_unreachable_head(self):
         (self.repo / "README").write_text("unpushed\n")
@@ -101,6 +101,14 @@ class Fixture:
         self._git("commit", "-q", "-m", "unpushed local commit")
 
     def _make_suites(self):
+        campaign = self.repo / "benchmarks" / "campaign.yaml"
+        campaign.parent.mkdir(parents=True, exist_ok=True)
+        campaign.write_text(
+            "vendor_providers: [openblas, mkl, aocl]\n"
+            "engines:\n"
+            "  colmat: colmat\n  faer: faer\n  lapack-openblas: openblas\n"
+            "  lapack-mkl: mkl\n  lapack-aocl: aocl\n"
+        )
         for suite_id in ("colmat-kernels", "colmat-kernels-large"):
             path = self.repo / "benchmarks" / "suites" / f"{suite_id}.yaml"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +123,7 @@ class Fixture:
         ]
         for vendor in ("mkl", "openblas", "aocl"):
             pops = populations[:1] if vendor == "openblas" else populations
+            engines = ["colmat", "faer", f"lapack-{vendor}"]
             for suite_id in ("colmat-kernels", "colmat-kernels-large"):
                 run_dir = (self.repo / "history" / PROFILE_NAME / suite_id /
                            f"20260101T000000Z-{vendor}")
@@ -128,6 +137,7 @@ class Fixture:
                     "threads": {"counts": [1, 4]},
                     "run_spec": {
                         "aa": 3,
+                        "engines": engines,
                         "dtypes": ["f64", "c64"],
                         "order": ["c", "f"],
                         "populations": [
@@ -152,14 +162,15 @@ class Fixture:
                                         m, n, k = shape.split("x")
                                     else:
                                         m, n, k = shape, shape, ""
-                                    lines.append(
-                                        f"{regime},{family},{dtype},{order},{m},{n},{k},1,"
-                                        f"colmat,{threads},{total_ms},{total_ms * 1000},"
-                                        f"\"ok\",,\"[1, 1, 1, 1, 1]\""
-                                    )
+                                    for engine in engines:
+                                        lines.append(
+                                            f"{regime},{family},{dtype},{order},{m},{n},{k},1,"
+                                            f"{engine},{threads},{total_ms},{total_ms * 1000},"
+                                            f"\"ok\",,\"[1, 1, 1, 1, 1]\""
+                                        )
                 (run_dir / "run0-cells.csv").write_text("\n".join(lines) + "\n")
 
-    def _make_fakes(self, validator_rc):
+    def _make_fakes(self):
         sbatch = self.bin / "fake-sbatch"
         sbatch.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
@@ -388,6 +399,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             "threads": {"counts": [4]},
             "timing_policy": {"minimum_untimed_priming_ms": 250, "repetitions": 5},
             "run_spec": {"aa": 3, "dtypes": ["f64"], "order": ["c"],
+                         "engines": ["colmat", "faer", "lapack-mkl"],
                          "populations": [{"regime": "linalg-small", "families": ["lu"],
                                           "n": ["32"], "batch": [1]}]},
             "result_files": ["run0-cells.csv"],
@@ -400,6 +412,19 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(2, len(fixture.sbatch_calls()))
+
+    def test_record_missing_production_engine_stops_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        run_yaml = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" /
+                    "20260101T000000Z-mkl" / "run.yaml")
+        manifest = json.loads(run_yaml.read_text())
+        manifest["run_spec"]["engines"] = ["colmat", "lapack-mkl"]
+        run_yaml.write_text(json.dumps(manifest))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("production engine", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
 
     def test_failed_timing_row_stops_before_sbatch(self):
         fixture = Fixture(self)
