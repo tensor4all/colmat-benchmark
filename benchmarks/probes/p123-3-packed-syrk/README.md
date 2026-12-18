@@ -42,3 +42,9 @@ n=2048 bs=64 threads=4: sbatch: Job 305 to start at 2026-12-19T00:12:05 using 16
 ```
 
 Dry run passed 12/12; IDs above are scheduler estimates, not submitted jobs. No build or timings were run on EVO-X2. At 20:50 JST, check `squeue -u "$USER"` once; if any job is running or pending, report IDs/states and do not submit. If clear, use the same loop with `sbatch --parsable` instead of `sbatch --test-only` and record the actual IDs against the cells. No polling.
+
+Submission budget: `--time=00:15:00` per cell (the staged template budget).
+This is a provisional cap, not a measured estimate: each job runs an idle gate,
+a release build (cold cache possible), correctness checks and a single 15-rep
+timing pass at n ≤ 2048. The cap allows for build and guard overhead and is half
+the perf partition maximum.
