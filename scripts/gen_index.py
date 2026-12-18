@@ -21,7 +21,9 @@ first.
   written by `scripts/build_for_faer_rev.sh`), never from the reader's guess; a page recorded
   before that record existed says `unrecorded` rather than inheriting a neighbour's target.
 """
+import csv
 import json
+from collections import Counter
 import pathlib
 import sys
 
@@ -130,6 +132,26 @@ def _row(page, dual, profile_mark=""):
     return _toolkit_row(page, dual, profile_mark)
 
 
+def tuning_evidence():
+    root = toolkit.descriptor.current().root
+    rows = []
+    for path in sorted(root.glob('data/tuning/*/*/cells.csv'), reverse=True):
+        with path.open(newline='', encoding='utf-8') as stream:
+            reader = csv.DictReader(stream)
+            if 'verdict' not in (reader.fieldnames or ()):
+                continue  # historical records predate the explicit vocabulary
+            counts = Counter(row['verdict'] for row in reader)
+        report = path.with_name('REPORT.md').relative_to(root)
+        rows.append(f'| {path.parent.name} | [{path.parent.parent.name}](../{report}) | '
+                    f'{counts["PASS"]} | {counts["FAIL"]} | {counts["no_mhz"]} |')
+    if not rows:
+        return ''
+    return '\n'.join(['', '## Tuning evidence', '',
+                      'Tuning verdicts do not establish publication coverage or pin freshness.', '',
+                      '| Evidence date | Tuning record | PASS | FAIL | no_mhz |',
+                      '|---|---|---:|---:|---:|', *rows, ''])
+
+
 def render(pages, declared, references, generated, resolved=None):
     """`INDEX.md`: the toolkit's, with `sub-frozen` (#151) and the target marks (#153)."""
     current, _ = toolkit.split_pages(pages, declared, resolved if resolved is not None else references)
@@ -137,7 +159,7 @@ def render(pages, declared, references, generated, resolved=None):
     text = sub_frozen(_toolkit_render(pages, declared, references, generated, resolved), shown)
     if any(p and p.get("target_note") for p in shown):
         text = text.rstrip("\n") + "\n" + "\n".join(TARGET_NOTE) + "\n"
-    return text
+    return text + tuning_evidence()
 
 
 def render_history(pages, declared, references, generated, resolved=None):
@@ -147,7 +169,7 @@ def render_history(pages, declared, references, generated, resolved=None):
                       history)
     if any(p and p.get("target_note") for p in history):
         text = text.rstrip("\n") + "\n" + "\n".join(TARGET_NOTE) + "\n"
-    return text
+    return text + tuning_evidence()
 
 
 def collect():
