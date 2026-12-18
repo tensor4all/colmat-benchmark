@@ -16,6 +16,10 @@
 #       4T:  close=0-3  (1 L3), spread=0-1,8-9   (2 L3), auto=0-3  (1 L3)
 #       8T:  close=0-7  (1 L3), spread=0-3,8-11  (2 L3), auto=0-7  (1 L3)
 #       16T: close=0-15 (2 L3), spread=0-15      (2 L3), auto=0-15 (2 L3; close==spread)
+#     BLOCKED on the documented profile: `evo2-zen5-16c-smt-off` declares placement: allocated
+#     (benchmarks/profiles.yaml), so a live run stops at the fail-closed check below, before the idle
+#     gate and the build, and probe_t4p.py refuses the same way. A live T4p run needs an evo2 profile
+#     whose rows can be pinned to one declared mask per policy (docs/p269-evo2-preflight.md).
 #
 # Cell counts (benchmarks/probes/T4p-placement-policy.yaml):
 #   - 4 shapes (128^3, 512^3, 1024^3, 2048^3) x 1 order (f) x 4 widths (2, 4, 8, 16) = 16 cells
@@ -42,7 +46,8 @@ Usage:
   t4p.sbatch [--dry-run] [--out <dir>] [-- <extra probe_t4p.py args>]
 
 Runs T4p-placement-policy (benchmarks/probes/T4p-placement-policy.yaml) on evo2-zen5-16c-smt-off
-(widths 2, 4, 8, 16 x working sets 128..2048 x {close, spread, auto} under declared placement).
+(widths 2, 4, 8, 16 x working sets 128..2048 x {close, spread, auto}). The producer needs
+placement=declared; the documented profile declares allocated, so a live run refuses to start.
 EOF
 }
 
@@ -199,9 +204,21 @@ main() {
         [[ -r "$checkout/$P269_PRODUCER" ]] || p269_die "producer script not found: $checkout/$P269_PRODUCER"
         [[ -r "$checkout/$P269_GRID" ]] || p269_die "grid YAML not found: $checkout/$P269_GRID"
 
+        local placement
+        EVO2_COMMON_SH=$(evo2_locate_common)
+        # shellcheck source=scripts/evo2/common.sh
+        source "$EVO2_COMMON_SH"
+        if ! placement=$(evo2_placement_value "$checkout" "$profile" "$python_bin" 2>/dev/null); then
+            placement="unresolved"
+        fi
         p269_build_argv "$python_bin" "$profile" "$out_dir" "$job_id" \
             "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
-        echo "plan: p269-$P269_FAMILY profile=$profile placement=declared partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        echo "plan: p269-$P269_FAMILY profile=$profile placement=$placement partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        if [[ "$placement" == "unresolved" ]]; then
+            echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
+        elif [[ "$placement" != "declared" ]]; then
+            echo "  BLOCKED: probe_t4p.py needs placement=declared; profile '$profile' declares '$placement', so a live run stops at the wrapper's placement check (docs/p269-evo2-preflight.md)"
+        fi
         echo "  grid: $P269_GRID (4 shapes x 1 order x 4 widths [2,4,8,16] = 16 cells x 3 policies [close,spread,auto] = 48 cell-candidates x 5 sets = 240 timed runs)"
         echo "  note: 2T/4T/8T have distinct close vs spread masks across evo2's 2 L3 domains (0-7, 8-15); 16T spans all 16 CPUs (close==spread)"
         echo "  checkout: $checkout"
@@ -238,6 +255,12 @@ main() {
     [[ -d "$upstream_checkout" ]] || evo2_die "upstream checkout not found: $upstream_checkout"
 
     evo2_resolve_placement "$checkout" "$profile" "$python_bin"
+
+    # Fail closed with the reason, before the idle gate and the build: probe_t4p.py resolves one
+    # declared mask per placement policy, which allocated placement (srun names the CPUs) cannot give.
+    if [[ "$PINNED_PLACEMENT" != "declared" ]]; then
+        evo2_die "p269-t4p needs placement 'declared' but profile '$profile' declares '$PINNED_PLACEMENT': probe_t4p.py cannot time close/spread/auto without one declared mask per policy. A live T4p run needs an evo2 profile with placement: declared (docs/p269-evo2-preflight.md)"
+    fi
 
     if [[ "$EVO2_EFFECTIVE_MODE" == "perf" ]]; then
         export PINNED_RETRIES=${PINNED_RETRIES:-3}

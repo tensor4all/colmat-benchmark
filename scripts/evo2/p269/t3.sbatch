@@ -206,7 +206,17 @@ main() {
 
         p269_build_argv "$python_bin" "$profile" "$out_dir" \
             "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
-        echo "plan: p269-$P269_FAMILY profile=$profile placement=declared partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        local placement
+        EVO2_COMMON_SH=$(evo2_locate_common)
+        # shellcheck source=scripts/evo2/common.sh
+        source "$EVO2_COMMON_SH"
+        if ! placement=$(evo2_placement_value "$checkout" "$profile" "$python_bin" 2>/dev/null); then
+            placement="unresolved"
+        fi
+        echo "plan: p269-$P269_FAMILY profile=$profile placement=$placement partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        if [[ "$placement" == "unresolved" ]]; then
+            echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
+        fi
         echo "  grid: $P269_GRID (probe class $P269_PROBE_GRID; 22 shapes x 2 orders x 4 widths = 176 cells; 440 forced-width cell-candidates x 5 sets = 2200 timed runs)"
         echo "  note: forced widths only (team-1, team-2, team-4, team-8); automatic/decision path is not covered by tune_gemm"
         echo "  checkout: $checkout"

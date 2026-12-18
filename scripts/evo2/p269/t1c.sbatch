@@ -202,9 +202,19 @@ main() {
 
         p269_build_argv "$python_bin" "$profile" "$out_dir" "$job_id" \
             "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
-        echo "plan: p269-$P269_FAMILY profile=$profile placement=declared partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        local placement
+        EVO2_COMMON_SH=$(evo2_locate_common)
+        # shellcheck source=scripts/evo2/common.sh
+        source "$EVO2_COMMON_SH"
+        if ! placement=$(evo2_placement_value "$checkout" "$profile" "$python_bin" 2>/dev/null); then
+            placement="unresolved"
+        fi
+        echo "plan: p269-$P269_FAMILY profile=$profile placement=$placement partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        if [[ "$placement" == "unresolved" ]]; then
+            echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
+        fi
         echo "  grid: $P269_GRID (3 width cells [2,4,8] x 2 candidates [shared-1x,oversub-2x] = 6 cell-candidates x 5 sets = 30 timed runs)"
-        echo "  note: all widths <= 8 sit inside L3 domain 0 (0-7), observer 8-15; per-attempt idle_gate=skip by design"
+        echo "  note: every width (2, 4, 8) fits inside one 8-CPU L3 domain; which CPU mask each row got is read back from its evidence (allocated placement: srun names the CPUs); per-attempt idle_gate=skip by design"
         echo "  checkout: $checkout"
         echo "  out_dir: $out_dir"
         echo "  cmd: cd $checkout && ${PROBE_ARGV[*]}"
