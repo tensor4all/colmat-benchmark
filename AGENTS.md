@@ -78,7 +78,8 @@ is a set nobody verified. It now prints the recorded set per thread count beside
 is optional, the silence is not), and refuses to be built for an arm whose `threads.allocation.ok` is
 false - the same rows the run declines to publish (`tests/test_comparison_allocation.py`).
 
-**`require_allocation: true` is enforced, per profile (#176).** Before #176 the toolkit read the flag only to
+**`measured.require_allocation: true` enables allocation judging for pinned baseline runs (#176).** The
+campaign descriptor supplies the flag; the profile supplies the expected placement. Before #176 the toolkit read the flag only to
 decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
 that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
 so a withdrawal is written down) is the placement every cell's sidecar must report; anything else fails the run
