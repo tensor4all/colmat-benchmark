@@ -13,7 +13,7 @@ Prints one tab-separated line:
 - `cpus`: the mask the row's `records.jsonl` says the measured process ran on (`placement.cpus`,
   the affinity reported inside that process). `unknown` when the row left no such evidence.
 - `l3_domains` / `domain_class`: how many of the host's L3 domains that mask covers (`single-domain`
-  = 1, `split-domain` > 1), derived from the sysfs cache topology.
+  = 1, `split-domain` > 1), derived from the sysfs cache topology. Both are `unknown` for a topology gap.
 - `observer_declared`: the observer reservation the plan declared for the width (`manifest.json`
   `cpu_sets`), i.e. the CPUs the frequency sampler was told to use - a declaration, not a read-back.
   `none` when the plan declares no observer (16T), `unknown` when it declares nothing at all.
@@ -102,10 +102,11 @@ def observed_row(run_dir: pathlib.Path, width: int, sysfs_root: pathlib.Path) ->
     else:
         verdict = "ok"
 
+    domain_class = "single-domain" if len(spanned) == 1 else "split-domain"
     return {
         "cpus": cpu_sets.fmt_cpu_list(observed),
-        "l3_domains": str(len(spanned)),
-        "domain_class": "single-domain" if len(spanned) == 1 else "split-domain",
+        "l3_domains": "unknown" if verdict == "topology-gap" else str(len(spanned)),
+        "domain_class": "unknown" if verdict == "topology-gap" else domain_class,
         "observer_declared": observer_declared,
         "placement": placement or "unknown",
         "verdict": verdict,

@@ -336,13 +336,9 @@ main() {
                 "$obs_observer: the frequency sampler sat on a measured CPU and the row is not publishable" >&2
             (( rc == 0 )) && rc=1
         elif [[ "$obs_verdict" != "ok" ]]; then
-            if [[ "$obs_verdict" == "unverified" && "$rc" == 0 ]]; then
-                echo "WARNING: row $ROW_LABEL finished but its placement evidence is incomplete; row-labels.tsv says unverified" >&2
-            else
-                echo "ERROR: row $ROW_LABEL placement read-back verdict '$obs_verdict' (cpus=$obs_cpus" \
-                    "l3_domains=$obs_l3 observer_declared=$obs_observer); the row is not publishable" >&2
-                (( rc == 0 )) && rc=1
-            fi
+            echo "ERROR: row $ROW_LABEL placement read-back verdict '$obs_verdict' (cpus=$obs_cpus" \
+                "l3_domains=$obs_l3 observer_declared=$obs_observer); the row is not publishable" >&2
+            (( rc == 0 )) && rc=1
         fi
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$ROW_LABEL" "$w" "$obs_l3" "$obs_class" "$obs_cpus" "$obs_observer" "$obs_placement" "$obs_verdict" \
