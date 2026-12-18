@@ -2,7 +2,9 @@
 
 In-flight Slurm jobs for the declared grid `benchmarks/tuning/gemm-f64.yaml`
 (tensor4all/colmat-benchmark#152, which carries the stage-1 sweep for
-tensor4all/colmat-rs#262). This file records the submission while the jobs run;
+tensor4all/colmat-rs#262). Tracked by
+tensor4all/colmat-benchmark#306, branch `record/evo2-tune-gemm-f64-p38-2`.
+This file records the submission while the jobs run;
 the recorded cells, `cells.csv`, `passes.csv` and `REPORT.md` are added when the
 jobs finish.
 
