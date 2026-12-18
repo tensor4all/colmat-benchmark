@@ -33,6 +33,9 @@ Each route column gives median seconds / GFLOP/s. Ratio is packed time divided b
 
 ## Update
 
+Update GFLOP/s uses `Σ_j m_j*(m_j+1)*bs` FLOPs, where `m_j = n - j*bs` is the trailing dimension after block step `j` (counted from 1).
+At each step the rank-`bs` SYRK updates one triangle of the `m_j × m_j` trailing block, including its diagonal. Counting a multiply and an add per rank term gives `2*bs` FLOPs per entry, so the diagonal contributes the extra `m_j*bs` beyond `m_j^2*bs`.
+
 | Job | Generic | Packed | Production | Packed / generic |
 |---|---|---|---|---:|
 | 319 | 0.0006738 / 60.49 | 0.0010692 / 38.12 | 0.0006736 / 60.50 | 1.5869 |
