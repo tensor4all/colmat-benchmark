@@ -11,7 +11,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-import yaml
 from campaign_toolkit import allocation, descriptor
 
 import record_run
@@ -40,8 +39,7 @@ def verdict(profile, row, placement):
 
 class PlacementAgreesWithTheFlagTest(unittest.TestCase):
     def test_the_campaign_asks_for_allocation(self):
-        campaign = yaml.safe_load((ROOT / 'benchmarks/campaign.yaml').read_text())
-        self.assertIs(campaign['measured']['require_allocation'], True)
+        self.assertIs(descriptor.set_root(ROOT).measured.get('require_allocation'), True)
 
     def test_every_measured_profile_has_a_known_placement(self):
         # absent means allocated (toolkit default); the string-referenced profiles resolve from the package

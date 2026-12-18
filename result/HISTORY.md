@@ -142,3 +142,11 @@ cells are compared only with runs recorded the same way, never with the other pa
 A `status` marked **boost-on** is a page recorded with `cpufreq_boost` enabled: clocks
 float above the campaign's fixed-frequency setting, so its cells are compared only with
 other boost-on runs, never with the boost-off pages here.
+
+## Tuning evidence
+
+Tuning verdicts do not establish publication coverage or pin freshness.
+
+| Evidence date | Tuning record | PASS | FAIL | no_mhz |
+|---|---|---:|---:|---:|
+| 2026-12-18 | [gemm-f64](../data/tuning/gemm-f64/2026-12-18/REPORT.md) | 165 | 0 | 0 |

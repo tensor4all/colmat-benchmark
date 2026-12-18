@@ -78,7 +78,8 @@ is a set nobody verified. It now prints the recorded set per thread count beside
 is optional, the silence is not), and refuses to be built for an arm whose `threads.allocation.ok` is
 false - the same rows the run declines to publish (`tests/test_comparison_allocation.py`).
 
-**`require_allocation: true` is enforced, per profile (#176).** Before #176 the toolkit read the flag only to
+**`measured.require_allocation: true` enables allocation judging for pinned baseline runs (#176).** The
+campaign descriptor supplies the flag; the profile supplies the expected placement. Before #176 the toolkit read the flag only to
 decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
 that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
 so a withdrawal is written down) is the placement every cell's sidecar must report; anything else fails the run
@@ -104,7 +105,9 @@ resolve from the package without the field, so they need `placement: declared` t
 their next run on a non-Slurm host.
 `scripts/test_placement.py` runs `record_run.main` for every profile `descriptor.profiles()` resolves, then
 `pinned.sh` under the resulting environment, and fails if the placement or the launch route differs from the
-declaration (it fails if the `apply_placement` call in `main` is removed).
+declaration (it fails if the `apply_placement` call in `main` is removed). It also checks that the allocation judge
+rejects sidecars that contradict the profile. These are baseline publication checks; the archived tuning
+report surfaces placement flags separately from its frequency verdict.
 Hypothesis, measured in #192: for `allocated` the launch wrapper should not run `record_run.py` under an outer
 `taskset` (`taskset -c 64-127 python ...`), because `srun` might inherit the mask and defeat Slurm's
 placement. Whether the client-side mask is inherited by the step task is not demonstrated here; the one

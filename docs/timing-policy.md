@@ -288,3 +288,15 @@ whose large regime has unit batch extent says nothing about per-batch-element
 cost at that size, and the index's `coverage` column plus
 `run_spec.populations[].skipped` are the mechanisms that keep that visible. C and
 F order are separate cells, and a C-order cell may not be read as the F-order one.
+
+## Flat tuning cells
+
+For tuning records, `flat` is the analyzer verdict when the fastest median
+does not decisively beat every rival under the declared paired noise rule.
+`selection=fastest_of_flat` selects the candidate with the fastest retained-set
+median (ties by candidate ID), without claiming a decisive win. Keep every
+retained per-pass timing statistic inline with its candidate, repetition and
+active minimum kHz from that pass sidecar (`null` when unavailable). These
+frequencies are shared pass readings, not cell-local readings. Keep the raw
+sidecars, including idle readings, as specified in the
+[baseline protocol](protocol-v2-baseline.md#tuning-record-frequency-verdicts).

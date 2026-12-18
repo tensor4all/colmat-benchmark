@@ -1,6 +1,8 @@
 import contextlib
 import io
+import json
 import pathlib
+import statistics
 import sys
 import tempfile
 import unittest
@@ -12,10 +14,56 @@ import tune_report  # noqa: E402
 
 
 class TestTuneReport(unittest.TestCase):
+    def test_flat_selection_uses_candidate_median_and_retains_all_passes(self):
+        cell = {"status": "flat", "candidates": {
+            "team-1": {"median_ns": 110, "set_values_ns": [90, 130]},
+            "team-2": {"median_ns": 105, "set_values_ns": [100, 110]},
+        }}
+        winner, evidence = tune_report.select_flat(cell, [2850000, 2900000])
+        self.assertEqual(winner, "team-2")
+        self.assertEqual([(r["set_ns"], r["active_min_khz"]) for r in evidence],
+                         [(90, 2850000), (130, 2900000), (100, 2850000), (110, 2900000)])
+        with self.assertRaises(ValueError):
+            tune_report.select_flat(cell, [2850000])
+
     def test_committed_tuning_page_matches_its_evidence(self):
         page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
+
+    def test_generated_cell_uses_flat_selection_and_pass_evidence(self):
+        page = ROOT / "data/tuning/gemm-f64/2026-12-16"
+        cells, passes, _ = tune_report.collect(page)
+        cell = next(row for row in cells if row["status"] == "flat")
+        evidence = json.loads(cell["retained_samples"])
+        self.assertEqual(cell["selection"], "fastest_of_flat")
+        self.assertEqual(cell["winner"], min(
+            {item["candidate"] for item in evidence},
+            key=lambda name: (statistics.median(
+                item["set_ns"] for item in evidence if item["candidate"] == name), name),
+        ))
+        by_rep = {row["rep"]: row["active_min_freq_khz"] for row in passes
+                  if row["job"] == cell["job"] and row["width"] == cell["pass_width"]}
+        self.assertTrue(by_rep)
+        for item in evidence:
+            self.assertEqual(item["active_min_khz"], by_rep[item["rep"]])
+        self.assertIn(f"{evidence[0]['candidate']}/r0:", tune_report._cell_table([cell]))
+
+    def test_placement_flags_distinguish_measured_mismatch_and_observer_overlap(self):
+        manifest = {
+            "cpu_sets": {"1": {"measured": "8", "observer": "0-7"}},
+            "observed_affinity": {"1": {"observed_cpus": "0"}},
+        }
+        declared = manifest["cpu_sets"]["1"]
+        for measured, observer, flag in (
+            ("8", "0-7", "outside-measured, observer-overlap"),
+            ("8", "1-7", "outside-measured"),
+            ("0-1", "0-7", "observer-overlap"),
+            ("0-1", "2-7", ""),
+        ):
+            with self.subTest(measured=measured, observer=observer):
+                declared.update(measured=measured, observer=observer)
+                self.assertEqual(tune_report._placement(manifest, "1")["placement_flag"], flag)
 
     def test_floor_verdict_uses_samples_and_recorded_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
