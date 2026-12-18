@@ -33,7 +33,7 @@ EVO2_PROFILES = ('evo2-zen5-16c', 'evo2-zen5-16c-smt-off')
 EXPECTED = {
     'colmat-kernels': {
         'threads': [1, 4, 8],
-        'evo2_threads': [1, 4, 8, 16],
+        'evo2_threads': {profile: [1, 4, 8, 16] for profile in EVO2_PROFILES},
         'evo2_cpu_sets': {
             'evo2-zen5-16c': ['1', '0-3', '0-7', '0-15'],
             'evo2-zen5-16c-smt-off': ['0', '0-3', '0-7', '0-15'],
@@ -41,8 +41,11 @@ EXPECTED = {
     },
     'colmat-kernels-large': {
         'threads': [4, 8],
-        'evo2_threads': [4, 8, 16],
-        'evo2_cpu_sets': {profile: ['0-3', '0-7', '0-15'] for profile in EVO2_PROFILES},
+        'evo2_threads': {'evo2-zen5-16c': [4, 8, 16], 'evo2-zen5-16c-smt-off': [1, 4, 8, 16]},
+        'evo2_cpu_sets': {
+            'evo2-zen5-16c': ['0-3', '0-7', '0-15'],
+            'evo2-zen5-16c-smt-off': ['0', '0-3', '0-7', '0-15'],
+        },
     },
 }
 
@@ -78,7 +81,8 @@ class ProfileThreadRowsTest(unittest.TestCase):
             run = suite['runs'][0]
             self.assertEqual(sorted(run.get('profile_threads', {})), sorted(EVO2_PROFILES), name)
             for profile in EVO2_PROFILES:
-                self.assertEqual(campaign.threads_for(suite, profile), expected['evo2_threads'],
+                self.assertEqual(campaign.threads_for(suite, profile),
+                                 expected['evo2_threads'][profile],
                                  f'{name}: {profile}')
                 # The row that was missing is the whole point: it is the last budget and it is 16T.
                 self.assertIn(16, campaign.threads_for(suite, profile), f'{name}: {profile}')
@@ -101,9 +105,9 @@ class ProfileThreadRowsTest(unittest.TestCase):
             self.assertIsInstance(sets, dict, f'{name}: the evo2 rows pin their own CPUs')
             for profile in EVO2_PROFILES:
                 self.assertEqual(sets[profile], expected['evo2_cpu_sets'][profile], f'{name}: {profile}')
-                self.assertEqual(len(sets[profile]), len(expected['evo2_threads']),
+                self.assertEqual(len(sets[profile]), len(expected['evo2_threads'][profile]),
                                  f'{name}: {profile} gives one CPU set per declared budget')
-                for threads, declared in zip(expected['evo2_threads'], sets[profile]):
+                for threads, declared in zip(expected['evo2_threads'][profile], sets[profile]):
                     # One hardware thread per core on this machine: the row names one CPU per thread.
                     self.assertEqual(len(cpu_set(declared)), threads,
                                      f'{name}: {profile} {threads}T names {declared}')
