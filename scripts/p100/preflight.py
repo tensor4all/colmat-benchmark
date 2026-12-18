@@ -38,6 +38,9 @@ def main() -> int:
     ap.add_argument("--out", required=True, type=pathlib.Path)
     ap.add_argument("--families")
     ap.add_argument("--shapes")
+    ap.add_argument("--dtypes")
+    ap.add_argument("--order", choices=["f", "c", "both"], default=None)
+    ap.add_argument("--rows")
     ap.add_argument("--threads", default="1,4,8,16")
     ap.add_argument("--sessions", type=int, default=3)
     a = ap.parse_args()
@@ -88,6 +91,12 @@ def main() -> int:
             return 3
         plan = {"job": a.job, "rev": info, "upstream": ups, "families": a.families,
                 "shapes": a.shapes, "threads": a.threads, "out": str(a.out)}
+        if a.dtypes:
+            plan["dtypes"] = a.dtypes
+        if a.order:
+            plan["order"] = a.order
+        if a.rows:
+            plan["rows"] = a.rows
     elif a.job == "colmat-llt-281":
         plan = {"job": a.job, "rev": info, "threads": a.threads, "out": str(a.out)}
     elif a.job == "dryrun":
