@@ -1,6 +1,8 @@
 import contextlib
 import io
+import json
 import pathlib
+import statistics
 import sys
 import tempfile
 import unittest
@@ -28,6 +30,24 @@ class TestTuneReport(unittest.TestCase):
         page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
+
+    def test_generated_cell_uses_flat_selection_and_pass_evidence(self):
+        page = ROOT / "data/tuning/gemm-f64/2026-12-16"
+        cells, passes, _ = tune_report.collect(page)
+        cell = next(row for row in cells if row["status"] == "flat")
+        evidence = json.loads(cell["retained_samples"])
+        self.assertEqual(cell["selection"], "fastest_of_flat")
+        self.assertEqual(cell["winner"], min(
+            {item["candidate"] for item in evidence},
+            key=lambda name: (statistics.median(
+                item["set_ns"] for item in evidence if item["candidate"] == name), name),
+        ))
+        by_rep = {row["rep"]: row["active_min_freq_khz"] for row in passes
+                  if row["job"] == cell["job"] and row["width"] == cell["pass_width"]}
+        self.assertTrue(by_rep)
+        for item in evidence:
+            self.assertEqual(item["active_min_khz"], by_rep[item["rep"]])
+        self.assertIn(f"{evidence[0]['candidate']}/r0:", tune_report._cell_table([cell]))
 
     def test_floor_verdict_uses_samples_and_recorded_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
