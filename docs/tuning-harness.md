@@ -2,7 +2,7 @@
 
 Stage 1 of the tuning harness ([`colmat-benchmark#152`](https://github.com/tensor4all/colmat-benchmark/issues/152)) measures **one BLAS-like primitive across declared candidates** and saves every raw sample so that an offline analysis script can derive per-CPU kernel/schedule crossovers from saved data alone.
 
-This is separate from the publication suites under `benchmarks/suites/`. The sweep runner writes to `target/` by default (`--out` can point elsewhere) and does not write `data/` or `result/` unless the operator points `--out` there; a recorded tuning result page is then committed by hand under `data/tuning/<grid-id>/<date>/` (the canonical location, alongside `data/probes/` and `data/results/` evidence), and `scripts/tune_report.py` regenerates its `cells.csv`, `passes.csv` and `REPORT.md` tables from the committed per-job evidence. `result/` and `result/INDEX.md` are reserved for publication-suite pages under `benchmarks/suites/`; tuning pages are not publication-suite cells and are intentionally not indexed by `scripts/gen_index.py` (which keys on declared suites and the pins), so `data/tuning/<grid-id>/<date>/REPORT.md` and this guide are their entry points. It reuses the repository's existing infrastructure: `pins/colmat.rev`, `benchmarks/campaign.yaml`, `benchmarks/profiles.yaml`, `scripts/cpu_sets.py`, `benchmarks/scripts/pinned.sh`, `scripts/build_for_faer_rev.sh`, `scripts/pair_feature_arms.py`'s pairing rule, and `campaign_toolkit`.
+This is separate from the publication suites under `benchmarks/suites/`. The sweep runner writes its run to `$PROBE_RESULTS_BASE/<grid-id>/<UTC-timestamp>/` (or to the directory `--out` names) and never into the harness checkout, so nothing lands in `data/` or `result/`; a recorded tuning result page is committed by hand under `data/tuning/<grid-id>/<date>/` (the canonical location, alongside `data/probes/` and `data/results/` evidence), and `scripts/tune_report.py` regenerates its `cells.csv`, `passes.csv` and `REPORT.md` tables from the committed per-job evidence. `result/` and `result/INDEX.md` are reserved for publication-suite pages under `benchmarks/suites/`; tuning pages are not publication-suite cells and are intentionally not indexed by `scripts/gen_index.py` (which keys on declared suites and the pins), so `data/tuning/<grid-id>/<date>/REPORT.md` and this guide are their entry points. It reuses the repository's existing infrastructure: `pins/colmat.rev`, `benchmarks/campaign.yaml`, `benchmarks/profiles.yaml`, `scripts/cpu_sets.py`, `benchmarks/scripts/pinned.sh`, `scripts/build_for_faer_rev.sh`, `scripts/pair_feature_arms.py`'s pairing rule, and `campaign_toolkit`.
 
 ## Files
 
@@ -46,6 +46,7 @@ python3 scripts/tune_sweep.py --grid benchmarks/tuning/gemm-f64.yaml --profile e
 Run a sweep on the target measurement host (after `./scripts/setup_extern_deps.sh`):
 
 ```bash
+export PROBE_RESULTS_BASE=/path/outside/the/checkout/results
 python3 scripts/tune_sweep.py \
   --grid benchmarks/tuning/gemm-f64.yaml \
   --profile evo2-zen5-16c
@@ -64,19 +65,19 @@ python3 scripts/tune_sweep.py \
 Analyze saved data alone (no re-measurement):
 
 ```bash
-python3 scripts/tune_analyze.py target/tuning/gemm-f64/<timestamp>
-python3 scripts/tune_analyze.py target/tuning/gemm-f64/<timestamp> --json /tmp/analysis.json
+python3 scripts/tune_analyze.py "$PROBE_RESULTS_BASE/gemm-f64/<timestamp>"
+python3 scripts/tune_analyze.py "$PROBE_RESULTS_BASE/gemm-f64/<timestamp>" --json /tmp/analysis.json
 ```
 
 Validate a saved run directory:
 
 ```bash
-python3 scripts/tune_sweep.py --validate target/tuning/gemm-f64/<timestamp>
+python3 scripts/tune_sweep.py --validate "$PROBE_RESULTS_BASE/gemm-f64/<timestamp>"
 ```
 
 ## Where data goes and raw schema
 
-By default, runs are written to `target/tuning/<grid-id>/<UTC-timestamp>/` (under `target/`, which is gitignored; `--out` can point elsewhere; a recorded page is committed separately under `data/tuning/<grid-id>/<date>/`, the canonical location described above):
+A run is written to `$PROBE_RESULTS_BASE/<grid-id>/<UTC-timestamp>/`: `--out` names the run directory directly, and without `--out` the results base must be set. Both follow the same rule as `scripts/probe_runner.py` - a run directory inside the harness checkout is refused, so a direct sweep never writes into `target/` (a recorded page is committed separately under `data/tuning/<grid-id>/<date>/`, the canonical location described above):
 
 - `manifest.json` (`colmat-tune-manifest/1`): the full declared grid and its sha256, host record (`campaign_toolkit.hostinfo.collect()`), profile/placement/CPU sets and observed affinity, per-width `frequency` summary (an aggregate over the `(width, rep)` passes, not a per-cell value; sampled from the observer CPUs over `observed_cpus` from `Cpus_allowed_list` strictly during active cell execution — after `pinned.sh`'s pre-run idle gate plus a 50 ms settle and stopped on cell exit before `srun` teardown and `pinned.sh`'s post-run idle gate, at 50 ms intervals — recording `freq_khz.min`/`median`/`mean`, `below_floor` reps/cells, and `below_floor_count` against the profile's `min_freq_khz` recording threshold; drops below `min_freq_khz` emit a single `WARNING:` line to stderr and do not fail the job or validator), `colmat` + harness revisions (and whether `colmat` matches `pins/colmat.rev`), compiler target, binary sha256 hashes, overrides, counts, and any dropped candidates. When `--binary` is supplied without `--colmat-rev` or a git `--checkout`, `revisions.colmat.commit` (and every sample's `revisions.colmat`) is recorded as `"unknown"` with `matches_pin: false` rather than attributing the prebuilt binary to `pins/colmat.rev`.
 - `samples.jsonl` (`colmat-tune/1`): one JSON object per timed sample containing `primitive`, `dtype`, `m`, `n`, `k`, `shape_group`, `row_stride`, `col_stride`, `strides` (`a`/`b`/`c`), `flags`, `candidate`, `width_requested`, `width_effective`, `isa`, `toolchain`, `binary_sha256`, `revisions` (`colmat`, `harness`, dirty flags), `scratch_bytes` (`null` when not exposed by the public API), `residual`, `rep`, `sample`, `ns`, and per-pass sampled `freq_khz_min`, `freq_khz_median`, `freq_khz_mean`, and `temp_max_c`.

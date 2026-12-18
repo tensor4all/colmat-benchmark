@@ -15,8 +15,10 @@ Reuses the repository's existing tooling rather than adding a parallel stack:
 `pins/colmat.rev`, `benchmarks/campaign.yaml`, `benchmarks/profiles.yaml`, `scripts/cpu_sets.py`,
 `benchmarks/scripts/pinned.sh`, `scripts/build_for_faer_rev.sh`, and `campaign_toolkit`.
 
-Output defaults to `target/tuning/<grid-id>/<UTC-timestamp>/` (gitignored; never touches
-`data/` or `result/`).
+Output defaults to `$PROBE_RESULTS_BASE/<grid-id>/<UTC-timestamp>/`, the same rule
+`scripts/probe_runner.py` follows; without that base `--out` is required, and a
+directory inside the harness checkout is refused either way. A tuning run never
+writes into the checkout and never touches `data/` or `result/`.
 """
 from __future__ import annotations
 
@@ -1270,6 +1272,14 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             print(f"  {w}T: cpus={cs['measured']} observer={cs['observer'] or '(none)'} ({cs['source']}) candidates={cands}")
         return 0
 
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    stamp = now_utc.strftime("%Y%m%dT%H%M%SZ")
+    # probe_runner owns the results-root rule (external base or --out, never the checkout); it imports
+    # this module at import time, so it is imported here rather than at the top.
+    import probe_runner
+
+    out_dir = probe_runner.resolve_out_dir(args.out, grid["id"], stamp, root=root)
+
     host_record = _collect_host_record()
     if not args.allow_host_mismatch:
         import record_run
@@ -1335,9 +1345,6 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             root=root,
         )
 
-    now_utc = dt.datetime.now(dt.timezone.utc)
-    stamp = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    out_dir = pathlib.Path(args.out).resolve() if args.out else (root / "target" / "tuning" / grid["id"] / stamp)
     out_dir.mkdir(parents=True, exist_ok=True)
     samples_path = out_dir / "samples.jsonl"
     dropped_path = out_dir / "dropped.jsonl"
@@ -1690,7 +1697,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="path to the declared tuning grid YAML",
     )
     ap.add_argument("--profile", default=None, help="hardware profile from benchmarks/profiles.yaml")
-    ap.add_argument("--out", default=None, help="output run directory (default: target/tuning/<id>/<UTC>/)")
+    ap.add_argument(
+        "--out",
+        default=None,
+        help="run directory outside the checkout (required unless $PROBE_RESULTS_BASE is set; then "
+        "$PROBE_RESULTS_BASE/<grid-id>/<UTC-ts>)",
+    )
     ap.add_argument("--checkout", dest="colmat_checkout", default=None, help="colmat-rs checkout (default: extern/colmat)")
     ap.add_argument("--upstream", dest="upstream_checkout", default=None, help="upstream faer checkout (default: extern/upstream-faer)")
     ap.add_argument("--binary", default=None, help="use an already-built tune_gemm binary instead of building")

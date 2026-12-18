@@ -11,14 +11,22 @@
 # Placement on evo2-zen5-16c-smt-off (16 logical CPUs, SMT off, 2 L3 domains of 8 CPUs):
 #   - Domain 0: CPUs 0-7  (32 MiB shared L3)
 #   - Domain 1: CPUs 8-15 (32 MiB shared L3)
-#   - Widths 1..8 run inside ONE L3 domain (l3_domains=1, single-domain, observer 8-15).
-#   - Widths 9..16 necessarily span BOTH L3 domains (l3_domains=2, split-domain, no observer at 16T).
 # Every declared width in T1-team-sync.yaml ([1, 2, 4, 8, 16]) is run; no cells are dropped and no
-# other host is invented. Each width row carries its L3 domain count and single-/split-domain label
-# in its row label, log line, output directory name, and row-labels.tsv index.
+# other host is invented. The row directory is named `t1-w<width>` and carries no CPU or L3 claim.
+#
+# Nothing about the placement is declared here: after the row, scripts/evo2/p269/observed_row.py reads
+# the affinity the measured process reported in the row's own records.jsonl (the mask), the L3 topology
+# from sysfs (the domains that mask covers) and the observer reservation from the row's manifest, and
+# the result goes into row-labels.tsv with a verdict.
+# That is what the profile allows: evo2-zen5-16c-smt-off is `placement: allocated`, so Slurm names the
+# CPUs of every row (pinned.sh launches it as `srun -c <threads> --exact`, and probe_runner verifies
+# the CPU count, not the mask), and only the read-back can say which L3 domain a 1..8T row really hit.
+# A row whose evidence is incomplete or contradictory, or whose read-back mask includes a CPU the
+# observer reservation claims (the frequency sampler then sat on measured CPUs), fails the job.
 #
 # Cell counts (benchmarks/probes/T1-team-sync.yaml):
-#   - 5 declared width cells (1T, 2T, 4T, 8T single-domain; 16T split-domain)
+#   - 5 declared width cells (1T, 2T, 4T, 8T intended single-domain; 16T split-domain); the read-back
+#     records which domain(s) each row actually got
 #   - 3 candidates per width (team-create, empty-dispatch, barrier) -> 15 (cell, candidate) pairs
 #   - 5 sets x 15 = 75 timed runs (prime_ms=250, samples=21..501, min_sample_ms=50, interleave=rotate)
 # Walltime estimate: ~6-12 min incl. in-job build and pinned.sh idle checks; header requests 01:00:00
@@ -33,10 +41,9 @@ P269_FAMILY="t1"
 P269_GRID="benchmarks/probes/T1-team-sync.yaml"
 P269_PRODUCER="scripts/probe_t1.py"
 P269_DEFAULT_PROFILE="evo2-zen5-16c-smt-off"
+P269_OBSERVED_ROW="scripts/evo2/p269/observed_row.py"
 P269_DEFAULT_PARTITION="bench"
 P269_DEFAULT_WALLTIME="01:00:00"
-P269_L3_DOMAIN_SIZE=8
-P269_L3_DOMAIN_COUNT=2
 P269_WIDTHS=(1 2 4 8 16)
 
 p269_usage() {
@@ -45,8 +52,8 @@ Usage:
   t1.sbatch [--dry-run] [--out <dir>] [-- <extra probe_t1.py args>]
 
 Runs T1-team-sync (benchmarks/probes/T1-team-sync.yaml) on evo2-zen5-16c-smt-off across all
-5 declared widths (1, 2, 4, 8, 16), labeling every row with its L3 domain count and whether it
-runs single-domain (widths 1..8) or split-domain (widths 9..16).
+5 declared widths (1, 2, 4, 8, 16). Each row's CPU mask, L3 domain count, single-/split-domain
+class and observer set are read back from the row's evidence into row-labels.tsv after it runs.
 EOF
 }
 
@@ -83,34 +90,15 @@ evo2_locate_common() {
     p269_die "cannot locate scripts/evo2/common.sh (submit with --chdir=<checkout> or set EVO2_SCRIPTS_DIR)"
 }
 
-# Derive evo2 L3 domain metadata for one T1 width (16 CPUs, SMT off, 2 L3 domains of 8: 0-7, 8-15).
-# Sets: ROW_L3_DOMAINS, ROW_DOMAIN_CLASS, ROW_CPUS, ROW_OBSERVER, ROW_LABEL.
-p269_t1_domain_meta() {
-    local w=$1
-    local max_cpus=$(( P269_L3_DOMAIN_SIZE * P269_L3_DOMAIN_COUNT ))
+# Name one T1 row directory. Sets ROW_LABEL; it names the width and nothing the run has not
+# verified yet (the mask and L3 labels are read back into row-labels.tsv after the run).
+p269_t1_row_label() {
+    local w=$1 candidate
     [[ "$w" =~ ^[1-9][0-9]*$ ]] || p269_die "invalid T1 width '$w'"
-    (( w <= max_cpus )) || p269_die "T1 width $w exceeds evo2's $max_cpus logical CPUs"
-
-    if (( w <= P269_L3_DOMAIN_SIZE )); then
-        ROW_L3_DOMAINS=1
-        ROW_DOMAIN_CLASS="single-domain"
-        ROW_OBSERVER="8-15"
-    else
-        ROW_L3_DOMAINS=2
-        ROW_DOMAIN_CLASS="split-domain"
-        if (( w < max_cpus )); then
-            ROW_OBSERVER="${w}-$(( max_cpus - 1 ))"
-        else
-            ROW_OBSERVER="none"
-        fi
-    fi
-
-    if (( w == 1 )); then
-        ROW_CPUS="0"
-    else
-        ROW_CPUS="0-$(( w - 1 ))"
-    fi
-    ROW_LABEL="t1-w${w}-${ROW_L3_DOMAINS}l3-${ROW_DOMAIN_CLASS}"
+    for candidate in "${P269_WIDTHS[@]}"; do
+        [[ "$candidate" == "$w" ]] && ROW_LABEL="t1-w${w}" && return 0
+    done
+    p269_die "T1 width $w is not one of the declared widths (${P269_WIDTHS[*]})"
 }
 
 p269_validate_out_dir() {
@@ -237,17 +225,27 @@ main() {
         [[ -r "$checkout/$P269_PRODUCER" ]] || p269_die "producer script not found: $checkout/$P269_PRODUCER"
         [[ -r "$checkout/$P269_GRID" ]] || p269_die "grid YAML not found: $checkout/$P269_GRID"
 
-        echo "plan: p269-$P269_FAMILY profile=$profile placement=declared partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
-        echo "  topology: evo2 16 logical CPUs (SMT off), $P269_L3_DOMAIN_COUNT L3 domains of $P269_L3_DOMAIN_SIZE (0-7, 8-15)"
+        local placement
+        EVO2_COMMON_SH=$(evo2_locate_common)
+        # shellcheck source=scripts/evo2/common.sh
+        source "$EVO2_COMMON_SH"
+        if ! placement=$(evo2_placement_value "$checkout" "$profile" "$python_bin" 2>/dev/null); then
+            placement="unresolved"
+        fi
+        echo "plan: p269-$P269_FAMILY profile=$profile placement=$placement partition=$P269_DEFAULT_PARTITION walltime=$P269_DEFAULT_WALLTIME"
+        if [[ "$placement" == "unresolved" ]]; then
+            echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
+        fi
+        echo "  topology: evo2 16 logical CPUs (SMT off), 2 L3 domains of 8 (0-7, 8-15); the row's mask is read back after it runs"
         echo "  grid: $P269_GRID (5 width cells x 3 candidates = 15 cell-candidates x 5 sets = 75 timed runs)"
         echo "  checkout: $checkout"
         echo "  out_dir: $out_dir"
         local w
         for w in "${P269_WIDTHS[@]}"; do
-            p269_t1_domain_meta "$w"
+            p269_t1_row_label "$w"
             p269_build_row_argv "$python_bin" "$profile" "$w" "$out_dir/$ROW_LABEL" "$job_id" \
                 "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
-            echo "  row: label=$ROW_LABEL width=${w}T l3_domains=$ROW_L3_DOMAINS domain_class=$ROW_DOMAIN_CLASS cpus=$ROW_CPUS observer=$ROW_OBSERVER"
+            echo "  row: label=$ROW_LABEL width=${w}T cpus/l3_domains/domain_class/observer=read back after the run into row-labels.tsv"
             echo "    cmd: cd $checkout && ${ROW_ARGV[*]}"
         done
         return 0
@@ -273,7 +271,7 @@ main() {
 
     local profile allocated_cpus
     profile=$(evo2_detect_profile "$host_root")
-    [[ "$profile" == "evo2-zen5-16c-smt-off" ]] || evo2_die "p269-t1 L3-domain placement labels require SMT-off profile 'evo2-zen5-16c-smt-off' (got '$profile')"
+    [[ "$profile" == "evo2-zen5-16c-smt-off" ]] || evo2_die "p269-t1 requires the 16-CPU SMT-off profile 'evo2-zen5-16c-smt-off' (got '$profile'): the row widths and their L3 read-back are only meaningful on that topology"
     allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
 
     cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
@@ -307,23 +305,48 @@ main() {
     echo "job=$SLURM_JOB_ID family=$P269_FAMILY partition=${SLURM_JOB_PARTITION:-unset} profile=$profile allocated_cpus=$allocated_cpus placement=$PINNED_PLACEMENT checkout=$checkout out=$out_dir"
 
     local labels_tsv="$out_dir/row-labels.tsv"
-    printf 'row_label\twidth\tl3_domains\tdomain_class\tcpus\tobserver\tout_dir\trc\n' > "$labels_tsv"
+    printf 'row_label\twidth\tl3_domains\tdomain_class\tcpus\tobserver_declared\tplacement\tverdict\tout_dir\trc\n' > "$labels_tsv"
 
-    local worst_rc=0 w t0 rc row_out
+    local worst_rc=0 w t0 rc row_out observed
+    local obs_cpus obs_l3 obs_class obs_observer obs_placement obs_verdict
     for w in "${P269_WIDTHS[@]}"; do
-        p269_t1_domain_meta "$w"
-        row_out="$out_dir/$ROW_LABEL"
+        p269_t1_row_label "$w"
+        # Each row destination is validated on its own, not only the parent: `mkdir -p` follows a
+        # pre-existing row-directory symlink, and the producer refuses only paths inside the checkout.
+        row_out=$(p269_validate_out_dir "$checkout" "$out_dir/$ROW_LABEL")
+        if [[ "$row_out" != "$out_dir"/* ]]; then
+            p269_die "row destination $row_out resolves outside the run directory $out_dir"
+        fi
         mkdir -p "$row_out"
         p269_build_row_argv "$python_bin" "$profile" "$w" "$row_out" "$SLURM_JOB_ID" \
             "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
-        echo "row start: label=$ROW_LABEL width=${w}T l3_domains=$ROW_L3_DOMAINS domain_class=$ROW_DOMAIN_CLASS cpus=$ROW_CPUS observer=$ROW_OBSERVER out=$row_out"
+        echo "row start: label=$ROW_LABEL width=${w}T out=$row_out"
         t0=$(date +%s)
         rc=0
         "${ROW_ARGV[@]}" || rc=$?
-        echo "row end: label=$ROW_LABEL width=${w}T l3_domains=$ROW_L3_DOMAINS domain_class=$ROW_DOMAIN_CLASS rc=$rc wall=$(( $(date +%s) - t0 ))s"
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "$ROW_LABEL" "$w" "$ROW_L3_DOMAINS" "$ROW_DOMAIN_CLASS" "$ROW_CPUS" "$ROW_OBSERVER" "$row_out" "$rc" \
-            >> "$labels_tsv"
+        echo "row end: label=$ROW_LABEL width=${w}T rc=$rc wall=$(( $(date +%s) - t0 ))s"
+
+        # Read the placement back from the row's own evidence; nothing here is declared by this script.
+        observed=$("$python_bin" "$checkout/$P269_OBSERVED_ROW" --run-dir "$row_out" --width "$w" \
+            --sysfs-root "$host_root") || p269_die "cannot read the placement evidence of row $ROW_LABEL ($row_out)"
+        IFS=$'\t' read -r obs_cpus obs_l3 obs_class obs_observer obs_placement obs_verdict <<< "$observed"
+        echo "row observed: label=$ROW_LABEL width=${w}T cpus=$obs_cpus l3_domains=$obs_l3 domain_class=$obs_class observer_declared=$obs_observer placement=$obs_placement verdict=$obs_verdict"
+        if [[ "$obs_verdict" == "observer-overlap" ]]; then
+            echo "ERROR: row $ROW_LABEL measured on $obs_cpus, which includes a CPU of its declared observer" \
+                "$obs_observer: the frequency sampler sat on a measured CPU and the row is not publishable" >&2
+            (( rc == 0 )) && rc=1
+        elif [[ "$obs_verdict" != "ok" ]]; then
+            if [[ "$obs_verdict" == "unverified" && "$rc" == 0 ]]; then
+                echo "WARNING: row $ROW_LABEL finished but its placement evidence is incomplete; row-labels.tsv says unverified" >&2
+            else
+                echo "ERROR: row $ROW_LABEL placement read-back verdict '$obs_verdict' (cpus=$obs_cpus" \
+                    "l3_domains=$obs_l3 observer_declared=$obs_observer); the row is not publishable" >&2
+                (( rc == 0 )) && rc=1
+            fi
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$ROW_LABEL" "$w" "$obs_l3" "$obs_class" "$obs_cpus" "$obs_observer" "$obs_placement" "$obs_verdict" \
+            "$row_out" "$rc" >> "$labels_tsv"
         if (( rc > worst_rc )); then
             worst_rc=$rc
         fi

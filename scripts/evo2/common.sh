@@ -506,15 +506,16 @@ evo2_detect_profile() {
     printf '%s\n' "$inferred"
 }
 
-evo2_resolve_placement() {
+# Print the `placement` of `profile`, resolved through the toolkit descriptor exactly as
+# scripts/record_run.py resolves it (a profile may be listed in profiles.yaml by bare name and declared
+# by the pinned toolkit, so the raw YAML is not enough). Dies (exit 2) when it cannot be read. Callers
+# that only report a plan (the p269 dry runs) use this directly; evo2_resolve_placement exports it.
+evo2_placement_value() {
     local checkout=$1
     local profile=$2
     local python_bin=$3
     local declared
 
-    # The profile is the only place that decides the placement, resolved through the toolkit descriptor
-    # exactly as scripts/record_run.py resolves it (a profile may be listed in profiles.yaml by bare name
-    # and declared by the pinned toolkit, so the raw YAML is not enough). The wrapper keeps no copy.
     declared=$("$python_bin" - "$checkout" "$profile" <<'PY'
 import sys
 
@@ -535,6 +536,14 @@ PY
     if [[ "$declared" == "BAD:"* ]]; then
         evo2_die "profile '$profile' declares placement '${declared#BAD:}' in $checkout/benchmarks/profiles.yaml, which is not in campaign_toolkit.allocation.PLACEMENTS"
     fi
+    printf '%s\n' "$declared"
+}
+
+evo2_resolve_placement() {
+    local declared
+
+    declared=$(evo2_placement_value "$@") || exit 2
+    local profile=${2}
     if [[ -n "${PINNED_PLACEMENT:-}" && "$PINNED_PLACEMENT" != "$declared" ]]; then
         evo2_die "PINNED_PLACEMENT=$PINNED_PLACEMENT is refused on evo2 Slurm jobs: profile '$profile' declares placement: $declared (benchmarks/profiles.yaml decides the placement, the wrapper only reads it)"
     fi
