@@ -1,0 +1,2904 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: colmat-kernels
+suite_file: benchmarks/suites/colmat-kernels.yaml
+suite_sha256: a654e0a39a98904fc544cefa923e611c0081cb5aa871d4ba59bba2facae674ae
+timestamp: '2026-12-17T20:56:16.377845Z'
+command: /home/shinaoka/work/cb-262-2026-12-16/checkouts/small-aocl/scripts/record_run.py
+  evo2-zen5-16c-smt-off colmat-kernels --vendor aocl --checkout /home/shinaoka/work/cb-262-2026-12-16/checkouts/small-aocl/extern/colmat
+  --upstream /home/shinaoka/work/cb-262-2026-12-16/checkouts/small-aocl/extern/upstream-faer
+  --label evo2-small-aocl-j268 --reps 5 --aa 3 --prime-ms 250
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 7b9ad9af145a9ee61eff22def10fdc9453562398
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/shinaoka/work/cb-262-2026-12-16/harness/extern/colmat
+  version: 0.35.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: faer-v0.24.4
+  dirty: false
+  measured_path: /home/shinaoka/work/cb-262-2026-12-16/harness/extern/upstream-faer
+vendor:
+  name: aocl
+  linkage: shared
+  version: 5.2.0
+  config: AOCL-BLAS 5.2.0 Build 20251223; AOCL-LAPACK 5.2.0 Build 20251223, supports
+    LAPACK 3.12.0; mapped=/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libaoclutils.so:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libblis-mt.so.5.2.0:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libflame.so:/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0
+  corename: blis=zen5, flame=avx512
+  parallel: openmp
+  procs: null
+  build_env: AOCL_ROOT=/opt/AMD/aocl/5.2.0/gcc rpath=/opt/AMD/aocl/5.2.0/gcc/lib_LP64
+    vendor_trsyl3=yes
+harness:
+  commit: 8bc1f0c8caf66cda486f39216606791484c69601
+  dirty: false
+  outputs_dirty: false
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: null
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+toolkit:
+  commit: a927175aea77a543fff625d27abb667806782f06
+  dirty: false
+  measured_path: /home/shinaoka/work/cb-262-2026-12-16/toolkit
+binary:
+  path: /home/shinaoka/work/cb-262-2026-12-16/checkouts/small-aocl/target/faer-rev/7b9ad9af145a-aocl/release/fbench
+  sha256: 0e236de8a6113fb9b0c14cea3883f10627f09a8bcf85749f5a12eb218a282a3d
+verification_files:
+- verify-gemm-small-1t.csv
+- verify-gemm-small-4t.csv
+- verify-gemm-small-8t.csv
+- verify-gemm-small-16t.csv
+- verify-gemm-mid-1t.csv
+- verify-gemm-mid-4t.csv
+- verify-gemm-mid-8t.csv
+- verify-gemm-mid-16t.csv
+- verify-gemm-tall-1t.csv
+- verify-gemm-tall-4t.csv
+- verify-gemm-tall-8t.csv
+- verify-gemm-tall-16t.csv
+- verify-gemm-wide-1t.csv
+- verify-gemm-wide-4t.csv
+- verify-gemm-wide-8t.csv
+- verify-gemm-wide-16t.csv
+- verify-linalg-small-1t.csv
+- verify-linalg-small-4t.csv
+- verify-linalg-small-8t.csv
+- verify-linalg-small-16t.csv
+- verify-linalg-mid-1t.csv
+- verify-linalg-mid-4t.csv
+- verify-linalg-mid-8t.csv
+- verify-linalg-mid-16t.csv
+- verify-linalg-tall-1t.csv
+- verify-linalg-tall-4t.csv
+- verify-linalg-tall-8t.csv
+- verify-linalg-tall-16t.csv
+- verify-linalg-wide-1t.csv
+- verify-linalg-wide-4t.csv
+- verify-linalg-wide-8t.csv
+- verify-linalg-wide-16t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 1
+  - 4
+  - 8
+  - 16
+  cpu_sets:
+    '1': '0'
+    '4': 0-3
+    '8': 0-7
+    '16': 0-15
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '1':
+        placement: allocated
+        declared: '0'
+        recorded: '0'
+        recorded_count: 1
+        nodes: '1'
+        cells: 32
+        matches_declaration: true
+        symmetric: true
+        problems: []
+      '4':
+        placement: allocated
+        declared: 0-3
+        recorded: 0-3
+        recorded_count: 4
+        nodes: '4'
+        cells: 32
+        matches_declaration: true
+        symmetric: true
+        problems: []
+      '8':
+        placement: allocated
+        declared: 0-7
+        recorded: 0-7
+        recorded_count: 8
+        nodes: '8'
+        cells: 32
+        matches_declaration: true
+        symmetric: true
+        problems: []
+      '16':
+        placement: allocated
+        declared: 0-15
+        recorded: 0-15
+        recorded_count: 16
+        nodes: '16'
+        cells: 32
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 1.0
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 1731
+    min_freq_khz: 2850000
+    freq_khz: &id002
+      min: 2000000
+      median: 2968670.0
+      mean: 2841303.918
+    below_floor_cells: &id003
+    - cell: run0-gemm-small-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 17
+      freq_khz:
+        min: 2000000
+        median: 2965184.0
+        mean: 2881501.294
+    - cell: run0-gemm-small-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 17
+      freq_khz:
+        min: 2000000
+        median: 2962329.0
+        mean: 2887084.221
+    - cell: run0-gemm-small-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 6
+      sample_count: 18
+      freq_khz:
+        min: 2000000
+        median: 2966485.5
+        mean: 2784994.719
+    - cell: run0-gemm-mid-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 1
+      sample_count: 37
+      freq_khz:
+        min: 2000000
+        median: 2974387.0
+        mean: 2976379.017
+    - cell: run0-linalg-small-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 115
+      sample_count: 269
+      freq_khz:
+        min: 2000000
+        median: 2964122.5
+        mean: 2668958.245
+    - cell: run0-linalg-small-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 99
+      sample_count: 270
+      freq_khz:
+        min: 2000000
+        median: 2962821.0
+        mean: 2677831.712
+    - cell: run0-linalg-small-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 134
+      sample_count: 274
+      freq_khz:
+        min: 2000000
+        median: 2962894.0
+        mean: 2615895.503
+    - cell: run0-linalg-mid-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 29
+      sample_count: 323
+      freq_khz:
+        min: 2000000
+        median: 2968137.0
+        mean: 2906385.745
+    - cell: run0-linalg-mid-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 34
+      sample_count: 323
+      freq_khz:
+        min: 2000000
+        median: 2970052.5
+        mean: 2888927.03
+    - cell: run0-linalg-mid-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 59
+      sample_count: 369
+      freq_khz:
+        min: 2000000
+        median: 2969394.0
+        mean: 2892345.443
+    - cell: run0-linalg-tall-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 13
+      sample_count: 163
+      freq_khz:
+        min: 2000000
+        median: 2970997.0
+        mean: 2918765.396
+    - cell: run0-linalg-tall-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 13
+      sample_count: 161
+      freq_khz:
+        min: 2000000
+        median: 2971962.0
+        mean: 2912925.281
+    - cell: run0-linalg-tall-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 22
+      sample_count: 196
+      freq_khz:
+        min: 2000000
+        median: 2971636.5
+        mean: 2918063.166
+    - cell: run0-linalg-wide-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 7
+      sample_count: 128
+      freq_khz:
+        min: 2000000
+        median: 2969352.5
+        mean: 2938573.037
+    - cell: run0-linalg-wide-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 13
+      sample_count: 126
+      freq_khz:
+        min: 2000000
+        median: 2968977.0
+        mean: 2885567.829
+    - cell: run0-linalg-wide-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 19
+      sample_count: 131
+      freq_khz:
+        min: 2000000
+        median: 2970921.5
+        mean: 2910165.989
+    - cell: run1-gemm-small-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 4
+      sample_count: 18
+      freq_khz:
+        min: 2000000
+        median: 2968017.5
+        mean: 2887252.139
+    - cell: run1-gemm-mid-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 1
+      sample_count: 37
+      freq_khz:
+        min: 2000000
+        median: 2971871.5
+        mean: 2969142.345
+    - cell: run1-gemm-wide-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 1
+      sample_count: 6
+      freq_khz:
+        min: 2000000
+        median: 2969919.5
+        mean: 2964211.188
+    - cell: run1-linalg-small-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 117
+      sample_count: 269
+      freq_khz:
+        min: 2000000
+        median: 2966927.5
+        mean: 2677799.896
+    - cell: run1-linalg-small-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 116
+      sample_count: 270
+      freq_khz:
+        min: 2000000
+        median: 2962523.5
+        mean: 2631237.695
+    - cell: run1-linalg-small-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 130
+      sample_count: 276
+      freq_khz:
+        min: 2000000
+        median: 2963918.5
+        mean: 2631872.951
+    - cell: run1-linalg-mid-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 32
+      sample_count: 324
+      freq_khz:
+        min: 2000000
+        median: 2967713.0
+        mean: 2900912.582
+    - cell: run1-linalg-mid-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 34
+      sample_count: 321
+      freq_khz:
+        min: 2000000
+        median: 2967904.0
+        mean: 2889555.322
+    - cell: run1-linalg-mid-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 64
+      sample_count: 363
+      freq_khz:
+        min: 2000000
+        median: 2969460.5
+        mean: 2874704.582
+    - cell: run1-linalg-tall-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 10
+      sample_count: 163
+      freq_khz:
+        min: 2000000
+        median: 2969149.0
+        mean: 2926559.805
+    - cell: run1-linalg-tall-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 11
+      sample_count: 162
+      freq_khz:
+        min: 2000000
+        median: 2971598.0
+        mean: 2926376.593
+    - cell: run1-linalg-tall-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 18
+      sample_count: 194
+      freq_khz:
+        min: 2000000
+        median: 2971887.0
+        mean: 2943019.926
+    - cell: run1-linalg-wide-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 8
+      sample_count: 128
+      freq_khz:
+        min: 2000000
+        median: 2968967.0
+        mean: 2925557.762
+    - cell: run1-linalg-wide-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 11
+      sample_count: 124
+      freq_khz:
+        min: 2000000
+        median: 2971933.5
+        mean: 2917814.38
+    - cell: run1-linalg-wide-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 14
+      sample_count: 133
+      freq_khz:
+        min: 2000000
+        median: 2970467.5
+        mean: 2933048.703
+    - cell: run2-gemm-small-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 17
+      freq_khz:
+        min: 2000000
+        median: 2964935.5
+        mean: 2880012.265
+    - cell: run2-gemm-small-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 17
+      freq_khz:
+        min: 2000000
+        median: 2968519.0
+        mean: 2871299.022
+    - cell: run2-gemm-small-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 6
+      sample_count: 18
+      freq_khz:
+        min: 2000000
+        median: 2968216.0
+        mean: 2797390.677
+    - cell: run2-gemm-mid-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 3
+      sample_count: 37
+      freq_khz:
+        min: 2000000
+        median: 2969884.5
+        mean: 2955968.812
+    - cell: run2-linalg-small-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 111
+      sample_count: 269
+      freq_khz:
+        min: 2000000
+        median: 2966762.0
+        mean: 2685877.161
+    - cell: run2-linalg-small-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 122
+      sample_count: 269
+      freq_khz:
+        min: 2000000
+        median: 2962672.0
+        mean: 2620010.969
+    - cell: run2-linalg-small-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 141
+      sample_count: 275
+      freq_khz:
+        min: 2000000
+        median: 2963748.0
+        mean: 2619878.052
+    - cell: run2-linalg-mid-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 31
+      sample_count: 324
+      freq_khz:
+        min: 2000000
+        median: 2968357.0
+        mean: 2904439.532
+    - cell: run2-linalg-mid-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 31
+      sample_count: 323
+      freq_khz:
+        min: 2000000
+        median: 2968636.5
+        mean: 2895488.451
+    - cell: run2-linalg-mid-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 57
+      sample_count: 364
+      freq_khz:
+        min: 2000000
+        median: 2970025.0
+        mean: 2902923.463
+    - cell: run2-linalg-tall-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 9
+      sample_count: 164
+      freq_khz:
+        min: 2000000
+        median: 2969732.5
+        mean: 2934817.662
+    - cell: run2-linalg-tall-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 14
+      sample_count: 161
+      freq_khz:
+        min: 2000000
+        median: 2971260.5
+        mean: 2906447.906
+    - cell: run2-linalg-tall-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 19
+      sample_count: 197
+      freq_khz:
+        min: 2000000
+        median: 2970781.5
+        mean: 2927192.232
+    - cell: run2-linalg-wide-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 8
+      sample_count: 130
+      freq_khz:
+        min: 2000000
+        median: 2969082.0
+        mean: 2932024.86
+    - cell: run2-linalg-wide-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 13
+      sample_count: 126
+      freq_khz:
+        min: 2000000
+        median: 2970870.0
+        mean: 2904786.807
+    - cell: run2-linalg-wide-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 23
+      sample_count: 137
+      freq_khz:
+        min: 2000000
+        median: 2970339.0
+        mean: 2905295.623
+    rows:
+      '1':
+        cpus: '0'
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-small-1t.freq.csv
+        - run0-gemm-mid-1t.freq.csv
+        - run0-gemm-tall-1t.freq.csv
+        - run0-gemm-wide-1t.freq.csv
+        - run0-linalg-small-1t.freq.csv
+        - run0-linalg-mid-1t.freq.csv
+        - run0-linalg-tall-1t.freq.csv
+        - run0-linalg-wide-1t.freq.csv
+        - run1-gemm-small-1t.freq.csv
+        - run1-gemm-mid-1t.freq.csv
+        - run1-gemm-tall-1t.freq.csv
+        - run1-gemm-wide-1t.freq.csv
+        - run1-linalg-small-1t.freq.csv
+        - run1-linalg-mid-1t.freq.csv
+        - run1-linalg-tall-1t.freq.csv
+        - run1-linalg-wide-1t.freq.csv
+        - run2-gemm-small-1t.freq.csv
+        - run2-gemm-mid-1t.freq.csv
+        - run2-gemm-tall-1t.freq.csv
+        - run2-gemm-wide-1t.freq.csv
+        - run2-linalg-small-1t.freq.csv
+        - run2-linalg-mid-1t.freq.csv
+        - run2-linalg-tall-1t.freq.csv
+        - run2-linalg-wide-1t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-small-1t.freq.csv
+          cell: run0-gemm-small-1t
+          round: 0
+          freq_khz:
+            min: 2967854
+            median: 2972894.0
+            mean: 2972619.667
+          temp_max_c: 38.0
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-mid-1t.freq.csv
+          cell: run0-gemm-mid-1t
+          round: 0
+          freq_khz:
+            min: 2962828
+            median: 2969425.0
+            mean: 2970599.979
+          temp_max_c: 40.0
+          sample_count: 48
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-tall-1t.freq.csv
+          cell: run0-gemm-tall-1t
+          round: 0
+          freq_khz:
+            min: 2970361
+            median: 2974605.0
+            mean: 2975678.55
+          temp_max_c: 44.0
+          sample_count: 20
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-wide-1t.freq.csv
+          cell: run0-gemm-wide-1t
+          round: 0
+          freq_khz:
+            min: 2971332
+            median: 2976912.5
+            mean: 2977047.5
+          temp_max_c: 43.0
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-small-1t.freq.csv
+          cell: run0-linalg-small-1t
+          round: 0
+          freq_khz:
+            min: 2968224
+            median: 2977217.5
+            mean: 2977189.993
+          temp_max_c: 43.0
+          sample_count: 276
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-mid-1t.freq.csv
+          cell: run0-linalg-mid-1t
+          round: 0
+          freq_khz:
+            min: 2967359
+            median: 2978362.0
+            mean: 2978174.946
+          temp_max_c: 42.5
+          sample_count: 368
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-tall-1t.freq.csv
+          cell: run0-linalg-tall-1t
+          round: 0
+          freq_khz:
+            min: 2953052
+            median: 2966163.0
+            mean: 2967309.382
+          temp_max_c: 48.5
+          sample_count: 204
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-wide-1t.freq.csv
+          cell: run0-linalg-wide-1t
+          round: 0
+          freq_khz:
+            min: 2950748
+            median: 2966738.0
+            mean: 2967719.696
+          temp_max_c: 48.0
+          sample_count: 161
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-small-1t.freq.csv
+          cell: run1-gemm-small-1t
+          round: 1
+          freq_khz:
+            min: 2961440
+            median: 2964943.5
+            mean: 2964876.111
+          temp_max_c: 49.0
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-mid-1t.freq.csv
+          cell: run1-gemm-mid-1t
+          round: 1
+          freq_khz:
+            min: 2958619
+            median: 2964033.0
+            mean: 2966646.229
+          temp_max_c: 47.5
+          sample_count: 48
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-tall-1t.freq.csv
+          cell: run1-gemm-tall-1t
+          round: 1
+          freq_khz:
+            min: 2959800
+            median: 2969455.5
+            mean: 2969367.6
+          temp_max_c: 47.0
+          sample_count: 20
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-wide-1t.freq.csv
+          cell: run1-gemm-wide-1t
+          round: 1
+          freq_khz:
+            min: 2955399
+            median: 2967958.5
+            mean: 2966637.167
+          temp_max_c: 46.0
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-small-1t.freq.csv
+          cell: run1-linalg-small-1t
+          round: 1
+          freq_khz:
+            min: 2973507
+            median: 2980862.0
+            mean: 2980900.88
+          temp_max_c: 44.0
+          sample_count: 276
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-mid-1t.freq.csv
+          cell: run1-linalg-mid-1t
+          round: 1
+          freq_khz:
+            min: 2968971
+            median: 2980039.5
+            mean: 2979959.989
+          temp_max_c: 43.0
+          sample_count: 368
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-tall-1t.freq.csv
+          cell: run1-linalg-tall-1t
+          round: 1
+          freq_khz:
+            min: 2950330
+            median: 2966414.5
+            mean: 2967438.167
+          temp_max_c: 48.5
+          sample_count: 204
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-wide-1t.freq.csv
+          cell: run1-linalg-wide-1t
+          round: 1
+          freq_khz:
+            min: 2952172
+            median: 2966534.5
+            mean: 2967529.716
+          temp_max_c: 48.5
+          sample_count: 162
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-small-1t.freq.csv
+          cell: run2-gemm-small-1t
+          round: 2
+          freq_khz:
+            min: 2963466
+            median: 2965645.0
+            mean: 2966515.778
+          temp_max_c: 49.0
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-mid-1t.freq.csv
+          cell: run2-gemm-mid-1t
+          round: 2
+          freq_khz:
+            min: 2951037
+            median: 2963907.0
+            mean: 2965749.542
+          temp_max_c: 45.375
+          sample_count: 48
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-tall-1t.freq.csv
+          cell: run2-gemm-tall-1t
+          round: 2
+          freq_khz:
+            min: 2954898
+            median: 2971764.0
+            mean: 2969616.65
+          temp_max_c: 47.0
+          sample_count: 20
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-wide-1t.freq.csv
+          cell: run2-gemm-wide-1t
+          round: 2
+          freq_khz:
+            min: 2961544
+            median: 2964108.0
+            mean: 2968112.167
+          temp_max_c: 45.0
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-small-1t.freq.csv
+          cell: run2-linalg-small-1t
+          round: 2
+          freq_khz:
+            min: 2961000
+            median: 2980256.0
+            mean: 2980187.388
+          temp_max_c: 45.0
+          sample_count: 276
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-mid-1t.freq.csv
+          cell: run2-linalg-mid-1t
+          round: 2
+          freq_khz:
+            min: 2969889
+            median: 2979794.5
+            mean: 2979888.796
+          temp_max_c: 43.0
+          sample_count: 368
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-tall-1t.freq.csv
+          cell: run2-linalg-tall-1t
+          round: 2
+          freq_khz:
+            min: 2954100
+            median: 2967238.0
+            mean: 2967591.549
+          temp_max_c: 48.5
+          sample_count: 204
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-wide-1t.freq.csv
+          cell: run2-linalg-wide-1t
+          round: 2
+          freq_khz:
+            min: 2953439
+            median: 2967497.0
+            mean: 2968190.16
+          temp_max_c: 48.0
+          sample_count: 163
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script: &id001
+          path: /home/shinaoka/work/cb-262-2026-12-16/checkouts/small-aocl/benchmarks/scripts/pinned.sh
+          sha256: 8736365d50de7ec16e856b1fc2012f0940ab1d9edeb90ce8882be72783a4c7ab
+          protocol: b1
+        cells: 24
+        freq_khz:
+          min: 2950330
+          median: 2976445.0
+          mean: 2974583.312
+        temp_max_c: 49.0
+        sample_count: 3306
+        status: ok
+        problems: []
+        frequency_below_floor: false
+        below_floor_count: 0
+      '4':
+        cpus: 0-3
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-small-4t.freq.csv
+        - run0-gemm-mid-4t.freq.csv
+        - run0-gemm-tall-4t.freq.csv
+        - run0-gemm-wide-4t.freq.csv
+        - run0-linalg-small-4t.freq.csv
+        - run0-linalg-mid-4t.freq.csv
+        - run0-linalg-tall-4t.freq.csv
+        - run0-linalg-wide-4t.freq.csv
+        - run1-gemm-small-4t.freq.csv
+        - run1-gemm-mid-4t.freq.csv
+        - run1-gemm-tall-4t.freq.csv
+        - run1-gemm-wide-4t.freq.csv
+        - run1-linalg-small-4t.freq.csv
+        - run1-linalg-mid-4t.freq.csv
+        - run1-linalg-tall-4t.freq.csv
+        - run1-linalg-wide-4t.freq.csv
+        - run2-gemm-small-4t.freq.csv
+        - run2-gemm-mid-4t.freq.csv
+        - run2-gemm-tall-4t.freq.csv
+        - run2-gemm-wide-4t.freq.csv
+        - run2-linalg-small-4t.freq.csv
+        - run2-linalg-mid-4t.freq.csv
+        - run2-linalg-tall-4t.freq.csv
+        - run2-linalg-wide-4t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-small-4t.freq.csv
+          cell: run0-gemm-small-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2965184.0
+            mean: 2881501.294
+          temp_max_c: 40.625
+          sample_count: 17
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-gemm-mid-4t.freq.csv
+          cell: run0-gemm-mid-4t
+          round: 0
+          freq_khz:
+            min: 2947750
+            median: 2966251.5
+            mean: 2966856.199
+          temp_max_c: 45.25
+          sample_count: 39
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-tall-4t.freq.csv
+          cell: run0-gemm-tall-4t
+          round: 0
+          freq_khz:
+            min: 2952384
+            median: 2967285.0
+            mean: 2968365.736
+          temp_max_c: 45.125
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-wide-4t.freq.csv
+          cell: run0-gemm-wide-4t
+          round: 0
+          freq_khz:
+            min: 2954527
+            median: 2965338.5
+            mean: 2964764.5
+          temp_max_c: 46.375
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-small-4t.freq.csv
+          cell: run0-linalg-small-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2964122.5
+            mean: 2668958.245
+          temp_max_c: 40.0
+          sample_count: 269
+          frequency_below_floor: true
+          below_floor_count: 115
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-mid-4t.freq.csv
+          cell: run0-linalg-mid-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2968137.0
+            mean: 2906385.745
+          temp_max_c: 43.375
+          sample_count: 323
+          frequency_below_floor: true
+          below_floor_count: 29
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-tall-4t.freq.csv
+          cell: run0-linalg-tall-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2970997.0
+            mean: 2918765.396
+          temp_max_c: 48.5
+          sample_count: 163
+          frequency_below_floor: true
+          below_floor_count: 13
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-wide-4t.freq.csv
+          cell: run0-linalg-wide-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2969352.5
+            mean: 2938573.037
+          temp_max_c: 48.5
+          sample_count: 128
+          frequency_below_floor: true
+          below_floor_count: 7
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-small-4t.freq.csv
+          cell: run1-gemm-small-4t
+          round: 1
+          freq_khz:
+            min: 2951631
+            median: 2966064.5
+            mean: 2965875.069
+          temp_max_c: 52.0
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-mid-4t.freq.csv
+          cell: run1-gemm-mid-4t
+          round: 1
+          freq_khz:
+            min: 2949204
+            median: 2966772.5
+            mean: 2967905.006
+          temp_max_c: 52.75
+          sample_count: 39
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-tall-4t.freq.csv
+          cell: run1-gemm-tall-4t
+          round: 1
+          freq_khz:
+            min: 2945413
+            median: 2964371.0
+            mean: 2965542.333
+          temp_max_c: 47.625
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-wide-4t.freq.csv
+          cell: run1-gemm-wide-4t
+          round: 1
+          freq_khz:
+            min: 2949906
+            median: 2963229.0
+            mean: 2961563.0
+          temp_max_c: 47.875
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-small-4t.freq.csv
+          cell: run1-linalg-small-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2966927.5
+            mean: 2677799.896
+          temp_max_c: 40.5
+          sample_count: 269
+          frequency_below_floor: true
+          below_floor_count: 117
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-mid-4t.freq.csv
+          cell: run1-linalg-mid-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2967713.0
+            mean: 2900912.582
+          temp_max_c: 43.5
+          sample_count: 324
+          frequency_below_floor: true
+          below_floor_count: 32
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-tall-4t.freq.csv
+          cell: run1-linalg-tall-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2969149.0
+            mean: 2926559.805
+          temp_max_c: 48.625
+          sample_count: 163
+          frequency_below_floor: true
+          below_floor_count: 10
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-wide-4t.freq.csv
+          cell: run1-linalg-wide-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2968967.0
+            mean: 2925557.762
+          temp_max_c: 48.625
+          sample_count: 128
+          frequency_below_floor: true
+          below_floor_count: 8
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-small-4t.freq.csv
+          cell: run2-gemm-small-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2964935.5
+            mean: 2880012.265
+          temp_max_c: 51.625
+          sample_count: 17
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-mid-4t.freq.csv
+          cell: run2-gemm-mid-4t
+          round: 2
+          freq_khz:
+            min: 2951122
+            median: 2966616.5
+            mean: 2968211.673
+          temp_max_c: 51.625
+          sample_count: 39
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-tall-4t.freq.csv
+          cell: run2-gemm-tall-4t
+          round: 2
+          freq_khz:
+            min: 2959007
+            median: 2967442.0
+            mean: 2970317.934
+          temp_max_c: 47.5
+          sample_count: 19
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-wide-4t.freq.csv
+          cell: run2-gemm-wide-4t
+          round: 2
+          freq_khz:
+            min: 2958480
+            median: 2969159.5
+            mean: 2967994.5
+          temp_max_c: 48.5
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-small-4t.freq.csv
+          cell: run2-linalg-small-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2966762.0
+            mean: 2685877.161
+          temp_max_c: 41.0
+          sample_count: 269
+          frequency_below_floor: true
+          below_floor_count: 111
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-mid-4t.freq.csv
+          cell: run2-linalg-mid-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2968357.0
+            mean: 2904439.532
+          temp_max_c: 43.625
+          sample_count: 324
+          frequency_below_floor: true
+          below_floor_count: 31
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-tall-4t.freq.csv
+          cell: run2-linalg-tall-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2969732.5
+            mean: 2934817.662
+          temp_max_c: 48.25
+          sample_count: 164
+          frequency_below_floor: true
+          below_floor_count: 9
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-wide-4t.freq.csv
+          cell: run2-linalg-wide-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2969082.0
+            mean: 2932024.86
+          temp_max_c: 48.25
+          sample_count: 130
+          frequency_below_floor: true
+          below_floor_count: 8
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script: *id001
+        cells: 24
+        freq_khz:
+          min: 2000000
+          median: 2967602.0
+          mean: 2852729.764
+        temp_max_c: 52.75
+        sample_count: 2896
+        status: below_min_freq
+        problems:
+        - 'run0-gemm-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-mid-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-tall-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-wide-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-mid-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-tall-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-wide-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-mid-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-tall-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-wide-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 494
+      '8':
+        cpus: 0-7
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-small-8t.freq.csv
+        - run0-gemm-mid-8t.freq.csv
+        - run0-gemm-tall-8t.freq.csv
+        - run0-gemm-wide-8t.freq.csv
+        - run0-linalg-small-8t.freq.csv
+        - run0-linalg-mid-8t.freq.csv
+        - run0-linalg-tall-8t.freq.csv
+        - run0-linalg-wide-8t.freq.csv
+        - run1-gemm-small-8t.freq.csv
+        - run1-gemm-mid-8t.freq.csv
+        - run1-gemm-tall-8t.freq.csv
+        - run1-gemm-wide-8t.freq.csv
+        - run1-linalg-small-8t.freq.csv
+        - run1-linalg-mid-8t.freq.csv
+        - run1-linalg-tall-8t.freq.csv
+        - run1-linalg-wide-8t.freq.csv
+        - run2-gemm-small-8t.freq.csv
+        - run2-gemm-mid-8t.freq.csv
+        - run2-gemm-tall-8t.freq.csv
+        - run2-gemm-wide-8t.freq.csv
+        - run2-linalg-small-8t.freq.csv
+        - run2-linalg-mid-8t.freq.csv
+        - run2-linalg-tall-8t.freq.csv
+        - run2-linalg-wide-8t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-small-8t.freq.csv
+          cell: run0-gemm-small-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2962329.0
+            mean: 2887084.221
+          temp_max_c: 43.25
+          sample_count: 17
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-gemm-mid-8t.freq.csv
+          cell: run0-gemm-mid-8t
+          round: 0
+          freq_khz:
+            min: 2949415
+            median: 2969234.0
+            mean: 2970994.898
+          temp_max_c: 51.375
+          sample_count: 38
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-tall-8t.freq.csv
+          cell: run0-gemm-tall-8t
+          round: 0
+          freq_khz:
+            min: 2953523
+            median: 2968391.0
+            mean: 2968263.569
+          temp_max_c: 48.375
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-wide-8t.freq.csv
+          cell: run0-gemm-wide-8t
+          round: 0
+          freq_khz:
+            min: 2951000
+            median: 2965649.5
+            mean: 2963209.354
+          temp_max_c: 48.5
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-small-8t.freq.csv
+          cell: run0-linalg-small-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2962821.0
+            mean: 2677831.712
+          temp_max_c: 41.0
+          sample_count: 270
+          frequency_below_floor: true
+          below_floor_count: 99
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-mid-8t.freq.csv
+          cell: run0-linalg-mid-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2970052.5
+            mean: 2888927.03
+          temp_max_c: 45.625
+          sample_count: 323
+          frequency_below_floor: true
+          below_floor_count: 34
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-tall-8t.freq.csv
+          cell: run0-linalg-tall-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2971962.0
+            mean: 2912925.281
+          temp_max_c: 49.75
+          sample_count: 161
+          frequency_below_floor: true
+          below_floor_count: 13
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-wide-8t.freq.csv
+          cell: run0-linalg-wide-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2968977.0
+            mean: 2885567.829
+          temp_max_c: 50.5
+          sample_count: 126
+          frequency_below_floor: true
+          below_floor_count: 13
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-small-8t.freq.csv
+          cell: run1-gemm-small-8t
+          round: 1
+          freq_khz:
+            min: 2956520
+            median: 2964270.0
+            mean: 2965046.081
+          temp_max_c: 54.125
+          sample_count: 17
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-mid-8t.freq.csv
+          cell: run1-gemm-mid-8t
+          round: 1
+          freq_khz:
+            min: 2949849
+            median: 2967153.5
+            mean: 2967706.53
+          temp_max_c: 55.5
+          sample_count: 38
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-tall-8t.freq.csv
+          cell: run1-gemm-tall-8t
+          round: 1
+          freq_khz:
+            min: 2886149
+            median: 2963590.5
+            mean: 2960799.667
+          temp_max_c: 50.875
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-wide-8t.freq.csv
+          cell: run1-gemm-wide-8t
+          round: 1
+          freq_khz:
+            min: 2961300
+            median: 2968935.0
+            mean: 2968610.667
+          temp_max_c: 49.75
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-linalg-small-8t.freq.csv
+          cell: run1-linalg-small-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2962523.5
+            mean: 2631237.695
+          temp_max_c: 41.5
+          sample_count: 270
+          frequency_below_floor: true
+          below_floor_count: 116
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-mid-8t.freq.csv
+          cell: run1-linalg-mid-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2967904.0
+            mean: 2889555.322
+          temp_max_c: 46.5
+          sample_count: 321
+          frequency_below_floor: true
+          below_floor_count: 34
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-tall-8t.freq.csv
+          cell: run1-linalg-tall-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2971598.0
+            mean: 2926376.593
+          temp_max_c: 49.5
+          sample_count: 162
+          frequency_below_floor: true
+          below_floor_count: 11
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-wide-8t.freq.csv
+          cell: run1-linalg-wide-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2971933.5
+            mean: 2917814.38
+          temp_max_c: 50.0
+          sample_count: 124
+          frequency_below_floor: true
+          below_floor_count: 11
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-small-8t.freq.csv
+          cell: run2-gemm-small-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2968519.0
+            mean: 2871299.022
+          temp_max_c: 53.5
+          sample_count: 17
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-mid-8t.freq.csv
+          cell: run2-gemm-mid-8t
+          round: 2
+          freq_khz:
+            min: 2953254
+            median: 2967598.0
+            mean: 2969743.914
+          temp_max_c: 55.0
+          sample_count: 38
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-tall-8t.freq.csv
+          cell: run2-gemm-tall-8t
+          round: 2
+          freq_khz:
+            min: 2951376
+            median: 2967885.0
+            mean: 2969395.326
+          temp_max_c: 51.5
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-wide-8t.freq.csv
+          cell: run2-gemm-wide-8t
+          round: 2
+          freq_khz:
+            min: 2957418
+            median: 2965225.5
+            mean: 2964122.438
+          temp_max_c: 50.875
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-small-8t.freq.csv
+          cell: run2-linalg-small-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2962672.0
+            mean: 2620010.969
+          temp_max_c: 41.5
+          sample_count: 269
+          frequency_below_floor: true
+          below_floor_count: 122
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-mid-8t.freq.csv
+          cell: run2-linalg-mid-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2968636.5
+            mean: 2895488.451
+          temp_max_c: 45.75
+          sample_count: 323
+          frequency_below_floor: true
+          below_floor_count: 31
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-tall-8t.freq.csv
+          cell: run2-linalg-tall-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2971260.5
+            mean: 2906447.906
+          temp_max_c: 49.5
+          sample_count: 161
+          frequency_below_floor: true
+          below_floor_count: 14
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-wide-8t.freq.csv
+          cell: run2-linalg-wide-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2970870.0
+            mean: 2904786.807
+          temp_max_c: 50.625
+          sample_count: 126
+          frequency_below_floor: true
+          below_floor_count: 13
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script: *id001
+        cells: 24
+        freq_khz:
+          min: 2000000
+          median: 2967451.5
+          mean: 2832195.628
+        temp_max_c: 55.5
+        sample_count: 2873
+        status: below_min_freq
+        problems:
+        - 'run0-gemm-small-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-small-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-mid-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-tall-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-wide-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-small-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-mid-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-tall-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-wide-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-small-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-small-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-mid-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-tall-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-wide-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 515
+      '16':
+        cpus: 0-15
+        observer_cpus: null
+        observer_source: the profile's thread_rows
+        unobserved: true
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-small-16t.freq.csv
+        - run0-gemm-mid-16t.freq.csv
+        - run0-gemm-tall-16t.freq.csv
+        - run0-gemm-wide-16t.freq.csv
+        - run0-linalg-small-16t.freq.csv
+        - run0-linalg-mid-16t.freq.csv
+        - run0-linalg-tall-16t.freq.csv
+        - run0-linalg-wide-16t.freq.csv
+        - run1-gemm-small-16t.freq.csv
+        - run1-gemm-mid-16t.freq.csv
+        - run1-gemm-tall-16t.freq.csv
+        - run1-gemm-wide-16t.freq.csv
+        - run1-linalg-small-16t.freq.csv
+        - run1-linalg-mid-16t.freq.csv
+        - run1-linalg-tall-16t.freq.csv
+        - run1-linalg-wide-16t.freq.csv
+        - run2-gemm-small-16t.freq.csv
+        - run2-gemm-mid-16t.freq.csv
+        - run2-gemm-tall-16t.freq.csv
+        - run2-gemm-wide-16t.freq.csv
+        - run2-linalg-small-16t.freq.csv
+        - run2-linalg-mid-16t.freq.csv
+        - run2-linalg-tall-16t.freq.csv
+        - run2-linalg-wide-16t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-small-16t.freq.csv
+          cell: run0-gemm-small-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2966485.5
+            mean: 2784994.719
+          temp_max_c: 41.0
+          sample_count: 18
+          frequency_below_floor: true
+          below_floor_count: 6
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-gemm-mid-16t.freq.csv
+          cell: run0-gemm-mid-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2974387.0
+            mean: 2976379.017
+          temp_max_c: 53.625
+          sample_count: 37
+          frequency_below_floor: true
+          below_floor_count: 1
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-gemm-tall-16t.freq.csv
+          cell: run0-gemm-tall-16t
+          round: 0
+          freq_khz:
+            min: 2951374
+            median: 2971480.5
+            mean: 2975434.247
+          temp_max_c: 50.5
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-wide-16t.freq.csv
+          cell: run0-gemm-wide-16t
+          round: 0
+          freq_khz:
+            min: 2952901
+            median: 2967506.5
+            mean: 2968427.344
+          temp_max_c: 46.625
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-linalg-small-16t.freq.csv
+          cell: run0-linalg-small-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2962894.0
+            mean: 2615895.503
+          temp_max_c: 42.5
+          sample_count: 274
+          frequency_below_floor: true
+          below_floor_count: 134
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-mid-16t.freq.csv
+          cell: run0-linalg-mid-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2969394.0
+            mean: 2892345.443
+          temp_max_c: 49.0
+          sample_count: 369
+          frequency_below_floor: true
+          below_floor_count: 59
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-tall-16t.freq.csv
+          cell: run0-linalg-tall-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2971636.5
+            mean: 2918063.166
+          temp_max_c: 48.75
+          sample_count: 196
+          frequency_below_floor: true
+          below_floor_count: 22
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-linalg-wide-16t.freq.csv
+          cell: run0-linalg-wide-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2970921.5
+            mean: 2910165.989
+          temp_max_c: 50.75
+          sample_count: 131
+          frequency_below_floor: true
+          below_floor_count: 19
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-small-16t.freq.csv
+          cell: run1-gemm-small-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2968017.5
+            mean: 2887252.139
+          temp_max_c: 50.0
+          sample_count: 18
+          frequency_below_floor: true
+          below_floor_count: 4
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-mid-16t.freq.csv
+          cell: run1-gemm-mid-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2971871.5
+            mean: 2969142.345
+          temp_max_c: 56.875
+          sample_count: 37
+          frequency_below_floor: true
+          below_floor_count: 1
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-tall-16t.freq.csv
+          cell: run1-gemm-tall-16t
+          round: 1
+          freq_khz:
+            min: 2949935
+            median: 2971200.5
+            mean: 2974992.809
+          temp_max_c: 54.375
+          sample_count: 19
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-wide-16t.freq.csv
+          cell: run1-gemm-wide-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2969919.5
+            mean: 2964211.188
+          temp_max_c: 48.375
+          sample_count: 6
+          frequency_below_floor: true
+          below_floor_count: 1
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-small-16t.freq.csv
+          cell: run1-linalg-small-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2963918.5
+            mean: 2631872.951
+          temp_max_c: 43.5
+          sample_count: 276
+          frequency_below_floor: true
+          below_floor_count: 130
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-mid-16t.freq.csv
+          cell: run1-linalg-mid-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2969460.5
+            mean: 2874704.582
+          temp_max_c: 49.0
+          sample_count: 363
+          frequency_below_floor: true
+          below_floor_count: 64
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-tall-16t.freq.csv
+          cell: run1-linalg-tall-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2971887.0
+            mean: 2943019.926
+          temp_max_c: 49.0
+          sample_count: 194
+          frequency_below_floor: true
+          below_floor_count: 18
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-linalg-wide-16t.freq.csv
+          cell: run1-linalg-wide-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2970467.5
+            mean: 2933048.703
+          temp_max_c: 50.75
+          sample_count: 133
+          frequency_below_floor: true
+          below_floor_count: 14
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-small-16t.freq.csv
+          cell: run2-gemm-small-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2968216.0
+            mean: 2797390.677
+          temp_max_c: 50.25
+          sample_count: 18
+          frequency_below_floor: true
+          below_floor_count: 6
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-mid-16t.freq.csv
+          cell: run2-gemm-mid-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2969884.5
+            mean: 2955968.812
+          temp_max_c: 55.625
+          sample_count: 37
+          frequency_below_floor: true
+          below_floor_count: 3
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-tall-16t.freq.csv
+          cell: run2-gemm-tall-16t
+          round: 2
+          freq_khz:
+            min: 2950916
+            median: 2971918.5
+            mean: 2974483.781
+          temp_max_c: 53.25
+          sample_count: 18
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-wide-16t.freq.csv
+          cell: run2-gemm-wide-16t
+          round: 2
+          freq_khz:
+            min: 2959569
+            median: 2971863.5
+            mean: 2976085.844
+          temp_max_c: 49.75
+          sample_count: 6
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-linalg-small-16t.freq.csv
+          cell: run2-linalg-small-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2963748.0
+            mean: 2619878.052
+          temp_max_c: 43.0
+          sample_count: 275
+          frequency_below_floor: true
+          below_floor_count: 141
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-mid-16t.freq.csv
+          cell: run2-linalg-mid-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2970025.0
+            mean: 2902923.463
+          temp_max_c: 49.0
+          sample_count: 364
+          frequency_below_floor: true
+          below_floor_count: 57
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-tall-16t.freq.csv
+          cell: run2-linalg-tall-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2970781.5
+            mean: 2927192.232
+          temp_max_c: 48.625
+          sample_count: 197
+          frequency_below_floor: true
+          below_floor_count: 19
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-linalg-wide-16t.freq.csv
+          cell: run2-linalg-wide-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2970339.0
+            mean: 2905295.623
+          temp_max_c: 50.125
+          sample_count: 137
+          frequency_below_floor: true
+          below_floor_count: 23
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script: *id001
+        cells: 24
+        freq_khz:
+          min: 2000000
+          median: 2969221.0
+          mean: 2834082.086
+        temp_max_c: 56.875
+        sample_count: 3147
+        status: below_min_freq
+        problems:
+        - 'run0-gemm-small-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-gemm-mid-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-small-16t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-mid-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-tall-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-linalg-wide-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-small-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-mid-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-wide-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-small-16t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-mid-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-tall-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-linalg-wide-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-small-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-mid-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-small-16t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-mid-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-tall-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-linalg-wide-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 722
+  observer:
+    affinity: 0-15
+    free_cpus: ''
+    source: os.sched_getaffinity(0) in the recording process
+    caveat: 'observer unavailable: no CPU lies outside the measured L3 domains'
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 8
+  sibling_aware: true
+  logs:
+  - run0-gemm-mid-16t.guard
+  - run0-gemm-mid-1t.guard
+  - run0-gemm-mid-4t.guard
+  - run0-gemm-mid-8t.guard
+  - run0-gemm-small-16t.guard
+  - run0-gemm-small-1t.guard
+  - run0-gemm-small-4t.guard
+  - run0-gemm-small-8t.guard
+  - run0-gemm-tall-16t.guard
+  - run0-gemm-tall-1t.guard
+  - run0-gemm-tall-4t.guard
+  - run0-gemm-tall-8t.guard
+  - run0-gemm-wide-16t.guard
+  - run0-gemm-wide-1t.guard
+  - run0-gemm-wide-4t.guard
+  - run0-gemm-wide-8t.guard
+  - run0-linalg-mid-16t.guard
+  - run0-linalg-mid-1t.guard
+  - run0-linalg-mid-4t.guard
+  - run0-linalg-mid-8t.guard
+  - run0-linalg-small-16t.guard
+  - run0-linalg-small-1t.guard
+  - run0-linalg-small-4t.guard
+  - run0-linalg-small-8t.guard
+  - run0-linalg-tall-16t.guard
+  - run0-linalg-tall-1t.guard
+  - run0-linalg-tall-4t.guard
+  - run0-linalg-tall-8t.guard
+  - run0-linalg-wide-16t.guard
+  - run0-linalg-wide-1t.guard
+  - run0-linalg-wide-4t.guard
+  - run0-linalg-wide-8t.guard
+  - run1-gemm-mid-16t.guard
+  - run1-gemm-mid-1t.guard
+  - run1-gemm-mid-4t.guard
+  - run1-gemm-mid-8t.guard
+  - run1-gemm-small-16t.guard
+  - run1-gemm-small-1t.guard
+  - run1-gemm-small-4t.guard
+  - run1-gemm-small-8t.guard
+  - run1-gemm-tall-16t.guard
+  - run1-gemm-tall-1t.guard
+  - run1-gemm-tall-4t.guard
+  - run1-gemm-tall-8t.guard
+  - run1-gemm-wide-16t.guard
+  - run1-gemm-wide-1t.guard
+  - run1-gemm-wide-4t.guard
+  - run1-gemm-wide-8t.guard
+  - run1-linalg-mid-16t.guard
+  - run1-linalg-mid-1t.guard
+  - run1-linalg-mid-4t.guard
+  - run1-linalg-mid-8t.guard
+  - run1-linalg-small-16t.guard
+  - run1-linalg-small-1t.guard
+  - run1-linalg-small-4t.guard
+  - run1-linalg-small-8t.guard
+  - run1-linalg-tall-16t.guard
+  - run1-linalg-tall-1t.guard
+  - run1-linalg-tall-4t.guard
+  - run1-linalg-tall-8t.guard
+  - run1-linalg-wide-16t.guard
+  - run1-linalg-wide-1t.guard
+  - run1-linalg-wide-4t.guard
+  - run1-linalg-wide-8t.guard
+  - run2-gemm-mid-16t.guard
+  - run2-gemm-mid-1t.guard
+  - run2-gemm-mid-4t.guard
+  - run2-gemm-mid-8t.guard
+  - run2-gemm-small-16t.guard
+  - run2-gemm-small-1t.guard
+  - run2-gemm-small-4t.guard
+  - run2-gemm-small-8t.guard
+  - run2-gemm-tall-16t.guard
+  - run2-gemm-tall-1t.guard
+  - run2-gemm-tall-4t.guard
+  - run2-gemm-tall-8t.guard
+  - run2-gemm-wide-16t.guard
+  - run2-gemm-wide-1t.guard
+  - run2-gemm-wide-4t.guard
+  - run2-gemm-wide-8t.guard
+  - run2-linalg-mid-16t.guard
+  - run2-linalg-mid-1t.guard
+  - run2-linalg-mid-4t.guard
+  - run2-linalg-mid-8t.guard
+  - run2-linalg-small-16t.guard
+  - run2-linalg-small-1t.guard
+  - run2-linalg-small-4t.guard
+  - run2-linalg-small-8t.guard
+  - run2-linalg-tall-16t.guard
+  - run2-linalg-tall-1t.guard
+  - run2-linalg-tall-4t.guard
+  - run2-linalg-tall-8t.guard
+  - run2-linalg-wide-16t.guard
+  - run2-linalg-wide-1t.guard
+  - run2-linalg-wide-4t.guard
+  - run2-linalg-wide-8t.guard
+  - verify-gemm-mid-16t.guard
+  - verify-gemm-mid-1t.guard
+  - verify-gemm-mid-4t.guard
+  - verify-gemm-mid-8t.guard
+  - verify-gemm-small-16t.guard
+  - verify-gemm-small-1t.guard
+  - verify-gemm-small-4t.guard
+  - verify-gemm-small-8t.guard
+  - verify-gemm-tall-16t.guard
+  - verify-gemm-tall-1t.guard
+  - verify-gemm-tall-4t.guard
+  - verify-gemm-tall-8t.guard
+  - verify-gemm-wide-16t.guard
+  - verify-gemm-wide-1t.guard
+  - verify-gemm-wide-4t.guard
+  - verify-gemm-wide-8t.guard
+  - verify-linalg-mid-16t.guard
+  - verify-linalg-mid-1t.guard
+  - verify-linalg-mid-4t.guard
+  - verify-linalg-mid-8t.guard
+  - verify-linalg-small-16t.guard
+  - verify-linalg-small-1t.guard
+  - verify-linalg-small-4t.guard
+  - verify-linalg-small-8t.guard
+  - verify-linalg-tall-16t.guard
+  - verify-linalg-tall-1t.guard
+  - verify-linalg-tall-4t.guard
+  - verify-linalg-tall-8t.guard
+  - verify-linalg-wide-16t.guard
+  - verify-linalg-wide-1t.guard
+  - verify-linalg-wide-4t.guard
+  - verify-linalg-wide-8t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: aocl
+  version: 5.2.0
+  commit: null
+  path: null
+  note: linked shared, kernel dispatched to blis=zen5, flame=avx512, config AOCL-BLAS
+    5.2.0 Build 20251223; AOCL-LAPACK 5.2.0 Build 20251223, supports LAPACK 3.12.0;
+    mapped=/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libaoclutils.so:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libblis-mt.so.5.2.0:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libflame.so:/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-gemm-small-1t.csv
+- run0-gemm-small-4t.csv
+- run0-gemm-small-8t.csv
+- run0-gemm-small-16t.csv
+- run0-gemm-mid-1t.csv
+- run0-gemm-mid-4t.csv
+- run0-gemm-mid-8t.csv
+- run0-gemm-mid-16t.csv
+- run0-gemm-tall-1t.csv
+- run0-gemm-tall-4t.csv
+- run0-gemm-tall-8t.csv
+- run0-gemm-tall-16t.csv
+- run0-gemm-wide-1t.csv
+- run0-gemm-wide-4t.csv
+- run0-gemm-wide-8t.csv
+- run0-gemm-wide-16t.csv
+- run0-linalg-small-1t.csv
+- run0-linalg-small-4t.csv
+- run0-linalg-small-8t.csv
+- run0-linalg-small-16t.csv
+- run0-linalg-mid-1t.csv
+- run0-linalg-mid-4t.csv
+- run0-linalg-mid-8t.csv
+- run0-linalg-mid-16t.csv
+- run0-linalg-tall-1t.csv
+- run0-linalg-tall-4t.csv
+- run0-linalg-tall-8t.csv
+- run0-linalg-tall-16t.csv
+- run0-linalg-wide-1t.csv
+- run0-linalg-wide-4t.csv
+- run0-linalg-wide-8t.csv
+- run0-linalg-wide-16t.csv
+- run1-gemm-small-1t.csv
+- run1-gemm-small-4t.csv
+- run1-gemm-small-8t.csv
+- run1-gemm-small-16t.csv
+- run1-gemm-mid-1t.csv
+- run1-gemm-mid-4t.csv
+- run1-gemm-mid-8t.csv
+- run1-gemm-mid-16t.csv
+- run1-gemm-tall-1t.csv
+- run1-gemm-tall-4t.csv
+- run1-gemm-tall-8t.csv
+- run1-gemm-tall-16t.csv
+- run1-gemm-wide-1t.csv
+- run1-gemm-wide-4t.csv
+- run1-gemm-wide-8t.csv
+- run1-gemm-wide-16t.csv
+- run1-linalg-small-1t.csv
+- run1-linalg-small-4t.csv
+- run1-linalg-small-8t.csv
+- run1-linalg-small-16t.csv
+- run1-linalg-mid-1t.csv
+- run1-linalg-mid-4t.csv
+- run1-linalg-mid-8t.csv
+- run1-linalg-mid-16t.csv
+- run1-linalg-tall-1t.csv
+- run1-linalg-tall-4t.csv
+- run1-linalg-tall-8t.csv
+- run1-linalg-tall-16t.csv
+- run1-linalg-wide-1t.csv
+- run1-linalg-wide-4t.csv
+- run1-linalg-wide-8t.csv
+- run1-linalg-wide-16t.csv
+- run2-gemm-small-1t.csv
+- run2-gemm-small-4t.csv
+- run2-gemm-small-8t.csv
+- run2-gemm-small-16t.csv
+- run2-gemm-mid-1t.csv
+- run2-gemm-mid-4t.csv
+- run2-gemm-mid-8t.csv
+- run2-gemm-mid-16t.csv
+- run2-gemm-tall-1t.csv
+- run2-gemm-tall-4t.csv
+- run2-gemm-tall-8t.csv
+- run2-gemm-tall-16t.csv
+- run2-gemm-wide-1t.csv
+- run2-gemm-wide-4t.csv
+- run2-gemm-wide-8t.csv
+- run2-gemm-wide-16t.csv
+- run2-linalg-small-1t.csv
+- run2-linalg-small-4t.csv
+- run2-linalg-small-8t.csv
+- run2-linalg-small-16t.csv
+- run2-linalg-mid-1t.csv
+- run2-linalg-mid-4t.csv
+- run2-linalg-mid-8t.csv
+- run2-linalg-mid-16t.csv
+- run2-linalg-tall-1t.csv
+- run2-linalg-tall-4t.csv
+- run2-linalg-tall-8t.csv
+- run2-linalg-tall-16t.csv
+- run2-linalg-wide-1t.csv
+- run2-linalg-wide-4t.csv
+- run2-linalg-wide-8t.csv
+- run2-linalg-wide-16t.csv
+quiet_cell:
+  job_id: '268'
+  ram_stage:
+    enabled: true
+    ram_root: /bench-ram
+    stage_dir: /bench-ram/268
+    max_bytes: 8589934592
+    peak_bytes: 19538595
+    copied_to: data/results/evo2-zen5-16c-smt-off/colmat-kernels/20261217T170416Z-evo2-small-aocl-j268
+    cleaned: true
+  services_requested: true
+  services:
+  - unit: kache.service
+    scope: user
+    stop_status: stopped
+    stop_error: null
+    restore_status: restored
+    restore_error: null
+    post_state: active
+    restore_verified: true
+  - unit: docker.service
+    scope: user
+    stop_status: stopped
+    stop_error: null
+    restore_status: restored
+    restore_error: null
+    post_state: active
+    restore_verified: true
+  restored_ok: true
+  accepted: true
+  cell_exit_code: 0
+  cell_outcome: accepted
+  frequency_below_floor: true
+  frequency:
+    frequency_below_floor: true
+    below_floor_count: 1731
+    min_freq_khz: 2850000
+    freq_khz: *id002
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    sample_count: 12222
+    below_floor_cells: *id003
+run_spec:
+  populations:
+  - regime: gemm-small
+    families:
+    - gemm
+    n:
+    - 32x32x32
+    - 64x64x64
+    - 96x96x96
+    batch:
+    - 1
+  - regime: gemm-mid
+    families:
+    - gemm
+    n:
+    - 128x128x128
+    - 192x192x192
+    - 256x256x256
+    - 384x384x384
+    - 512x512x512
+    - 768x768x768
+    batch:
+    - 1
+  - regime: gemm-tall
+    families:
+    - gemm
+    n:
+    - 4096x64x64
+    - 16x4096x240
+    - 4096x16x240
+    batch:
+    - 1
+  - regime: gemm-wide
+    families:
+    - gemm
+    n:
+    - 64x64x4096
+    batch:
+    - 1
+  - regime: linalg-small
+    families:
+    - lu
+    - full_piv_lu
+    - cholesky
+    - triangular_solve
+    - solve
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    - eigh
+    - eig
+    - upgrade_factor
+    - householder_apply
+    n:
+    - '32'
+    - '64'
+    - '96'
+    batch:
+    - 1
+    skipped:
+    - cholesky/32
+    - cholesky/64
+    - cholesky/96
+    - eig/32
+    - eig/64
+    - eig/96
+    - eigh/32
+    - eigh/64
+    - eigh/96
+    - full_piv_lu/32
+    - full_piv_lu/64
+    - full_piv_lu/96
+    - householder_apply/32
+    - householder_apply/64
+    - householder_apply/96
+    - lu/32
+    - lu/64
+    - lu/96
+    - qr/32
+    - qr/64
+    - qr/96
+    - qr_factor/32
+    - qr_factor/64
+    - qr_factor/96
+    - solve/32
+    - solve/64
+    - solve/96
+    - svd_thin/32
+    - svd_thin/64
+    - svd_thin/96
+    - svd_values/32
+    - svd_values/64
+    - svd_values/96
+    - upgrade_factor/32
+    - upgrade_factor/64
+    - upgrade_factor/96
+  - regime: linalg-mid
+    families:
+    - lu
+    - full_piv_lu
+    - cholesky
+    - triangular_solve
+    - solve
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    - eigh
+    - eig
+    - upgrade_factor
+    - householder_apply
+    n:
+    - '128'
+    - '256'
+    - '512'
+    batch:
+    - 1
+    skipped:
+    - cholesky/128
+    - cholesky/256
+    - cholesky/512
+    - eig/128
+    - eig/256
+    - eig/512
+    - eigh/128
+    - eigh/256
+    - eigh/512
+    - full_piv_lu/128
+    - full_piv_lu/256
+    - full_piv_lu/512
+    - householder_apply/128
+    - householder_apply/256
+    - householder_apply/512
+    - lu/128
+    - lu/256
+    - lu/512
+    - qr/128
+    - qr/256
+    - qr/512
+    - qr_factor/128
+    - qr_factor/256
+    - qr_factor/512
+    - solve/128
+    - solve/256
+    - solve/512
+    - svd_thin/128
+    - svd_thin/256
+    - svd_thin/512
+    - svd_values/128
+    - svd_values/256
+    - svd_values/512
+    - upgrade_factor/128
+    - upgrade_factor/256
+    - upgrade_factor/512
+  - regime: linalg-tall
+    families:
+    - lu
+    - full_piv_lu
+    - cholesky
+    - triangular_solve
+    - solve
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    - eigh
+    - upgrade_factor
+    - householder_apply
+    n:
+    - 1024x64
+    - 4096x256
+    batch:
+    - 1
+    skipped:
+    - cholesky/1024x64
+    - cholesky/4096x256
+    - eigh/1024x64
+    - eigh/4096x256
+    - full_piv_lu/1024x64
+    - full_piv_lu/4096x256
+    - householder_apply/1024x64
+    - householder_apply/4096x256
+    - lu/1024x64
+    - lu/4096x256
+    - qr/1024x64
+    - qr/4096x256
+    - qr_factor/1024x64
+    - qr_factor/4096x256
+    - solve/1024x64
+    - solve/4096x256
+    - svd_thin/1024x64
+    - svd_thin/4096x256
+    - svd_values/1024x64
+    - svd_values/4096x256
+    - triangular_solve/1024x64
+    - triangular_solve/4096x256
+    - upgrade_factor/1024x64
+    - upgrade_factor/4096x256
+  - regime: linalg-wide
+    families:
+    - lu
+    - full_piv_lu
+    - cholesky
+    - triangular_solve
+    - solve
+    - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+    - eigh
+    n:
+    - 64x1024
+    - 256x4096
+    batch:
+    - 1
+    skipped:
+    - cholesky/256x4096
+    - cholesky/64x1024
+    - eigh/256x4096
+    - eigh/64x1024
+    - full_piv_lu/256x4096
+    - full_piv_lu/64x1024
+    - lu/256x4096
+    - lu/64x1024
+    - qr/256x4096
+    - qr/64x1024
+    - qr_factor/256x4096
+    - qr_factor/64x1024
+    - solve/256x4096
+    - solve/64x1024
+    - svd_thin/256x4096
+    - svd_thin/64x1024
+    - svd_values/256x4096
+    - svd_values/64x1024
+    - triangular_solve/256x4096
+    - triangular_solve/64x1024
+  dtypes:
+  - f64
+  - c64
+  - f32
+  - c32
+  order:
+  - c
+  - f
+  engines:
+  - colmat
+  - faer
+  - lapack-aocl
+  aa: 3
+  covers_declared_suite: true
