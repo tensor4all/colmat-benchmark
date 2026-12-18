@@ -6,10 +6,14 @@ A tuning result page under `data/tuning/<grid>/<date>/` carries the per-job
 the Slurm `logs/scontrol_tuning.txt`. This script derives from them:
 
 * `cells.csv` - one row per timed cell: job/cell identity, analysis status, winner
-  and winner median, and sample count. No frequency figure is per cell.
+  and winner median, sample count, selection rule and retained flat timing statistics.
+  Active-format pages also include the frequency verdict, shared active-frequency
+  statistics and source, and a placement flag.
 * `passes.csv` - one row per `(job, width, rep)` frequency pass: the `freq-<W>T-rep<R>.csv`
-  file and its min/median/mean kHz, max temperature and below-floor tick count. These
-  are per-pass values, shared by every cell timed in that pass, not per-cell values.
+  file and its min/median/mean kHz, max temperature and below-floor tick count. The
+  active format also records active/idle row counts, active min/mean kHz, active
+  below-floor count and verdict, and a placement flag. Frequency statistics are
+  shared by every cell timed in the pass, not measured per cell.
 * the marked tables in `REPORT.md` (jobs, per-pass frequency, per-cell timing).
 
 Usage:
@@ -27,6 +31,8 @@ import re
 import statistics
 import sys
 from collections import Counter
+
+from cpu_sets import parse_cpu_list
 
 CELL_COLUMNS = [
     "job",
@@ -47,10 +53,10 @@ CELL_COLUMNS = [
 ]
 ACTIVE_CELL_COLUMNS = """job label cell_id m n k shape_group order threads status winner selection
 median_ns seconds gflops samples mhz_min_khz mhz_mean_khz active_rows temp_max_c floor_khz
-frequency_source verdict retained_samples""".split()
+frequency_source verdict retained_samples placement_flag""".split()
 ACTIVE_PASS_COLUMNS = """job label width rep file sample_rows active_rows idle_2000000_rows
 min_freq_khz median_freq_khz mean_freq_khz active_min_freq_khz active_mean_freq_khz temp_max_c
-below_floor_readings below_floor_active_readings min_freq_floor_khz frequency_ok_active""".split()
+below_floor_readings below_floor_active_readings min_freq_floor_khz frequency_ok_active placement_flag""".split()
 LEGACY_FLOOR = "<!-- tune-report:legacy-recorded-floor -->"
 PASS_COLUMNS = [
     "job",
@@ -123,6 +129,23 @@ def select_flat(cell: dict, pass_khz: list[int | None]) -> tuple[str, list[dict]
     return winner, evidence
 
 
+def _placement(manifest: dict, width: str) -> dict[str, str]:
+    """Compare width-level read-back, which tuning manifests share across repetitions."""
+    declared = manifest.get("cpu_sets", {}).get(width, {})
+    measured = declared.get("measured") or ""
+    observer = declared.get("observer") or ""
+    observed = manifest.get("observed_affinity", {}).get(width, {}).get("observed_cpus") or ""
+    observed_set = set(parse_cpu_list(observed))
+    flags = []
+    if measured and observed_set - set(parse_cpu_list(measured)):
+        flags.append("outside-measured")
+    # The observer reservation must exclude every CPU the measured process can use.
+    if observed_set.intersection(parse_cpu_list(observer)):
+        flags.append("observer-overlap")
+    return {"placement_flag": ", ".join(flags), "measured": measured,
+            "observer": observer, "observed": observed}
+
+
 def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """Return `(cells, passes, jobs)` records derived only from committed evidence."""
     scontrol = _scontrol_jobs(page_dir)
@@ -148,6 +171,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
         width_jobs = {}
         for width_key, row in sorted(frequency["rows"].items(), key=lambda item: int(item[0])):
             width = int(width_key)
+            placement = _placement(manifest, width_key)
             floor = row["min_freq_khz"]
             below_floor_values: Counter[int] = Counter()
             active_values: list[int] = []
@@ -180,6 +204,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                         "sample_rows": stats["sample_rows"],
                         "below_floor_readings": sum(rep_below.values()),
                         "min_freq_floor_khz": floor,
+                        "placement_flag": placement["placement_flag"],
                     }
                 )
             aggregate = row.get("freq_khz", {})
@@ -210,6 +235,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                     "active_mean_khz": active_mean,
                     "active_rows": len(active_values),
                     "active_below": active_below,
+                    **placement,
                 }
             )
             width_jobs[width] = jobs[-1]
@@ -263,6 +289,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                     "floor_khz": job.get("min_freq_floor_khz"),
                     "frequency_source": f"jobs/{job_id}/freq-{width}T-rep<R>.csv active rows",
                     "verdict": job.get("floor", "no_mhz" if completed else "FAIL"),
+                    "placement_flag": job.get("placement_flag", ""),
                 }
             )
     return cells, passes, jobs
@@ -286,6 +313,29 @@ def _mhz(khz: float | int | None) -> str:
     return "" if khz is None else f"{khz / 1000:.1f}"
 
 
+def _placement_column(lines: list[str], rows: list[dict]) -> str:
+    if any(row["placement_flag"] for row in rows):
+        lines[0] += " Placement flag |"
+        lines[1] += "---|"
+        for i, row in enumerate(rows, start=2):
+            lines[i] += f" {row['placement_flag'] or '—'} |"
+    return "\n".join(lines)
+
+
+def _placement_summary(jobs: list[dict], cells: list[dict]) -> str:
+    counts = Counter((cell["job"], cell["pass_width"]) for cell in cells if cell["placement_flag"])
+    details = [
+        f"job `{job['job']}` ({job['width']}T: declared measured `{job['measured'] or 'not recorded'}`, "
+        f"observed `{job['observed']}`, declared observer `{job['observer'] or 'not recorded'}`; "
+        f"{job['placement_flag']}; {counts[job['job'], job['width']]} cells)"
+        for job in jobs if job["placement_flag"]
+    ]
+    if not details:
+        return ""
+    return (f"**Placement warning — {sum(counts.values())} affected cells:** "
+            + "; ".join(details) + ". Placement flags are separate from the frequency verdict.")
+
+
 def _jobs_table(jobs: list[dict]) -> str:
     lines = [
         "| Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |",
@@ -297,7 +347,7 @@ def _jobs_table(jobs: list[dict]) -> str:
             f"{job['samples']} | {_mhz(job['min_freq_khz'])} | {_mhz(job['median_freq_khz'])} | "
             f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {sum(job['below_floor_values'].values())} | {job['floor']} |"
         )
-    return "\n".join(lines)
+    return _placement_column(lines, jobs)
 
 
 def _floor_verdict(jobs: list[dict]) -> str:
@@ -337,7 +387,7 @@ def _pass_table(passes: list[dict]) -> str:
             f"{_mhz(item['median_freq_khz'])} | {_mhz(item['mean_freq_khz'])} | "
             f"{item['temp_max_c']} | {item['below_floor_readings']} |"
         )
-    return "\n".join(lines)
+    return _placement_column(lines, passes)
 
 
 def _cell_table(cells: list[dict]) -> str:
@@ -358,7 +408,7 @@ def _cell_table(cells: list[dict]) -> str:
             f"{cell['shape_group']} | {cell['status']} | {winner} | {median} | {cell['samples']} | "
             f"`freq-{cell['pass_width']}T-rep<R>.csv` | {evidence} |"
         )
-    return "\n".join(lines)
+    return _placement_column(lines, cells)
 
 
 def _replace_block(text: str, name: str, content: str) -> str:
@@ -387,7 +437,9 @@ def rendered_report(page_dir: pathlib.Path, cells: list[dict], passes: list[dict
     if not path.exists():
         raise SystemExit(f"{path} not found")
     text = path.read_text(encoding="utf-8")
-    text = _replace_block(text, "jobs", _jobs_table(jobs))
+    summary = _placement_summary(jobs, cells)
+    job_table = _jobs_table(jobs)
+    text = _replace_block(text, "jobs", f"{summary}\n\n{job_table}" if summary else job_table)
     verdict = _floor_verdict(jobs) if LEGACY_FLOOR in text else _active_floor_verdict(cells)
     text = _replace_block(text, "floor-verdict", verdict)
     text = _replace_block(text, "passes", _pass_table(passes))

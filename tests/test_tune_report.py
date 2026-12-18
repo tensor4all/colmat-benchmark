@@ -49,6 +49,22 @@ class TestTuneReport(unittest.TestCase):
             self.assertEqual(item["active_min_khz"], by_rep[item["rep"]])
         self.assertIn(f"{evidence[0]['candidate']}/r0:", tune_report._cell_table([cell]))
 
+    def test_placement_flags_distinguish_measured_mismatch_and_observer_overlap(self):
+        manifest = {
+            "cpu_sets": {"1": {"measured": "8", "observer": "0-7"}},
+            "observed_affinity": {"1": {"observed_cpus": "0"}},
+        }
+        declared = manifest["cpu_sets"]["1"]
+        for measured, observer, flag in (
+            ("8", "0-7", "outside-measured, observer-overlap"),
+            ("8", "1-7", "outside-measured"),
+            ("0-1", "0-7", "observer-overlap"),
+            ("0-1", "2-7", ""),
+        ):
+            with self.subTest(measured=measured, observer=observer):
+                declared.update(measured=measured, observer=observer)
+                self.assertEqual(tune_report._placement(manifest, "1")["placement_flag"], flag)
+
     def test_floor_verdict_uses_samples_and_recorded_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = pathlib.Path(tmp) / "freq-8T-rep0.csv"

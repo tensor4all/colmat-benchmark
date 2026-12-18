@@ -11,16 +11,18 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 ## Slurm job states (from `logs/scontrol_tuning.txt`)
 
 <!-- tune-report:jobs -->
-| Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |
-|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `286` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:02:31 | 22 | 17532 | 2949.9 | 2970.2 | 2968.2 | 46.75 | 0 | PASS |
-| `287` | `gemm152-w2-f` | 2T | perf / COMPLETED 0:0 / 00:01:39 | 22 | 35492 | 2000.0 | 2969.7 | 2764.6 | 45.625 | 417 | PASS |
-| `288` | `gemm152-w2-c` | 2T | perf / COMPLETED 0:0 / 00:01:38 | 22 | 35487 | 2000.0 | 2969.7 | 2754.9 | 45.0 | 438 | PASS |
-| `289` | `gemm152-w4-f` | 4T | perf / COMPLETED 0:0 / 00:02:10 | 22 | 54230 | 2000.0 | 2961.4 | 2607.4 | 47.625 | 2178 | PASS |
-| `290` | `gemm152-w4-c` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54221 | 2000.0 | 2961.0 | 2608.6 | 47.625 | 2175 | PASS |
-| `291` | `gemm152-w8-f` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74441 | 2000.0 | 2934.1 | 2496.9 | 51.5 | 7582 | PASS |
-| `292` | `gemm152-w8-c` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74589 | 2000.0 | 2927.6 | 2491.9 | 51.75 | 7678 | PASS |
-| `293` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:00:54 | 11 | 6483 | 2967.1 | 2974.9 | 2974.4 | 43.5 | 0 | PASS |
+**Placement warning — 33 affected cells:** job `286` (1T: declared measured `8`, observed `0`, declared observer `0-7`; outside-measured, observer-overlap; 22 cells); job `293` (1T: declared measured `8`, observed `0`, declared observer `0-7`; outside-measured, observer-overlap; 11 cells). Placement flags are separate from the frequency verdict.
+
+| Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict | Placement flag |
+|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `286` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:02:31 | 22 | 17532 | 2949.9 | 2970.2 | 2968.2 | 46.75 | 0 | PASS | outside-measured, observer-overlap |
+| `287` | `gemm152-w2-f` | 2T | perf / COMPLETED 0:0 / 00:01:39 | 22 | 35492 | 2000.0 | 2969.7 | 2764.6 | 45.625 | 417 | PASS | — |
+| `288` | `gemm152-w2-c` | 2T | perf / COMPLETED 0:0 / 00:01:38 | 22 | 35487 | 2000.0 | 2969.7 | 2754.9 | 45.0 | 438 | PASS | — |
+| `289` | `gemm152-w4-f` | 4T | perf / COMPLETED 0:0 / 00:02:10 | 22 | 54230 | 2000.0 | 2961.4 | 2607.4 | 47.625 | 2178 | PASS | — |
+| `290` | `gemm152-w4-c` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54221 | 2000.0 | 2961.0 | 2608.6 | 47.625 | 2175 | PASS | — |
+| `291` | `gemm152-w8-f` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74441 | 2000.0 | 2934.1 | 2496.9 | 51.5 | 7582 | PASS | — |
+| `292` | `gemm152-w8-c` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74589 | 2000.0 | 2927.6 | 2491.9 | 51.75 | 7678 | PASS | — |
+| `293` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:00:54 | 11 | 6483 | 2967.1 | 2974.9 | 2974.4 | 43.5 | 0 | PASS | outside-measured, observer-overlap |
 <!-- /tune-report:jobs -->
 
 ## Frequency floor and the 2,000,000 kHz idle reading
@@ -32,48 +34,48 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 ## Per-job pass evidence
 
 <!-- tune-report:passes -->
-| Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings |
-|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|
-| `286` | `gemm152-w1-c` | 1T | 0 | `freq-1T-rep0.csv` | 104 | 2956.0 | 2962.6 | 2965.3 | 46.75 | 0 |
-| `286` | `gemm152-w1-c` | 1T | 1 | `freq-1T-rep1.csv` | 104 | 2953.8 | 2964.3 | 2967.2 | 46.0 | 0 |
-| `286` | `gemm152-w1-c` | 1T | 2 | `freq-1T-rep2.csv` | 103 | 2954.5 | 2963.0 | 2967.3 | 45.625 | 0 |
-| `286` | `gemm152-w1-c` | 1T | 3 | `freq-1T-rep3.csv` | 104 | 2951.6 | 2972.1 | 2969.9 | 44.0 | 0 |
-| `286` | `gemm152-w1-c` | 1T | 4 | `freq-1T-rep4.csv` | 103 | 2949.9 | 2972.6 | 2971.1 | 44.0 | 0 |
-| `287` | `gemm152-w2-f` | 2T | 0 | `freq-2T-rep0.csv` | 394 | 2000.0 | 2969.5 | 2763.6 | 45.625 | 84 |
-| `287` | `gemm152-w2-f` | 2T | 1 | `freq-2T-rep1.csv` | 394 | 2000.0 | 2969.7 | 2763.9 | 45.5 | 84 |
-| `287` | `gemm152-w2-f` | 2T | 2 | `freq-2T-rep2.csv` | 392 | 2000.0 | 2970.5 | 2769.7 | 45.5 | 81 |
-| `287` | `gemm152-w2-f` | 2T | 3 | `freq-2T-rep3.csv` | 396 | 2000.0 | 2970.0 | 2769.2 | 45.375 | 82 |
-| `287` | `gemm152-w2-f` | 2T | 4 | `freq-2T-rep4.csv` | 392 | 2000.0 | 2968.9 | 2756.8 | 45.25 | 86 |
-| `288` | `gemm152-w2-c` | 2T | 0 | `freq-2T-rep0.csv` | 394 | 2000.0 | 2970.0 | 2751.1 | 44.875 | 89 |
-| `288` | `gemm152-w2-c` | 2T | 1 | `freq-2T-rep1.csv` | 396 | 2000.0 | 2969.9 | 2764.5 | 44.875 | 84 |
-| `288` | `gemm152-w2-c` | 2T | 2 | `freq-2T-rep2.csv` | 394 | 2000.0 | 2968.5 | 2753.6 | 45.0 | 88 |
-| `288` | `gemm152-w2-c` | 2T | 3 | `freq-2T-rep3.csv` | 394 | 2000.0 | 2969.7 | 2753.9 | 44.625 | 88 |
-| `288` | `gemm152-w2-c` | 2T | 4 | `freq-2T-rep4.csv` | 394 | 2000.0 | 2969.6 | 2751.4 | 44.625 | 89 |
-| `289` | `gemm152-w4-f` | 4T | 0 | `freq-4T-rep0.csv` | 1168 | 2000.0 | 2961.0 | 2601.0 | 47.125 | 444 |
-| `289` | `gemm152-w4-f` | 4T | 1 | `freq-4T-rep1.csv` | 1168 | 2000.0 | 2961.8 | 2609.8 | 47.25 | 433 |
-| `289` | `gemm152-w4-f` | 4T | 2 | `freq-4T-rep2.csv` | 1168 | 2000.0 | 2962.7 | 2599.4 | 47.125 | 446 |
-| `289` | `gemm152-w4-f` | 4T | 3 | `freq-4T-rep3.csv` | 1168 | 2000.0 | 2961.4 | 2613.9 | 47.375 | 428 |
-| `289` | `gemm152-w4-f` | 4T | 4 | `freq-4T-rep4.csv` | 1164 | 2000.0 | 2960.2 | 2612.7 | 47.625 | 427 |
-| `290` | `gemm152-w4-c` | 4T | 0 | `freq-4T-rep0.csv` | 1172 | 2000.0 | 2961.8 | 2596.3 | 47.125 | 451 |
-| `290` | `gemm152-w4-c` | 4T | 1 | `freq-4T-rep1.csv` | 1168 | 2000.0 | 2960.1 | 2609.5 | 47.5 | 433 |
-| `290` | `gemm152-w4-c` | 4T | 2 | `freq-4T-rep2.csv` | 1172 | 2000.0 | 2960.0 | 2619.4 | 47.375 | 422 |
-| `290` | `gemm152-w4-c` | 4T | 3 | `freq-4T-rep3.csv` | 1172 | 2000.0 | 2961.2 | 2600.0 | 47.375 | 446 |
-| `290` | `gemm152-w4-c` | 4T | 4 | `freq-4T-rep4.csv` | 1168 | 2000.0 | 2962.3 | 2617.8 | 47.625 | 423 |
-| `291` | `gemm152-w8-f` | 8T | 0 | `freq-8T-rep0.csv` | 3112 | 2000.0 | 2942.5 | 2500.3 | 50.625 | 1504 |
-| `291` | `gemm152-w8-f` | 8T | 1 | `freq-8T-rep1.csv` | 3120 | 2000.0 | 2934.8 | 2500.5 | 51.25 | 1506 |
-| `291` | `gemm152-w8-f` | 8T | 2 | `freq-8T-rep2.csv` | 3112 | 2000.0 | 2933.4 | 2495.0 | 51.5 | 1521 |
-| `291` | `gemm152-w8-f` | 8T | 3 | `freq-8T-rep3.csv` | 3112 | 2000.0 | 2931.5 | 2494.7 | 51.0 | 1522 |
-| `291` | `gemm152-w8-f` | 8T | 4 | `freq-8T-rep4.csv` | 3128 | 2000.0 | 2926.9 | 2494.1 | 51.25 | 1529 |
-| `292` | `gemm152-w8-c` | 8T | 0 | `freq-8T-rep0.csv` | 3128 | 2000.0 | 2928.2 | 2491.0 | 51.25 | 1542 |
-| `292` | `gemm152-w8-c` | 8T | 1 | `freq-8T-rep1.csv` | 3128 | 2000.0 | 2930.0 | 2493.7 | 51.75 | 1531 |
-| `292` | `gemm152-w8-c` | 8T | 2 | `freq-8T-rep2.csv` | 3128 | 2000.0 | 2917.9 | 2487.4 | 51.0 | 1551 |
-| `292` | `gemm152-w8-c` | 8T | 3 | `freq-8T-rep3.csv` | 3112 | 2000.0 | 2934.4 | 2497.1 | 51.125 | 1514 |
-| `292` | `gemm152-w8-c` | 8T | 4 | `freq-8T-rep4.csv` | 3128 | 2000.0 | 2919.4 | 2490.4 | 51.5 | 1540 |
-| `293` | `gemm152-w1-f-rest` | 1T | 0 | `freq-1T-rep0.csv` | 55 | 2967.9 | 2975.8 | 2975.1 | 43.5 | 0 |
-| `293` | `gemm152-w1-f-rest` | 1T | 1 | `freq-1T-rep1.csv` | 55 | 2967.5 | 2975.3 | 2974.7 | 42.5 | 0 |
-| `293` | `gemm152-w1-f-rest` | 1T | 2 | `freq-1T-rep2.csv` | 55 | 2968.9 | 2973.9 | 2974.2 | 42.0 | 0 |
-| `293` | `gemm152-w1-f-rest` | 1T | 3 | `freq-1T-rep3.csv` | 55 | 2968.1 | 2975.7 | 2974.6 | 41.5 | 0 |
-| `293` | `gemm152-w1-f-rest` | 1T | 4 | `freq-1T-rep4.csv` | 55 | 2967.1 | 2974.2 | 2973.5 | 41.0 | 0 |
+| Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings | Placement flag |
+|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---|
+| `286` | `gemm152-w1-c` | 1T | 0 | `freq-1T-rep0.csv` | 104 | 2956.0 | 2962.6 | 2965.3 | 46.75 | 0 | outside-measured, observer-overlap |
+| `286` | `gemm152-w1-c` | 1T | 1 | `freq-1T-rep1.csv` | 104 | 2953.8 | 2964.3 | 2967.2 | 46.0 | 0 | outside-measured, observer-overlap |
+| `286` | `gemm152-w1-c` | 1T | 2 | `freq-1T-rep2.csv` | 103 | 2954.5 | 2963.0 | 2967.3 | 45.625 | 0 | outside-measured, observer-overlap |
+| `286` | `gemm152-w1-c` | 1T | 3 | `freq-1T-rep3.csv` | 104 | 2951.6 | 2972.1 | 2969.9 | 44.0 | 0 | outside-measured, observer-overlap |
+| `286` | `gemm152-w1-c` | 1T | 4 | `freq-1T-rep4.csv` | 103 | 2949.9 | 2972.6 | 2971.1 | 44.0 | 0 | outside-measured, observer-overlap |
+| `287` | `gemm152-w2-f` | 2T | 0 | `freq-2T-rep0.csv` | 394 | 2000.0 | 2969.5 | 2763.6 | 45.625 | 84 | — |
+| `287` | `gemm152-w2-f` | 2T | 1 | `freq-2T-rep1.csv` | 394 | 2000.0 | 2969.7 | 2763.9 | 45.5 | 84 | — |
+| `287` | `gemm152-w2-f` | 2T | 2 | `freq-2T-rep2.csv` | 392 | 2000.0 | 2970.5 | 2769.7 | 45.5 | 81 | — |
+| `287` | `gemm152-w2-f` | 2T | 3 | `freq-2T-rep3.csv` | 396 | 2000.0 | 2970.0 | 2769.2 | 45.375 | 82 | — |
+| `287` | `gemm152-w2-f` | 2T | 4 | `freq-2T-rep4.csv` | 392 | 2000.0 | 2968.9 | 2756.8 | 45.25 | 86 | — |
+| `288` | `gemm152-w2-c` | 2T | 0 | `freq-2T-rep0.csv` | 394 | 2000.0 | 2970.0 | 2751.1 | 44.875 | 89 | — |
+| `288` | `gemm152-w2-c` | 2T | 1 | `freq-2T-rep1.csv` | 396 | 2000.0 | 2969.9 | 2764.5 | 44.875 | 84 | — |
+| `288` | `gemm152-w2-c` | 2T | 2 | `freq-2T-rep2.csv` | 394 | 2000.0 | 2968.5 | 2753.6 | 45.0 | 88 | — |
+| `288` | `gemm152-w2-c` | 2T | 3 | `freq-2T-rep3.csv` | 394 | 2000.0 | 2969.7 | 2753.9 | 44.625 | 88 | — |
+| `288` | `gemm152-w2-c` | 2T | 4 | `freq-2T-rep4.csv` | 394 | 2000.0 | 2969.6 | 2751.4 | 44.625 | 89 | — |
+| `289` | `gemm152-w4-f` | 4T | 0 | `freq-4T-rep0.csv` | 1168 | 2000.0 | 2961.0 | 2601.0 | 47.125 | 444 | — |
+| `289` | `gemm152-w4-f` | 4T | 1 | `freq-4T-rep1.csv` | 1168 | 2000.0 | 2961.8 | 2609.8 | 47.25 | 433 | — |
+| `289` | `gemm152-w4-f` | 4T | 2 | `freq-4T-rep2.csv` | 1168 | 2000.0 | 2962.7 | 2599.4 | 47.125 | 446 | — |
+| `289` | `gemm152-w4-f` | 4T | 3 | `freq-4T-rep3.csv` | 1168 | 2000.0 | 2961.4 | 2613.9 | 47.375 | 428 | — |
+| `289` | `gemm152-w4-f` | 4T | 4 | `freq-4T-rep4.csv` | 1164 | 2000.0 | 2960.2 | 2612.7 | 47.625 | 427 | — |
+| `290` | `gemm152-w4-c` | 4T | 0 | `freq-4T-rep0.csv` | 1172 | 2000.0 | 2961.8 | 2596.3 | 47.125 | 451 | — |
+| `290` | `gemm152-w4-c` | 4T | 1 | `freq-4T-rep1.csv` | 1168 | 2000.0 | 2960.1 | 2609.5 | 47.5 | 433 | — |
+| `290` | `gemm152-w4-c` | 4T | 2 | `freq-4T-rep2.csv` | 1172 | 2000.0 | 2960.0 | 2619.4 | 47.375 | 422 | — |
+| `290` | `gemm152-w4-c` | 4T | 3 | `freq-4T-rep3.csv` | 1172 | 2000.0 | 2961.2 | 2600.0 | 47.375 | 446 | — |
+| `290` | `gemm152-w4-c` | 4T | 4 | `freq-4T-rep4.csv` | 1168 | 2000.0 | 2962.3 | 2617.8 | 47.625 | 423 | — |
+| `291` | `gemm152-w8-f` | 8T | 0 | `freq-8T-rep0.csv` | 3112 | 2000.0 | 2942.5 | 2500.3 | 50.625 | 1504 | — |
+| `291` | `gemm152-w8-f` | 8T | 1 | `freq-8T-rep1.csv` | 3120 | 2000.0 | 2934.8 | 2500.5 | 51.25 | 1506 | — |
+| `291` | `gemm152-w8-f` | 8T | 2 | `freq-8T-rep2.csv` | 3112 | 2000.0 | 2933.4 | 2495.0 | 51.5 | 1521 | — |
+| `291` | `gemm152-w8-f` | 8T | 3 | `freq-8T-rep3.csv` | 3112 | 2000.0 | 2931.5 | 2494.7 | 51.0 | 1522 | — |
+| `291` | `gemm152-w8-f` | 8T | 4 | `freq-8T-rep4.csv` | 3128 | 2000.0 | 2926.9 | 2494.1 | 51.25 | 1529 | — |
+| `292` | `gemm152-w8-c` | 8T | 0 | `freq-8T-rep0.csv` | 3128 | 2000.0 | 2928.2 | 2491.0 | 51.25 | 1542 | — |
+| `292` | `gemm152-w8-c` | 8T | 1 | `freq-8T-rep1.csv` | 3128 | 2000.0 | 2930.0 | 2493.7 | 51.75 | 1531 | — |
+| `292` | `gemm152-w8-c` | 8T | 2 | `freq-8T-rep2.csv` | 3128 | 2000.0 | 2917.9 | 2487.4 | 51.0 | 1551 | — |
+| `292` | `gemm152-w8-c` | 8T | 3 | `freq-8T-rep3.csv` | 3112 | 2000.0 | 2934.4 | 2497.1 | 51.125 | 1514 | — |
+| `292` | `gemm152-w8-c` | 8T | 4 | `freq-8T-rep4.csv` | 3128 | 2000.0 | 2919.4 | 2490.4 | 51.5 | 1540 | — |
+| `293` | `gemm152-w1-f-rest` | 1T | 0 | `freq-1T-rep0.csv` | 55 | 2967.9 | 2975.8 | 2975.1 | 43.5 | 0 | outside-measured, observer-overlap |
+| `293` | `gemm152-w1-f-rest` | 1T | 1 | `freq-1T-rep1.csv` | 55 | 2967.5 | 2975.3 | 2974.7 | 42.5 | 0 | outside-measured, observer-overlap |
+| `293` | `gemm152-w1-f-rest` | 1T | 2 | `freq-1T-rep2.csv` | 55 | 2968.9 | 2973.9 | 2974.2 | 42.0 | 0 | outside-measured, observer-overlap |
+| `293` | `gemm152-w1-f-rest` | 1T | 3 | `freq-1T-rep3.csv` | 55 | 2968.1 | 2975.7 | 2974.6 | 41.5 | 0 | outside-measured, observer-overlap |
+| `293` | `gemm152-w1-f-rest` | 1T | 4 | `freq-1T-rep4.csv` | 55 | 2967.1 | 2974.2 | 2973.5 | 41.0 | 0 | outside-measured, observer-overlap |
 <!-- /tune-report:passes -->
 
 ## Per-cell timing and frequency
@@ -81,173 +83,173 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 `cells.csv` includes the selected median in seconds and `gflops = 2*m*n*k / median_ns`. Flat cells retain all recorded per-pass statistics inline with the shared active minimum kHz, not cell-local readings. Raw inner timing samples are not preserved in this checkout.
 
 <!-- tune-report:cells -->
-| Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Retained flat statistics (candidate / repetition) |
-|---:|---|---|---|---|---:|---:|---|---|
-| `286` | `4x512x512 c @1T` | skinny-m | single | `team-1` | 44.95 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `8x512x512 c @1T` | skinny-m | single | `team-1` | 89.64 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `16x512x512 c @1T` | skinny-m | single | `team-1` | 130.02 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `32x32x32 c @1T` | square-small | single | `team-1` | 0.94 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `48x48x48 c @1T` | square-small | single | `team-1` | 2.68 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `64x64x64 c @1T` | square-small | single | `team-1` | 6.30 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `80x80x80 c @1T` | square-small | single | `team-1` | 11.83 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `96x96x96 c @1T` | square-small | single | `team-1` | 19.78 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `112x112x112 c @1T` | square-small | single | `team-1` | 32.64 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `128x128x128 c @1T` | square-small | single | `team-1` | 47.32 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `144x144x144 c @1T` | square-small | single | `team-1` | 68.59 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `160x160x160 c @1T` | square-small | single | `team-1` | 95.25 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `176x176x176 c @1T` | square-small | single | `team-1` | 124.00 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `192x192x192 c @1T` | square-small | single | `team-1` | 160.75 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `448x448x448 c @1T` | square-cliff | single | `team-1` | 2011.07 us | 125 | `freq-1T-rep<R>.csv` | — |
-| `286` | `480x480x480 c @1T` | square-cliff | single | `team-1` | 2424.67 us | 105 | `freq-1T-rep<R>.csv` | — |
-| `286` | `512x4x512 c @1T` | skinny-n | single | `team-1` | 59.76 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `512x8x512 c @1T` | skinny-n | single | `team-1` | 60.27 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `512x16x512 c @1T` | skinny-n | single | `team-1` | 95.63 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `286` | `512x512x512 c @1T` | square-cliff | single | `team-1` | 2950.89 us | 86 | `freq-1T-rep<R>.csv` | — |
-| `286` | `544x544x544 c @1T` | square-cliff | single | `team-1` | 3573.77 us | 71 | `freq-1T-rep<R>.csv` | — |
-| `286` | `576x576x576 c @1T` | square-cliff | single | `team-1` | 4258.08 us | 60 | `freq-1T-rep<R>.csv` | — |
-| `287` | `4x512x512 f @2T` | skinny-m | win | `team-2` | 29.22 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `8x512x512 f @2T` | skinny-m | win | `team-2` | 29.41 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `16x512x512 f @2T` | skinny-m | win | `team-2` | 47.38 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `32x32x32 f @2T` | square-small | flat | `team-1` | 0.95 us | 2010 | `freq-2T-rep<R>.csv` | team-1/r0: 950.0 ns @ 2950675 kHz; team-1/r1: 940.0 ns @ 2951518 kHz; team-1/r2: 1000.0 ns @ 2947609 kHz; team-1/r3: 940.0 ns @ 2948611 kHz; team-1/r4: 950.0 ns @ 2951673 kHz; team-2/r0: 980.0 ns @ 2950675 kHz; team-2/r1: 970.0 ns @ 2951518 kHz; team-2/r2: 980.0 ns @ 2947609 kHz; team-2/r3: 970.0 ns @ 2948611 kHz; team-2/r4: 980.0 ns @ 2951673 kHz |
-| `287` | `48x48x48 f @2T` | square-small | win | `team-2` | 1.82 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `64x64x64 f @2T` | square-small | win | `team-2` | 3.93 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `80x80x80 f @2T` | square-small | win | `team-2` | 6.88 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `96x96x96 f @2T` | square-small | win | `team-2` | 10.72 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `112x112x112 f @2T` | square-small | win | `team-2` | 17.82 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `128x128x128 f @2T` | square-small | win | `team-2` | 25.08 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `144x144x144 f @2T` | square-small | win | `team-2` | 35.65 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `160x160x160 f @2T` | square-small | win | `team-2` | 49.57 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `176x176x176 f @2T` | square-small | win | `team-2` | 64.17 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `192x192x192 f @2T` | square-small | win | `team-2` | 82.35 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `448x448x448 f @2T` | square-cliff | win | `team-2` | 1016.62 us | 375 | `freq-2T-rep<R>.csv` | — |
-| `287` | `480x480x480 f @2T` | square-cliff | win | `team-2` | 1229.60 us | 310 | `freq-2T-rep<R>.csv` | — |
-| `287` | `512x4x512 f @2T` | skinny-n | win | `team-2` | 23.20 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `512x8x512 f @2T` | skinny-n | win | `team-2` | 45.81 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `512x16x512 f @2T` | skinny-n | win | `team-2` | 65.64 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `287` | `512x512x512 f @2T` | square-cliff | win | `team-2` | 1513.88 us | 255 | `freq-2T-rep<R>.csv` | — |
-| `287` | `544x544x544 f @2T` | square-cliff | win | `team-2` | 1865.13 us | 207 | `freq-2T-rep<R>.csv` | — |
-| `287` | `576x576x576 f @2T` | square-cliff | win | `team-2` | 2201.95 us | 175 | `freq-2T-rep<R>.csv` | — |
-| `288` | `4x512x512 c @2T` | skinny-m | win | `team-2` | 23.23 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `8x512x512 c @2T` | skinny-m | win | `team-2` | 45.77 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `16x512x512 c @2T` | skinny-m | win | `team-2` | 65.61 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `32x32x32 c @2T` | square-small | flat | `team-2` | 0.93 us | 2010 | `freq-2T-rep<R>.csv` | team-1/r0: 930.0 ns @ 2946978 kHz; team-1/r1: 940.0 ns @ 2949147 kHz; team-1/r2: 940.0 ns @ 2951959 kHz; team-1/r3: 940.0 ns @ 2950227 kHz; team-1/r4: 940.0 ns @ 2952581 kHz; team-2/r0: 920.0 ns @ 2946978 kHz; team-2/r1: 930.0 ns @ 2949147 kHz; team-2/r2: 930.0 ns @ 2951959 kHz; team-2/r3: 950.0 ns @ 2950227 kHz; team-2/r4: 990.0 ns @ 2952581 kHz |
-| `288` | `48x48x48 c @2T` | square-small | win | `team-2` | 2.00 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `64x64x64 c @2T` | square-small | win | `team-2` | 3.85 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `80x80x80 c @2T` | square-small | win | `team-2` | 6.49 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `96x96x96 c @2T` | square-small | win | `team-2` | 10.81 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `112x112x112 c @2T` | square-small | win | `team-2` | 18.52 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `128x128x128 c @2T` | square-small | win | `team-2` | 25.69 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `144x144x144 c @2T` | square-small | win | `team-2` | 35.55 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `160x160x160 c @2T` | square-small | win | `team-2` | 47.89 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `176x176x176 c @2T` | square-small | win | `team-2` | 62.64 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `192x192x192 c @2T` | square-small | win | `team-2` | 81.08 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `448x448x448 c @2T` | square-cliff | win | `team-2` | 1025.62 us | 370 | `freq-2T-rep<R>.csv` | — |
-| `288` | `480x480x480 c @2T` | square-cliff | win | `team-2` | 1231.89 us | 310 | `freq-2T-rep<R>.csv` | — |
-| `288` | `512x4x512 c @2T` | skinny-n | win | `team-2` | 29.12 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `512x8x512 c @2T` | skinny-n | win | `team-2` | 29.28 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `512x16x512 c @2T` | skinny-n | win | `team-2` | 47.45 us | 2010 | `freq-2T-rep<R>.csv` | — |
-| `288` | `512x512x512 c @2T` | square-cliff | win | `team-2` | 1513.67 us | 253 | `freq-2T-rep<R>.csv` | — |
-| `288` | `544x544x544 c @2T` | square-cliff | win | `team-2` | 1865.11 us | 209 | `freq-2T-rep<R>.csv` | — |
-| `288` | `576x576x576 c @2T` | square-cliff | win | `team-2` | 2185.86 us | 175 | `freq-2T-rep<R>.csv` | — |
-| `289` | `4x512x512 f @4T` | skinny-m | win | `team-4` | 14.51 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `8x512x512 f @4T` | skinny-m | win | `team-4` | 14.46 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `16x512x512 f @4T` | skinny-m | win | `team-4` | 23.55 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `32x32x32 f @4T` | square-small | flat | `team-4` | 0.87 us | 3015 | `freq-4T-rep<R>.csv` | team-1/r0: 950.0 ns @ 2924862 kHz; team-1/r1: 960.0 ns @ 2925418 kHz; team-1/r2: 950.0 ns @ 2940770 kHz; team-1/r3: 990.0 ns @ 2928690 kHz; team-1/r4: 940.0 ns @ 2932686 kHz; team-2/r0: 970.0 ns @ 2924862 kHz; team-2/r1: 980.0 ns @ 2925418 kHz; team-2/r2: 1000.0 ns @ 2940770 kHz; team-2/r3: 990.0 ns @ 2928690 kHz; team-2/r4: 980.0 ns @ 2932686 kHz; team-4/r0: 830.0 ns @ 2924862 kHz; team-4/r1: 960.0 ns @ 2925418 kHz; team-4/r2: 860.0 ns @ 2940770 kHz; team-4/r3: 870.0 ns @ 2928690 kHz; team-4/r4: 910.0 ns @ 2932686 kHz |
-| `289` | `48x48x48 f @4T` | square-small | win | `team-4` | 1.38 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `64x64x64 f @4T` | square-small | win | `team-4` | 2.40 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `80x80x80 f @4T` | square-small | win | `team-4` | 3.85 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `96x96x96 f @4T` | square-small | win | `team-4` | 6.36 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `112x112x112 f @4T` | square-small | win | `team-4` | 10.30 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `128x128x128 f @4T` | square-small | win | `team-4` | 13.56 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `144x144x144 f @4T` | square-small | win | `team-4` | 18.62 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `160x160x160 f @4T` | square-small | win | `team-4` | 25.08 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `176x176x176 f @4T` | square-small | win | `team-4` | 32.41 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `192x192x192 f @4T` | square-small | win | `team-4` | 41.83 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `448x448x448 f @4T` | square-cliff | win | `team-4` | 531.78 us | 843 | `freq-4T-rep<R>.csv` | — |
-| `289` | `480x480x480 f @4T` | square-cliff | win | `team-4` | 662.74 us | 688 | `freq-4T-rep<R>.csv` | — |
-| `289` | `512x4x512 f @4T` | skinny-n | win | `team-4` | 12.28 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `512x8x512 f @4T` | skinny-n | win | `team-4` | 23.82 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `512x16x512 f @4T` | skinny-n | win | `team-4` | 33.11 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `289` | `512x512x512 f @4T` | square-cliff | win | `team-4` | 783.40 us | 576 | `freq-4T-rep<R>.csv` | — |
-| `289` | `544x544x544 f @4T` | square-cliff | win | `team-4` | 965.57 us | 468 | `freq-4T-rep<R>.csv` | — |
-| `289` | `576x576x576 f @4T` | square-cliff | win | `team-4` | 1130.10 us | 400 | `freq-4T-rep<R>.csv` | — |
-| `290` | `4x512x512 c @4T` | skinny-m | win | `team-4` | 12.22 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `8x512x512 c @4T` | skinny-m | win | `team-4` | 23.83 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `16x512x512 c @4T` | skinny-m | win | `team-4` | 33.17 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `32x32x32 c @4T` | square-small | flat | `team-4` | 0.87 us | 3015 | `freq-4T-rep<R>.csv` | team-1/r0: 970.0 ns @ 2929704 kHz; team-1/r1: 950.0 ns @ 2907462 kHz; team-1/r2: 940.0 ns @ 2910147 kHz; team-1/r3: 940.0 ns @ 2929027 kHz; team-1/r4: 940.0 ns @ 2926502 kHz; team-2/r0: 930.0 ns @ 2929704 kHz; team-2/r1: 920.0 ns @ 2907462 kHz; team-2/r2: 960.0 ns @ 2910147 kHz; team-2/r3: 950.0 ns @ 2929027 kHz; team-2/r4: 940.0 ns @ 2926502 kHz; team-4/r0: 860.0 ns @ 2929704 kHz; team-4/r1: 870.0 ns @ 2907462 kHz; team-4/r2: 850.0 ns @ 2910147 kHz; team-4/r3: 880.0 ns @ 2929027 kHz; team-4/r4: 940.0 ns @ 2926502 kHz |
-| `290` | `48x48x48 c @4T` | square-small | win | `team-4` | 1.36 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `64x64x64 c @4T` | square-small | win | `team-4` | 2.38 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `80x80x80 c @4T` | square-small | win | `team-4` | 3.71 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `96x96x96 c @4T` | square-small | win | `team-4` | 5.89 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `112x112x112 c @4T` | square-small | win | `team-4` | 10.05 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `128x128x128 c @4T` | square-small | win | `team-4` | 13.72 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `144x144x144 c @4T` | square-small | win | `team-4` | 18.92 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `160x160x160 c @4T` | square-small | win | `team-4` | 25.21 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `176x176x176 c @4T` | square-small | win | `team-4` | 32.68 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `192x192x192 c @4T` | square-small | win | `team-4` | 41.88 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `448x448x448 c @4T` | square-cliff | win | `team-4` | 533.82 us | 840 | `freq-4T-rep<R>.csv` | — |
-| `290` | `480x480x480 c @4T` | square-cliff | win | `team-4` | 673.01 us | 685 | `freq-4T-rep<R>.csv` | — |
-| `290` | `512x4x512 c @4T` | skinny-n | win | `team-4` | 14.39 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `512x8x512 c @4T` | skinny-n | win | `team-4` | 14.42 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `512x16x512 c @4T` | skinny-n | win | `team-4` | 23.58 us | 3015 | `freq-4T-rep<R>.csv` | — |
-| `290` | `512x512x512 c @4T` | square-cliff | win | `team-4` | 783.99 us | 574 | `freq-4T-rep<R>.csv` | — |
-| `290` | `544x544x544 c @4T` | square-cliff | win | `team-4` | 968.33 us | 467 | `freq-4T-rep<R>.csv` | — |
-| `290` | `576x576x576 c @4T` | square-cliff | win | `team-4` | 1129.83 us | 400 | `freq-4T-rep<R>.csv` | — |
-| `291` | `4x512x512 f @8T` | skinny-m | win | `team-8` | 7.87 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `8x512x512 f @8T` | skinny-m | win | `team-8` | 7.89 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `16x512x512 f @8T` | skinny-m | win | `team-8` | 12.41 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `32x32x32 f @8T` | square-small | win | `team-4` | 0.84 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `48x48x48 f @8T` | square-small | flat | `team-8` | 1.22 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 2630.0 ns @ 2900938 kHz; team-1/r1: 2650.0 ns @ 2894994 kHz; team-1/r2: 2710.0 ns @ 2867165 kHz; team-1/r3: 2660.0 ns @ 2871654 kHz; team-1/r4: 2620.0 ns @ 2900055 kHz; team-2/r0: 1790.0 ns @ 2900938 kHz; team-2/r1: 1800.0 ns @ 2894994 kHz; team-2/r2: 1820.0 ns @ 2867165 kHz; team-2/r3: 1820.0 ns @ 2871654 kHz; team-2/r4: 1810.0 ns @ 2900055 kHz; team-4/r0: 1260.0 ns @ 2900938 kHz; team-4/r1: 1240.0 ns @ 2894994 kHz; team-4/r2: 1340.0 ns @ 2867165 kHz; team-4/r3: 1300.0 ns @ 2871654 kHz; team-4/r4: 1280.0 ns @ 2900055 kHz; team-8/r0: 1200.0 ns @ 2900938 kHz; team-8/r1: 1220.0 ns @ 2894994 kHz; team-8/r2: 1260.0 ns @ 2867165 kHz; team-8/r3: 1280.0 ns @ 2871654 kHz; team-8/r4: 1220.0 ns @ 2900055 kHz |
-| `291` | `64x64x64 f @8T` | square-small | win | `team-8` | 1.76 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `80x80x80 f @8T` | square-small | win | `team-8` | 2.43 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `96x96x96 f @8T` | square-small | win | `team-8` | 3.49 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `112x112x112 f @8T` | square-small | win | `team-8` | 6.01 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `128x128x128 f @8T` | square-small | win | `team-8` | 7.82 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `144x144x144 f @8T` | square-small | win | `team-8` | 10.46 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `160x160x160 f @8T` | square-small | win | `team-8` | 13.82 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `176x176x176 f @8T` | square-small | win | `team-8` | 17.67 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `192x192x192 f @8T` | square-small | win | `team-8` | 22.55 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `448x448x448 f @8T` | square-cliff | win | `team-8` | 275.50 us | 1754 | `freq-8T-rep<R>.csv` | — |
-| `291` | `480x480x480 f @8T` | square-cliff | win | `team-8` | 348.48 us | 1406 | `freq-8T-rep<R>.csv` | — |
-| `291` | `512x4x512 f @8T` | skinny-n | flat | `team-8` | 9.02 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 44719.0 ns @ 2900938 kHz; team-1/r1: 44859.0 ns @ 2894994 kHz; team-1/r2: 44819.0 ns @ 2867165 kHz; team-1/r3: 44858.0 ns @ 2871654 kHz; team-1/r4: 44578.0 ns @ 2900055 kHz; team-2/r0: 33009.0 ns @ 2900938 kHz; team-2/r1: 23169.0 ns @ 2894994 kHz; team-2/r2: 23180.0 ns @ 2867165 kHz; team-2/r3: 23029.0 ns @ 2871654 kHz; team-2/r4: 23269.0 ns @ 2900055 kHz; team-4/r0: 18170.0 ns @ 2900938 kHz; team-4/r1: 12099.0 ns @ 2894994 kHz; team-4/r2: 12299.0 ns @ 2867165 kHz; team-4/r3: 12130.0 ns @ 2871654 kHz; team-4/r4: 12180.0 ns @ 2900055 kHz; team-8/r0: 12580.0 ns @ 2900938 kHz; team-8/r1: 12040.0 ns @ 2894994 kHz; team-8/r2: 9020.0 ns @ 2867165 kHz; team-8/r3: 8959.0 ns @ 2871654 kHz; team-8/r4: 8959.0 ns @ 2900055 kHz |
-| `291` | `512x8x512 f @8T` | skinny-n | flat | `team-8` | 23.81 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 89288.0 ns @ 2900938 kHz; team-1/r1: 90257.0 ns @ 2894994 kHz; team-1/r2: 90077.0 ns @ 2867165 kHz; team-1/r3: 89677.0 ns @ 2871654 kHz; team-1/r4: 89847.0 ns @ 2900055 kHz; team-2/r0: 65348.0 ns @ 2900938 kHz; team-2/r1: 64738.0 ns @ 2894994 kHz; team-2/r2: 45919.0 ns @ 2867165 kHz; team-2/r3: 45549.0 ns @ 2871654 kHz; team-2/r4: 45729.0 ns @ 2900055 kHz; team-4/r0: 35849.0 ns @ 2900938 kHz; team-4/r1: 32249.0 ns @ 2894994 kHz; team-4/r2: 23979.0 ns @ 2867165 kHz; team-4/r3: 23639.0 ns @ 2871654 kHz; team-4/r4: 23870.0 ns @ 2900055 kHz; team-8/r0: 24479.0 ns @ 2900938 kHz; team-8/r1: 23210.0 ns @ 2894994 kHz; team-8/r2: 23179.0 ns @ 2867165 kHz; team-8/r3: 23810.0 ns @ 2871654 kHz; team-8/r4: 24389.0 ns @ 2900055 kHz |
-| `291` | `512x16x512 f @8T` | skinny-n | win | `team-8` | 22.40 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `291` | `512x512x512 f @8T` | square-cliff | win | `team-8` | 416.56 us | 1178 | `freq-8T-rep<R>.csv` | — |
-| `291` | `544x544x544 f @8T` | square-cliff | win | `team-8` | 514.07 us | 958 | `freq-8T-rep<R>.csv` | — |
-| `291` | `576x576x576 f @8T` | square-cliff | win | `team-8` | 618.01 us | 805 | `freq-8T-rep<R>.csv` | — |
-| `292` | `4x512x512 c @8T` | skinny-m | flat | `team-8` | 12.17 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 44798.0 ns @ 2900475 kHz; team-1/r1: 45149.0 ns @ 2897807 kHz; team-1/r2: 44748.0 ns @ 2884846 kHz; team-1/r3: 45119.0 ns @ 2899839 kHz; team-1/r4: 44699.0 ns @ 2902364 kHz; team-2/r0: 23239.0 ns @ 2900475 kHz; team-2/r1: 23249.0 ns @ 2897807 kHz; team-2/r2: 23229.0 ns @ 2884846 kHz; team-2/r3: 23279.0 ns @ 2899839 kHz; team-2/r4: 23160.0 ns @ 2902364 kHz; team-4/r0: 12329.0 ns @ 2900475 kHz; team-4/r1: 12130.0 ns @ 2897807 kHz; team-4/r2: 12239.0 ns @ 2884846 kHz; team-4/r3: 12240.0 ns @ 2899839 kHz; team-4/r4: 12149.0 ns @ 2902364 kHz; team-8/r0: 12540.0 ns @ 2900475 kHz; team-8/r1: 12170.0 ns @ 2897807 kHz; team-8/r2: 9000.0 ns @ 2884846 kHz; team-8/r3: 12269.0 ns @ 2899839 kHz; team-8/r4: 12130.0 ns @ 2902364 kHz |
-| `292` | `8x512x512 c @8T` | skinny-m | flat | `team-8` | 23.75 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 89577.0 ns @ 2900475 kHz; team-1/r1: 89997.0 ns @ 2897807 kHz; team-1/r2: 89867.0 ns @ 2884846 kHz; team-1/r3: 89807.0 ns @ 2899839 kHz; team-1/r4: 89497.0 ns @ 2902364 kHz; team-2/r0: 45909.0 ns @ 2900475 kHz; team-2/r1: 45729.0 ns @ 2897807 kHz; team-2/r2: 45748.0 ns @ 2884846 kHz; team-2/r3: 45709.0 ns @ 2899839 kHz; team-2/r4: 45539.0 ns @ 2902364 kHz; team-4/r0: 24050.0 ns @ 2900475 kHz; team-4/r1: 23699.0 ns @ 2897807 kHz; team-4/r2: 23849.0 ns @ 2884846 kHz; team-4/r3: 23909.0 ns @ 2899839 kHz; team-4/r4: 31719.0 ns @ 2902364 kHz; team-8/r0: 23449.0 ns @ 2900475 kHz; team-8/r1: 23789.0 ns @ 2897807 kHz; team-8/r2: 17320.0 ns @ 2884846 kHz; team-8/r3: 23989.0 ns @ 2899839 kHz; team-8/r4: 23749.0 ns @ 2902364 kHz |
-| `292` | `16x512x512 c @8T` | skinny-m | win | `team-8` | 22.51 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `32x32x32 c @8T` | square-small | win | `team-4` | 0.84 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `48x48x48 c @8T` | square-small | flat | `team-4` | 1.34 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 2630.0 ns @ 2900475 kHz; team-1/r1: 2730.0 ns @ 2897807 kHz; team-1/r2: 2680.0 ns @ 2884846 kHz; team-1/r3: 2730.0 ns @ 2899839 kHz; team-1/r4: 2680.0 ns @ 2902364 kHz; team-2/r0: 1820.0 ns @ 2900475 kHz; team-2/r1: 1990.0 ns @ 2897807 kHz; team-2/r2: 1940.0 ns @ 2884846 kHz; team-2/r3: 1940.0 ns @ 2899839 kHz; team-2/r4: 1820.0 ns @ 2902364 kHz; team-4/r0: 1290.0 ns @ 2900475 kHz; team-4/r1: 1340.0 ns @ 2897807 kHz; team-4/r2: 1410.0 ns @ 2884846 kHz; team-4/r3: 1340.0 ns @ 2899839 kHz; team-4/r4: 1340.0 ns @ 2902364 kHz; team-8/r0: 1370.0 ns @ 2900475 kHz; team-8/r1: 1350.0 ns @ 2897807 kHz; team-8/r2: 1350.0 ns @ 2884846 kHz; team-8/r3: 1340.0 ns @ 2899839 kHz; team-8/r4: 1380.0 ns @ 2902364 kHz |
-| `292` | `64x64x64 c @8T` | square-small | win | `team-8` | 1.77 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `80x80x80 c @8T` | square-small | win | `team-8` | 2.94 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `96x96x96 c @8T` | square-small | win | `team-8` | 3.64 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `112x112x112 c @8T` | square-small | win | `team-8` | 6.26 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `128x128x128 c @8T` | square-small | win | `team-8` | 7.29 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `144x144x144 c @8T` | square-small | win | `team-8` | 10.59 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `160x160x160 c @8T` | square-small | win | `team-8` | 12.89 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `176x176x176 c @8T` | square-small | win | `team-8` | 18.03 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `192x192x192 c @8T` | square-small | win | `team-8` | 21.01 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `448x448x448 c @8T` | square-cliff | win | `team-8` | 260.22 us | 1811 | `freq-8T-rep<R>.csv` | — |
-| `292` | `480x480x480 c @8T` | square-cliff | win | `team-8` | 310.83 us | 1492 | `freq-8T-rep<R>.csv` | — |
-| `292` | `512x4x512 c @8T` | skinny-n | win | `team-8` | 7.86 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `512x8x512 c @8T` | skinny-n | win | `team-8` | 7.92 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `512x16x512 c @8T` | skinny-n | win | `team-8` | 12.50 us | 4020 | `freq-8T-rep<R>.csv` | — |
-| `292` | `512x512x512 c @8T` | square-cliff | win | `team-8` | 416.52 us | 1181 | `freq-8T-rep<R>.csv` | — |
-| `292` | `544x544x544 c @8T` | square-cliff | win | `team-8` | 513.39 us | 958 | `freq-8T-rep<R>.csv` | — |
-| `292` | `576x576x576 c @8T` | square-cliff | win | `team-8` | 618.32 us | 807 | `freq-8T-rep<R>.csv` | — |
-| `293` | `4x512x512 f @1T` | skinny-m | single | `team-1` | 61.30 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `293` | `8x512x512 f @1T` | skinny-m | single | `team-1` | 60.78 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `293` | `16x512x512 f @1T` | skinny-m | single | `team-1` | 94.97 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `293` | `448x448x448 f @1T` | square-cliff | single | `team-1` | 1999.01 us | 127 | `freq-1T-rep<R>.csv` | — |
-| `293` | `480x480x480 f @1T` | square-cliff | single | `team-1` | 2417.30 us | 105 | `freq-1T-rep<R>.csv` | — |
-| `293` | `512x4x512 f @1T` | skinny-n | single | `team-1` | 60.85 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `293` | `512x8x512 f @1T` | skinny-n | single | `team-1` | 114.37 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `293` | `512x16x512 f @1T` | skinny-n | single | `team-1` | 129.90 us | 1005 | `freq-1T-rep<R>.csv` | — |
-| `293` | `512x512x512 f @1T` | square-cliff | single | `team-1` | 2936.41 us | 88 | `freq-1T-rep<R>.csv` | — |
-| `293` | `544x544x544 f @1T` | square-cliff | single | `team-1` | 3558.17 us | 73 | `freq-1T-rep<R>.csv` | — |
-| `293` | `576x576x576 f @1T` | square-cliff | single | `team-1` | 4238.61 us | 60 | `freq-1T-rep<R>.csv` | — |
+| Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Retained flat statistics (candidate / repetition) | Placement flag |
+|---:|---|---|---|---|---:|---:|---|---|---|
+| `286` | `4x512x512 c @1T` | skinny-m | single | `team-1` | 44.95 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `8x512x512 c @1T` | skinny-m | single | `team-1` | 89.64 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `16x512x512 c @1T` | skinny-m | single | `team-1` | 130.02 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `32x32x32 c @1T` | square-small | single | `team-1` | 0.94 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `48x48x48 c @1T` | square-small | single | `team-1` | 2.68 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `64x64x64 c @1T` | square-small | single | `team-1` | 6.30 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `80x80x80 c @1T` | square-small | single | `team-1` | 11.83 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `96x96x96 c @1T` | square-small | single | `team-1` | 19.78 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `112x112x112 c @1T` | square-small | single | `team-1` | 32.64 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `128x128x128 c @1T` | square-small | single | `team-1` | 47.32 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `144x144x144 c @1T` | square-small | single | `team-1` | 68.59 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `160x160x160 c @1T` | square-small | single | `team-1` | 95.25 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `176x176x176 c @1T` | square-small | single | `team-1` | 124.00 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `192x192x192 c @1T` | square-small | single | `team-1` | 160.75 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `448x448x448 c @1T` | square-cliff | single | `team-1` | 2011.07 us | 125 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `480x480x480 c @1T` | square-cliff | single | `team-1` | 2424.67 us | 105 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `512x4x512 c @1T` | skinny-n | single | `team-1` | 59.76 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `512x8x512 c @1T` | skinny-n | single | `team-1` | 60.27 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `512x16x512 c @1T` | skinny-n | single | `team-1` | 95.63 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `512x512x512 c @1T` | square-cliff | single | `team-1` | 2950.89 us | 86 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `544x544x544 c @1T` | square-cliff | single | `team-1` | 3573.77 us | 71 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `286` | `576x576x576 c @1T` | square-cliff | single | `team-1` | 4258.08 us | 60 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `287` | `4x512x512 f @2T` | skinny-m | win | `team-2` | 29.22 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `8x512x512 f @2T` | skinny-m | win | `team-2` | 29.41 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `16x512x512 f @2T` | skinny-m | win | `team-2` | 47.38 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `32x32x32 f @2T` | square-small | flat | `team-1` | 0.95 us | 2010 | `freq-2T-rep<R>.csv` | team-1/r0: 950.0 ns @ 2950675 kHz; team-1/r1: 940.0 ns @ 2951518 kHz; team-1/r2: 1000.0 ns @ 2947609 kHz; team-1/r3: 940.0 ns @ 2948611 kHz; team-1/r4: 950.0 ns @ 2951673 kHz; team-2/r0: 980.0 ns @ 2950675 kHz; team-2/r1: 970.0 ns @ 2951518 kHz; team-2/r2: 980.0 ns @ 2947609 kHz; team-2/r3: 970.0 ns @ 2948611 kHz; team-2/r4: 980.0 ns @ 2951673 kHz | — |
+| `287` | `48x48x48 f @2T` | square-small | win | `team-2` | 1.82 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `64x64x64 f @2T` | square-small | win | `team-2` | 3.93 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `80x80x80 f @2T` | square-small | win | `team-2` | 6.88 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `96x96x96 f @2T` | square-small | win | `team-2` | 10.72 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `112x112x112 f @2T` | square-small | win | `team-2` | 17.82 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `128x128x128 f @2T` | square-small | win | `team-2` | 25.08 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `144x144x144 f @2T` | square-small | win | `team-2` | 35.65 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `160x160x160 f @2T` | square-small | win | `team-2` | 49.57 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `176x176x176 f @2T` | square-small | win | `team-2` | 64.17 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `192x192x192 f @2T` | square-small | win | `team-2` | 82.35 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `448x448x448 f @2T` | square-cliff | win | `team-2` | 1016.62 us | 375 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `480x480x480 f @2T` | square-cliff | win | `team-2` | 1229.60 us | 310 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `512x4x512 f @2T` | skinny-n | win | `team-2` | 23.20 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `512x8x512 f @2T` | skinny-n | win | `team-2` | 45.81 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `512x16x512 f @2T` | skinny-n | win | `team-2` | 65.64 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `512x512x512 f @2T` | square-cliff | win | `team-2` | 1513.88 us | 255 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `544x544x544 f @2T` | square-cliff | win | `team-2` | 1865.13 us | 207 | `freq-2T-rep<R>.csv` | — | — |
+| `287` | `576x576x576 f @2T` | square-cliff | win | `team-2` | 2201.95 us | 175 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `4x512x512 c @2T` | skinny-m | win | `team-2` | 23.23 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `8x512x512 c @2T` | skinny-m | win | `team-2` | 45.77 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `16x512x512 c @2T` | skinny-m | win | `team-2` | 65.61 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `32x32x32 c @2T` | square-small | flat | `team-2` | 0.93 us | 2010 | `freq-2T-rep<R>.csv` | team-1/r0: 930.0 ns @ 2946978 kHz; team-1/r1: 940.0 ns @ 2949147 kHz; team-1/r2: 940.0 ns @ 2951959 kHz; team-1/r3: 940.0 ns @ 2950227 kHz; team-1/r4: 940.0 ns @ 2952581 kHz; team-2/r0: 920.0 ns @ 2946978 kHz; team-2/r1: 930.0 ns @ 2949147 kHz; team-2/r2: 930.0 ns @ 2951959 kHz; team-2/r3: 950.0 ns @ 2950227 kHz; team-2/r4: 990.0 ns @ 2952581 kHz | — |
+| `288` | `48x48x48 c @2T` | square-small | win | `team-2` | 2.00 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `64x64x64 c @2T` | square-small | win | `team-2` | 3.85 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `80x80x80 c @2T` | square-small | win | `team-2` | 6.49 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `96x96x96 c @2T` | square-small | win | `team-2` | 10.81 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `112x112x112 c @2T` | square-small | win | `team-2` | 18.52 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `128x128x128 c @2T` | square-small | win | `team-2` | 25.69 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `144x144x144 c @2T` | square-small | win | `team-2` | 35.55 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `160x160x160 c @2T` | square-small | win | `team-2` | 47.89 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `176x176x176 c @2T` | square-small | win | `team-2` | 62.64 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `192x192x192 c @2T` | square-small | win | `team-2` | 81.08 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `448x448x448 c @2T` | square-cliff | win | `team-2` | 1025.62 us | 370 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `480x480x480 c @2T` | square-cliff | win | `team-2` | 1231.89 us | 310 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `512x4x512 c @2T` | skinny-n | win | `team-2` | 29.12 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `512x8x512 c @2T` | skinny-n | win | `team-2` | 29.28 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `512x16x512 c @2T` | skinny-n | win | `team-2` | 47.45 us | 2010 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `512x512x512 c @2T` | square-cliff | win | `team-2` | 1513.67 us | 253 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `544x544x544 c @2T` | square-cliff | win | `team-2` | 1865.11 us | 209 | `freq-2T-rep<R>.csv` | — | — |
+| `288` | `576x576x576 c @2T` | square-cliff | win | `team-2` | 2185.86 us | 175 | `freq-2T-rep<R>.csv` | — | — |
+| `289` | `4x512x512 f @4T` | skinny-m | win | `team-4` | 14.51 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `8x512x512 f @4T` | skinny-m | win | `team-4` | 14.46 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `16x512x512 f @4T` | skinny-m | win | `team-4` | 23.55 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `32x32x32 f @4T` | square-small | flat | `team-4` | 0.87 us | 3015 | `freq-4T-rep<R>.csv` | team-1/r0: 950.0 ns @ 2924862 kHz; team-1/r1: 960.0 ns @ 2925418 kHz; team-1/r2: 950.0 ns @ 2940770 kHz; team-1/r3: 990.0 ns @ 2928690 kHz; team-1/r4: 940.0 ns @ 2932686 kHz; team-2/r0: 970.0 ns @ 2924862 kHz; team-2/r1: 980.0 ns @ 2925418 kHz; team-2/r2: 1000.0 ns @ 2940770 kHz; team-2/r3: 990.0 ns @ 2928690 kHz; team-2/r4: 980.0 ns @ 2932686 kHz; team-4/r0: 830.0 ns @ 2924862 kHz; team-4/r1: 960.0 ns @ 2925418 kHz; team-4/r2: 860.0 ns @ 2940770 kHz; team-4/r3: 870.0 ns @ 2928690 kHz; team-4/r4: 910.0 ns @ 2932686 kHz | — |
+| `289` | `48x48x48 f @4T` | square-small | win | `team-4` | 1.38 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `64x64x64 f @4T` | square-small | win | `team-4` | 2.40 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `80x80x80 f @4T` | square-small | win | `team-4` | 3.85 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `96x96x96 f @4T` | square-small | win | `team-4` | 6.36 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `112x112x112 f @4T` | square-small | win | `team-4` | 10.30 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `128x128x128 f @4T` | square-small | win | `team-4` | 13.56 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `144x144x144 f @4T` | square-small | win | `team-4` | 18.62 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `160x160x160 f @4T` | square-small | win | `team-4` | 25.08 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `176x176x176 f @4T` | square-small | win | `team-4` | 32.41 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `192x192x192 f @4T` | square-small | win | `team-4` | 41.83 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `448x448x448 f @4T` | square-cliff | win | `team-4` | 531.78 us | 843 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `480x480x480 f @4T` | square-cliff | win | `team-4` | 662.74 us | 688 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `512x4x512 f @4T` | skinny-n | win | `team-4` | 12.28 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `512x8x512 f @4T` | skinny-n | win | `team-4` | 23.82 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `512x16x512 f @4T` | skinny-n | win | `team-4` | 33.11 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `512x512x512 f @4T` | square-cliff | win | `team-4` | 783.40 us | 576 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `544x544x544 f @4T` | square-cliff | win | `team-4` | 965.57 us | 468 | `freq-4T-rep<R>.csv` | — | — |
+| `289` | `576x576x576 f @4T` | square-cliff | win | `team-4` | 1130.10 us | 400 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `4x512x512 c @4T` | skinny-m | win | `team-4` | 12.22 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `8x512x512 c @4T` | skinny-m | win | `team-4` | 23.83 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `16x512x512 c @4T` | skinny-m | win | `team-4` | 33.17 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `32x32x32 c @4T` | square-small | flat | `team-4` | 0.87 us | 3015 | `freq-4T-rep<R>.csv` | team-1/r0: 970.0 ns @ 2929704 kHz; team-1/r1: 950.0 ns @ 2907462 kHz; team-1/r2: 940.0 ns @ 2910147 kHz; team-1/r3: 940.0 ns @ 2929027 kHz; team-1/r4: 940.0 ns @ 2926502 kHz; team-2/r0: 930.0 ns @ 2929704 kHz; team-2/r1: 920.0 ns @ 2907462 kHz; team-2/r2: 960.0 ns @ 2910147 kHz; team-2/r3: 950.0 ns @ 2929027 kHz; team-2/r4: 940.0 ns @ 2926502 kHz; team-4/r0: 860.0 ns @ 2929704 kHz; team-4/r1: 870.0 ns @ 2907462 kHz; team-4/r2: 850.0 ns @ 2910147 kHz; team-4/r3: 880.0 ns @ 2929027 kHz; team-4/r4: 940.0 ns @ 2926502 kHz | — |
+| `290` | `48x48x48 c @4T` | square-small | win | `team-4` | 1.36 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `64x64x64 c @4T` | square-small | win | `team-4` | 2.38 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `80x80x80 c @4T` | square-small | win | `team-4` | 3.71 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `96x96x96 c @4T` | square-small | win | `team-4` | 5.89 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `112x112x112 c @4T` | square-small | win | `team-4` | 10.05 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `128x128x128 c @4T` | square-small | win | `team-4` | 13.72 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `144x144x144 c @4T` | square-small | win | `team-4` | 18.92 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `160x160x160 c @4T` | square-small | win | `team-4` | 25.21 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `176x176x176 c @4T` | square-small | win | `team-4` | 32.68 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `192x192x192 c @4T` | square-small | win | `team-4` | 41.88 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `448x448x448 c @4T` | square-cliff | win | `team-4` | 533.82 us | 840 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `480x480x480 c @4T` | square-cliff | win | `team-4` | 673.01 us | 685 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `512x4x512 c @4T` | skinny-n | win | `team-4` | 14.39 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `512x8x512 c @4T` | skinny-n | win | `team-4` | 14.42 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `512x16x512 c @4T` | skinny-n | win | `team-4` | 23.58 us | 3015 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `512x512x512 c @4T` | square-cliff | win | `team-4` | 783.99 us | 574 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `544x544x544 c @4T` | square-cliff | win | `team-4` | 968.33 us | 467 | `freq-4T-rep<R>.csv` | — | — |
+| `290` | `576x576x576 c @4T` | square-cliff | win | `team-4` | 1129.83 us | 400 | `freq-4T-rep<R>.csv` | — | — |
+| `291` | `4x512x512 f @8T` | skinny-m | win | `team-8` | 7.87 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `8x512x512 f @8T` | skinny-m | win | `team-8` | 7.89 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `16x512x512 f @8T` | skinny-m | win | `team-8` | 12.41 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `32x32x32 f @8T` | square-small | win | `team-4` | 0.84 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `48x48x48 f @8T` | square-small | flat | `team-8` | 1.22 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 2630.0 ns @ 2900938 kHz; team-1/r1: 2650.0 ns @ 2894994 kHz; team-1/r2: 2710.0 ns @ 2867165 kHz; team-1/r3: 2660.0 ns @ 2871654 kHz; team-1/r4: 2620.0 ns @ 2900055 kHz; team-2/r0: 1790.0 ns @ 2900938 kHz; team-2/r1: 1800.0 ns @ 2894994 kHz; team-2/r2: 1820.0 ns @ 2867165 kHz; team-2/r3: 1820.0 ns @ 2871654 kHz; team-2/r4: 1810.0 ns @ 2900055 kHz; team-4/r0: 1260.0 ns @ 2900938 kHz; team-4/r1: 1240.0 ns @ 2894994 kHz; team-4/r2: 1340.0 ns @ 2867165 kHz; team-4/r3: 1300.0 ns @ 2871654 kHz; team-4/r4: 1280.0 ns @ 2900055 kHz; team-8/r0: 1200.0 ns @ 2900938 kHz; team-8/r1: 1220.0 ns @ 2894994 kHz; team-8/r2: 1260.0 ns @ 2867165 kHz; team-8/r3: 1280.0 ns @ 2871654 kHz; team-8/r4: 1220.0 ns @ 2900055 kHz | — |
+| `291` | `64x64x64 f @8T` | square-small | win | `team-8` | 1.76 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `80x80x80 f @8T` | square-small | win | `team-8` | 2.43 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `96x96x96 f @8T` | square-small | win | `team-8` | 3.49 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `112x112x112 f @8T` | square-small | win | `team-8` | 6.01 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `128x128x128 f @8T` | square-small | win | `team-8` | 7.82 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `144x144x144 f @8T` | square-small | win | `team-8` | 10.46 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `160x160x160 f @8T` | square-small | win | `team-8` | 13.82 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `176x176x176 f @8T` | square-small | win | `team-8` | 17.67 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `192x192x192 f @8T` | square-small | win | `team-8` | 22.55 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `448x448x448 f @8T` | square-cliff | win | `team-8` | 275.50 us | 1754 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `480x480x480 f @8T` | square-cliff | win | `team-8` | 348.48 us | 1406 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `512x4x512 f @8T` | skinny-n | flat | `team-8` | 9.02 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 44719.0 ns @ 2900938 kHz; team-1/r1: 44859.0 ns @ 2894994 kHz; team-1/r2: 44819.0 ns @ 2867165 kHz; team-1/r3: 44858.0 ns @ 2871654 kHz; team-1/r4: 44578.0 ns @ 2900055 kHz; team-2/r0: 33009.0 ns @ 2900938 kHz; team-2/r1: 23169.0 ns @ 2894994 kHz; team-2/r2: 23180.0 ns @ 2867165 kHz; team-2/r3: 23029.0 ns @ 2871654 kHz; team-2/r4: 23269.0 ns @ 2900055 kHz; team-4/r0: 18170.0 ns @ 2900938 kHz; team-4/r1: 12099.0 ns @ 2894994 kHz; team-4/r2: 12299.0 ns @ 2867165 kHz; team-4/r3: 12130.0 ns @ 2871654 kHz; team-4/r4: 12180.0 ns @ 2900055 kHz; team-8/r0: 12580.0 ns @ 2900938 kHz; team-8/r1: 12040.0 ns @ 2894994 kHz; team-8/r2: 9020.0 ns @ 2867165 kHz; team-8/r3: 8959.0 ns @ 2871654 kHz; team-8/r4: 8959.0 ns @ 2900055 kHz | — |
+| `291` | `512x8x512 f @8T` | skinny-n | flat | `team-8` | 23.81 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 89288.0 ns @ 2900938 kHz; team-1/r1: 90257.0 ns @ 2894994 kHz; team-1/r2: 90077.0 ns @ 2867165 kHz; team-1/r3: 89677.0 ns @ 2871654 kHz; team-1/r4: 89847.0 ns @ 2900055 kHz; team-2/r0: 65348.0 ns @ 2900938 kHz; team-2/r1: 64738.0 ns @ 2894994 kHz; team-2/r2: 45919.0 ns @ 2867165 kHz; team-2/r3: 45549.0 ns @ 2871654 kHz; team-2/r4: 45729.0 ns @ 2900055 kHz; team-4/r0: 35849.0 ns @ 2900938 kHz; team-4/r1: 32249.0 ns @ 2894994 kHz; team-4/r2: 23979.0 ns @ 2867165 kHz; team-4/r3: 23639.0 ns @ 2871654 kHz; team-4/r4: 23870.0 ns @ 2900055 kHz; team-8/r0: 24479.0 ns @ 2900938 kHz; team-8/r1: 23210.0 ns @ 2894994 kHz; team-8/r2: 23179.0 ns @ 2867165 kHz; team-8/r3: 23810.0 ns @ 2871654 kHz; team-8/r4: 24389.0 ns @ 2900055 kHz | — |
+| `291` | `512x16x512 f @8T` | skinny-n | win | `team-8` | 22.40 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `512x512x512 f @8T` | square-cliff | win | `team-8` | 416.56 us | 1178 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `544x544x544 f @8T` | square-cliff | win | `team-8` | 514.07 us | 958 | `freq-8T-rep<R>.csv` | — | — |
+| `291` | `576x576x576 f @8T` | square-cliff | win | `team-8` | 618.01 us | 805 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `4x512x512 c @8T` | skinny-m | flat | `team-8` | 12.17 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 44798.0 ns @ 2900475 kHz; team-1/r1: 45149.0 ns @ 2897807 kHz; team-1/r2: 44748.0 ns @ 2884846 kHz; team-1/r3: 45119.0 ns @ 2899839 kHz; team-1/r4: 44699.0 ns @ 2902364 kHz; team-2/r0: 23239.0 ns @ 2900475 kHz; team-2/r1: 23249.0 ns @ 2897807 kHz; team-2/r2: 23229.0 ns @ 2884846 kHz; team-2/r3: 23279.0 ns @ 2899839 kHz; team-2/r4: 23160.0 ns @ 2902364 kHz; team-4/r0: 12329.0 ns @ 2900475 kHz; team-4/r1: 12130.0 ns @ 2897807 kHz; team-4/r2: 12239.0 ns @ 2884846 kHz; team-4/r3: 12240.0 ns @ 2899839 kHz; team-4/r4: 12149.0 ns @ 2902364 kHz; team-8/r0: 12540.0 ns @ 2900475 kHz; team-8/r1: 12170.0 ns @ 2897807 kHz; team-8/r2: 9000.0 ns @ 2884846 kHz; team-8/r3: 12269.0 ns @ 2899839 kHz; team-8/r4: 12130.0 ns @ 2902364 kHz | — |
+| `292` | `8x512x512 c @8T` | skinny-m | flat | `team-8` | 23.75 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 89577.0 ns @ 2900475 kHz; team-1/r1: 89997.0 ns @ 2897807 kHz; team-1/r2: 89867.0 ns @ 2884846 kHz; team-1/r3: 89807.0 ns @ 2899839 kHz; team-1/r4: 89497.0 ns @ 2902364 kHz; team-2/r0: 45909.0 ns @ 2900475 kHz; team-2/r1: 45729.0 ns @ 2897807 kHz; team-2/r2: 45748.0 ns @ 2884846 kHz; team-2/r3: 45709.0 ns @ 2899839 kHz; team-2/r4: 45539.0 ns @ 2902364 kHz; team-4/r0: 24050.0 ns @ 2900475 kHz; team-4/r1: 23699.0 ns @ 2897807 kHz; team-4/r2: 23849.0 ns @ 2884846 kHz; team-4/r3: 23909.0 ns @ 2899839 kHz; team-4/r4: 31719.0 ns @ 2902364 kHz; team-8/r0: 23449.0 ns @ 2900475 kHz; team-8/r1: 23789.0 ns @ 2897807 kHz; team-8/r2: 17320.0 ns @ 2884846 kHz; team-8/r3: 23989.0 ns @ 2899839 kHz; team-8/r4: 23749.0 ns @ 2902364 kHz | — |
+| `292` | `16x512x512 c @8T` | skinny-m | win | `team-8` | 22.51 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `32x32x32 c @8T` | square-small | win | `team-4` | 0.84 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `48x48x48 c @8T` | square-small | flat | `team-4` | 1.34 us | 4020 | `freq-8T-rep<R>.csv` | team-1/r0: 2630.0 ns @ 2900475 kHz; team-1/r1: 2730.0 ns @ 2897807 kHz; team-1/r2: 2680.0 ns @ 2884846 kHz; team-1/r3: 2730.0 ns @ 2899839 kHz; team-1/r4: 2680.0 ns @ 2902364 kHz; team-2/r0: 1820.0 ns @ 2900475 kHz; team-2/r1: 1990.0 ns @ 2897807 kHz; team-2/r2: 1940.0 ns @ 2884846 kHz; team-2/r3: 1940.0 ns @ 2899839 kHz; team-2/r4: 1820.0 ns @ 2902364 kHz; team-4/r0: 1290.0 ns @ 2900475 kHz; team-4/r1: 1340.0 ns @ 2897807 kHz; team-4/r2: 1410.0 ns @ 2884846 kHz; team-4/r3: 1340.0 ns @ 2899839 kHz; team-4/r4: 1340.0 ns @ 2902364 kHz; team-8/r0: 1370.0 ns @ 2900475 kHz; team-8/r1: 1350.0 ns @ 2897807 kHz; team-8/r2: 1350.0 ns @ 2884846 kHz; team-8/r3: 1340.0 ns @ 2899839 kHz; team-8/r4: 1380.0 ns @ 2902364 kHz | — |
+| `292` | `64x64x64 c @8T` | square-small | win | `team-8` | 1.77 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `80x80x80 c @8T` | square-small | win | `team-8` | 2.94 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `96x96x96 c @8T` | square-small | win | `team-8` | 3.64 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `112x112x112 c @8T` | square-small | win | `team-8` | 6.26 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `128x128x128 c @8T` | square-small | win | `team-8` | 7.29 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `144x144x144 c @8T` | square-small | win | `team-8` | 10.59 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `160x160x160 c @8T` | square-small | win | `team-8` | 12.89 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `176x176x176 c @8T` | square-small | win | `team-8` | 18.03 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `192x192x192 c @8T` | square-small | win | `team-8` | 21.01 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `448x448x448 c @8T` | square-cliff | win | `team-8` | 260.22 us | 1811 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `480x480x480 c @8T` | square-cliff | win | `team-8` | 310.83 us | 1492 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `512x4x512 c @8T` | skinny-n | win | `team-8` | 7.86 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `512x8x512 c @8T` | skinny-n | win | `team-8` | 7.92 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `512x16x512 c @8T` | skinny-n | win | `team-8` | 12.50 us | 4020 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `512x512x512 c @8T` | square-cliff | win | `team-8` | 416.52 us | 1181 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `544x544x544 c @8T` | square-cliff | win | `team-8` | 513.39 us | 958 | `freq-8T-rep<R>.csv` | — | — |
+| `292` | `576x576x576 c @8T` | square-cliff | win | `team-8` | 618.32 us | 807 | `freq-8T-rep<R>.csv` | — | — |
+| `293` | `4x512x512 f @1T` | skinny-m | single | `team-1` | 61.30 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `8x512x512 f @1T` | skinny-m | single | `team-1` | 60.78 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `16x512x512 f @1T` | skinny-m | single | `team-1` | 94.97 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `448x448x448 f @1T` | square-cliff | single | `team-1` | 1999.01 us | 127 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `480x480x480 f @1T` | square-cliff | single | `team-1` | 2417.30 us | 105 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `512x4x512 f @1T` | skinny-n | single | `team-1` | 60.85 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `512x8x512 f @1T` | skinny-n | single | `team-1` | 114.37 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `512x16x512 f @1T` | skinny-n | single | `team-1` | 129.90 us | 1005 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `512x512x512 f @1T` | square-cliff | single | `team-1` | 2936.41 us | 88 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `544x544x544 f @1T` | square-cliff | single | `team-1` | 3558.17 us | 73 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
+| `293` | `576x576x576 f @1T` | square-cliff | single | `team-1` | 4238.61 us | 60 | `freq-1T-rep<R>.csv` | — | outside-measured, observer-overlap |
 <!-- /tune-report:cells -->
 
 ## Original diff inventory

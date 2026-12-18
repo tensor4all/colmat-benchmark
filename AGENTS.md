@@ -105,7 +105,9 @@ resolve from the package without the field, so they need `placement: declared` t
 their next run on a non-Slurm host.
 `scripts/test_placement.py` runs `record_run.main` for every profile `descriptor.profiles()` resolves, then
 `pinned.sh` under the resulting environment, and fails if the placement or the launch route differs from the
-declaration (it fails if the `apply_placement` call in `main` is removed).
+declaration (it fails if the `apply_placement` call in `main` is removed). It also checks that the allocation judge
+rejects sidecars that contradict the profile. These are baseline publication checks; the archived tuning
+report surfaces placement flags separately from its frequency verdict.
 Hypothesis, measured in #192: for `allocated` the launch wrapper should not run `record_run.py` under an outer
 `taskset` (`taskset -c 64-127 python ...`), because `srun` might inherit the mask and defeat Slurm's
 placement. Whether the client-side mask is inherited by the step task is not demonstrated here; the one
