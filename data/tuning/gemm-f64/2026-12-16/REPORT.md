@@ -14,10 +14,10 @@ This is historical evidence, not a measurement of the current PR head. Job 59's 
 
 ## Jobs and per-width frequency floor
 
-Each job ran one thread width. The frequency columns are the manifest's per-width pass aggregate over that job's `(width, rep)` `freq-<W>T-rep<R>.csv` sidecars (all reps and every cell timed in the job), not a per-cell value; exact per-rep rows are in the pass table below and `passes.csv`. `Samples` is the job's timing sample count.
+Each job ran one thread width. The min, median, mean and temperature columns are the manifest's aggregates across all passes in the job. Below-floor counts come directly from the `freq-<W>T-rep<R>.csv` sidecars. These are not per-cell values; see the pass table below and `passes.csv` for per-rep values. `Samples` is the job's timing sample count.
 
 <!-- tune-report:jobs -->
-| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below 2.85 GHz CPU readings | Floor |
+| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings | Floor |
 |---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
 | `236` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:01:44 | 11 | 6487 | 2955.9 | 2975.6 | 2975.9 | 32.0 | 0 | PASS |
 | `237` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:01:44 | 22 | 17544 | 2958.3 | 2975.7 | 2976.0 | 32.5 | 0 | PASS |
@@ -30,9 +30,9 @@ Each job ran one thread width. The frequency columns are the manifest's per-widt
 <!-- /tune-report:jobs -->
 
 <!-- tune-report:floor-verdict -->
-### Frequency floor verdict: **FAIL** (6 of 8 jobs; `238`, `239`, `240`, `241`, `242`, `243`)
+### Frequency floor verdict: **FAIL** (6 of 8 jobs failed; `238`, `239`, `240`, `241`, `242`, `243`)
 
-`236`, `237` PASS: minimum `2,955,911 / 2,958,320` kHz, no CPU reading below the recorded `min_freq_khz=2,850,000` kHz. `238`, `239`, `240`, `241`, `242`, `243` FAIL the recorded floor: their manifests carry `frequency.ok=false` and `status=below_min_freq` with `451/459/2232/2248/7755/7721` below-floor frequency-CSV CPU readings (per `(width, rep)` pass in the table below). **Every** below-floor reading in those jobs is exactly `2,000,000` kHz (the lowest recorded P-state), never any other value; the medians over all sampled CPU readings are `2923.1-2968.2` MHz and max temperature is `49.4` C. The sidecars record frequency, not CPU activity, so these readings are consistent with idle CPUs in the measured width set and do not by themselves distinguish an idle thread from throttling. Under the manifest's `min_freq_khz` rule the verdict is FAIL. These runs used the committed active-window sampler (`manifest.frequency.sampling_rule`, `interval_s: 0.05`), not a pre-idle-gate sampler.
+Recorded sampler settings from `manifest.frequency`: `min_freq_khz=2,850,000` kHz at `interval_s: 0.05`. See `manifest.frequency.sampling_rule` for the sampling window. The verdict uses the recorded `frequency.ok` flags. Below-floor CPU readings from the frequency sidecars: 20,866 at `2,000,000` kHz. The sidecars record frequency, not CPU activity, so they cannot distinguish an idle thread from throttling.
 <!-- /tune-report:floor-verdict -->
 
 ## Frequency per `(width, rep)` pass
@@ -90,7 +90,7 @@ A dedicated post-idle-gate sampler check on `evo2` in Slurm Job `207` (`perf`, `
 
 ## Historical Job `154`: 11 `w1-f-square-small` cell-widths (harness `00799258`)
 
-These 11 declared cells were recorded on 2026-12-14 in Slurm Job `154` (`gemm152-w1-f-small`, `perf`, `EVO-X2`, `COMPLETED 0:0`, 11,055 samples, 0 drops, guard `ok=True`, row MHz `min=2,964.3` / `mean=2,969.0`, `temp_max=30.0` C) and are carried here unchanged from the PR #262 Job `154` evidence comment; their raw run directory on `evo2` no longer exists. Slurm evidence is in `logs/jobcomp_154.txt`. All 11 are single-candidate `1T` `team-1` `f` `square-small` cells; the Job `154` frequency figures are job-level pass values (`2964.3` / `2969.0` MHz min/mean, `30.0` C, 0 below-floor CPU readings), not per-cell measurements, and the raw per-rep files no longer exist:
+These 11 declared cells were recorded on 2026-12-14 in Slurm Job `154` (`gemm152-w1-f-small`, `perf`, `EVO-X2`, `COMPLETED 0:0`, 11,055 samples, 0 drops, guard `ok=True`) and are carried here unchanged from the PR #262 Job `154` evidence comment; their raw run directory on `evo2` no longer exists. Slurm evidence is in `logs/jobcomp_154.txt`. All 11 are single-candidate `1T` `team-1` `f` `square-small` cells; the Job `154` frequency figures are job-level pass values (`2964.3` / `2969.0` MHz min/mean, `30.0` C, 0 below-floor CPU readings), not per-cell measurements, and the raw per-rep files no longer exist:
 
 | Job | Cell | Group | Status | Winner | Winner median |
 |---:|---|---|---|---|---:|

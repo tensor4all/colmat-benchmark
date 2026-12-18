@@ -2,6 +2,7 @@ import contextlib
 import io
 import pathlib
 import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -15,6 +16,21 @@ class TestTuneReport(unittest.TestCase):
         page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
+
+    def test_floor_verdict_uses_samples_and_recorded_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = pathlib.Path(tmp) / "freq-8T-rep0.csv"
+            sidecar.write_text(
+                "freq_khz,temp_max_c\n2000000,30\n2000000,30\n2449600,30\n2600000,30\n",
+                encoding="utf-8",
+            )
+            _, below = tune_report._freq_stats(sidecar, 2600000)
+        verdict = tune_report._floor_verdict([{
+            "job": "1", "floor": "FAIL", "min_freq_floor_khz": 2600000,
+            "interval_s": 0.1, "below_floor_values": below,
+        }])
+        self.assertIn("2 at `2,000,000` kHz, 1 at `2,449,600` kHz.", verdict)
+        self.assertIn("`min_freq_khz=2,600,000` kHz at `interval_s: 0.1`", verdict)
 
     def test_frequency_is_presented_per_pass_not_per_cell(self):
         page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
