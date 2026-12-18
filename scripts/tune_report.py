@@ -26,6 +26,7 @@ import pathlib
 import re
 import statistics
 import sys
+from collections import Counter
 
 CELL_COLUMNS = [
     "job",
@@ -87,7 +88,7 @@ def _freq_rows(path: pathlib.Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-def _freq_stats(path: pathlib.Path) -> dict[str, float | int]:
+def _freq_stats(path: pathlib.Path, floor: int) -> tuple[dict[str, float | int], Counter[int]]:
     rows = _freq_rows(path)
     values = [int(row["freq_khz"]) for row in rows]
     temps = [float(row["temp_max_c"]) for row in rows]
@@ -97,7 +98,7 @@ def _freq_stats(path: pathlib.Path) -> dict[str, float | int]:
         "mean_freq_khz": sum(values) / len(values),
         "temp_max_c": max(temps),
         "sample_rows": len(rows),
-    }
+    }, Counter(value for value in values if value < floor)
 
 
 def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]:
@@ -119,13 +120,11 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
         for width_key, row in sorted(frequency["rows"].items(), key=lambda item: int(item[0])):
             width = int(width_key)
             floor = row["min_freq_khz"]
-            below_by_rep = {entry["rep"]: entry for entry in row.get("below_floor", [])}
+            below_floor_values: Counter[int] = Counter()
             for rep, filename in enumerate(row["samples"]):
                 path = job_dir / filename
-                stats = _freq_stats(path)
-                below = below_by_rep.get(rep, {}).get("samples_below")
-                if below is None:
-                    below = sum(1 for line in _freq_rows(path) if int(line["freq_khz"]) < floor)
+                stats, rep_below = _freq_stats(path, floor)
+                below_floor_values.update(rep_below)
                 passes.append(
                     {
                         "job": str(job_id),
@@ -138,7 +137,7 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                         "mean_freq_khz": stats["mean_freq_khz"],
                         "temp_max_c": stats["temp_max_c"],
                         "sample_rows": stats["sample_rows"],
-                        "below_floor_readings": below,
+                        "below_floor_readings": sum(rep_below.values()),
                         "min_freq_floor_khz": floor,
                     }
                 )
@@ -155,7 +154,9 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                     "median_freq_khz": aggregate.get("median"),
                     "mean_freq_khz": aggregate.get("mean"),
                     "temp_max_c": row.get("temp_max_c"),
-                    "below_floor_readings": row.get("below_floor_count"),
+                    "below_floor_values": below_floor_values,
+                    "min_freq_floor_khz": floor,
+                    "interval_s": frequency["interval_s"],
                     "floor": "PASS" if frequency.get("ok") else "FAIL",
                 }
             )
@@ -203,53 +204,40 @@ def _mhz(khz: float | int | None) -> str:
 
 def _jobs_table(jobs: list[dict]) -> str:
     lines = [
-        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below 2.85 GHz CPU readings | Floor |",
+        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings | Floor |",
         "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for job in jobs:
         lines.append(
             f"| `{job['job']}` | `{job['label']}` | {job['width']}T | {job['wall']} | {job['cells']} | "
             f"{job['samples']} | {_mhz(job['min_freq_khz'])} | {_mhz(job['median_freq_khz'])} | "
-            f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {job['below_floor_readings']} | {job['floor']} |"
+            f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {sum(job['below_floor_values'].values())} | {job['floor']} |"
         )
     return "\n".join(lines)
 
 
 def _floor_verdict(jobs: list[dict]) -> str:
-    passed = [job for job in jobs if job["floor"] == "PASS"]
-    failed = [job for job in jobs if job["floor"] == "FAIL"]
-    passed_ids = ", ".join(f"`{job['job']}`" for job in passed) or "none"
-    fail_ids = ", ".join(f"`{job['job']}`" for job in failed) or "none"
-    pass_mins = " / ".join(f"{job['min_freq_khz']:,}" for job in passed) or "n/a"
-    below = "/".join(str(job["below_floor_readings"]) for job in failed) or "0"
-    medians = [job["median_freq_khz"] / 1000 for job in failed]
-    temp_max = round(max((job["temp_max_c"] for job in failed), default=0.0), 1)
+    failed = {job["job"] for job in jobs if job["floor"] == "FAIL"}
+    fail_ids = ", ".join(f"`{job}`" for job in sorted(failed, key=int)) or "none"
     verdict = "FAIL" if failed else "PASS"
-    head = (
-        f"### Frequency floor verdict: **{verdict}** "
-        f"({len(failed)} of {len(jobs)} jobs; {fail_ids})"
+    job_count = len({job["job"] for job in jobs})
+    settings = sorted({(job["min_freq_floor_khz"], job["interval_s"]) for job in jobs})
+    recorded = "; ".join(
+        f"`min_freq_khz={floor:,}` kHz at `interval_s: {interval}`"
+        for floor, interval in settings
     )
-    if not failed:
-        return (
-            f"{head}\n\n{passed_ids} PASS: minimum `{pass_mins}` kHz, no CPU reading below the "
-            "recorded `min_freq_khz=2,850,000` kHz. These runs used the committed active-window "
-            "sampler (`manifest.frequency.sampling_rule`, `interval_s: 0.05`)."
-        )
+    below: Counter[int] = Counter()
+    for job in jobs:
+        below.update(job["below_floor_values"])
+    readings = ", ".join(f"{count:,} at `{khz:,}` kHz" for khz, count in sorted(below.items()))
     return (
-        f"{head}\n\n"
-        f"{passed_ids} PASS: minimum `{pass_mins}` kHz, no CPU reading below the recorded "
-        "`min_freq_khz=2,850,000` kHz. "
-        f"{fail_ids} FAIL the recorded floor: their manifests carry `frequency.ok=false` "
-        f"and `status=below_min_freq` with `{below}` below-floor frequency-CSV CPU readings "
-        "(per `(width, rep)` pass in the table below). **Every** below-floor reading in those "
-        "jobs is exactly `2,000,000` kHz (the lowest recorded P-state), never any other value; the "
-        f"medians over all sampled CPU readings are `{min(medians):.1f}-{max(medians):.1f}` MHz "
-        f"and max temperature is `{temp_max}` C. The sidecars record frequency, not CPU activity, "
-        "so these readings are consistent with idle CPUs in the measured width set and do not by "
-        "themselves distinguish an idle thread from throttling. Under the manifest's "
-        "`min_freq_khz` rule the verdict is FAIL. These runs used the committed active-window "
-        "sampler (`manifest.frequency.sampling_rule`, `interval_s: 0.05`), not a pre-idle-gate "
-        "sampler."
+        f"### Frequency floor verdict: **{verdict}** ({len(failed)} of {job_count} jobs failed; {fail_ids})\n\n"
+        f"Recorded sampler settings from `manifest.frequency`: {recorded}. "
+        "See `manifest.frequency.sampling_rule` for the sampling window. "
+        "The verdict uses the recorded `frequency.ok` flags. "
+        f"Below-floor CPU readings from the frequency sidecars: {readings or 'none'}. "
+        "The sidecars record frequency, not CPU activity, so they cannot distinguish an idle "
+        "thread from throttling."
     )
 
 
