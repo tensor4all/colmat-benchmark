@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
 from campaign_toolkit import allocation, descriptor
 
 import record_run
@@ -37,7 +38,11 @@ def verdict(profile, row, placement):
     return allocation.judge({str(row['threads']): cpus}, {row['threads']: cells}, numa, required(profile))
 
 
-class PlacementAgreesWithTheProfileTest(unittest.TestCase):
+class PlacementAgreesWithTheFlagTest(unittest.TestCase):
+    def test_the_campaign_asks_for_allocation(self):
+        campaign = yaml.safe_load((ROOT / 'benchmarks/campaign.yaml').read_text())
+        self.assertIs(campaign['measured']['require_allocation'], True)
+
     def test_every_measured_profile_has_a_known_placement(self):
         # absent means allocated (toolkit default); the string-referenced profiles resolve from the package
         # without the field, so their effective placement is allocated until the package declares otherwise
