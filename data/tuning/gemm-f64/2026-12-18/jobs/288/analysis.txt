@@ -1,0 +1,33 @@
+=== Tuning Sweep Analysis ===
+provenance=valid grid=gemm-f64 profile=evo2-zen5-16c-smt-off placement=allocated colmat=7b9ad9af145a harness=69fb4c754e4b
+frequency ok=False 2T:min=2.000GHz/med=2.970GHz/mean=2.755GHz(below_min_freq)
+rule=pair_feature_arms_v1 set_stat=median spread=range_over_median min_sets=2 non_overlapping=True min_ratio_margin=0.0
+samples=35487 cells=22 dropped_events=0 statuses={'win': 21, 'flat': 1} crossovers=0
+
+--- Per-cell winners ---
+cell                                 status       winner                    median  spread runner_up    ratio  candidates
+gemm/f64 4x512x512 c @2T             win          team-2                  23.23 us    0.7% team-1      1.942x  team-2=23.23 us(0.7%,n=5), team-1=45.11 us(0.4%,n=5)
+gemm/f64 8x512x512 c @2T             win          team-2                  45.77 us    0.8% team-1      1.967x  team-2=45.77 us(0.8%,n=5), team-1=90.04 us(0.5%,n=5)
+gemm/f64 16x512x512 c @2T            win          team-2                  65.61 us    2.2% team-1      1.980x  team-2=65.61 us(2.2%,n=5), team-1=129.92 us(0.4%,n=5)
+gemm/f64 32x32x32 c @2T              flat         team-2/team-1                  -       - team-1      1.011x  team-2=930.0 ns(7.5%,n=5), team-1=940.0 ns(1.1%,n=5)
+gemm/f64 48x48x48 c @2T              win          team-2                   2.00 us    2.5% team-1      1.330x  team-2=2.00 us(2.5%,n=5), team-1=2.66 us(1.9%,n=5)
+gemm/f64 64x64x64 c @2T              win          team-2                   3.85 us    2.3% team-1      1.663x  team-2=3.85 us(2.3%,n=5), team-1=6.40 us(2.6%,n=5)
+gemm/f64 80x80x80 c @2T              win          team-2                   6.49 us    3.8% team-1      1.827x  team-2=6.49 us(3.8%,n=5), team-1=11.86 us(1.3%,n=5)
+gemm/f64 96x96x96 c @2T              win          team-2                  10.81 us    4.8% team-1      1.838x  team-2=10.81 us(4.8%,n=5), team-1=19.87 us(0.8%,n=5)
+gemm/f64 112x112x112 c @2T           win          team-2                  18.52 us    1.7% team-1      1.770x  team-2=18.52 us(1.7%,n=5), team-1=32.78 us(0.5%,n=5)
+gemm/f64 128x128x128 c @2T           win          team-2                  25.69 us    1.3% team-1      1.867x  team-2=25.69 us(1.3%,n=5), team-1=47.97 us(1.8%,n=5)
+gemm/f64 144x144x144 c @2T           win          team-2                  35.55 us    1.8% team-1      1.924x  team-2=35.55 us(1.8%,n=5), team-1=68.41 us(1.4%,n=5)
+gemm/f64 160x160x160 c @2T           win          team-2                  47.89 us    0.5% team-1      1.984x  team-2=47.89 us(0.5%,n=5), team-1=95.03 us(0.6%,n=5)
+gemm/f64 176x176x176 c @2T           win          team-2                  62.64 us    1.3% team-1      1.981x  team-2=62.64 us(1.3%,n=5), team-1=124.09 us(0.4%,n=5)
+gemm/f64 192x192x192 c @2T           win          team-2                  81.08 us    1.0% team-1      1.973x  team-2=81.08 us(1.0%,n=5), team-1=159.99 us(0.4%,n=5)
+gemm/f64 448x448x448 c @2T           win          team-2                  1.026 ms    3.1% team-1      1.957x  team-2=1.026 ms(3.1%,n=5), team-1=2.007 ms(2.8%,n=5)
+gemm/f64 480x480x480 c @2T           win          team-2                  1.232 ms    0.2% team-1      1.964x  team-2=1.232 ms(0.2%,n=5), team-1=2.420 ms(0.2%,n=5)
+gemm/f64 512x4x512 c @2T             win          team-2                  29.12 us    1.3% team-1      2.036x  team-2=29.12 us(1.3%,n=5), team-1=59.30 us(3.4%,n=5)
+gemm/f64 512x8x512 c @2T             win          team-2                  29.28 us    1.9% team-1      2.065x  team-2=29.28 us(1.9%,n=5), team-1=60.46 us(3.2%,n=5)
+gemm/f64 512x16x512 c @2T            win          team-2                  47.45 us    1.5% team-1      1.981x  team-2=47.45 us(1.5%,n=5), team-1=93.99 us(1.4%,n=5)
+gemm/f64 512x512x512 c @2T           win          team-2                  1.514 ms    1.2% team-1      1.943x  team-2=1.514 ms(1.2%,n=5), team-1=2.941 ms(0.6%,n=5)
+gemm/f64 544x544x544 c @2T           win          team-2                  1.865 ms    0.3% team-1      1.908x  team-2=1.865 ms(0.3%,n=5), team-1=3.559 ms(0.5%,n=5)
+gemm/f64 576x576x576 c @2T           win          team-2                  2.186 ms    0.7% team-1      1.939x  team-2=2.186 ms(0.7%,n=5), team-1=4.238 ms(0.3%,n=5)
+
+--- Crossovers per axis ---
+(no decisive crossovers found)
