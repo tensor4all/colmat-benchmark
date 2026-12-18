@@ -12,11 +12,17 @@ All eight jobs finished
   `evo2-zen5-16c-smt-off`, `placement: allocated`.
 - Harness checkout: `/home/shinaoka/work/colmat-p38-2-2026-12-18/harness`,
   commit `69fb4c75` (Derive tuning floor evidence from recorded sidecars, #302).
-- Measurements: `colmat` `7b9ad9af145a9ee61eff22def10fdc9453562398` (0.35.0),
-  upstream faer `0539947ffb757a739d7e703a7d2fa0c792a909c1` (v0.24.4).
+- Measured build: `colmat` `7b9ad9af145a9ee61eff22def10fdc9453562398` (0.35.0).
+  Upstream faer `0539947ffb757a739d7e703a7d2fa0c792a909c1` (v0.24.4) is pin
+  provenance only, not a measured arm.
 - Output: `/home/shinaoka/work/colmat-p38-2-2026-12-18/out/<job id>/tuning/gemm-f64`.
 - Partition `perf`, walltime `00:25:00` per job, `-c 16 --exclusive`,
   `scontrol` records in `jobs/<id>/scontrol.txt`.
+
+The same shared report generator change deliberately regenerated the
+[2026-12-16 derived outputs](../2026-12-16/REPORT.md) to keep that page
+`--check`-clean. No older raw file, recorded measurement, or frequency
+judgment changed.
 
 ## Why these 165 cell-widths are re-recorded
 
