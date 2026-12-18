@@ -4,6 +4,7 @@ Everything runs against a synthetic filesystem root (EVO2_HOST_ROOT), fake Slurm
 variables, and stub build/recorder/idle-gate scripts inside a temporary directory. No live host
 sysfs, Slurm daemon, SSH connection, or network is touched.
 """
+import csv
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ EVO2_DIR = ROOT / "scripts" / "evo2"
 RUN_SBATCH = EVO2_DIR / "run.sbatch"
 PERF_SBATCH = EVO2_DIR / "perf.sbatch"
 COMMON_SH = EVO2_DIR / "common.sh"
+P269_T1_SBATCH = EVO2_DIR / "p269" / "t1.sbatch"
 
 EVO2_CPUINFO = (
     "processor\t: 0\n"
@@ -303,6 +305,16 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             mutate_during_record=mutate_during_record,
             placement=placement,
         )
+        if script == P269_T1_SBATCH:
+            p269_dir = checkout / "scripts" / "evo2" / "p269"
+            p269_dir.mkdir()
+            shutil.copy2(script.with_name("observed_row.py"), p269_dir)
+            shutil.copy2(ROOT / "scripts" / "cpu_sets.py", checkout / "scripts")
+            grid = Path("benchmarks/probes/T1-team-sync.yaml")
+            (checkout / grid).parent.mkdir()
+            shutil.copy2(ROOT / grid, checkout / grid)
+            # A successful producer that leaves no placement evidence.
+            (checkout / "scripts" / "probe_t1.py").write_text("raise SystemExit(0)\n")
         bindir = make_fake_bin(
             root / "bin",
             nproc_val=nproc_val,
@@ -327,6 +339,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 "SLURM_JOB_PARTITION": "perf" if script == PERF_SBATCH else "bench",
             }
         )
+        if script == P269_T1_SBATCH:
+            env["P269_OUT_ROOT"] = str(state_dir / "out")
         if script == PERF_SBATCH:
             env["SLURM_TIMELIMIT"] = "00:30:00"
         if mutate_during_record:
@@ -354,6 +368,15 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             capture_output=True,
         )
         return result, state_dir, checkout
+
+    def test_p269_t1_fails_unverified_placement_but_keeps_rows(self):
+        result, state, _ = self._run_sbatch(P269_T1_SBATCH, [])
+        self.assertEqual(result.stdout.count("rc=0 wall="), 5, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        with (state / "out" / "t1" / "row-labels.tsv").open() as labels:
+            rows = list(csv.DictReader(labels, delimiter="\t"))
+        self.assertEqual([row["width"] for row in rows], ["1", "2", "4", "8", "16"])
+        self.assertEqual([(row["verdict"], row["rc"]) for row in rows], [("unverified", "1")] * 5)
 
     # ---- Syntax & SBATCH headers ----
 

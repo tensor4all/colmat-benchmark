@@ -130,6 +130,7 @@ class ObservedRowTest(unittest.TestCase):
         write_run(run_dir, ["8"], observer="0-1")
         row = observed_row_module.observed_row(run_dir, 1, self.root / "tiny")
         self.assertEqual(row["verdict"], "topology-gap")
+        self.assertEqual((row["l3_domains"], row["domain_class"]), ("unknown", "unknown"))
 
     def test_a_failed_row_reports_unverified_instead_of_a_declared_mask(self) -> None:
         run_dir = self.root / "run"

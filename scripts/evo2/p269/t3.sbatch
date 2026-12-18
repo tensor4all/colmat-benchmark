@@ -24,7 +24,7 @@
 #   - 4 requested widths (1, 2, 4, 8) -> 176 declared cells
 #   - Eligible forced-width candidates (forced_width <= width_requested):
 #       1T: 1 (44) + 2T: 2 (88) + 4T: 3 (132) + 8T: 4 (176) = 440 (cell, candidate) pairs
-#   - 5 sets x 440 = 2200 timed runs (prime_ms=250, samples=11..201, min_sample_ms=50, interleave=rotate)
+#   - 5 sets x 440 = 2,200 outer sets (prime_ms=250, samples=11..201, min_sample_ms=50, interleave=rotate)
 # Walltime estimate: ~20-45 min incl. in-job build, 20 pinned.sh idle windows, and naive GEMM
 # correctness checks; exceeds `perf`'s 30m cap, so header requests 02:00:00 on partition `bench`.
 #
@@ -217,7 +217,7 @@ main() {
         if [[ "$placement" == "unresolved" ]]; then
             echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
         fi
-        echo "  grid: $P269_GRID (probe class $P269_PROBE_GRID; 22 shapes x 2 orders x 4 widths = 176 cells; 440 forced-width cell-candidates x 5 sets = 2200 timed runs)"
+        echo "  grid: $P269_GRID (probe class $P269_PROBE_GRID; 22 shapes x 2 orders x 4 widths = 176 cells; 440 forced-width cell-candidates x 5 sets = 2,200 outer sets)"
         echo "  note: forced widths only (team-1, team-2, team-4, team-8); automatic/decision path is not covered by tune_gemm"
         echo "  checkout: $checkout"
         echo "  out_dir: $out_dir"
