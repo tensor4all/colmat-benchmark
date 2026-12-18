@@ -52,7 +52,7 @@ For context only, the recorded unblocked 1T and 16T medians differ by up to abou
    - Among measured 1T cells with `min(m, n) >= 64`, the ratios range from `0.807` (`64x64`) to `0.064` (`512x512`).
 2. **`c64` (effective switch `min(m, n) = 24 -> 25`)**:
    - Below/at `min(m, n) <= 24`, `blocked` and `auto` fall back to `trsyl_cplx` (`blocked/unblocked ≈ 1.00`).
-   - At 1T, the blocked/unblocked ratio is `1.189` for `25x25`, `1.108` for `25x32`, and `1.066` for `32x25`. Rectangles with a longer axis benefit from blocking: `0.840` for `25x64`, `0.829` for `64x25`, `0.594` for `25x128`, and `0.597` for `128x25`.
+   - At 1T, the blocked/unblocked ratio is `1.189` for `25x25`, `1.108` for `25x32`, and `1.066` for `32x25`. For these four measured longer-axis rectangles, blocking reduced time: `0.840` for `25x64`, `0.829` for `64x25`, `0.594` for `25x128`, and `0.597` for `128x25`. Those four cells alone do not establish a general rule for other longer rectangles.
    - Keeping `blocked_threshold = 0` (effective `25`) preserves those rectangular gains. Raising it to `32` would avoid the near-square overhead but also disable blocking for those rectangles.
 3. **Rectangular discontinuity finding (`trsyl3.rs:257`)**: Because `trsyl3` falls back to unblocked whenever `Ord::min(nba0, nbb0) == 1`, tall/wide shapes just below `nb` on the short axis are forced unblocked despite large long-axis work, producing a sharp cliff:
    - `f64`: `256x48` takes `3.10 ms` (unblocked) vs `256x49` `1.25 ms` (blocked, **2.49x faster** by adding 1 column!).
