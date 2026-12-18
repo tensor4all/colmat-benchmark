@@ -96,5 +96,5 @@ structure of `faer/examples/gemm_microkernel.rs` from
 `tensor4all/colmat-rs@a8d9f10b` (the merged #278 E0 probe). That repository is MIT
 (`Copyright (c) 2026 sarah quiñones el kazdadi`); the full copyright and permission notice is
 kept in the header of `probe_k1.rs`. The tables and `call_microkernel` API are used from
-`t4a-private-gemm-x86` 0.1.30 as an ordinary crates.io dependency (its own MIT notice remains
+`t4a-private-gemm-x86` 0.1.33 as an ordinary crates.io dependency (its own MIT notice remains
 in the crate); no assembly is copied into this repository.

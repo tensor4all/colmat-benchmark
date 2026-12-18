@@ -52,7 +52,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
         grid = probe_grid.load_probe_grid(B1_YAML)
         self.assertEqual(grid["class"], "B1")
         self.assertEqual(grid["producer"]["status"], "pending")
-        self.assertEqual(grid["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#290")
+        self.assertEqual(grid["producer"]["tracking_issue"], "tensor4all/t4a-private-gemm-x86#41")
         self.assertIn("t4a-private-gemm-x86#41", grid["producer"]["needed"])
         self.assertNotIn("Closes #270", B1_YAML.read_text(encoding="utf-8"))
 
