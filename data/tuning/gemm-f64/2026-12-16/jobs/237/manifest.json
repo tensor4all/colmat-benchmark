@@ -1,0 +1,425 @@
+{
+  "schema": "colmat-tune-manifest/1",
+  "timestamp_utc": "2026-12-16T12:04:42.253099Z",
+  "grid_path": "benchmarks/tuning/gemm-f64.yaml",
+  "grid_sha256": "42e8e67faddd10e145090cbcdca78d8492f0c4537a01a90039c72bee1c45e92e",
+  "grid": {
+    "schema_version": 1,
+    "id": "gemm-f64",
+    "description": "Stage 1 per-primitive candidate sweep for colmat-rs f64 GEMM at the current pin (pins/colmat.rev). Measures forced team widths (1, 2, 4, 8) through public colmat::linalg::matmul::matmul with a held threadteam team across small square shapes (32..=192), the cache-aliasing cliff neighborhood (448..=576), and skinny shapes (m or n <= 16 with the other dimensions >= 512), in both F (column-major) and C (row-major) layouts. A candidate build with colmat-rs's tile-split ceiling disabled requires a colmat-rs change and is tracked as a follow-up.",
+    "primitive": "gemm",
+    "dtype": "f64",
+    "default_profile": "evo2-zen5-16c",
+    "orders": [
+      {
+        "name": "f",
+        "order": "f",
+        "ld_pad": 0
+      },
+      {
+        "name": "c",
+        "order": "c",
+        "ld_pad": 0
+      }
+    ],
+    "team_widths": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "shapes": [
+      {
+        "m": 32,
+        "n": 32,
+        "k": 32,
+        "group": "square-small"
+      },
+      {
+        "m": 48,
+        "n": 48,
+        "k": 48,
+        "group": "square-small"
+      },
+      {
+        "m": 64,
+        "n": 64,
+        "k": 64,
+        "group": "square-small"
+      },
+      {
+        "m": 80,
+        "n": 80,
+        "k": 80,
+        "group": "square-small"
+      },
+      {
+        "m": 96,
+        "n": 96,
+        "k": 96,
+        "group": "square-small"
+      },
+      {
+        "m": 112,
+        "n": 112,
+        "k": 112,
+        "group": "square-small"
+      },
+      {
+        "m": 128,
+        "n": 128,
+        "k": 128,
+        "group": "square-small"
+      },
+      {
+        "m": 144,
+        "n": 144,
+        "k": 144,
+        "group": "square-small"
+      },
+      {
+        "m": 160,
+        "n": 160,
+        "k": 160,
+        "group": "square-small"
+      },
+      {
+        "m": 176,
+        "n": 176,
+        "k": 176,
+        "group": "square-small"
+      },
+      {
+        "m": 192,
+        "n": 192,
+        "k": 192,
+        "group": "square-small"
+      },
+      {
+        "m": 448,
+        "n": 448,
+        "k": 448,
+        "group": "square-cliff"
+      },
+      {
+        "m": 480,
+        "n": 480,
+        "k": 480,
+        "group": "square-cliff"
+      },
+      {
+        "m": 512,
+        "n": 512,
+        "k": 512,
+        "group": "square-cliff"
+      },
+      {
+        "m": 544,
+        "n": 544,
+        "k": 544,
+        "group": "square-cliff"
+      },
+      {
+        "m": 576,
+        "n": 576,
+        "k": 576,
+        "group": "square-cliff"
+      },
+      {
+        "m": 4,
+        "n": 512,
+        "k": 512,
+        "group": "skinny-m"
+      },
+      {
+        "m": 8,
+        "n": 512,
+        "k": 512,
+        "group": "skinny-m"
+      },
+      {
+        "m": 16,
+        "n": 512,
+        "k": 512,
+        "group": "skinny-m"
+      },
+      {
+        "m": 512,
+        "n": 4,
+        "k": 512,
+        "group": "skinny-n"
+      },
+      {
+        "m": 512,
+        "n": 8,
+        "k": 512,
+        "group": "skinny-n"
+      },
+      {
+        "m": 512,
+        "n": 16,
+        "k": 512,
+        "group": "skinny-n"
+      }
+    ],
+    "candidates": [
+      {
+        "name": "team-1",
+        "kind": "forced_width",
+        "forced_width": 1,
+        "description": "colmat::linalg::matmul::matmul with Par::Seq (effective width 1)"
+      },
+      {
+        "name": "team-2",
+        "kind": "forced_width",
+        "forced_width": 2,
+        "description": "colmat::linalg::matmul::matmul with a held 2-thread team"
+      },
+      {
+        "name": "team-4",
+        "kind": "forced_width",
+        "forced_width": 4,
+        "description": "colmat::linalg::matmul::matmul with a held 4-thread team"
+      },
+      {
+        "name": "team-8",
+        "kind": "forced_width",
+        "forced_width": 8,
+        "description": "colmat::linalg::matmul::matmul with a held 8-thread team"
+      }
+    ],
+    "repetitions": {
+      "sets": 5,
+      "prime_ms": 250,
+      "samples": 11,
+      "min_sample_ms": 50,
+      "max_samples": 201,
+      "interleave": "rotate"
+    },
+    "noise_rule": {
+      "rule": "pair_feature_arms_v1",
+      "set_statistic": "median",
+      "spread": "range_over_median",
+      "require_non_overlapping_ranges": true,
+      "min_sets": 2,
+      "min_ratio_margin": 0.0
+    },
+    "correctness": {
+      "reference": "naive_f64_gemm",
+      "tolerance_formula": "tol * max(m, n, k) * max(frob(c_ref), 1.0)",
+      "tol": 1e-10,
+      "on_failure": "drop_candidate_from_cell"
+    },
+    "cpu_sets": {}
+  },
+  "profile": "evo2-zen5-16c-smt-off",
+  "placement": "allocated",
+  "cpu_sets": {
+    "1": {
+      "measured": "0",
+      "observer": "8-15",
+      "source": "profile_thread_row"
+    }
+  },
+  "observed_affinity": {
+    "1": {
+      "observed_cpus": "0",
+      "width_requested": "1",
+      "placement": "allocated",
+      "source": "Cpus_allowed_list of /proc/self/status in tune_gemm"
+    }
+  },
+  "frequency": {
+    "interval_s": 0.05,
+    "settle_s": 0.05,
+    "sampling_rule": "minimum scaling_cur_freq over observed_cpus (Cpus_allowed_list of tune_gemm) during active cell execution (after pre-idle gate and 50ms settle, before cell exit and post-idle gate; interval=0.05s)",
+    "source": "sysfs: each measured CPU's cpufreq/scaling_cur_freq and the highest /sys/class/hwmon/hwmon*/temp*_input",
+    "ok": true,
+    "rows": {
+      "1": {
+        "cpus": "0",
+        "declared_cpus": "0",
+        "observer_cpus": "8-15",
+        "observer_source": "profile_thread_row",
+        "unobserved": false,
+        "min_freq_khz": 2850000,
+        "samples": [
+          "freq-1T-rep0.csv",
+          "freq-1T-rep1.csv",
+          "freq-1T-rep2.csv",
+          "freq-1T-rep3.csv",
+          "freq-1T-rep4.csv"
+        ],
+        "cells": 5,
+        "freq_khz": {
+          "min": 2958320,
+          "median": 2975728,
+          "mean": 2976026.405
+        },
+        "temp_max_c": 32.5,
+        "sample_count": 541,
+        "status": "ok",
+        "problems": [],
+        "below_floor": [],
+        "below_floor_count": 0
+      }
+    }
+  },
+  "host": {
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "logical_cpus": 16,
+    "power": {
+      "cpufreq_boost": "0",
+      "amd_pstate_status": "active",
+      "governor": "performance",
+      "energy_performance_preference": "performance",
+      "scaling_max_freq_khz": "3000000",
+      "cpufreq_boost_per_cpu": {
+        "online": "0-15",
+        "values": {
+          "0": "0",
+          "1": "0",
+          "2": "0",
+          "3": "0",
+          "4": "0",
+          "5": "0",
+          "6": "0",
+          "7": "0",
+          "8": "0",
+          "9": "0",
+          "10": "0",
+          "11": "0",
+          "12": "0",
+          "13": "0",
+          "14": "0",
+          "15": "0"
+        },
+        "were_all_zero": true
+      },
+      "smt": {
+        "active": "0",
+        "control": "notsupported"
+      },
+      "boost_disabled": true
+    },
+    "numa": {
+      "nodes": 1,
+      "cpulists": {
+        "0": "0-15"
+      },
+      "balancing": "0"
+    },
+    "smt_siblings": [
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+    ],
+    "l3_domains": [
+      "0-7",
+      "8-15"
+    ],
+    "hostname": "EVO-X2",
+    "system": "Linux",
+    "release": "7.0.0-44-generic",
+    "machine": "x86_64"
+  },
+  "boost_decision": {
+    "disabled": true,
+    "decided_by": "per_cpu",
+    "on": []
+  },
+  "toolchain": {
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "target_cpu": "default",
+    "target_features": "default",
+    "target_source": "profile:evo2-zen5-16c-smt-off"
+  },
+  "revisions": {
+    "colmat": {
+      "commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+      "dirty": false,
+      "version": "0.35.0",
+      "features": "std,rayon",
+      "checkout": "/home/shinaoka/work/cb-262-2026-12-16/harness/extern/colmat",
+      "pin_commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+      "matches_pin": true
+    },
+    "harness": {
+      "commit": "8bc1f0c8caf66cda486f39216606791484c69601",
+      "dirty": false
+    }
+  },
+  "binaries": {
+    "pinned": {
+      "path": "/home/shinaoka/work/cb-262-2026-12-16/tune/target/faer-rev/7b9ad9af145a-none/release/tune_gemm",
+      "sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "colmat_commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+      "colmat_dirty": false,
+      "lock_sha256": "8e320bc14bdfd8ba7a2a620be353d08f978909b5401510f65693948af1e7ce92",
+      "target_cpu": "default",
+      "target_features": "default"
+    }
+  },
+  "candidates": [
+    {
+      "name": "team-1",
+      "kind": "forced_width",
+      "forced_width": 1,
+      "description": "colmat::linalg::matmul::matmul with Par::Seq (effective width 1)",
+      "build_id": "pinned",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83"
+    },
+    {
+      "name": "team-2",
+      "kind": "forced_width",
+      "forced_width": 2,
+      "description": "colmat::linalg::matmul::matmul with a held 2-thread team",
+      "build_id": "pinned",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83"
+    },
+    {
+      "name": "team-4",
+      "kind": "forced_width",
+      "forced_width": 4,
+      "description": "colmat::linalg::matmul::matmul with a held 4-thread team",
+      "build_id": "pinned",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83"
+    },
+    {
+      "name": "team-8",
+      "kind": "forced_width",
+      "forced_width": 8,
+      "description": "colmat::linalg::matmul::matmul with a held 8-thread team",
+      "build_id": "pinned",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83"
+    }
+  ],
+  "overrides": {
+    "widths": [
+      1
+    ],
+    "orders": [
+      "c"
+    ]
+  },
+  "counts": {
+    "cells_declared": 22,
+    "sets": 5,
+    "samples_written": 17544,
+    "dropped_events": 0
+  },
+  "dropped_candidates": []
+}

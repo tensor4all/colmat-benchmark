@@ -1,0 +1,607 @@
+{
+  "noise_rule": {
+    "rule": "pair_feature_arms_v1",
+    "set_statistic": "median",
+    "spread": "range_over_median",
+    "min_sets": 2,
+    "require_non_overlapping_ranges": true,
+    "min_ratio_margin": 0.0
+  },
+  "correctness": {
+    "reference": "naive_f64_gemm",
+    "tolerance_formula": "tol * max(m, n, k) * max(frob(c_ref), 1.0)",
+    "tol": 1e-10,
+    "on_failure": "drop_candidate_from_cell"
+  },
+  "summary": {
+    "samples": 6487,
+    "cells": 11,
+    "dropped_events": 0,
+    "status_counts": {
+      "single": 11
+    },
+    "crossovers": 0
+  },
+  "warnings": [],
+  "provenance": {
+    "status": "valid",
+    "manifest_path": "/home/shinaoka/work/cb-262-2026-12-16/236/tuning/gemm-f64/manifest.json",
+    "errors": [],
+    "grid_id": "gemm-f64",
+    "grid_sha256": "42e8e67faddd10e145090cbcdca78d8492f0c4537a01a90039c72bee1c45e92e",
+    "profile": "evo2-zen5-16c-smt-off",
+    "placement": "allocated",
+    "timestamp_utc": "2026-12-16T12:03:11.990456Z",
+    "host": {
+      "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "logical_cpus": 16,
+      "power": {
+        "cpufreq_boost": "0",
+        "amd_pstate_status": "active",
+        "governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_max_freq_khz": "3000000",
+        "cpufreq_boost_per_cpu": {
+          "online": "0-15",
+          "values": {
+            "0": "0",
+            "1": "0",
+            "2": "0",
+            "3": "0",
+            "4": "0",
+            "5": "0",
+            "6": "0",
+            "7": "0",
+            "8": "0",
+            "9": "0",
+            "10": "0",
+            "11": "0",
+            "12": "0",
+            "13": "0",
+            "14": "0",
+            "15": "0"
+          },
+          "were_all_zero": true
+        },
+        "smt": {
+          "active": "0",
+          "control": "notsupported"
+        },
+        "boost_disabled": true
+      },
+      "numa": {
+        "nodes": 1,
+        "cpulists": {
+          "0": "0-15"
+        },
+        "balancing": "0"
+      },
+      "smt_siblings": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15"
+      ],
+      "l3_domains": [
+        "0-7",
+        "8-15"
+      ],
+      "hostname": "EVO-X2",
+      "system": "Linux",
+      "release": "7.0.0-44-generic",
+      "machine": "x86_64"
+    },
+    "revisions": {
+      "colmat": {
+        "commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+        "dirty": false,
+        "version": "0.35.0",
+        "features": "std,rayon",
+        "checkout": "/home/shinaoka/work/cb-262-2026-12-16/harness/extern/colmat",
+        "pin_commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+        "matches_pin": true
+      },
+      "harness": {
+        "commit": "8bc1f0c8caf66cda486f39216606791484c69601",
+        "dirty": false
+      }
+    },
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+      "target_cpu": "default",
+      "target_features": "default",
+      "target_source": "profile:evo2-zen5-16c-smt-off"
+    },
+    "binaries": {
+      "pinned": {
+        "path": "/home/shinaoka/work/cb-262-2026-12-16/tune/target/faer-rev/7b9ad9af145a-none/release/tune_gemm",
+        "sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+        "colmat_commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+        "colmat_dirty": false,
+        "lock_sha256": "8e320bc14bdfd8ba7a2a620be353d08f978909b5401510f65693948af1e7ce92"
+      }
+    },
+    "frequency": {
+      "interval_s": 0.05,
+      "settle_s": 0.05,
+      "sampling_rule": "minimum scaling_cur_freq over observed_cpus (Cpus_allowed_list of tune_gemm) during active cell execution (after pre-idle gate and 50ms settle, before cell exit and post-idle gate; interval=0.05s)",
+      "source": "sysfs: each measured CPU's cpufreq/scaling_cur_freq and the highest /sys/class/hwmon/hwmon*/temp*_input",
+      "ok": true,
+      "rows": {
+        "1": {
+          "cpus": "0",
+          "declared_cpus": "0",
+          "observer_cpus": "8-15",
+          "observer_source": "profile_thread_row",
+          "unobserved": false,
+          "min_freq_khz": 2850000,
+          "samples": [
+            "freq-1T-rep0.csv",
+            "freq-1T-rep1.csv",
+            "freq-1T-rep2.csv",
+            "freq-1T-rep3.csv",
+            "freq-1T-rep4.csv"
+          ],
+          "cells": 5,
+          "freq_khz": {
+            "min": 2955911,
+            "median": 2975581.5,
+            "mean": 2975917.344
+          },
+          "temp_max_c": 32.0,
+          "sample_count": 302,
+          "status": "ok",
+          "problems": [],
+          "below_floor": [],
+          "below_floor_count": 0
+        }
+      }
+    },
+    "dropped_candidates": [],
+    "dropped_candidates_count": 0
+  },
+  "cells": [
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 4,
+      "n": 512,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "skinny-m",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1005,
+          "median_ns": 58648.0,
+          "min_set_ns": 55308.0,
+          "max_set_ns": 59098.0,
+          "spread": 0.06462283453826217,
+          "set_values_ns": [
+            59098.0,
+            58829.0,
+            58648.0,
+            55308.0,
+            58108.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 8,
+      "n": 512,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "skinny-m",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1005,
+          "median_ns": 55538.0,
+          "min_set_ns": 55328.0,
+          "max_set_ns": 60808.0,
+          "spread": 0.09867118009290936,
+          "set_values_ns": [
+            55328.0,
+            55538.0,
+            60808.0,
+            55818.0,
+            55469.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 16,
+      "n": 512,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "skinny-m",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1005,
+          "median_ns": 92477.0,
+          "min_set_ns": 92168.0,
+          "max_set_ns": 95047.0,
+          "spread": 0.03113206527028342,
+          "set_values_ns": [
+            93107.0,
+            95047.0,
+            92427.0,
+            92477.0,
+            92168.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 448,
+      "n": 448,
+      "k": 448,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "square-cliff",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 129,
+          "median_ns": 1995953.0,
+          "min_set_ns": 1990628.0,
+          "max_set_ns": 2004008.0,
+          "spread": 0.006703564663095774,
+          "set_values_ns": [
+            1995953.0,
+            1990628.0,
+            1996987.0,
+            2004008.0,
+            1994523.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 480,
+      "n": 480,
+      "k": 480,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "square-cliff",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 105,
+          "median_ns": 2416595.0,
+          "min_set_ns": 2409955.0,
+          "max_set_ns": 2423575.0,
+          "spread": 0.005636029206383362,
+          "set_values_ns": [
+            2416444.0,
+            2409955.0,
+            2420714.0,
+            2423575.0,
+            2416595.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 512,
+      "n": 4,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "skinny-n",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1005,
+          "median_ns": 38409.0,
+          "min_set_ns": 38239.0,
+          "max_set_ns": 44819.0,
+          "spread": 0.17131401494441406,
+          "set_values_ns": [
+            38239.0,
+            38259.0,
+            44819.0,
+            44769.0,
+            38409.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 512,
+      "n": 8,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "skinny-n",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1005,
+          "median_ns": 76427.0,
+          "min_set_ns": 76088.0,
+          "max_set_ns": 89307.0,
+          "spread": 0.1729624347416489,
+          "set_values_ns": [
+            76088.0,
+            76118.0,
+            89307.0,
+            89237.0,
+            76427.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 512,
+      "n": 16,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "skinny-n",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1005,
+          "median_ns": 124696.0,
+          "min_set_ns": 123836.0,
+          "max_set_ns": 129646.0,
+          "spread": 0.046593314941938795,
+          "set_values_ns": [
+            124696.0,
+            124406.0,
+            129646.0,
+            129336.0,
+            123836.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 512,
+      "n": 512,
+      "k": 512,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "square-cliff",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 88,
+          "median_ns": 2937508.5,
+          "min_set_ns": 2926543.0,
+          "max_set_ns": 2942239.0,
+          "spread": 0.005343303687461671,
+          "set_values_ns": [
+            2937508.5,
+            2926543.0,
+            2941608.0,
+            2942239.0,
+            2931288.5
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 544,
+      "n": 544,
+      "k": 544,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "square-cliff",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 75,
+          "median_ns": 3557209.0,
+          "min_set_ns": 3546630.0,
+          "max_set_ns": 3565959.0,
+          "spread": 0.005433754384406427,
+          "set_values_ns": [
+            3558948.0,
+            3546630.0,
+            3556079.0,
+            3565959.0,
+            3557209.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    },
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 576,
+      "n": 576,
+      "k": 576,
+      "order": "f",
+      "ld_pad": 0,
+      "width_requested": 1,
+      "shape_group": "square-cliff",
+      "binary_sha256": "73c1f82754524b5dd6466468fdb26af87593b6598ce761f91496dc5f7a5d7a83",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 60,
+          "median_ns": 4238222.5,
+          "min_set_ns": 4226278.0,
+          "max_set_ns": 4250663.0,
+          "spread": 0.0057535912755878205,
+          "set_values_ns": [
+            4240572.0,
+            4226278.0,
+            4238222.5,
+            4250663.0,
+            4230863.0
+          ]
+        }
+      },
+      "status": "single",
+      "winner": null,
+      "sole_candidate": "team-1",
+      "runner_up": null,
+      "runner_up_ratio": null,
+      "contenders": [],
+      "pairwise_vs_fastest": {}
+    }
+  ],
+  "crossovers": []
+}

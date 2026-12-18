@@ -114,21 +114,19 @@ post-measurement power drift occurs, which exits `2`):
   is built with `CARGO_BUILD_JOBS=$(nproc)`, and `PINNED_EVIDENCE_DIR` is created per `SLURM_JOB_ID`
   (retaining failure/rejection evidence on disk, #192).
 
-## Profile placement status and unverified items
+## Profile placement status and output location
 
-- **Placement comes from the profile, and the evo2 profiles still say `declared`**: the wrapper no
-  longer exports a value of its own, so an evo2 Slurm job records `placement: declared` and
-  `pinned.sh` `taskset`-pins each row to its declared CPU list inside the Slurm allocation. It does
-  not record `allocated`, because `evo2-zen5-16c-smt-off` in `benchmarks/profiles.yaml` and
-  `evo2-zen5-16c` in pinned `campaign-toolkit` both declare `placement: declared`; before this the
-  wrapper exported `allocated` unconditionally and `scripts/record_run.py` refused every evo2 job
-  (`PINNED_PLACEMENT=allocated in the environment contradicts profile ...`). Switching an evo2
-  profile to `placement: allocated`, so that placement is delegated to Slurm cgroups, is a separate
-  deliberate declaration change in `benchmarks/profiles.yaml` once the live `slurm.conf` is confirmed —
-  the wrapper follows it with no code change.
-- **Not yet verified on live `evo2`**:
-  - actual `slurm.conf` (`MaxTime`, `PriorityTier` for `perf` vs `bench`, `--cpus-per-task=16` vs
-    SMT-on 32 CPUs if `slurm.conf` exposes 32 logical CPUs, `--exclusive`),
-  - live sysfs paths under Slurm cgroups and whether `scaling_max_freq=3000000` (from
-    `benchmarks/profiles.yaml:64-78`) still holds under the Slurm-managed `evo2` configuration,
-  - host-side paths for MKL, AOCL, and the Python venv.
+- **Placement comes from the profile**: the wrapper no longer exports a value of its own; it
+  reads `placement` from the profile the job records under (`benchmarks/profiles.yaml`) and refuses
+  an ambient contradiction before the build. `evo2-zen5-16c-smt-off` now declares
+  `placement: allocated` (#246), so `benchmarks/scripts/pinned.sh` launches each thread row as
+  `srun --ntasks=1 --cpus-per-task=<N> --exact` and `fbench` writes `placement: allocated` into
+  `<csv>.affinity`. The `evo2-zen5-16c` profile in pinned `campaign-toolkit` still declares
+  `placement: declared`, and the wrapper follows it with no code change.
+- **Per-job output directory (`EVO2_OUTPUT_ROOT`)**: passing `EVO2_OUTPUT_ROOT=/bench-ram` mirrors
+  each job's newly recorded run directory to `/bench-ram/<job id>/data/results/...` and defaults
+  `PINNED_EVIDENCE_DIR` to `/bench-ram/<job id>/failed-evidence`.
+- **Stage 1 tuning sweep (`scripts/evo2/tune.sbatch`, #152)**: submits `scripts/tune_sweep.py`
+  under the same Slurm/host/power/idle/allocated-placement gates, writing output directly to
+  `${EVO2_OUTPUT_ROOT:-/bench-ram}/<job id>/tuning/gemm-f64` with active-cell CPU frequency
+  sampling and running `scripts/tune_analyze.py` on the saved data.

@@ -977,6 +977,588 @@ with open(opts["--out"], "a") as fout:
                     samples, _ = tune_analyze.load_run_data(run_dir)
                     self.assertTrue(all(r["revisions"]["colmat"] == expected_commit for r in samples))
 
+    def test_runner_records_frequency_sidecar_manifest_and_per_row_fields(self):
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: unpinned\\n")
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 32, "n": 32, "k": 32, "shape_group": "square-small",
+        "row_stride": 1, "col_stride": 32, "strides": {{"a": [1, 32], "b": [1, 32], "c": [1, 32]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_freq.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            run_dir = tmp_path / "freq_run"
+            rc = tune_sweep.main(
+                [
+                    "--grid", str(GRID_PATH), "--profile", "evo2-zen5-16c", "--binary", str(stub),
+                    "--widths", "1", "--groups", "square-small", "--orders", "f",
+                    "--sets", "1", "--samples", "1", "--prime-ms", "0",
+                    "--unpinned", "--allow-host-mismatch", "--allow-boost",
+                    "--out", str(run_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue((run_dir / "freq-1T-rep0.csv").exists())
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("frequency", manifest)
+            self.assertIn("1", manifest["frequency"]["rows"])
+            self.assertEqual(manifest["frequency"]["rows"]["1"]["samples"], ["freq-1T-rep0.csv"])
+            samples, _ = tune_analyze.load_run_data(run_dir)
+            self.assertEqual(len(samples), 1)
+            self.assertIn("freq_khz_min", samples[0])
+            self.assertIn("freq_khz_mean", samples[0])
+            self.assertIn("temp_max_c", samples[0])
+            prov = tune_analyze.load_run_provenance(run_dir)
+            self.assertEqual(prov.status, "valid")
+            self.assertIsNotNone(prov.frequency)
+            analysis = tune_analyze.analyze_records(samples, provenance=prov)
+            report = tune_analyze.format_report(analysis)
+            self.assertIn("frequency ok=", report)
+
+
+class TestActiveCellFrequencySampler(unittest.TestCase):
+    @staticmethod
+    def wait_for(predicate, timeout=5.0):
+        """Wait for a condition on the sampler thread. A fixed sleep is a flake under load."""
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.005)
+        return predicate()
+
+    @staticmethod
+    def _idle_for(sampler, stable_s=0.15, timeout=5.0):
+        """True once the sampler has added no sample for `stable_s` seconds (it saw the cell end)."""
+        import time
+
+        last = len(sampler.samples)
+        since = time.monotonic()
+        deadline = since + timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.01)
+            count = len(sampler.samples)
+            if count != last:
+                last, since = count, time.monotonic()
+            elif time.monotonic() - since >= stable_s:
+                return True
+        return False
+
+    def test_excludes_pre_and_post_idle_samples_and_uses_observed_cpus(self):
+        import time
+
+        from campaign_toolkit import frequency
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+
+            # Simulated host: CPU 0 (idle/declared) sits at 2.0 GHz, CPU 4 (actual observed_cpus)
+            # sits at 2.0 GHz during idle gates and 2.98 GHz while the cell runs.
+            state = {"active": False}
+            seen_cpus: list[tuple[int, ...]] = []
+
+            def fake_sample(root, cpus, now):
+                seen_cpus.append(tuple(cpus))
+                freqs = {
+                    str(c): (2980000 if (state["active"] and c == 4) else 2000000)
+                    for c in cpus
+                }
+                return {"timestamp": now, "freq_khz": freqs, "temp_max_c": 42.0}
+
+            sampler = tune_sweep.ActiveCellFrequencySampler(
+                [0],
+                observer=(),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+                interval=0.02,
+                settle_s=0.02,
+                poll_s=0.005,
+                sample_fn=fake_sample,
+            )
+            sampler.start()
+            try:
+                # Pre-run idle gate (CPU at 2.0 GHz): must not be sampled.
+                time.sleep(0.06)
+                self.assertEqual(sampler.samples, [])
+
+                # Cell starts on CPU 4 and ramps to 2.98 GHz.
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 4\nwidth_requested: 1\n", encoding="utf-8")
+                state["active"] = True
+                self.assertTrue(self.wait_for(lambda: len(sampler.samples) >= 3), sampler.samples)
+
+                # Cell exits; CPU immediately drops back to 2.0 GHz during post-run idle gate.
+                end_marker.write_text("", encoding="utf-8")
+                state["active"] = False
+                time.sleep(0.06)
+            finally:
+                sampler.stop()
+
+            self.assertGreaterEqual(len(sampler.samples), 2)
+            self.assertEqual(sampler.sampled_cpus, (4,))
+            self.assertTrue(all(cpus == (4,) for cpus in seen_cpus))
+            stats = frequency.summarise(sampler.samples)
+            self.assertEqual(stats["freq_khz"]["min"], 2980000)
+            status, problems = frequency.guard(2850000, stats, cells=1)
+            self.assertEqual(status, "ok")
+            self.assertEqual(problems, [])
+
+    def test_fails_closed_when_active_cell_drops_below_floor(self):
+        import time
+
+        from campaign_toolkit import frequency
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+
+            calls = {"n": 0}
+
+            def fake_sample(root, cpus, now):
+                calls["n"] += 1
+                # Second active sample dips to 2.0 GHz during the cell -> must trip 2850000 floor.
+                mhz = 2000000 if calls["n"] == 2 else 2980000
+                return {"timestamp": now, "freq_khz": {str(c): mhz for c in cpus}, "temp_max_c": 45.0}
+
+            sampler = tune_sweep.ActiveCellFrequencySampler(
+                [0],
+                observer=(),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+                interval=0.02,
+                settle_s=0.01,
+                poll_s=0.005,
+                sample_fn=fake_sample,
+            )
+            sampler.start()
+            try:
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
+                time.sleep(0.09)
+                end_marker.write_text("", encoding="utf-8")
+            finally:
+                sampler.stop()
+
+            self.assertGreaterEqual(len(sampler.samples), 2)
+            stats = frequency.summarise(sampler.samples)
+            self.assertEqual(stats["freq_khz"]["min"], 2000000)
+            status, problems = frequency.guard(2850000, stats, cells=1)
+            self.assertEqual(status, "below_min_freq")
+            self.assertTrue(any("2000000" in p and "2850000" in p for p in problems))
+
+    def test_retry_attempt_resets_samples_from_rejected_attempt(self):
+        from campaign_toolkit import frequency
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+
+            attempt = {"id": 1}
+
+            def fake_sample(root, cpus, now):
+                mhz = 2000000 if attempt["id"] == 1 else 2990000
+                return {"timestamp": now, "freq_khz": {str(c): mhz for c in cpus}, "temp_max_c": 40.0}
+
+            sampler = tune_sweep.ActiveCellFrequencySampler(
+                [0],
+                observer=(),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+                interval=0.02,
+                settle_s=0.01,
+                poll_s=0.005,
+                sample_fn=fake_sample,
+            )
+            sampler.start()
+            try:
+                # Attempt 1 (will be rejected by pinned.sh post-idle check).
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
+                self.assertTrue(self.wait_for(lambda: len(sampler.samples) >= 2), sampler.samples)
+                end_marker.write_text("", encoding="utf-8")
+                # The next attempt's wrapper removes the markers at once; the sampler only resets
+                # when it sees a fresh active cell, so it has to have seen this cell end first.
+                self.assertTrue(self._idle_for(sampler, 0.15), sampler.samples)
+
+                # Attempt 2 clears markers in wrapper order (start, affinity, end) then starts fresh.
+                attempt["id"] = 2
+                start_marker.unlink(missing_ok=True)
+                affinity_file.unlink(missing_ok=True)
+                end_marker.unlink(missing_ok=True)
+                start_marker.write_text("", encoding="utf-8")
+                affinity_file.write_text("observed_cpus: 0\nwidth_requested: 1\n", encoding="utf-8")
+                self.assertTrue(
+                    self.wait_for(
+                        lambda: len(sampler.samples) >= 2
+                        and all(s["freq_khz"]["0"] == 2990000 for s in sampler.samples)
+                    ),
+                    sampler.samples,
+                )
+                end_marker.write_text("", encoding="utf-8")
+            finally:
+                sampler.stop()
+
+            self.assertGreaterEqual(len(sampler.samples), 2)
+            stats = frequency.summarise(sampler.samples)
+            self.assertEqual(stats["freq_khz"]["min"], 2990000)
+            status, problems = frequency.guard(2850000, stats, cells=1)
+            self.assertEqual(status, "ok")
+            self.assertEqual(problems, [])
+
+    def test_wrap_active_window_cmd_creates_start_and_end_markers_and_preserves_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            cwd = tmp_path / "cwd"
+            cwd.mkdir()
+            start_marker = tmp_path / ".start"
+            end_marker = tmp_path / ".end"
+            affinity_file = tmp_path / "affinity.txt"
+            affinity_file.write_text("stale\n", encoding="utf-8")
+
+            cmd = tune_sweep._wrap_active_window_cmd(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib, sys; "
+                        "assert pathlib.Path(sys.argv[1]).exists(); "
+                        "assert not pathlib.Path(sys.argv[2]).exists(); "
+                        "assert not pathlib.Path(sys.argv[3]).exists(); "
+                        "sys.exit(int(sys.argv[4]))"
+                    ),
+                    str(start_marker),
+                    str(end_marker),
+                    str(affinity_file),
+                    "0",
+                ],
+                start_marker,
+                end_marker,
+                affinity_file,
+            )
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(start_marker.exists())
+            self.assertTrue(end_marker.exists())
+            self.assertEqual(list(cwd.iterdir()), [])
+
+            cmd_fail = tune_sweep._wrap_active_window_cmd(
+                [sys.executable, "-c", "import sys; sys.exit(7)"],
+                start_marker,
+                end_marker,
+                affinity_file,
+            )
+            proc_fail = subprocess.run(cmd_fail, cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc_fail.returncode, 7)
+            self.assertTrue(end_marker.exists())
+
+    def test_below_min_freq_records_in_manifest_warns_one_line_and_exits_zero(self):
+        from unittest import mock
+
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys, time
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: declared\\n")
+time.sleep(0.12)
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 4, "n": 512, "k": 512, "shape_group": "skinny-m",
+        "row_stride": 1, "col_stride": 4, "strides": {{"a": [1, 4], "b": [1, 512], "c": [1, 4]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        fake_pinned = "#!/usr/bin/env bash\nshift\n[[ ${1:-} == -- ]] && shift\nexec \"$@\"\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_slow_freq.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            fake_root = tmp_path / "root"
+            (fake_root / "benchmarks" / "scripts").mkdir(parents=True)
+            pinned_copy = fake_root / "benchmarks" / "scripts" / "pinned.sh"
+            pinned_copy.write_text(fake_pinned, encoding="utf-8")
+            pinned_copy.chmod(pinned_copy.stat().st_mode | stat.S_IXUSR)
+            (fake_root / "pins").mkdir(parents=True)
+            (fake_root / "pins" / "colmat.rev").write_text((ROOT / "pins" / "colmat.rev").read_text(encoding="utf-8"), encoding="utf-8")
+
+            run_dir = tmp_path / "below_floor_run"
+            seq = iter([2_000_000, 2_970_000, 2_980_000])
+
+            def fake_sample_once(root=None, cpus=(), now=None):
+                val = next(seq, 2_975_000)
+                return {
+                    "timestamp": 1000.0 if now is None else now,
+                    "freq_khz": {str(c): val for c in cpus},
+                    "temp_max_c": 41.0,
+                }
+
+            orig_resolve = tune_sweep.resolve_profile_cpu_sets
+
+            def resolve_with_real_root(profile_name, widths, grid=None, root=ROOT):
+                resolved, _placement, profile_obj = orig_resolve(profile_name, widths, grid=grid, root=ROOT)
+                return resolved, "declared", profile_obj
+
+            stderr_buf = io.StringIO()
+            stdout_buf = io.StringIO()
+            with (
+                mock.patch("campaign_toolkit.frequency.sample_once", side_effect=fake_sample_once),
+                mock.patch.object(tune_sweep, "resolve_profile_cpu_sets", side_effect=resolve_with_real_root),
+                mock.patch.object(tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_SETTLE_S", 0.01),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_INTERVAL_S", 0.02),
+            ):
+                orig_sampler_cls = tune_sweep.ActiveCellFrequencySampler
+
+                def fast_sampler(*a, **kw):
+                    kw["settle_s"] = 0.01
+                    kw["interval"] = 0.02
+                    kw["observer"] = ()
+                    return orig_sampler_cls(*a, **kw)
+
+                with (
+                    mock.patch.object(tune_sweep, "ActiveCellFrequencySampler", side_effect=fast_sampler),
+                    mock.patch.object(tune_sweep, "_clean_measured_env", return_value=dict(os.environ)),
+                    contextlib.redirect_stderr(stderr_buf),
+                    contextlib.redirect_stdout(stdout_buf),
+                ):
+                    rc = tune_sweep.run_sweep(
+                        tune_sweep.build_parser().parse_args(
+                            [
+                                "--grid", str(GRID_PATH),
+                                "--profile", "evo2-zen5-16c-smt-off",
+                                "--binary", str(stub),
+                                "--widths", "1",
+                                "--groups", "skinny-m",
+                                "--orders", "f",
+                                "--sets", "1",
+                                "--samples", "1",
+                                "--prime-ms", "0",
+                                "--allow-host-mismatch",
+                                "--allow-boost",
+                                "--out", str(run_dir),
+                            ]
+                        ),
+                        root=fake_root,
+                    )
+
+            # 1. Exit code is 0 (does not fail the job).
+            self.assertEqual(rc, 0)
+            # 2. Exactly one WARNING line on stderr.
+            warn_lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(warn_lines), 1, warn_lines)
+            self.assertTrue(warn_lines[0].startswith("WARNING:"), warn_lines[0])
+            self.assertIn("2850000", warn_lines[0])
+            self.assertIn("2000000", warn_lines[0])
+            # 3. Manifest preserves 2850000 threshold and records min, median, below_floor cells & rep.
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            freq = manifest["frequency"]
+            self.assertFalse(freq["ok"])
+            row1 = freq["rows"]["1"]
+            self.assertEqual(row1["min_freq_khz"], 2_850_000)
+            self.assertEqual(row1["status"], "below_min_freq")
+            self.assertEqual(row1["freq_khz"]["min"], 2_000_000)
+            self.assertIn("median", row1["freq_khz"])
+            self.assertEqual(row1["below_floor_count"], 1)
+            self.assertEqual(len(row1["below_floor"]), 1)
+            self.assertEqual(row1["below_floor"][0]["rep"], 0)
+            self.assertIn("4x512x512:f", row1["below_floor"][0]["cells"])
+            # 4. Validator does not reject the run.
+            self.assertEqual(tune_sweep.validate_run_dir(run_dir, check_git=False, root=ROOT), [])
+            # 5. Samples carry freq_khz_median and analyzer succeeds.
+            samples, _ = tune_analyze.load_run_data(run_dir)
+            self.assertIn("freq_khz_median", samples[0])
+            prov = tune_analyze.load_run_provenance(run_dir)
+            report = tune_analyze.format_report(tune_analyze.analyze_records(samples, provenance=prov))
+            self.assertIn("frequency ok=False", report)
+            self.assertIn("med=", report)
+
+    def test_sampler_starts_only_after_the_pinned_idle_gate(self):
+        """#152: no frequency sample may be taken before `pinned.sh`'s pre-run idle gate has passed.
+
+        A sampler that takes sample 0 the moment it is created would sample the idle CPUs' P-state
+        before the gate. The committed active-window sampler must therefore (a) be wired so that
+        its `start_marker` is written by the command *inside* `pinned.sh`, and (b) take every
+        sample only while that marker exists. Both are asserted here: the gate file below is
+        written by the fake `pinned.sh` when its gate passes, and the fake sampler records whether
+        it already existed at each sample. This test guards the wiring; it does not explain the
+        recorded FAIL of jobs 238-243, whose manifests carry this active-window sampler
+        (`interval_s: 0.05`) and whose below-floor CPU readings are consistent with idle CPUs
+        (frequency sidecars record no CPU activity; see `REPORT.md`).
+        """
+        from unittest import mock
+
+        stub_code = f"""#!{sys.executable}
+import json, pathlib, sys, time
+args = sys.argv[1:]
+opts = {{args[i]: args[i + 1] for i in range(1, len(args), 2)}}
+pathlib.Path(opts["--affinity-out"]).write_text("observed_cpus: 0\\nwidth_requested: 1\\nplacement: declared\\n")
+time.sleep(0.12)
+with open(opts["--out"], "a") as fout:
+    fout.write(json.dumps({{
+        "schema": "colmat-tune/1",
+        "primitive": "gemm", "dtype": "f64", "m": 4, "n": 512, "k": 512, "shape_group": "skinny-m",
+        "row_stride": 1, "col_stride": 4, "strides": {{"a": [1, 4], "b": [1, 512], "c": [1, 4]}},
+        "flags": {{"order": "f", "accum": "replace", "conj_lhs": "no", "conj_rhs": "no", "alpha": 1.0, "ld_pad": 0}},
+        "candidate": "team-1", "width_requested": 1, "width_effective": 1,
+        "isa": "x86_64+avx2+fma", "toolchain": opts["--toolchain"],
+        "binary_sha256": opts.get("--binary-sha256"),
+        "revisions": {{
+            "colmat": opts["--colmat-rev"], "colmat_dirty": False,
+            "harness": opts["--harness-rev"], "harness_dirty": False,
+        }},
+        "scratch_bytes": None, "residual": 1e-15, "rep": int(opts["--rep"]), "sample": 0, "ns": 1000,
+    }}) + "\\n")
+"""
+        # The gate passes when this file exists; `pinned.sh` writes it before it launches the cell.
+        fake_pinned = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "shift\n"
+            "[[ ${1:-} == -- ]] && shift\n"
+            ": > \"${PINNED_GATE_FILE:?}\"\n"
+            "exec \"$@\"\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = tmp_path / "stub_slow_freq.py"
+            stub.write_text(stub_code, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            fake_root = tmp_path / "root"
+            (fake_root / "benchmarks" / "scripts").mkdir(parents=True)
+            pinned_copy = fake_root / "benchmarks" / "scripts" / "pinned.sh"
+            pinned_copy.write_text(fake_pinned, encoding="utf-8")
+            pinned_copy.chmod(pinned_copy.stat().st_mode | stat.S_IXUSR)
+            (fake_root / "pins").mkdir(parents=True)
+            (fake_root / "pins" / "colmat.rev").write_text(
+                (ROOT / "pins" / "colmat.rev").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            run_dir = tmp_path / "gated_run"
+            gate_file = tmp_path / "gate-passed"
+            seen: list[tuple[object, bool]] = []
+
+            def fake_sample_once(root=None, cpus=(), now=None):
+                seen.append((now, gate_file.exists()))
+                return {
+                    "timestamp": 1000.0 if now is None else now,
+                    "freq_khz": {str(c): 2_980_000 for c in cpus},
+                    "temp_max_c": 40.0,
+                }
+
+            def gated_env(root, placement, pinned_idle_seconds):
+                env = dict(os.environ)
+                env["PINNED_GATE_FILE"] = str(gate_file)
+                return env
+
+            orig_resolve = tune_sweep.resolve_profile_cpu_sets
+
+            def resolve_with_real_root(profile_name, widths, grid=None, root=ROOT):
+                resolved, _placement, profile_obj = orig_resolve(profile_name, widths, grid=grid, root=ROOT)
+                return resolved, "declared", profile_obj
+
+            executed: list[list[str]] = []
+            real_run = subprocess.run
+
+            def capture_run(cmd, *args, **kwargs):
+                if len(cmd) > 1 and cmd[0] == "bash" and str(cmd[1]).endswith("pinned.sh"):
+                    executed.append(list(cmd))
+                return real_run(cmd, *args, **kwargs)
+
+            orig_sampler_cls = tune_sweep.ActiveCellFrequencySampler
+
+            def fast_sampler(*a, **kw):
+                kw["settle_s"] = 0.01
+                kw["interval"] = 0.02
+                kw["observer"] = ()
+                return orig_sampler_cls(*a, **kw)
+
+            with (
+                mock.patch("campaign_toolkit.frequency.sample_once", side_effect=fake_sample_once),
+                mock.patch.object(tune_sweep, "resolve_profile_cpu_sets", side_effect=resolve_with_real_root),
+                mock.patch.object(tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_SETTLE_S", 0.01),
+                mock.patch.object(tune_sweep, "DEFAULT_FREQ_INTERVAL_S", 0.02),
+                mock.patch.object(tune_sweep, "_clean_measured_env", side_effect=gated_env),
+                mock.patch.object(tune_sweep, "ActiveCellFrequencySampler", side_effect=fast_sampler),
+                mock.patch("subprocess.run", side_effect=capture_run),
+                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc = tune_sweep.run_sweep(
+                    tune_sweep.build_parser().parse_args(
+                        [
+                            "--grid", str(GRID_PATH),
+                            "--profile", "evo2-zen5-16c-smt-off",
+                            "--binary", str(stub),
+                            "--widths", "1",
+                            "--groups", "skinny-m",
+                            "--orders", "f",
+                            "--sets", "1",
+                            "--samples", "1",
+                            "--prime-ms", "0",
+                            "--allow-host-mismatch",
+                            "--allow-boost",
+                            "--out", str(run_dir),
+                        ]
+                    ),
+                    root=fake_root,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(executed), 1)
+            cmd = executed[0]
+            # The marker wrapper is the command `pinned.sh` runs, not something outside it: a
+            # wrapper around the whole pinned invocation would write `start_marker` before the gate.
+            self.assertEqual(cmd[:2], ["bash", str(fake_root / "benchmarks" / "scripts" / "pinned.sh")])
+            guard = cmd.index("--")
+            self.assertEqual(cmd[guard + 1], "sh", cmd)
+            self.assertIn(".freq-start-1T-rep0", " ".join(cmd[guard + 1 :]))
+            # Sampling happened, and only after the gate had passed (no idle-reading sample).
+            self.assertGreaterEqual(len(seen), 1, seen)
+            self.assertTrue(all(gate for _now, gate in seen), seen)
+            manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(manifest["frequency"]["ok"], manifest["frequency"])
+
 
 if __name__ == "__main__":
     unittest.main()

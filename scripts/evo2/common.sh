@@ -35,6 +35,7 @@
 #   EVO2_PROFILE          hardware profile override (default: inferred from online CPUs / SMT)
 #   EVO2_TIME_LIMIT       walltime override checked against perf's 30-minute ceiling
 #   EVO2_DISABLE_SQUEUE   set to 1 in offline tests to avoid invoking squeue
+#   EVO2_OUTPUT_ROOT      optional output root (e.g. /bench-ram); mirrors run dir to <root>/<job id>/data/results/...
 #   EVO2_RECORDER_TASKSET optional CPU list to pin the recorder (smoke observer pin)
 
 EVO2_PERF_MAX_WALLTIME_SEC=1800
@@ -353,7 +354,7 @@ evo2_check_host_cpu() {
     local root=${1%/}
     local cpuinfo="$root/proc/cpuinfo"
     [[ -r "$cpuinfo" ]] || evo2_die "cannot read $cpuinfo to verify host CPU"
-    if ! grep -Eqi "$EVO2_EXPECTED_CPU_REGEX" "$cpuinfo"; then
+    if ! grep -Eiq "$EVO2_EXPECTED_CPU_REGEX" "$cpuinfo"; then
         local seen
         seen=$(grep -m1 '^model name' "$cpuinfo" 2>/dev/null || echo "<none>")
         evo2_die "this host is not evo2 (expected 'Ryzen AI MAX+ 395' in $cpuinfo; saw: $seen)"
@@ -627,9 +628,14 @@ evo2_run_job() {
 
     # Log the sourced common.sh path and every effective override/test hook on line 1 so any
     # non-default setting is always visible in the job log (pass or fail).
-    echo "evo2 job init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_SCRIPTS_DIR=${EVO2_SCRIPTS_DIR:-<unset>} EVO2_HOST_ROOT=$host_root EVO2_IDLE_CPUS_SCRIPT=${EVO2_IDLE_CPUS_SCRIPT:-<default>} EVO2_IDLE_RETRIES=${EVO2_IDLE_RETRIES:-<default>} EVO2_PROFILE=${EVO2_PROFILE:-<auto>} EVO2_TIME_LIMIT=${EVO2_TIME_LIMIT:-<unset>} EVO2_DISABLE_SQUEUE=${EVO2_DISABLE_SQUEUE:-0} EVO2_PYTHON=$python_bin EVO2_BUILD_TIMEOUT=${EVO2_BUILD_TIMEOUT:-<default>} EVO2_CHECKOUT=${EVO2_CHECKOUT:-<auto>} EVO2_WORK_ROOT=${EVO2_WORK_ROOT:-<unset>} EVO2_EVIDENCE_ROOT=${EVO2_EVIDENCE_ROOT:-<default>} EVO2_FORK_CHECKOUT=${EVO2_FORK_CHECKOUT:-<default>} EVO2_UPSTREAM_CHECKOUT=${EVO2_UPSTREAM_CHECKOUT:-<default>} EVO2_RECORDER_TASKSET=${EVO2_RECORDER_TASKSET:-<unset>}"
+    echo "evo2 job init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_SCRIPTS_DIR=${EVO2_SCRIPTS_DIR:-<unset>} EVO2_HOST_ROOT=$host_root EVO2_IDLE_CPUS_SCRIPT=${EVO2_IDLE_CPUS_SCRIPT:-<default>} EVO2_IDLE_RETRIES=${EVO2_IDLE_RETRIES:-<default>} EVO2_PROFILE=${EVO2_PROFILE:-<auto>} EVO2_TIME_LIMIT=${EVO2_TIME_LIMIT:-<unset>} EVO2_DISABLE_SQUEUE=${EVO2_DISABLE_SQUEUE:-0} EVO2_PYTHON=$python_bin EVO2_BUILD_TIMEOUT=${EVO2_BUILD_TIMEOUT:-<default>} EVO2_CHECKOUT=${EVO2_CHECKOUT:-<auto>} EVO2_WORK_ROOT=${EVO2_WORK_ROOT:-<unset>} EVO2_EVIDENCE_ROOT=${EVO2_EVIDENCE_ROOT:-<default>} EVO2_OUTPUT_ROOT=${EVO2_OUTPUT_ROOT:-<unset>} EVO2_FORK_CHECKOUT=${EVO2_FORK_CHECKOUT:-<default>} EVO2_UPSTREAM_CHECKOUT=${EVO2_UPSTREAM_CHECKOUT:-<default>} EVO2_RECORDER_TASKSET=${EVO2_RECORDER_TASKSET:-<unset>}"
 
     echo "evo2 walltime estimate: ${EVO2_WALLTIME_ESTIMATE:-<not supplied>}"
+
+    # Non-login Slurm shells on evo2 may omit ~/.cargo/bin from PATH.
+    if ! command -v cargo >/dev/null 2>&1 && [[ -d "$HOME/.cargo/bin" ]]; then
+        export PATH="$HOME/.cargo/bin:$PATH"
+    fi
 
     # 1. Fail-closed preflight checks before touching build or recorder.
     evo2_parse_args "$mode" "$@"
@@ -676,7 +682,13 @@ evo2_run_job() {
     evo2_idle_gate "$checkout" "$allocated_cpus" "$python_bin"
 
     # 3. Per-job evidence directory (#192 allocated-chain evidence).
-    export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-${EVO2_EVIDENCE_ROOT:-$checkout/failed-evidence}/$SLURM_JOB_ID}"
+    local default_evidence_root="${EVO2_EVIDENCE_ROOT:-$checkout/failed-evidence}"
+    if [[ -z "${EVO2_EVIDENCE_ROOT:-}" && -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
+        default_evidence_root="${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/failed-evidence"
+        export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$default_evidence_root}"
+    else
+        export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$default_evidence_root/$SLURM_JOB_ID}"
+    fi
     mkdir -p "$PINNED_EVIDENCE_DIR" || evo2_die "cannot create PINNED_EVIDENCE_DIR=$PINNED_EVIDENCE_DIR"
 
     # 4. Build parallelism derived from nproc of the allocation (never hardcoded 112).
@@ -766,14 +778,34 @@ evo2_run_job() {
         record_args+=("${EVO2_EXTRA_ARGS[@]}")
     fi
 
-    local t0 rc=0
+    local t0 rc=0 marker=""
     local -a recorder_prefix=()
     if [[ -n "${EVO2_RECORDER_TASKSET:-}" ]]; then
         recorder_prefix=(taskset -c "$EVO2_RECORDER_TASKSET")
     fi
     t0=$(date +%s)
+    if [[ -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
+        mkdir -p "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID" || evo2_die "cannot create ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
+        marker=$(mktemp "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/.start-marker.XXXXXX")
+    fi
     ${recorder_prefix[@]+"${recorder_prefix[@]}"} "$python_bin" "$checkout/scripts/record_run.py" "${record_args[@]}" || rc=$?
     echo "record_run: rc=$rc wall=$(( $(date +%s) - t0 ))s"
+
+    # Mirror newly created run directories into $EVO2_OUTPUT_ROOT/$SLURM_JOB_ID/data/results/...
+    if [[ -n "${EVO2_OUTPUT_ROOT:-}" && -n "$marker" ]]; then
+        local suite_dir="$checkout/data/results/$profile/$EVO2_SUITE"
+        if [[ -d "$suite_dir" ]]; then
+            local dest_suite="${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/data/results/$profile/$EVO2_SUITE"
+            local rdir
+            while IFS= read -r rdir; do
+                [[ -n "$rdir" ]] || continue
+                mkdir -p "$dest_suite"
+                cp -a "$rdir" "$dest_suite/"
+                echo "evo2 output copied: $dest_suite/$(basename "$rdir")"
+            done < <(find "$suite_dir" -mindepth 1 -maxdepth 1 -type d -newer "$marker" | sort)
+        fi
+        rm -f "$marker"
+    fi
 
     # 8. Post-measurement verification of boost, scaling_max_freq, and scaling_governor.
     # If power drifted during record_run.py, any run directory already written under data/results/
@@ -781,6 +813,98 @@ evo2_run_job() {
     if ! (evo2_check_power_state "$host_root" "post"); then
         echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); discard any run directory written under $checkout/data/results/ before committing or publishing" >&2
         exit 2
+    fi
+
+    exit "$rc"
+}
+
+# Stage 1 tuning-harness Slurm runner (colmat-benchmark#152): reuses the same fail-closed
+# Slurm/host/power/idle/allocated-placement gates as evo2_run_job and writes output to
+# ${EVO2_OUTPUT_ROOT:-/bench-ram}/$SLURM_JOB_ID/tuning/<grid-id> (or --out override).
+evo2_run_tune_job() {
+    local host_root=${EVO2_HOST_ROOT:-/}
+    local python_bin=${EVO2_PYTHON:-python3}
+    local grid_arg=${1:-benchmarks/tuning/gemm-f64.yaml}
+    if [[ $# -gt 0 ]]; then
+        shift
+    fi
+
+    echo "evo2 tune init: common_sh=${EVO2_COMMON_SH:-${BASH_SOURCE[0]}} EVO2_HOST_ROOT=$host_root EVO2_PYTHON=$python_bin EVO2_OUTPUT_ROOT=${EVO2_OUTPUT_ROOT:-/bench-ram} grid=$grid_arg"
+
+    if ! command -v cargo >/dev/null 2>&1 && [[ -d "$HOME/.cargo/bin" ]]; then
+        export PATH="$HOME/.cargo/bin:$PATH"
+    fi
+
+    evo2_check_slurm_and_partition "bench" ""
+    evo2_check_forbidden_overrides
+    evo2_check_host_cpu "$host_root"
+    evo2_check_power_state "$host_root" "pre"
+
+    local profile
+    profile=$(evo2_detect_profile "$host_root")
+    local allocated_cpus
+    allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
+
+    local checkout=${EVO2_CHECKOUT:-$PWD}
+    [[ -f "$checkout/scripts/tune_sweep.py" ]] || evo2_die "checkout $checkout is missing scripts/tune_sweep.py"
+    checkout=$(cd "$checkout" && pwd -P)
+    cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
+
+    local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
+    local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}
+    [[ -d "$fork_checkout" ]] || evo2_die "fork checkout not found: $fork_checkout"
+    [[ -d "$upstream_checkout" ]] || evo2_die "upstream checkout not found: $upstream_checkout"
+
+    # Placement comes from the profile (benchmarks/profiles.yaml), never a copy in the wrapper.
+    evo2_resolve_placement "$checkout" "$profile" "$python_bin"
+
+    export PINNED_RETRIES=${PINNED_RETRIES:-8}
+    export PINNED_WAIT=${PINNED_WAIT:-30}
+    evo2_idle_gate "$checkout" "$allocated_cpus" "$python_bin"
+
+    local out_root=${EVO2_OUTPUT_ROOT:-/bench-ram}
+    local job_out="${out_root%/}/$SLURM_JOB_ID"
+    local tune_out="$job_out/tuning/gemm-f64"
+    export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$job_out/failed-evidence}"
+    mkdir -p "$tune_out" "$PINNED_EVIDENCE_DIR" || evo2_die "cannot create output directories under $job_out"
+
+    local nproc_val
+    nproc_val=$(evo2_trim "$(nproc)")
+    export CARGO_BUILD_JOBS="$nproc_val"
+
+    local bvar
+    for bvar in BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \
+                FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES RUSTFLAGS CARGO_ENCODED_RUSTFLAGS; do
+        unset "$bvar" 2>/dev/null || true
+    done
+
+    echo "job=$SLURM_JOB_ID mode=tune partition=${SLURM_JOB_PARTITION:-unset} profile=$profile allocated_cpus=$allocated_cpus placement=$PINNED_PLACEMENT checkout=$checkout out=$tune_out CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
+
+    local -a sweep_args=(
+        --grid "$grid_arg"
+        --profile "$profile"
+        --checkout "$fork_checkout"
+        --upstream "$upstream_checkout"
+        --out "$tune_out"
+    )
+    if [[ $# -gt 0 ]]; then
+        sweep_args+=("$@")
+    fi
+
+    evo2_check_power_state "$host_root" "pre-record"
+    local t0 rc=0
+    t0=$(date +%s)
+    "$python_bin" "$checkout/scripts/tune_sweep.py" "${sweep_args[@]}" || rc=$?
+    echo "tune_sweep: rc=$rc wall=$(( $(date +%s) - t0 ))s out=$tune_out"
+
+    if ! (evo2_check_power_state "$host_root" "post"); then
+        echo "ERROR: post-measurement power drift detected after tune_sweep.py (job=$SLURM_JOB_ID); discard $tune_out" >&2
+        exit 2
+    fi
+
+    if [[ $rc -eq 0 ]]; then
+        "$python_bin" "$checkout/scripts/tune_analyze.py" "$tune_out" --json "$tune_out/analysis.json" > "$tune_out/analysis.txt"
+        echo "tune_analyze: wrote $tune_out/analysis.txt and $tune_out/analysis.json"
     fi
 
     exit "$rc"

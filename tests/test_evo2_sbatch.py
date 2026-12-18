@@ -128,7 +128,7 @@ def make_fake_checkout(
         # to a different value, or drop it so the descriptor-default (`allocated`) applies.
         profiles = checkout / "benchmarks" / "profiles.yaml"
         text = profiles.read_text()
-        old = "    placement: declared\n"
+        old = "    placement: allocated\n"
         assert old in text, "profiles.yaml no longer declares evo2-zen5-16c-smt-off inline"
         profiles.write_text(text.replace(old, f"    placement: {placement}\n" if placement else "", 1))
 
@@ -784,7 +784,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 res, state, _ = self._run_sbatch(script, args, env_overrides=ov, **kw)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 rec = json.loads((state / "record.json").read_text())
-                self.assertEqual(rec["PINNED_PLACEMENT"], "declared")
+                self.assertEqual(rec["PINNED_PLACEMENT"], "allocated")
                 self.assertEqual(rec["PINNED_RETRIES"], "3")
 
     def test_perf_reads_the_time_limit_from_the_scheduler_job_record(self):
@@ -892,27 +892,28 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertTrue((state / "record.json").exists())
 
     def test_ambient_pinned_placement_contradicting_the_profile_is_refused(self):
-        # `evo2-zen5-16c-smt-off` declares `placement: declared`; the wrapper reads that value and
-        # refuses an ambient one that disagrees, exactly as record_run.apply_placement does.
+        # `evo2-zen5-16c-smt-off` declares `placement: allocated` (#246); the wrapper reads that
+        # value and refuses an ambient one that disagrees, exactly as record_run.apply_placement
+        # does.
         for script in (RUN_SBATCH, PERF_SBATCH):
             with self.subTest(script=script.name):
                 res, state, _ = self._run_sbatch(
-                    script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "allocated"}
-                )
-                self.assertEqual(res.returncode, 2, res.stderr)
-                self.assertIn("PINNED_PLACEMENT=allocated is refused", res.stderr)
-                self.assertIn("declares placement: declared", res.stderr)
-                self.assertFalse((state / "build.json").exists())
-
-            with self.subTest(script=script.name, ambient="declared"):
-                res, state, _ = self._run_sbatch(
                     script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "declared"}
                 )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("PINNED_PLACEMENT=declared is refused", res.stderr)
+                self.assertIn("declares placement: allocated", res.stderr)
+                self.assertFalse((state / "build.json").exists())
+
+            with self.subTest(script=script.name, ambient="allocated"):
+                res, state, _ = self._run_sbatch(
+                    script, ["small", "mkl"], env_overrides={"PINNED_PLACEMENT": "allocated"}
+                )
                 self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertIn("evo2 placement: profile=evo2-zen5-16c-smt-off placement=declared",
+                self.assertIn("evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated",
                               res.stdout)
                 self.assertEqual(json.loads((state / "record.json").read_text())["PINNED_PLACEMENT"],
-                                 "declared")
+                                 "allocated")
 
     def test_allocated_or_defaulted_placement_refuses_an_ambient_declared(self):
         # The same refusal for the `allocated` branch: an explicit `placement: allocated` and an
@@ -1044,13 +1045,13 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         build = json.loads((state / "build.json").read_text())
         self.assertEqual(build["CARGO_BUILD_JOBS"], "16")
         self.assertEqual(build["BENCH_VENDOR"], "mkl")
-        self.assertEqual(build["PINNED_PLACEMENT"], "declared")
+        self.assertEqual(build["PINNED_PLACEMENT"], "allocated")
         self.assertTrue(build["PINNED_EVIDENCE_DIR"].endswith("/4242"))
         self.assertTrue(Path(build["PINNED_EVIDENCE_DIR"]).is_dir())
         self.assertEqual(Path(build["cwd"]).resolve(), checkout.resolve())
 
         rec = json.loads((state / "record.json").read_text())
-        self.assertEqual(rec["PINNED_PLACEMENT"], "declared")
+        self.assertEqual(rec["PINNED_PLACEMENT"], "allocated")
         self.assertEqual(rec["PINNED_RETRIES"], "8")
         self.assertEqual(rec["argv"][:4], ["evo2-zen5-16c-smt-off", "colmat-kernels", "--vendor", "mkl"])
         self.assertIn("--reps", rec["argv"])

@@ -29,10 +29,14 @@ import os
 import pathlib
 import platform
 import shlex
+import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from typing import Any
 
 import yaml
@@ -60,6 +64,15 @@ SUPPORTED_CORRECTNESS_REFERENCES = ("naive_f64_gemm",)
 SUPPORTED_TOLERANCE_FORMULAS = ("tol * max(m, n, k) * max(frob(c_ref), 1.0)",)
 SUPPORTED_ON_FAILURE = ("drop_candidate_from_cell",)
 UNKNOWN_REVISION = "unknown"
+
+DEFAULT_FREQ_INTERVAL_S = 0.05
+DEFAULT_FREQ_SETTLE_S = 0.05
+DEFAULT_FREQ_POLL_S = 0.005
+FREQ_SAMPLING_RULE = (
+    "minimum scaling_cur_freq over observed_cpus (Cpus_allowed_list of tune_gemm) "
+    "during active cell execution (after pre-idle gate and 50ms settle, before cell exit "
+    "and post-idle gate; interval=0.05s)"
+)
 
 
 class GridError(ValueError):
@@ -691,6 +704,15 @@ def validate_sample_record(rec: dict[str, Any]) -> list[str]:
     res = rec.get("residual")
     if isinstance(res, bool) or not isinstance(res, (int, float)) or not math.isfinite(float(res)) or res < 0:
         errors.append(f"residual must be a finite non-negative number, got {res!r}")
+    for fkey in ("freq_khz_min", "freq_khz_median", "freq_khz_mean"):
+        if fkey in rec and rec[fkey] is not None:
+            fv = rec[fkey]
+            if isinstance(fv, bool) or not isinstance(fv, (int, float)) or not math.isfinite(float(fv)) or float(fv) <= 0:
+                errors.append(f"{fkey!r} must be null or a positive finite number, got {fv!r}")
+    if "temp_max_c" in rec and rec["temp_max_c"] is not None:
+        tv = rec["temp_max_c"]
+        if isinstance(tv, bool) or not isinstance(tv, (int, float)) or not math.isfinite(float(tv)):
+            errors.append(f"'temp_max_c' must be null or a finite number, got {tv!r}")
     return errors
 
 
@@ -862,6 +884,16 @@ def validate_run_dir(run_dir: pathlib.Path, *, check_git: bool = False, root: pa
         colmat_info = (manifest.get("revisions") or {}).get("colmat") or {}
         if colmat_info.get("commit"):
             validate_run.check_commit("library", colmat_info, errors)
+    freq = manifest.get("frequency")
+    if isinstance(freq, dict):
+        rows = freq.get("rows")
+        if isinstance(rows, dict):
+            for wkey, frow in rows.items():
+                if not isinstance(frow, dict):
+                    continue
+                for sfile in frow.get("samples") or []:
+                    if not (run_dir / sfile).exists():
+                        errors.append(f"frequency sidecar {sfile!r} for {wkey}T not in {run_dir}")
     return errors
 
 
@@ -919,6 +951,25 @@ def _collect_host_record() -> dict[str, Any]:
     return record
 
 
+def _freq_values(samples: list[dict[str, Any]]) -> list[int]:
+    return [
+        value
+        for sample in samples
+        for value in (sample.get("freq_khz") or {}).values()
+        if value is not None
+    ]
+
+
+def _summarise_frequency(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    from campaign_toolkit import frequency
+
+    stats = frequency.summarise(samples)
+    vals = _freq_values(samples)
+    if vals and isinstance(stats.get("freq_khz"), dict):
+        stats["freq_khz"]["median"] = round(statistics.median(vals), 3)
+    return stats
+
+
 def _parse_affinity_file(path: pathlib.Path) -> dict[str, str]:
     info: dict[str, str] = {}
     if not path.exists():
@@ -928,6 +979,180 @@ def _parse_affinity_file(path: pathlib.Path) -> dict[str, str]:
             k, v = line.split(":", 1)
             info[k.strip()] = v.strip()
     return info
+
+
+def _parse_observed_cpu_ids(path: pathlib.Path, fallback: list[int]) -> tuple[list[int], bool]:
+    """Parse `observed_cpus` from a complete `affinity-*.txt` sidecar, or fall back."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return list(fallback), False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("observed_cpus:") and line.endswith("\n"):
+            raw = line.split(":", 1)[1].strip()
+            if not raw or raw.lower() == "unavailable":
+                return list(fallback), True
+            try:
+                parsed = cpu_sets.parse_cpu_list(raw)
+            except (ValueError, SystemExit):
+                return list(fallback), True
+            return (parsed if parsed else list(fallback)), True
+    return list(fallback), False
+
+
+def _wrap_active_window_cmd(
+    inner_cmd: list[str],
+    start_marker: pathlib.Path,
+    end_marker: pathlib.Path,
+    affinity_file: pathlib.Path,
+) -> list[str]:
+    """Bracket `inner_cmd` with lightweight shell markers so frequency sampling runs only during
+    active cell execution (inside `srun`/`taskset`, excluding `pinned.sh`'s pre/post idle gates).
+    """
+    return [
+        "sh",
+        "-c",
+        'start="$1"; end="$2"; aff="$3"; shift 3; rm -f "$start" "$aff" "$end"; : > "$start"; "$@"; rc=$?; : > "$end"; exit "$rc"',
+        "_",
+        str(start_marker),
+        str(end_marker),
+        str(affinity_file),
+        *inner_cmd,
+    ]
+
+
+class ActiveCellFrequencySampler:
+    """Sample `scaling_cur_freq` and hwmon temps strictly while the cell process is active.
+
+    Unlike `campaign_toolkit.frequency.Sampler` (which takes sample 0 immediately before
+    `pinned.sh`'s pre-run idle gate at a 10 s interval), this sampler stays pinned to the
+    row's observer CPUs, waits for the active-cell `start_marker` and `tune_gemm`'s
+    `affinity_file` (`observed_cpus`), settles briefly past Linux's `aperf_mperf` idle window,
+    samples only the CPUs the cell actually runs on, and stops immediately on `end_marker`
+    before `srun` teardown and `pinned.sh`'s post-run idle gate. Retried attempts reset
+    `samples` so only the final accepted attempt is kept.
+    """
+
+    def __init__(
+        self,
+        fallback_cpus: list[int],
+        *,
+        observer: list[int] | tuple[int, ...] = (),
+        start_marker: pathlib.Path,
+        end_marker: pathlib.Path,
+        affinity_file: pathlib.Path,
+        interval: float = DEFAULT_FREQ_INTERVAL_S,
+        settle_s: float = DEFAULT_FREQ_SETTLE_S,
+        poll_s: float = DEFAULT_FREQ_POLL_S,
+        root: str | pathlib.Path | None = None,
+        clock: Any = time.time,
+        sample_fn: Any = None,
+    ) -> None:
+        self.fallback_cpus = tuple(sorted(fallback_cpus))
+        self.sampled_cpus: tuple[int, ...] = self.fallback_cpus
+        self.observer = tuple(sorted(observer or ()))
+        self.start_marker = pathlib.Path(start_marker)
+        self.end_marker = pathlib.Path(end_marker)
+        self.affinity_file = pathlib.Path(affinity_file)
+        self.interval = float(interval)
+        self.settle_s = float(settle_s)
+        self.poll_s = float(poll_s)
+        self.root = root
+        self.clock = clock
+        self._sample_fn = sample_fn
+        self.samples: list[dict[str, Any]] = []
+        self.pin_error: str | None = None
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._lock = threading.Lock()
+        self._closed = False
+        self._thread: threading.Thread | None = None
+
+    def _pin_thread(self) -> None:
+        if not self.observer:
+            return
+        try:
+            os.sched_setaffinity(0, set(self.observer))
+        except (AttributeError, OSError) as exc:
+            self.pin_error = str(exc)
+
+    def _sleep_while_active(self, duration: float) -> bool:
+        """Sleep up to `duration` seconds, returning False if stopped or `end_marker` appeared."""
+        if duration <= 0:
+            return not self._stop.is_set() and not self.end_marker.exists()
+        deadline = time.monotonic() + duration
+        while not self._stop.is_set():
+            if self.end_marker.exists():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return not self.end_marker.exists()
+            self._stop.wait(min(remaining, self.poll_s))
+        return False
+
+    def _run(self) -> None:
+        from campaign_toolkit import frequency
+
+        sample_fn = self._sample_fn or frequency.sample_once
+        self._pin_thread()
+        self._ready.set()
+
+        while not self._stop.is_set():
+            # Wait for a fresh active cell (start_marker present, end_marker absent, affinity written).
+            if not self.start_marker.exists() or self.end_marker.exists():
+                self._stop.wait(self.poll_s)
+                continue
+            cpus, ready = _parse_observed_cpu_ids(self.affinity_file, list(self.fallback_cpus))
+            if not ready:
+                self._stop.wait(self.poll_s)
+                continue
+
+            active_cpus = tuple(sorted(cpus))
+            with self._lock:
+                if self._closed:
+                    return
+                self.samples = []
+                self.sampled_cpus = active_cpus
+
+            if not self._sleep_while_active(self.settle_s):
+                # Cell exited during settle; wait for any retry to clear end_marker.
+                while not self._stop.is_set() and self.end_marker.exists():
+                    self._stop.wait(self.poll_s)
+                continue
+
+            while not self._stop.is_set() and not self.end_marker.exists() and self.start_marker.exists():
+                sample = sample_fn(self.root, active_cpus, self.clock())
+                # Re-check end_marker after the sysfs read so a sample racing with cell exit is dropped.
+                if self.end_marker.exists() or not self.start_marker.exists():
+                    break
+                with self._lock:
+                    if not self._closed:
+                        self.samples.append(sample)
+                if not self._sleep_while_active(self.interval):
+                    break
+
+            # Stay idle during pinned.sh's post-run idle check until stop() or a retry clears end_marker.
+            while not self._stop.is_set() and self.end_marker.exists():
+                self._stop.wait(self.poll_s)
+
+    def start(self) -> ActiveCellFrequencySampler:
+        if self.fallback_cpus and self._thread is None:
+            self._thread = threading.Thread(
+                target=self._run, name="tune-active-frequency", daemon=True
+            )
+            self._thread.start()
+            self._ready.wait(timeout=5.0)
+        return self
+
+    def stop(self) -> ActiveCellFrequencySampler:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(1.0, min(self.interval * 4.0 + 1.0, 30.0)))
+            if not self._thread.is_alive():
+                self._thread = None
+        with self._lock:
+            self._closed = True
+        return self
 
 
 def build_tune_binary(
@@ -1051,7 +1276,15 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
 
         record_run.require_host(profile_obj)
 
-    from campaign_toolkit import hostinfo
+    from campaign_toolkit import frequency, hostinfo
+
+    if effective_placement == "allocated":
+        if not (os.environ.get("SLURM_JOB_ID") and shutil.which("srun")):
+            raise SystemExit(
+                f"ERROR: profile {profile_name!r} has placement: allocated, which launches each "
+                "width pass with srun inside a Slurm job; SLURM_JOB_ID or srun is missing here. "
+                "Run inside a Slurm allocation or pass --unpinned for local smoke testing."
+            )
 
     boost = hostinfo.boost_decision(host_record.get("power"))
     if boost["disabled"] is False and not args.allow_boost:
@@ -1115,6 +1348,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
     env = _clean_measured_env(root, effective_placement, args.pinned_idle_seconds)
 
     observed_affinity: dict[str, dict[str, str]] = {}
+    frequency_rows: dict[str, dict[str, Any]] = {}
+    sampling_interval: float | None = None
     cells_by_width: dict[int, list[dict[str, Any]]] = {}
     for cell in cells:
         cells_by_width.setdefault(cell["width_requested"], []).append(cell)
@@ -1133,6 +1368,8 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             ]
             cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             affinity_file = out_dir / f"affinity-{width}T-rep{rep}.txt"
+            freq_file = out_dir / f"freq-{width}T-rep{rep}.csv"
+            prior_sample_lines = len(samples_path.read_text(encoding="utf-8").splitlines())
 
             inner_cmd = [
                 build_info["path"],
@@ -1176,13 +1413,40 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             ]
 
             guard_log = out_dir / f"guard-{width}T-rep{rep}.log"
+            start_marker = out_dir / f".freq-start-{width}T-rep{rep}"
+            end_marker = out_dir / f".freq-end-{width}T-rep{rep}"
+            for marker in (affinity_file, start_marker, end_marker):
+                marker.unlink(missing_ok=True)
+            cpus_spec = resolved_cpu_sets[str(width)]["measured"]
+            obs_spec = resolved_cpu_sets[str(width)]["observer"]
+            measured_cpu_ids = cpu_sets.parse_cpu_list(cpus_spec)
+            observer_cpu_ids = cpu_sets.parse_cpu_list(obs_spec) if obs_spec else []
+            wrapped_inner_cmd = _wrap_active_window_cmd(
+                inner_cmd, start_marker, end_marker, affinity_file
+            )
             if args.unpinned:
-                cmd = inner_cmd
+                cmd = wrapped_inner_cmd
             else:
-                cpus = resolved_cpu_sets[str(width)]["measured"]
-                cmd = ["bash", str(pinned_sh), cpus, "--", *inner_cmd]
+                cmd = ["bash", str(pinned_sh), cpus_spec, "--", *wrapped_inner_cmd]
 
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            sampler = ActiveCellFrequencySampler(
+                measured_cpu_ids,
+                observer=observer_cpu_ids if not args.unpinned else (),
+                start_marker=start_marker,
+                end_marker=end_marker,
+                affinity_file=affinity_file,
+            )
+            sampling_interval = sampler.interval
+            try:
+                sampler.start()
+                proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            finally:
+                sampler.stop()
+                start_marker.unlink(missing_ok=True)
+                end_marker.unlink(missing_ok=True)
+            frequency.write_samples(freq_file, sampler.samples)
+            cell_freq = _summarise_frequency(sampler.samples)
+
             guard_log.write_text(proc.stderr, encoding="utf-8")
             cells_file.unlink(missing_ok=True)
             if proc.returncode != 0:
@@ -1192,6 +1456,97 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                 )
             if str(width) not in observed_affinity:
                 observed_affinity[str(width)] = _parse_affinity_file(affinity_file)
+
+            # Annotate every JSONL sample row written in this (width, rep) pass with its
+            # sampled CPU frequency and temperature so every row carries frequency evidence.
+            all_lines = samples_path.read_text(encoding="utf-8").splitlines()
+            if len(all_lines) > prior_sample_lines:
+                freq_min = cell_freq["freq_khz"]["min"] if cell_freq.get("freq_khz") else None
+                freq_median = cell_freq["freq_khz"].get("median") if cell_freq.get("freq_khz") else None
+                freq_mean = cell_freq["freq_khz"]["mean"] if cell_freq.get("freq_khz") else None
+                temp_max = cell_freq.get("temp_max_c")
+                updated_lines = list(all_lines[:prior_sample_lines])
+                for raw_line in all_lines[prior_sample_lines:]:
+                    if not raw_line.strip():
+                        continue
+                    rec = json.loads(raw_line)
+                    rec["freq_khz_min"] = freq_min
+                    rec["freq_khz_median"] = freq_median
+                    rec["freq_khz_mean"] = freq_mean
+                    rec["temp_max_c"] = temp_max
+                    updated_lines.append(json.dumps(rec, separators=(",", ":")))
+                samples_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+
+            frow = frequency_rows.setdefault(
+                str(width),
+                {
+                    "cpus": cpus_spec,
+                    "declared_cpus": cpus_spec,
+                    "observer_cpus": obs_spec or None,
+                    "observer_source": resolved_cpu_sets[str(width)]["source"],
+                    "unobserved": (not obs_spec) or bool(args.unpinned),
+                    "min_freq_khz": profile_obj.get("min_freq_khz"),
+                    "samples": [],
+                    "cells": 0,
+                    "_samples": [],
+                    "_sampled_cpus": set(),
+                    "_passes": [],
+                },
+            )
+            frow["cells"] += 1
+            frow["samples"].append(freq_file.name)
+            frow["_samples"].extend(sampler.samples)
+            frow["_sampled_cpus"].update(sampler.sampled_cpus)
+            frow["_passes"].append(
+                (
+                    rep,
+                    freq_file.name,
+                    [f"{c['m']}x{c['n']}x{c['k']}:{c['order']}" for c in width_cells],
+                    list(sampler.samples),
+                )
+            )
+
+    frequency_record: dict[str, Any] | None = None
+    if sampling_interval is not None and frequency_rows:
+        freq_summary_rows: dict[str, Any] = {}
+        for wkey, frow in frequency_rows.items():
+            raw_samples = frow.pop("_samples")
+            sampled_cpu_set = sorted(frow.pop("_sampled_cpus"))
+            passes = frow.pop("_passes")
+            if sampled_cpu_set:
+                frow["cpus"] = cpu_sets.fmt_cpu_list(sampled_cpu_set)
+            stats = _summarise_frequency(raw_samples)
+            frow.update(stats)
+            floor = None if args.unpinned else frow["min_freq_khz"]
+            frow["status"], frow["problems"] = frequency.guard(floor, stats, cells=frow["cells"])
+            below_entries: list[dict[str, Any]] = []
+            if floor is not None:
+                for p_rep, p_file, p_cells, p_samples in passes:
+                    p_vals = _freq_values(p_samples)
+                    p_below = [v for v in p_vals if v < floor]
+                    if p_below:
+                        below_entries.append(
+                            {
+                                "rep": p_rep,
+                                "file": p_file,
+                                "min_freq_khz": min(p_vals),
+                                "median_freq_khz": round(statistics.median(p_vals), 3),
+                                "samples_below": len(p_below),
+                                "sample_count": len(p_vals),
+                                "cells": p_cells,
+                            }
+                        )
+            frow["below_floor"] = below_entries
+            frow["below_floor_count"] = sum(e["samples_below"] for e in below_entries)
+            freq_summary_rows[wkey] = frow
+        frequency_record = {
+            "interval_s": sampling_interval,
+            "settle_s": DEFAULT_FREQ_SETTLE_S,
+            "sampling_rule": FREQ_SAMPLING_RULE,
+            "source": frequency.SOURCE,
+            "ok": all(not r["problems"] for r in freq_summary_rows.values()),
+            "rows": freq_summary_rows,
+        }
 
     dropped_records = [
         json.loads(line)
@@ -1234,6 +1589,7 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
         "placement": effective_placement,
         "cpu_sets": resolved_cpu_sets,
         "observed_affinity": observed_affinity,
+        **({"frequency": frequency_record} if frequency_record is not None else {}),
         "host": host_record,
         "boost_decision": boost,
         "toolchain": {
@@ -1304,6 +1660,23 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
     if dropped_records:
         print(
             f"WARNING: {len(dropped_records)} candidate drop event(s) recorded in {dropped_path}",
+            file=sys.stderr,
+        )
+    if frequency_record is not None and not frequency_record["ok"]:
+        parts = []
+        for w, row in frequency_record["rows"].items():
+            if not row.get("problems"):
+                continue
+            fk = row.get("freq_khz") or {}
+            reps = [b["rep"] for b in (row.get("below_floor") or [])]
+            parts.append(
+                f"{w}T(status={row.get('status')}, min={fk.get('min')} kHz, "
+                f"median={fk.get('median')} kHz, floor={row.get('min_freq_khz')} kHz, "
+                f"below_reps={reps}, below_samples={row.get('below_floor_count', 0)})"
+            )
+        print(
+            "WARNING: measured CPUs fell below recorded min_freq_khz (recorded in manifest, not failing job): "
+            + "; ".join(parts),
             file=sys.stderr,
         )
     return 0
