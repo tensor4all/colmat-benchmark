@@ -10,6 +10,8 @@ Tracked, revision-labelled result page for the `#152` Stage 1 sweep data recorde
 
 Raw `samples.jsonl` remain on `evo2` at `~/work/cb-262-2026-12-16/<job>/tuning/gemm-f64/`. This directory carries the per-job `manifest.json`, `analysis.json`, `analysis.txt`, `dropped.jsonl`, per-rep `freq-*.csv`, the job logs and `scontrol` records, plus `cells.csv` (per-cell timing), `passes.csv` (per-`(width, rep)` frequency pass aggregates) and `REPORT.md`. `python3 scripts/tune_report.py data/tuning/gemm-f64/2026-12-16 --check` verifies and `--write` regenerates `cells.csv`, `passes.csv` and the marked tables below from the committed evidence.
 
+This is historical evidence, not a measurement of the current PR head. Job 59's failed run is not used here. The tracked frequency sidecars summarize passes, not individual cells, and this report does not cover the six allocated cells from #246. Fresh, revision-labelled measurements with per-cell frequency and temperature are still required.
+
 ## Jobs and per-width frequency floor
 
 Each job ran one thread width. The frequency columns are the manifest's per-width pass aggregate over that job's `(width, rep)` `freq-<W>T-rep<R>.csv` sidecars (all reps and every cell timed in the job), not a per-cell value; exact per-rep rows are in the pass table below and `passes.csv`. `Samples` is the job's timing sample count.

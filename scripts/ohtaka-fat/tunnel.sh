@@ -1,4 +1,6 @@
 #!/bin/bash
+# LEGACY / UNUSED: superseded by scripts/ohtaka/campaign/common.sh (ohk_init/ohk_prepare handle the
+# no-DNS case by preparing the checkout on the login node instead of tunnelling from the job).
 # Sourced inside a job. Compute nodes have no DNS and the recorder fetches every recorded source commit
 # from GitHub before it builds or times (require_commits_on_remote). Opens a SOCKS proxy through our own
 # login session (key restricted to port forwarding) and hands it to git only. As in #143, but pinned to the

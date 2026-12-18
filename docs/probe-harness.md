@@ -16,7 +16,7 @@ Every probe class shares **one flat record schema** (`colmat-probe/1`, a superse
 |---|---|
 | `scripts/probe_record.py` | `colmat-probe/1` schema, per-class validator, and read-only legacy readers for `colmat-tune/1` (#152) and `driver-bench/1` (#224) |
 | `scripts/probe_grid.py` | `colmat-probe-grid/1` parser/validator, execution planner (reusing `tune_sweep` and `campaign_toolkit`), and `check_record_against_grid` verifier |
-| `benchmarks/probes/*.yaml` | Declared YAML grids covering all 21 probe classes (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T3`, `T4`, `T4p`, `D`, `O`, `C`, `V`) |
+| `benchmarks/probes/**/*.yaml` | Declared YAML grids covering all 21 probe classes (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T3`, `T4`, `T4p`, `D`, `O`, `C`, `V`) |
 | `tests/test_probe_harness.py` | Fixed-input tests for schema validation, legacy readers, counting-probe CI discipline, and grid membership enforcement |
 
 ## Record schema: `colmat-probe/1`
@@ -38,7 +38,9 @@ One flat JSON object per record (no per-class schema forks; class-specific requi
   uppercase hex, `*_dirty: true` on native records, and missing keys are refused), `toolchain`
   (`-C target-cpu=native` in `rustc`, `target_cpu`, `rustflags`, etc. is refused),
   `binary_sha256` (required 64-char hex on native records; `null` is only permitted on legacy
-  imports unless `--strict-sha` is set).
+  imports unless `--strict-sha` is set). For K1, `revisions.colmat` is campaign context from
+  `pins/colmat.rev`, not the measured kernel's provenance: use `kernel_crate` for the
+  `t4a-private-gemm-x86` version and checksum.
 - **Measurement gate evidence (fail closed on timing records):**
   - `slurm_job_id` (or `slurm.job_id`): required positive Slurm job id (e.g. `"4242"` or `"4242_1"`)
     naming the `sbatch` allocation that produced the measurement.
@@ -64,15 +66,80 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **2 grids** are wired:
+  records for this grid end-to-end today. Currently **11 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **19 classes**
-  (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T4`, `T4p`, `D`, `O`, `C`)
-  are tracked in [tensor4all/colmat-benchmark#281](https://github.com/tensor4all/colmat-benchmark/issues/281).
+  - `C-contract.yaml` (`probe: backend-contract`, entrypoint `scripts/probe_c.py`, binary `probe_c`, counting/CI-safe)
+  - `M-machine-state.yaml` (`probe: machine-state`, entrypoint `scripts/probe_m.py`, binary `probe_m`)
+  - `B2-stride-sensitivity.yaml` (`probe: trsm-gemm-stride-aliasing`, entrypoint `scripts/probe_b2.py`, binary `probe_b2`)
+  - `b2-stride/B2-stride-270.yaml` (`probe: stride-sensitivity-270`, entrypoint `scripts/probe_b2_stride.py`, binary `probe_b2_stride`)
+  - `b2-stride/B2-trsm-upanel-234.yaml` (`probe: trsm-upanel-stride-aliasing-234`, entrypoint `scripts/probe_b2_stride.py`, binary `probe_b2_stride`)
+  - `T1-team-sync.yaml` (`probe: team-sync-overhead`, entrypoint `scripts/probe_t1.py`, binary `probe_t1`)
+  - `T1c-team-contention.yaml` (`probe: team-sync-contention`, entrypoint `scripts/probe_t1c.py`, binary `probe_t1c`)
+  - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
+  - `D-driver-constants.yaml` (`probe: driver-block-sweep`, entrypoint `scripts/probe_d.py`, binary `probe_d`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **12 classes**
+  (`K1`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending (`K1` has a wired
+  entrypoint `scripts/probe_k1.py` but declares `producer.requires: [slurm_job_id]`, so it stays
+  pending while its only declared profile is non-Slurm; the other 11 depend on upstream
+  kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs`; their
+  `producer.tracking_issue` is the follow-up #290 (split from #281), umbrella #273).
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
+
+## Running a wired producer (`scripts/probe_runner.py`)
+
+- **Output.** `--out DIR` is required (or `PROBE_RESULTS_BASE`, then the run goes to
+  `$PROBE_RESULTS_BASE/<grid-id>/<UTC stamp>`); a directory inside the harness checkout is refused.
+- **One attempt, one file.** Each `(width, rep)` execution (each `(width, rep, policy)` for `T4p`)
+  writes its own `attempts/attempt-<stem>.jsonl`; the binaries truncate `--out` on every execution
+  and `pinned.sh` gets `PINNED_CSV` set to that file, so a rejected attempt is archived as
+  `attempt-<stem>.jsonl.rejected.*/result.csv` before the retry and never merged. The runner refuses
+  an attempt file with a duplicated `(cell, candidate)` or a row from another rep.
+- **Failed cells.** A missing row, a failed correctness check, a row without samples or an execution
+  that exits non-zero is a failed cell: the manifest lists it in `failed_cells` with `cell_id`,
+  `candidate`, `rep`, `reason` and the `action` taken. `correctness.on_failure: fail_run` promotes
+  nothing (`status: failed`, non-zero exit); `drop_candidate_from_cell` / `report` drop every rep of
+  the failed `(cell, candidate)` and promote the rest (`status: partial`, exit 1).
+- **Frequency.** Sampling uses `campaign_toolkit.frequency.Sampler` pinned to the row's observer
+  CPUs; with the idle gate it runs under `frequency.run_pinned` (boundary protocol b1), so only the
+  accepted window counts for `freq_active_peak_min_khz`. The manifest's `attempts[]` keeps the
+  pre-check and post-check samples, the busy-before retries, the rejected attempts (with archives)
+  and the accepted window's sample count apart.
+- **T4p masks.** `close` packs the width into the fewest L3 domains, `spread` takes CPUs round-robin
+  across L3 domains, and `auto` runs on the profile's default row; each policy is launched on its own
+  mask (from `--sysfs-root`'s L3 topology) and the masks, observers and whether close and spread
+  differ are recorded under `placement_policy_cpu_sets` in the manifest. A host with one L3 domain
+  is refused. The process's reported `Cpus_allowed_list` must equal the mask on every rep.
+- **Expected set = the grid.** A candidate may declare `targets: [...]` (only those primitives/drivers)
+  and `min_width: N`; `expand_probe_cells` applies them, and each cell expects back exactly its own
+  candidates. `M-machine-state` uses this to declare the pairs `probe_m` measures: `after-leader-gemm`
+  and `after-member-gemm` only on `scalar_after_gemm` (the latter from 2T on, a 1T team has no
+  member), `first-call` only on `first_call_gemm`. The cell key includes `order`.
+- `probe_d` sweeps one constant per driver: `LltParams::block_size` for `llt`, and for `lu`
+  `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
+- `--binary` needs `--colmat-rev` (or `--colmat-checkout`); `--allow-dirty` waives only the
+  dirty-revision refusal of the validator, not the rest of it.
+
+## K1 producer (`scripts/probe_k1.py`)
+
+K1 declares `producer.requires: [slurm_job_id]` because timing requires a valid `SLURM_JOB_ID`,
+so the grid remains pending while its only declared profile (`evo2-zen5-16c-smt-off`) is non-Slurm.
+
+`scripts/probe_k1.py` expands `benchmarks/probes/K1-register-tile.yaml`, runs `fbench`'s
+`probe_k1` binary (built with `--locked` and the default compiler target, no `-C target-cpu`),
+and writes `records.jsonl` plus `manifest.json`. The binary picks AVX-512F or AVX2+FMA kernels
+of `t4a-private-gemm-x86` at run time and times one microkernel call on pre-packed A and B at
+`l1`, `l2`, `cstream` and `ccold` (the residencies of `colmat-rs#278`) for `f64`, `f32` and
+`c64`; these values supersede §3 of the design for K1 residency only. Besides the standard timing block each record carries `flop_per_cycle` (median/Q1/Q3
+from the cycle counter samples), `cycles_source`, `kc`, `mr`, `ldc` and the kernel table/crate
+identity. Sets must use the same cycle source to be pooled; `cycle_measurements_by_set`
+records each set's source and before/after calibration in GHz (null for PMU samples).
+Active-core frequency is sampled during the measurement from the profile's observer CPUs, records
+are written under `attempts/` and promoted only after `pinned.sh` accepts the run, and the
+`target/campaign.lock` is held across the build and timing.
+`python3 scripts/probe_k1.py --dry-run` prints the plan without building or measuring.
 
 ## Counting probes (`S1`, `F1`, `C`)
 

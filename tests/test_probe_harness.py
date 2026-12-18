@@ -1603,8 +1603,15 @@ class TestDeclaredProbeGrids(unittest.TestCase):
     def test_all_21_probe_classes_have_valid_declared_grids(self):
         grids, errs = probe_grid.validate_all_probe_grids(PROBES_DIR, root=ROOT)
         self.assertEqual(errs, [])
-        self.assertEqual(len(grids), len(probe_record.PROBE_CLASSES))
+        self.assertEqual(len(grids), 23)
+        self.assertIn("B2-stride-270", grids)
+        self.assertIn("B2-trsm-upanel-234", grids)
         self.assertEqual({g["class"] for g in grids.values()}, set(probe_record.PROBE_CLASSES))
+        sub_grids, sub_errs = probe_grid.validate_all_probe_grids(
+            PROBES_DIR / "b2-stride", root=ROOT, require_all_classes=False
+        )
+        self.assertEqual(sub_errs, [])
+        self.assertEqual(set(sub_grids), {"B2-stride-270", "B2-trsm-upanel-234"})
 
     def test_counting_probes_skip_idle_gate_and_run_without_profile(self):
         for fname, cls in (
@@ -1704,9 +1711,26 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 wired_ids.add(g["id"])
             else:
                 pending_ids.add(g["id"])
-                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#281")
-        self.assertEqual(wired_ids, {"T3-width-choice", "V-driver-validation"})
-        self.assertEqual(len(pending_ids), 19)
+                self.assertEqual(g["producer"]["tracking_issue"], "tensor4all/colmat-benchmark#290")
+        self.assertEqual(
+            wired_ids,
+            {
+                "T3-width-choice",
+                "V-driver-validation",
+                "C-contract",
+                "M-machine-state",
+                "B2-stride-sensitivity",
+                "T1-team-sync",
+                "T1c-team-contention",
+                "T4p-placement-policy",
+                "D-driver-constants",
+            },
+        )
+        self.assertEqual(len(pending_ids), 12)
+        k1 = probe_grid.load_probe_grid(PROBES_DIR / "K1-register-tile.yaml")
+        self.assertIn(k1["id"], pending_ids)
+        self.assertEqual(k1["producer"]["requires"], ["slurm_job_id"])
+        self.assertEqual(k1["producer"]["entrypoint"], "scripts/probe_k1.py")
 
         # check_record_against_grid must refuse records for any producer-pending grid.
         b1_grid = probe_grid.load_probe_grid(PROBES_DIR / "B1-cache-blocking.yaml")
@@ -2014,7 +2038,7 @@ class TestProbeCLI(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc_grids.returncode, 0, proc_grids.stderr)
-        self.assertIn("21 probe grid(s)", proc_grids.stdout)
+        self.assertIn("23 probe grid(s)", proc_grids.stdout)
 
         proc_chk_t3 = subprocess.run(
             [

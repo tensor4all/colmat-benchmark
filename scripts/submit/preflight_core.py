@@ -1,0 +1,1058 @@
+#!/usr/bin/env python3
+"""Shared submission preflight core (evo2 entry point; reusable by ohtaka).
+
+The host profile supplies everything host-specific: the grid declaration,
+library/pin checks, sbatch argv construction, the validator hook, the Slurm
+query commands and the record directory.  The core owns the fail-closed order:
+
+  pin reachability -> required-argument validation -> walltime estimate
+  -> one smoke cell (auto-selected from the grid) -> smoke accounting verdict
+  -> same-validator smoke verdict -> chained production submissions.
+
+No real Slurm call is made by the tests; every external command comes from the
+host profile.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import importlib
+import json
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - CI installs requirements.txt
+    yaml = None
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_PIN = 3
+EXIT_WALLTIME = 4
+EXIT_SMOKE = 5
+EXIT_VALIDATOR = 6
+EXIT_SUBMIT = 7
+EXIT_TOOLKIT = 8
+
+
+class PreflightError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def fail(code: int, message: str) -> None:
+    raise PreflightError(code, message)
+
+
+def expand_env(value: str) -> str:
+    return os.path.expandvars(os.path.expanduser(str(value)))
+
+
+def resolve_path(value: str, base: pathlib.Path) -> pathlib.Path:
+    p = pathlib.Path(expand_env(value))
+    return p if p.is_absolute() else (base / p).resolve()
+
+
+def format_duration(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def round_up_seconds(seconds: float, step: int) -> int:
+    if step <= 1:
+        return int(math.ceil(seconds))
+    return int(math.ceil(seconds / step) * step)
+
+
+def command_list(value: Any, placeholders: dict[str, str] | None = None) -> list[str]:
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, list):
+        items = [str(v) for v in value]
+    else:
+        fail(EXIT_USAGE, f"invalid command specification: {value!r}")
+    placeholders = placeholders or {}
+    out = []
+    for item in items:
+        text = expand_env(item)
+        for key, val in placeholders.items():
+            text = text.replace("{" + key + "}", str(val))
+        out.append(text)
+    return out
+
+
+def read_pin_token(path: pathlib.Path) -> str:
+    if not path.is_file():
+        fail(EXIT_PIN, f"pin file not found: {path}")
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    fail(EXIT_PIN, f"pin file is empty: {path}")
+
+
+def _template(value: Any, placeholders: dict[str, str]) -> str:
+    text = str(value)
+    for key, val in placeholders.items():
+        text = text.replace("{" + key + "}", str(val))
+    return text
+
+
+def _git_sha(repo: pathlib.Path, rev: str, name: str) -> str:
+    try:
+        resolved = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", f"{rev}^{{commit}}"],
+            text=True, capture_output=True,
+        )
+    except OSError as exc:
+        fail(EXIT_PIN, f"{name}: cannot run git in {repo}: {exc}")
+    if resolved.returncode != 0:
+        fail(EXIT_PIN, f"{name}: {rev!r} does not resolve to a commit in {repo}: "
+                       f"{resolved.stderr.strip()}")
+    return resolved.stdout.strip()
+
+
+def _pin_command(argv: list[str], context: str) -> str:
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_PIN, f"{context}: {exc}")
+    if result.returncode != 0:
+        fail(EXIT_PIN, f"{context}: {result.stderr.strip() or 'command failed'}")
+    return result.stdout.strip()
+
+
+def _require_reachable(repo: pathlib.Path, pin: str, url: str, name: str) -> None:
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", url)
+    context = f"{name}: repo={url} pin={pin}"
+    if not match:
+        fail(EXIT_PIN, f"{context} branch=<unknown>: expected a GitHub repository URL")
+    branch = _pin_command(["gh", "api", f"repos/{match[1]}", "--jq", ".default_branch"],
+                          f"{context} branch=<unknown>: cannot read default branch")
+    git = ["git", "--no-replace-objects", "-C", str(repo)]
+    context += f" branch={branch or '<unknown>'}"
+    if not branch or branch == "null":
+        fail(EXIT_PIN, f"{context}: no default branch")
+    _pin_command(git + ["fetch", "--no-tags", url, branch], context)
+    if _pin_command(git + ["cat-file", "-t", pin], context) != "commit":
+        fail(EXIT_PIN, f"{context}: pin object is not a commit")
+    _pin_command(git + ["merge-base", "--is-ancestor", pin, "FETCH_HEAD"],
+                 f"{context}: not reachable from the default branch")
+
+
+def check_one_pin(check: dict, repo_root: pathlib.Path,
+                  placeholders: dict[str, str] | None = None) -> str:
+    placeholders = {"repo_root": str(repo_root), **(placeholders or {})}
+    name = _template(check.get("name", "pin"), placeholders)
+    repo = resolve_path(_template(check.get("repo", "."), placeholders), repo_root)
+    if not (repo / ".git").exists():
+        fail(EXIT_PIN, f"{name}: repository checkout not found: {repo}")
+    if "rev" in check:
+        rev = _template(check["rev"], placeholders)
+        sha = _git_sha(repo, rev, name)
+        if check.get("matches_repo"):
+            other = resolve_path(_template(check["matches_repo"], placeholders), repo_root)
+            other_rev = _template(check.get("matches_rev", "HEAD"), placeholders)
+            other_sha = _git_sha(other, other_rev, name)
+            if sha != other_sha:
+                fail(EXIT_PIN, f"{name}: {repo} {rev} ({sha}) does not match "
+                               f"{other} {other_rev} ({other_sha})")
+    elif "pin_file" in check:
+        pin_path = resolve_path(_template(check["pin_file"], placeholders), repo_root)
+        rev = read_pin_token(pin_path)
+        sha = _git_sha(repo, rev, name)
+        if check.get("equals_head"):
+            head = _git_sha(repo, "HEAD", name)
+            if head != sha:
+                fail(EXIT_PIN, f"{name}: {repo} HEAD ({head}) is not the pinned commit "
+                               f"{rev} ({sha})")
+            rev = "HEAD"
+    else:
+        fail(EXIT_USAGE, f"{name}: pin check needs 'rev' or 'pin_file'")
+    url = _pin_command(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+                       f"{name}: repo={repo} pin={sha} branch=<unknown>: cannot read origin")
+    _require_reachable(repo, sha, url, name)
+    return sha
+
+
+def check_pins(profile: dict, repo_root: pathlib.Path) -> list[str]:
+    checks = (profile.get("library") or {}).get("pin_checks") or []
+    if not checks:
+        fail(EXIT_USAGE, "host profile library.pin_checks is empty")
+    resolved = [check_one_pin(check, repo_root) for check in checks]
+    requirements = repo_root / "requirements.txt"
+    if not requirements.is_file():
+        fail(EXIT_PIN, f"toolkit pin file not found: {requirements}")
+    pins = re.findall(r"^\s*(?:-e )?git\+(https://github\.com/[\w.-]+/[\w.-]+)"
+                      r"@([0-9a-f]{40})#egg=campaign-toolkit\s*$",
+                      requirements.read_text(), re.MULTILINE)
+    if len(pins) != 1:
+        fail(EXIT_PIN, f"expected one full campaign-toolkit Git pin in {requirements}")
+    url, pin = pins[0]
+    _require_reachable(repo_root, pin, url, "campaign-toolkit")
+    return [*resolved, pin]
+
+
+def check_toolkit_import(profile: dict, repo_root: pathlib.Path) -> tuple[str, str]:
+    """Fail closed unless the placement interpreter can import the pinned toolkit and resolve placement."""
+    target_profile = profile.get("target_profile")
+    if not target_profile:
+        fail(EXIT_USAGE, "host profile target_profile is empty")
+    python_cmd = command_list((profile.get("toolkit") or {}).get("python") or sys.executable)
+    if len(python_cmd) != 1 or not pathlib.Path(python_cmd[0]).is_absolute():
+        fail(EXIT_TOOLKIT, "toolkit.python must name one absolute interpreter path")
+    probe = """\
+import sys
+from campaign_toolkit import allocation, descriptor
+descriptor.set_root(sys.argv[1])
+name = sys.argv[2]
+for declared in descriptor.current().profiles():
+    if declared.get("name") == name:
+        value = declared.get("placement", "allocated")
+        if value not in allocation.PLACEMENTS:
+            raise SystemExit(f"profile {name!r} declares invalid placement {value!r}")
+        print(value)
+        break
+else:
+    raise SystemExit(f"profile {name!r} is not declared by {sys.argv[1]}")
+"""
+    argv = python_cmd + ["-c", probe, str(repo_root), target_profile]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_TOOLKIT, f"cannot run campaign_toolkit placement gate under "
+                           f"{' '.join(python_cmd)}: {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        fail(EXIT_TOOLKIT, f"campaign_toolkit import/placement gate failed under "
+                           f"{' '.join(python_cmd)}: {detail}")
+    placement = result.stdout.strip().splitlines()[-1].strip() if result.stdout.strip() else ""
+    if not placement:
+        fail(EXIT_TOOLKIT, f"campaign_toolkit import/placement gate printed no placement under "
+                           f"{' '.join(python_cmd)}")
+    return python_cmd[0], placement
+
+
+def load_yaml(path: pathlib.Path, what: str) -> dict:
+    if yaml is None:
+        fail(EXIT_USAGE, "PyYAML is required to read the grid declaration")
+    if not path.is_file():
+        fail(EXIT_USAGE, f"{what} not found: {path}")
+    try:
+        data = yaml.safe_load(path.read_text())
+    except Exception as exc:
+        fail(EXIT_USAGE, f"cannot parse {what} {path}: {exc}")
+    if not isinstance(data, dict):
+        fail(EXIT_USAGE, f"{what} {path} is not a mapping")
+    return data
+
+
+def shape_work(shape: str, family: str) -> int:
+    parts = [int(p) for p in str(shape).split("x")]
+    if len(parts) == 1:
+        d = parts[0]
+        return d * d * d if family == "gemm" else d * d
+    if len(parts) == 2:
+        return parts[0] * parts[1]
+    if len(parts) == 3:
+        return parts[0] * parts[1] * parts[2]
+    return math.prod(parts)
+
+
+def suite_grid(repo_root: pathlib.Path, suite_meta: dict, target_profile: str, vendor: str) -> dict:
+    suite_path = resolve_path(suite_meta["file"], repo_root)
+    suite = load_yaml(suite_path, f"suite {suite_meta.get('suite', suite_meta.get('id', ''))}")
+    runs = suite.get("runs") or []
+    if not runs:
+        fail(EXIT_USAGE, f"suite {suite_path} declares no runs")
+    run = runs[0]
+    threads = ((run.get("profile_threads") or {}).get(target_profile)
+               or run.get("threads") or [])
+    dtypes = run.get("dtypes") or []
+    orders = run.get("order") or [""]
+    groups = suite.get("family_groups") or {}
+    vendor_families = (run.get("vendor_families") or {}).get(vendor)
+    populations = run.get("populations") or []
+    engines = [str(e) for e in (run.get("engines") or [])]
+    expected_engines: list[str] = []
+    if engines:
+        campaign_path = repo_root / "benchmarks" / "campaign.yaml"
+        if campaign_path.is_file():
+            campaign = load_yaml(campaign_path, "campaign descriptor")
+            providers = set(campaign.get("vendor_providers") or [])
+            engine_map = campaign.get("engines") or {}
+            expected_engines = [
+                e for e in engines
+                if engine_map.get(e) not in providers or engine_map.get(e) == vendor
+            ]
+        else:
+            expected_engines = [
+                e for e in engines if not e.startswith("lapack-") or e.endswith("-" + vendor)
+            ]
+    candidates: list[dict] = []
+    for pi, pop in enumerate(populations):
+        regime = str(pop.get("regime"))
+        families: list[str] = []
+        for group in pop.get("groups") or []:
+            for family in groups.get(group) or []:
+                if vendor_families is not None and family not in vendor_families:
+                    continue
+                if family not in families:
+                    families.append(family)
+        for fi, family in enumerate(families):
+            for ni, shape in enumerate(pop.get("n") or []):
+                for di, dtype in enumerate(dtypes):
+                    for oi, order in enumerate(orders):
+                        for ti, nthreads in enumerate(threads):
+                            work = shape_work(str(shape), family)
+                            candidates.append({
+                                "regime": regime,
+                                "family": family,
+                                "shape": str(shape),
+                                "dtype": str(dtype),
+                                "order": str(order),
+                                "threads": str(nthreads),
+                                "work": work,
+                                "sort_key": (work, int(nthreads), pi, fi, ni, di, oi, ti),
+                            })
+    if not candidates:
+        fail(EXIT_USAGE, f"suite {suite_path} declares no grid cells for vendor {vendor}")
+    candidates.sort(key=lambda c: c["sort_key"])
+    return {"engines": expected_engines, "candidates": candidates}
+
+
+def cell_label(cell: dict) -> str:
+    return (f"{cell.get('regime')}/{cell.get('family')}/{cell.get('shape')}/"
+            f"{cell.get('dtype')}/{cell.get('order')}/{cell.get('threads')}T")
+
+
+def matching_runs(history_dir: pathlib.Path, target_profile: str, suite: str,
+                  vendor: str) -> list[tuple[pathlib.Path, dict]]:
+    if not history_dir.is_dir():
+        return []
+    matches = []
+    for run_yaml in history_dir.rglob("run.yaml"):
+        try:
+            data = yaml.safe_load(run_yaml.read_text())
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("target_profile") != target_profile or data.get("suite_id") != suite:
+            continue
+        if (data.get("vendor") or {}).get("name") != vendor:
+            continue
+        timestamp = str(data.get("timestamp") or "")
+        matches.append((timestamp, run_yaml.stat().st_mtime, str(run_yaml), run_yaml, data))
+    matches.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [(item[3], item[4]) for item in matches]
+
+
+def record_grid_units(manifest: dict) -> set[tuple[str, str, str, str, str, str]]:
+    spec = manifest.get("run_spec") or {}
+    counts = (manifest.get("threads") or {}).get("counts") or []
+    dtypes = spec.get("dtypes") or []
+    orders = spec.get("order") or [""]
+    units = set()
+    for pop in spec.get("populations") or []:
+        for family in pop.get("families") or []:
+            for shape in pop.get("n") or []:
+                for dtype in dtypes:
+                    for order in orders:
+                        for threads in counts:
+                            units.add((str(pop.get("regime")), str(family), str(shape),
+                                       str(dtype), str(order), str(threads)))
+    return units
+
+
+def parse_shape(row: dict) -> str:
+    m, n, k = row.get("m", ""), row.get("n", ""), row.get("k", "")
+    if k:
+        return f"{m}x{k}x{n}"
+    return str(n) if m == n else f"{m}x{n}"
+
+
+def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, vendor: str,
+                          grid_candidates: list[dict], expected_engines: list[str]
+                          ) -> tuple[list[dict], list[str]]:
+    record_cfg = profile.get("record_dir") or {}
+    history = resolve_path(record_cfg.get("history", "data/results"), repo_root)
+    target_profile = profile["target_profile"]
+    expected_units = {
+        (c["regime"], c["family"], c["shape"], c["dtype"], c["order"], c["threads"])
+        for c in grid_candidates
+    }
+    candidates = matching_runs(history, target_profile, suite, vendor)
+    if not candidates:
+        fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
+                            f"no recorded run under {history} matches "
+                            f"{target_profile}/{suite}/{vendor}")
+    last_reason = "no record covers the production grid"
+    for run_yaml, manifest in candidates:
+        spec = manifest.get("run_spec") or {}
+        missing_spec = expected_units - record_grid_units(manifest)
+        if missing_spec:
+            last_reason = (f"{run_yaml} does not cover the production grid "
+                           f"({len(missing_spec)} missing grid unit(s), e.g. "
+                           f"{sorted(missing_spec)[0]})")
+            continue
+        if expected_engines:
+            missing_engines = set(expected_engines) - set(spec.get("engines") or [])
+            if missing_engines:
+                last_reason = (f"{run_yaml} does not cover the production engine(s) "
+                               f"{sorted(missing_engines)}")
+                continue
+        result_files = [str(n) for n in (manifest.get("result_files") or [])]
+        run_files = [n for n in result_files if re.match(r"^run\d+-.*\.csv$", n)]
+        run0_files = [n for n in run_files if n.startswith("run0-")]
+        selected = run0_files or run_files
+        if not selected:
+            last_reason = f"{run_yaml} names no run CSV result files"
+            continue
+        policy = manifest.get("timing_policy") or {}
+        production_timing = (profile.get("walltime") or {}).get("production_timing") or {}
+        prime_ms = float(production_timing.get(
+            "prime_ms", policy.get("minimum_untimed_priming_ms", 250)))
+        reps = int(production_timing.get(
+            "reps", policy.get("repetitions", 5)))
+        aa = int(production_timing.get(
+            "aa", (manifest.get("run_spec") or {}).get("aa", 1)))
+        run_dir = run_yaml.parent
+        units: dict[tuple[str, str, str, str, str, str], dict] = {}
+        seen_cells: set[tuple[tuple[str, str, str, str, str, str], str]] = set()
+        seen_units: set[tuple[str, str, str, str, str, str]] = set()
+        seq = 0
+        error = ""
+        for name in selected:
+            csv_path = run_dir / name
+            if not csv_path.is_file():
+                error = f"{run_yaml} names missing CSV {name}"
+                break
+            with csv_path.open(newline="") as handle:
+                for row in csv.DictReader(handle):
+                    unit = (row.get("regime", ""), row.get("family", ""), parse_shape(row),
+                            row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
+                    engine = row.get("row", "")
+                    status = row.get("status", "")
+                    if unit not in units:
+                        units[unit] = dict(zip(
+                            ("regime", "family", "shape", "dtype", "order", "threads"), unit),
+                            seconds=0.0, seq=seq)
+                        seq += 1
+                    if status == "skipped":
+                        seen_cells.add((unit, engine))
+                        seen_units.add(unit)
+                        continue
+                    if status != "ok":
+                        error = (f"{run_yaml}: row {unit}/{engine} "
+                                 f"has status {status!r}")
+                        break
+                    try:
+                        total_ms = float(row.get("total_ms") or "")
+                    except (TypeError, ValueError):
+                        total_ms = float("nan")
+                    if not math.isfinite(total_ms) or total_ms <= 0:
+                        error = f"{run_yaml}: ok row for {unit}/{engine} has invalid total_ms"
+                        break
+                    seen_cells.add((unit, engine))
+                    seen_units.add(unit)
+                    cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
+                    units[unit]["seconds"] += cell_sec
+                if error:
+                    break
+        if error:
+            last_reason = error
+            continue
+        if expected_engines:
+            missing_cells = {(unit, engine) for unit in expected_units
+                             for engine in expected_engines} - seen_cells
+            if missing_cells:
+                last_reason = (f"{run_yaml} has no CSV row for {len(missing_cells)} "
+                               f"grid-unit/engine cell(s), e.g. {sorted(missing_cells)[0]}")
+                continue
+        missing_units = expected_units - seen_units
+        if missing_units:
+            last_reason = (f"{run_yaml} has no CSV row for {len(missing_units)} "
+                           f"grid unit(s), e.g. {sorted(missing_units)[0]}")
+            continue
+        cells = [cell for unit, cell in units.items() if unit in expected_units]
+        if not cells or sum(c["seconds"] for c in cells) <= 0:
+            last_reason = f"{run_yaml} has no positive timed rows for the grid"
+            continue
+        order: dict[str, int] = {}
+        for candidate in grid_candidates:
+            order.setdefault(candidate["regime"], len(order))
+        cells.sort(key=lambda c: (order.get(c["regime"], len(order)), c["seq"]))
+        evidence = [str(run_yaml), hashlib.sha256(run_yaml.read_bytes()).hexdigest()]
+        evidence.extend(hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
+                        for name in selected)
+        return cells, evidence
+    fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
+                        f"no usable record covers the production grid; newest: {last_reason}")
+
+
+def required_walltime_sec(profile: dict, raw_cell_seconds: float) -> int:
+    wt = profile.get("walltime") or {}
+    safety = float(wt.get("safety_factor", 2.0))
+    fixed = int(wt.get("fixed_overhead_sec", 3600))
+    step = int(wt.get("round_up_sec", 300))
+    return round_up_seconds(fixed + safety * raw_cell_seconds, step)
+
+
+def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> list[str]:
+    wt = profile.get("walltime") or {}
+    max_sec = int(wt.get("max_sec", 43200))
+    lines: list[str] = []
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    current_raw = 0.0
+    for cell in cells:
+        single = required_walltime_sec(profile, cell["seconds"])
+        if single > max_sec:
+            fail(EXIT_WALLTIME, f"{suite}/{vendor} cell {cell_label(cell)} alone requires "
+                                f"{format_duration(single)}, exceeding the partition maximum "
+                                f"{format_duration(max_sec)}")
+        trial_raw = current_raw + cell["seconds"]
+        trial = required_walltime_sec(profile, trial_raw)
+        if current and trial > max_sec:
+            chunks.append(current)
+            current = [cell]
+            current_raw = cell["seconds"]
+        else:
+            current.append(cell)
+            current_raw = trial_raw
+    if current:
+        chunks.append(current)
+    offset = 0
+    for index, chunk in enumerate(chunks, 1):
+        need = required_walltime_sec(profile, sum(c["seconds"] for c in chunk))
+        end = offset + len(chunk)
+        kept = [cell_label(c) for c in chunk]
+        deferred = [cell_label(c) for c in cells[end:]]
+        lines.append(
+            f"split_plan suite={suite} vendor={vendor} job={index} "
+            f"cells={len(chunk)} walltime={format_duration(need)} "
+            f"keep={json.dumps(kept, separators=(',', ':'))} "
+            f"defer={json.dumps(deferred, separators=(',', ':'))}"
+        )
+        offset = end
+    return lines
+
+
+def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> str:
+    sb = profile["sbatch"]
+    work_root = expand_env(sb.get("work_root", ""))
+    if not work_root:
+        fail(EXIT_USAGE, "host profile sbatch.work_root is empty")
+    work_root_path = pathlib.Path(work_root)
+    if not work_root_path.is_absolute():
+        work_root_path = (repo_root / work_root_path).resolve()
+    return expand_env(sb.get("checkout_template", "")).format(
+        work_root=str(work_root_path), cell=cell, vendor=vendor)
+
+
+def build_sbatch_argv(profile: dict, named: dict,
+                      extra_script_args: list[str] | None = None) -> tuple[list[str], str]:
+    required = ("cell", "vendor", "suite", "checkout", "walltime", "script", "job_name")
+    missing = [key for key in required if not str(named.get(key, "")).strip()]
+    if missing:
+        fail(EXIT_USAGE, "missing required sbatch argument(s): " + ", ".join(missing))
+    sb = profile["sbatch"]
+    allowed_cells = sb.get("allowed_cells")
+    if allowed_cells and named["cell"] not in allowed_cells:
+        fail(EXIT_USAGE, f"invalid cell {named['cell']!r}; allowed: {allowed_cells}")
+    allowed_vendors = (profile.get("grid") or {}).get("vendors") or sb.get("allowed_vendors")
+    if allowed_vendors and named["vendor"] not in allowed_vendors:
+        fail(EXIT_USAGE, f"invalid vendor {named['vendor']!r}; allowed: {allowed_vendors}")
+    program = command_list(sb.get("program", "sbatch"))
+    argv = list(program)
+    for item in sb.get("base_args") or []:
+        argv.append(expand_env(str(item)))
+    checkout = str(named["checkout"])
+    argv.append(f"--chdir={checkout}")
+    argv.append(f"--job-name={named['job_name']}")
+    argv.append(f"--time={named['walltime']}")
+    if named.get("dependency"):
+        argv.append(f"--dependency={named['dependency']}")
+    argv.append(str(named["script"]))
+    argv.append(str(named["cell"]))
+    argv.append(str(named["vendor"]))
+    if extra_script_args:
+        argv.append("--")
+        argv.extend(str(a) for a in extra_script_args)
+    return argv, checkout
+
+
+def submit_sbatch(profile: dict, named: dict,
+                  extra_script_args: list[str] | None = None,
+                  env_overrides: dict[str, str] | None = None) -> str:
+    argv, cwd = build_sbatch_argv(profile, named, extra_script_args)
+    if not pathlib.Path(cwd).is_dir():
+        fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
+    env = {**os.environ, **(env_overrides or {}),
+           "EVO2_WALLTIME_ESTIMATE": str(named["walltime"])}
+    try:
+        result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SUBMIT, f"cannot run sbatch {' '.join(argv)}: {exc}")
+    if result.returncode != 0:
+        fail(EXIT_SUBMIT, f"sbatch failed (rc={result.returncode}): {' '.join(argv)}\n"
+                          f"{result.stderr.strip()}")
+    line = next((ln.strip() for ln in result.stdout.splitlines() if ln.strip()), "")
+    if not line:
+        fail(EXIT_SUBMIT, f"sbatch returned no job id for {' '.join(argv)}")
+    job_id = line.split(";", 1)[0].strip()
+    if not re.fullmatch(r"[0-9A-Za-z_.-]+", job_id):
+        fail(EXIT_SUBMIT, f"sbatch returned an invalid job id {job_id!r}")
+    return job_id
+
+
+def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | None]:
+    slurm = profile.get("slurm") or {}
+    command = slurm.get("accounting_command", "sacct")
+    args = slurm.get("accounting_args") or [
+        "-j", "{job_id}", "--format=JobID,State,ExitCode", "-P", "-X", "-n"
+    ]
+    placeholders = {"job_id": job_id}
+    argv = command_list(command, placeholders)
+    argv.extend(command_list(args, placeholders))
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SMOKE, f"cannot run accounting command for job {job_id}: {exc}")
+    if result.returncode != 0:
+        fail(EXIT_SMOKE, f"accounting command failed for job {job_id} (rc={result.returncode}): "
+                         f"{result.stderr.strip()}")
+    for line in result.stdout.splitlines():
+        fields = [f.strip() for f in line.strip().split("|")]
+        if len(fields) >= 3 and fields[0] == job_id:
+            return fields[1].upper(), fields[2]
+    return None, None
+
+
+def judge_smoke(profile: dict, job_id: str) -> None:
+    slurm = profile.get("slurm") or {}
+    interval = float(slurm.get("poll_interval_sec", 30))
+    timeout = float(slurm.get("smoke_timeout_sec", 86400))
+    started = time.monotonic()
+    waiting = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED",
+               "REQUEUED", "RESIZING", "REQUEUE_HOLD", "POWER_UP_NODE"}
+    while True:
+        state, exitcode = accounting_status(profile, job_id)
+        if state in waiting or (state is None and exitcode is None):
+            if time.monotonic() - started >= timeout:
+                fail(EXIT_SMOKE, f"smoke job {job_id} did not finish within {int(timeout)}s "
+                                 f"(last state {state or 'no accounting row'})")
+            if interval > 0:
+                time.sleep(interval)
+            continue
+        if state == "COMPLETED":
+            parts = [p.strip() for p in (exitcode or "").split(":")]
+            if exitcode and all(p in ("0", "") for p in parts):
+                return
+            fail(EXIT_SMOKE, f"smoke job {job_id} COMPLETED with non-zero exit code {exitcode!r}")
+        fail(EXIT_SMOKE, f"smoke job {job_id} ended in state {state!r} (exit {exitcode!r})")
+
+
+def list_run_yamls(directory: pathlib.Path) -> set[str]:
+    if not directory.is_dir():
+        return set()
+    return {str(p.resolve()) for p in directory.rglob("run.yaml")}
+
+
+def validate_record(profile: dict, repo_root: pathlib.Path, profile_dir: pathlib.Path,
+                    record_path: pathlib.Path) -> list[str]:
+    validator = profile.get("validator") or {}
+    placeholders = {
+        "record": str(record_path),
+        "repo_root": str(repo_root),
+        "profile_dir": str(profile_dir),
+    }
+    if "command" in validator:
+        argv = command_list(validator["command"], placeholders)
+        try:
+            result = subprocess.run(argv, cwd=str(repo_root), text=True, capture_output=True)
+        except OSError as exc:
+            return [f"cannot run validator {' '.join(argv)}: {exc}"]
+        if result.returncode != 0:
+            output = (result.stderr or result.stdout or "").strip()
+            return [output or f"validator exited {result.returncode}"]
+        return []
+    if "module" in validator:
+        module_name = validator["module"]
+        for entry in validator.get("pythonpath") or []:
+            path = expand_env(entry)
+            if not os.path.isabs(path):
+                path = str((profile_dir / path).resolve())
+            if path not in sys.path:
+                sys.path.insert(0, path)
+        descriptor_root = validator.get("descriptor_root")
+        if descriptor_root:
+            try:
+                resolved_root = str(descriptor_root).replace("{repo_root}", str(repo_root))
+                from campaign_toolkit import descriptor
+                descriptor.set_root(resolve_path(resolved_root, repo_root))
+            except Exception as exc:
+                return [f"cannot set validator descriptor root: {exc}"]
+        try:
+            module = importlib.import_module(module_name)
+            func = getattr(module, validator.get("function", "validate"))
+            errors = func(str(record_path))
+        except Exception as exc:
+            return [f"validator raised {type(exc).__name__}: {exc}"]
+        if errors is None:
+            return []
+        if isinstance(errors, bool):
+            return [] if errors else ["validator returned False"]
+        return [str(e) for e in errors]
+    fail(EXIT_USAGE, "host profile validator needs 'command' or 'module'")
+
+
+def smoke_candidates(profile: dict, candidates: list[dict]) -> list[dict]:
+    selector = (profile.get("smoke") or {}).get("threads", "min")
+    if selector == "min":
+        value = min(int(c["threads"]) for c in candidates)
+        return [c for c in candidates if int(c["threads"]) == value]
+    if selector == "max":
+        value = max(int(c["threads"]) for c in candidates)
+        return [c for c in candidates if int(c["threads"]) == value]
+    allowed = {item.strip() for item in str(selector).split(",") if item.strip()}
+    filtered = [c for c in candidates if str(c["threads"]) in allowed]
+    if not filtered:
+        fail(EXIT_USAGE, f"host profile smoke.threads={selector!r} matches no grid cell")
+    return filtered
+
+
+def smoke_observer_cpus(profile: dict, repo_root: pathlib.Path,
+                        target_profile: str, threads: str) -> str | None:
+    path = resolve_path(profile.get("profiles_file") or "benchmarks/profiles.yaml", repo_root)
+    if not path.is_file():
+        return None
+    data = load_yaml(path, "profiles declaration")
+    entry = next((p for p in data.get("profiles") or []
+                  if isinstance(p, dict) and p.get("name") == target_profile), None)
+    if not entry:
+        return None
+    rows = entry.get("thread_rows") or []
+    if not rows:
+        return None
+    for row in rows:
+        if str(row.get("threads")) == str(threads):
+            observer = str(row.get("observer") or "").strip()
+            return observer or None
+    fail(EXIT_USAGE, f"profile {target_profile!r} declares no thread row for "
+                     f"smoke threads={threads}")
+
+
+def select_smoke(profile: dict, jobs: list[dict],
+                 profiles_by_suite: dict[str, dict]) -> tuple[dict, dict]:
+    best: tuple[tuple, dict, dict] | None = None
+    for job_index, job in enumerate(jobs):
+        grid = profiles_by_suite[job["suite"]]["grids"][job["vendor"]]
+        pool = smoke_candidates(profile, grid["candidates"])
+        candidate = pool[0]
+        key = (candidate["work"], int(candidate["threads"]), job_index) + candidate["sort_key"][2:]
+        if best is None or key < best[0]:
+            best = (key, job, candidate)
+    assert best is not None
+    return best[1], best[2]
+
+
+def normalize_selection(values: list[str], allowed: list[str], kind: str) -> list[str]:
+    selected: list[str] = []
+    for raw in values:
+        for item in str(raw).split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if item == "all":
+                for entry in allowed:
+                    if entry not in selected:
+                        selected.append(entry)
+                continue
+            if item not in allowed:
+                fail(EXIT_USAGE, f"unknown {kind} {item!r}; allowed: {', '.join(allowed)} (or all)")
+            if item not in selected:
+                selected.append(item)
+    if not selected:
+        fail(EXIT_USAGE, f"at least one {kind} is required")
+    return selected
+
+
+def run(argv: list[str], profile_path: pathlib.Path) -> int:
+    profile_dir = profile_path.resolve().parent
+    try:
+        profile = json.loads(profile_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(EXIT_USAGE, f"cannot read host profile {profile_path}: {exc}")
+    repo_root = resolve_path(profile.get("repo_root", "."), profile_dir)
+    grid_cfg = profile.get("grid") or {}
+    suites_cfg = grid_cfg.get("suites") or {}
+    allowed_suites = list(grid_cfg.get("suites_order") or suites_cfg.keys())
+    vendors_cfg = grid_cfg.get("vendors") or []
+    if not allowed_suites or not vendors_cfg:
+        fail(EXIT_USAGE, "host profile grid must declare suites and vendors")
+    for suite in allowed_suites:
+        meta = suites_cfg.get(suite)
+        if not isinstance(meta, dict):
+            fail(EXIT_USAGE, f"host profile grid has no metadata for suite {suite!r}")
+        meta.setdefault("suite", suite)
+
+    parser = argparse.ArgumentParser(
+        prog="submit-evo2",
+        description="Fail-closed preflight, smoke verdict and chained Slurm submission.",
+    )
+    parser.add_argument("--suite", action="append", required=True,
+                        help="suite id, comma separated, or 'all'")
+    parser.add_argument("--vendor", action="append", required=True,
+                        help="vendor arm, comma separated, or 'all'")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="check pins, placement and walltime; never submit even the smoke")
+    parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True,
+                        help="write on successful dry run; require a match before submission")
+    args = parser.parse_args(argv)
+    suites = normalize_selection(args.suite, allowed_suites, "suite")
+    vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
+
+    # Refuse ambient checkout/path overrides that would make the job run another tree than
+    # the one whose pin was checked (Slurm exports the submitter environment by default).
+    for name in profile.get("sbatch", {}).get("refuse_env") or []:
+        if os.environ.get(str(name)):
+            fail(EXIT_USAGE, f"refusing ambient {name}={os.environ.get(str(name))!r}: "
+                             f"it would redirect the job away from the checked checkout")
+
+    # 1. Every campaign pin must be reachable from its repository's default branch.
+    pins = check_pins(profile, repo_root)
+
+    target_profile = profile.get("target_profile")
+    if not target_profile:
+        fail(EXIT_USAGE, "host profile target_profile is empty")
+    # 1a. Placement resolution must run under an interpreter that can import the pinned toolkit.
+    interpreter, placement = check_toolkit_import(profile, repo_root)
+    job_env = {"EVO2_PYTHON": interpreter}
+    sb = profile.get("sbatch") or {}
+    script = sb.get("script")
+    if not script:
+        fail(EXIT_USAGE, "host profile sbatch.script is empty")
+    allowed_cells = sb.get("allowed_cells")
+
+    # Build per-suite grids for the requested vendors.
+    suite_state: dict[str, dict] = {}
+    for suite in suites:
+        meta = suites_cfg[suite]
+        if not meta.get("cell"):
+            fail(EXIT_USAGE, f"host profile grid.suites[{suite}] is missing required 'cell'")
+        if not meta.get("file"):
+            fail(EXIT_USAGE, f"host profile grid.suites[{suite}] is missing required 'file'")
+        if allowed_cells and meta["cell"] not in allowed_cells:
+            fail(EXIT_USAGE, f"cell {meta['cell']!r} for suite {suite!r} is not in {allowed_cells}")
+        grids = {}
+        for vendor in vendors:
+            grids[vendor] = suite_grid(repo_root, {**meta, "suite": suite}, target_profile, vendor)
+        suite_state[suite] = {"meta": meta, "grids": grids}
+
+    jobs: list[dict] = []
+    for suite in suites:
+        meta = suite_state[suite]["meta"]
+        for vendor in vendors:
+            checkout = job_checkout(profile, repo_root, meta["cell"], vendor)
+            named = {
+                "cell": meta["cell"],
+                "vendor": vendor,
+                "suite": suite,
+                "checkout": checkout,
+                "script": script,
+                "job_name": f"{sb.get('job_name_prefix', 'colmat')}-{meta['cell']}-{vendor}",
+            }
+            jobs.append({
+                "suite": suite,
+                "vendor": vendor,
+                "cell": meta["cell"],
+                "checkout": checkout,
+                "script": script,
+                "named": named,
+            })
+
+    # 1b. The per-cell checkouts that actually run are checked too: an unpushed HEAD or a
+    # library checkout not at the pushed pin must not reach sbatch.
+    for job in jobs:
+        placeholders = {
+            "repo_root": str(repo_root), "checkout": job["checkout"],
+            "cell": job["cell"], "vendor": job["vendor"], "suite": job["suite"],
+        }
+        for check in (profile.get("library") or {}).get("job_pin_checks") or []:
+            pins.append(check_one_pin(check, repo_root, placeholders))
+
+    # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
+    max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
+    shortage_plans: list[str] = []
+    for job in jobs:
+        grid = suite_state[job["suite"]]["grids"][job["vendor"]]
+        cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
+                                                grid["candidates"], grid.get("engines") or [])
+        job["timing_evidence"] = evidence
+        raw = sum(c["seconds"] for c in cells)
+        need = required_walltime_sec(profile, raw)
+        job["walltime"] = format_duration(need)
+        job["named"]["walltime"] = job["walltime"]
+        if need > max_sec:
+            shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], cells))
+    if shortage_plans:
+        for line in shortage_plans:
+            print(line)
+        fail(EXIT_WALLTIME, f"estimated walltime exceeds the partition maximum "
+                            f"{format_duration(max_sec)}; split plan printed to stdout, "
+                            f"nothing submitted")
+
+    # Validate every production job's static required arguments before smoke submission.
+    production_argv = [build_sbatch_argv(profile, job["named"]) for job in jobs]
+    for _, cwd in production_argv:
+        if not pathlib.Path(cwd).is_dir():
+            fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
+
+    # 3. Carve the smoke cell mechanically from the requested grid definition.
+    smoke_job, smoke_cell = select_smoke(
+        profile, jobs, {s: {"grids": suite_state[s]["grids"]} for s in suites})
+    smoke_walltime = format_duration(int((profile.get("walltime") or {}).get("smoke_sec", 3600)))
+    smoke_named = {
+        "cell": smoke_job["cell"],
+        "vendor": smoke_job["vendor"],
+        "suite": smoke_job["suite"],
+        "checkout": smoke_job["checkout"],
+        "script": smoke_job["script"],
+        "walltime": smoke_walltime,
+        "job_name": (f"{sb.get('job_name_prefix', 'colmat')}-smoke-"
+                     f"{smoke_job['cell']}-{smoke_job['vendor']}"),
+    }
+    if smoke_cell["order"] not in ("c", "f"):
+        fail(EXIT_USAGE, f"smoke requires one c or f layout: {cell_label(smoke_cell)}")
+    passthrough = [
+        "--layout", smoke_cell["order"],
+        "--regimes", smoke_cell["regime"],
+        "--families", smoke_cell["family"],
+        "--shapes", smoke_cell["shape"],
+        "--dtypes", smoke_cell["dtype"],
+        "--threads", smoke_cell["threads"],
+    ]
+    passthrough.extend(str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", []))
+    smoke_argv = build_sbatch_argv(profile, smoke_named, passthrough)
+
+    record_template = (profile.get("record_dir") or {}).get("job_template")
+    if not record_template:
+        fail(EXIT_USAGE, "host profile record_dir.job_template is empty")
+    smoke_record_dir = pathlib.Path(record_template.format(
+        checkout=smoke_job["checkout"], target_profile=target_profile,
+        suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
+    smoke_env = dict(job_env)
+    observer_env = (profile.get("smoke") or {}).get("observer_env")
+    if observer_env:
+        observer = smoke_observer_cpus(profile, repo_root, target_profile,
+                                       smoke_cell["threads"])
+        if observer:
+            smoke_env[str(observer_env)] = observer
+
+    receipt = args.dry_run_receipt
+    inherited = {key: value for key, value in os.environ.items()
+                 if key.startswith(("EVO2_", "PINNED_", "FBENCH_", "MKL", "AOCL",
+                                    "OPENBLAS", "SBATCH_", "LD_", "PYTHON"))
+                 or key in {"PATH", "BENCHMARK_ALLOW_BUSY_HOST"}}
+    plan = [str(repo_root), profile, pins, placement, suite_state, jobs, production_argv,
+            smoke_argv, str(smoke_record_dir), inherited, job_env, smoke_env]
+    fingerprint = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() + "\n"
+    if args.dry_run:
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, delete=False) as handle:
+                temp = pathlib.Path(handle.name)
+                handle.write(fingerprint)
+            temp.replace(receipt)
+        except OSError as exc:
+            fail(EXIT_USAGE, f"cannot write dry-run receipt {receipt}: {exc}")
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+        print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
+        for job in jobs:
+            print(f"dry_run suite={job['suite']} vendor={job['vendor']} walltime={job['walltime']}")
+        return EXIT_OK
+    try:
+        matches = receipt.read_bytes() == fingerprint.encode()
+    except OSError:
+        matches = False
+    if not matches:
+        fail(EXIT_USAGE, f"no matching passing dry-run receipt at {receipt}; run with --dry-run first")
+    before = list_run_yamls(smoke_record_dir)
+
+    smoke_id = submit_sbatch(profile, smoke_named, passthrough,
+                             env_overrides=smoke_env or None)
+    print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
+          f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
+          file=sys.stderr)
+
+    # 4. Smoke verdict: job COMPLETED (exit 0), THEN the same production validator accepts its output.
+    judge_smoke(profile, smoke_id)
+    after = list_run_yamls(smoke_record_dir)
+    new_runs = sorted((pathlib.Path(p) for p in (after - before)),
+                      key=lambda p: (p.stat().st_mtime, str(p)))
+    if not new_runs:
+        fail(EXIT_VALIDATOR, f"smoke job {smoke_id} completed but wrote no run.yaml under "
+                             f"{smoke_record_dir}")
+    smoke_run = new_runs[-1]
+    errors = validate_record(profile, repo_root, profile_dir, smoke_run)
+    if errors:
+        fail(EXIT_VALIDATOR, f"smoke job {smoke_id} output {smoke_run} failed the validator: "
+                             f"{errors[0]}")
+
+    # 5. The completed smoke is gated by sacct + validation, not afterok:
+    # this cluster refuses dependencies on already-completed jobs. Set time and
+    # dependency at submission; one scontrol update with TimeLimit and Dependency is rejected.
+    previous_id = None
+    for job in jobs:
+        named = dict(job["named"])
+        dependency = f"afterok:{previous_id}" if previous_id else None
+        if dependency:
+            named["dependency"] = dependency
+        job_id = submit_sbatch(profile, named, env_overrides=job_env)
+        previous_id = job_id
+        job["job_id"] = job_id
+        print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
+              f"job={job_id} dependency={dependency} walltime={job['walltime']}",
+              file=sys.stderr)
+
+    # 6. Success-only, parseable stdout lines.
+    print(f"smoke_job_id={smoke_id}")
+    for job in jobs:
+        print(f"production_job_id={job['job_id']}")
+    return EXIT_OK
+
+
+def main(argv: list[str] | None = None, profile_path: str | pathlib.Path | None = None) -> int:
+    here = pathlib.Path(__file__).resolve().parent
+    if profile_path is None:
+        profile_path = pathlib.Path(
+            os.environ.get("EVO2_SUBMIT_PROFILE", here / "hosts" / "evo2.json"))
+    profile_path = pathlib.Path(profile_path)
+    try:
+        if not profile_path.is_file():
+            fail(EXIT_USAGE, f"host profile not found: {profile_path}")
+        return run(sys.argv[1:] if argv is None else argv, profile_path)
+    except PreflightError as exc:
+        print(f"ERROR: {exc.message}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

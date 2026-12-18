@@ -213,6 +213,18 @@ class OhtakaFatObserverTest(unittest.TestCase):
 
 
 class HarnessOrderTest(unittest.TestCase):
+    def test_smoke_override_selects_one_declared_layout(self):
+        suite = {'id': 'smoke', 'runs': [{'order': ['c', 'f']}]}
+        self.assertEqual('c', record_run.harness_order(suite, None, 'c'))
+        self.assertEqual('f', record_run.harness_order(suite, None, 'f'))
+        suite['runs'][0]['order'] = ['f']
+        with self.assertRaises(SystemExit):
+            record_run.harness_order(suite, None, 'c')
+
+    def test_layout_requires_no_publish_before_separator(self):
+        with self.assertRaisesRegex(SystemExit, 'requires exactly one'):
+            record_run.main(['--layout', 'c', '--', '--no-publish'])
+
     """#109: `FBENCH_ORDER` comes from the suite's declared order, not from the operator's shell."""
 
     def run_main(self, suite, ambient=None):

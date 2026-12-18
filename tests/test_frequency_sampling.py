@@ -63,7 +63,7 @@ class FrequencySamplingTest(unittest.TestCase):
     def test_evo2_frequency_observer_stays_off_measured_cores_on_1t_to_8t(self):
         profile = self.evo2_profile()
         expected = {
-            1: ("0", set(range(8, 16))),
+            1: ("8", set(range(0, 8))),
             4: ("0-3", set(range(8, 16))),
             8: ("0-7", set(range(8, 16))),
             16: ("0-15", set()),

@@ -156,11 +156,17 @@ def _validate_producer(raw: Any, ctx: str) -> dict[str, Any]:
         )
     status = status.strip()
     out: dict[str, Any] = {"status": status}
-    if status == "wired":
+    if status == "wired" or "entrypoint" in raw:
         ep = raw.get("entrypoint")
         if not _is_nonempty_str(ep):
-            raise ProbeGridError(f"{ctx}: wired producer requires non-empty 'entrypoint'")
+            raise ProbeGridError(f"{ctx}: producer requires non-empty 'entrypoint' when wired or specified")
         out["entrypoint"] = ep.strip()
+    if "requires" in raw:
+        requires = raw["requires"]
+        if requires != ["slurm_job_id"]:
+            raise ProbeGridError(f"{ctx}: producer.requires must be ['slurm_job_id'] when present")
+        out["requires"] = list(requires)
+    if status == "wired":
         if raw.get("grid") is not None:
             if not _is_nonempty_str(raw["grid"]):
                 raise ProbeGridError(f"{ctx}: producer.grid must be a non-empty string when present")
@@ -440,6 +446,16 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
         if fw is not None and not _is_pos_int(fw):
             raise ProbeGridError(f"{ctx}: candidate {cname!r} forced_width must be a positive int")
 
+        # Optional applicability (#284): a candidate that is only meaningful for some targets or
+        # from some width on declares it here, so the expected cells x candidates set is the grid's.
+        c_targets = entry.get("targets")
+        if c_targets is not None:
+            if not isinstance(c_targets, list) or not c_targets or not all(_is_nonempty_str(t) for t in c_targets):
+                raise ProbeGridError(f"{ctx}: candidate {cname!r} 'targets' must be a non-empty list of names")
+        c_min_width = entry.get("min_width")
+        if c_min_width is not None and not _is_pos_int(c_min_width):
+            raise ProbeGridError(f"{ctx}: candidate {cname!r} min_width must be a positive int")
+
         if rule.requires_placement_policy and not _is_nonempty_str(entry.get("placement_policy")):
             raise ProbeGridError(f"{ctx}: class {cls!r} candidate {cname!r} requires non-empty 'placement_policy'")
         if cls == "S2" and not _is_nonempty_str(entry.get("kernel")):
@@ -462,10 +478,16 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
         }
         if fw is not None:
             cand_obj["forced_width"] = fw
-        for opt_key in ("kernel", "placement_policy", "override_env", "residency", "layout_class"):
+        for opt_key in ("kernel", "placement_policy", "override_env", "residency", "layout_class", "targets", "min_width"):
             if opt_key in entry and entry[opt_key] is not None:
                 cand_obj[opt_key] = entry[opt_key]
         candidates.append(cand_obj)
+
+    declared_target_names = set(target["primitives"]) | set(target.get("drivers") or [])
+    for cand_obj in candidates:
+        unknown = [t for t in cand_obj.get("targets") or [] if t not in declared_target_names]
+        if unknown:
+            raise ProbeGridError(f"{ctx}: candidate {cand_obj['name']!r} targets undeclared {unknown}")
 
     correctness = _validate_probe_correctness(raw["correctness"], ctx)
 
@@ -526,6 +548,9 @@ def eligible_probe_candidates(candidates: list[dict[str, Any]], width_requested:
     for cand in candidates:
         fw = cand.get("forced_width")
         if fw is not None and fw > width_requested:
+            continue
+        mw = cand.get("min_width")
+        if mw is not None and width_requested < mw:
             continue
         out.append(dict(cand, width_effective=fw if fw is not None else width_requested))
     return out
@@ -613,12 +638,15 @@ def expand_probe_cells(
         if not cands:
             raise ProbeGridError(f"no declared candidate is eligible for width_requested={width}")
         for kind, tname in use_targets:
+            t_cands = [c for c in cands if c.get("targets") is None or tname in c["targets"]]
+            if not t_cands:
+                raise ProbeGridError(f"no declared candidate applies to target {tname!r} at width_requested={width}")
             for dtype in use_dtypes:
                 for order_spec in use_orders:
                     for shape in use_shapes:
                         if sweeps_ld_pad:
                             cell_cands = []
-                            for c in cands:
+                            for c in t_cands:
                                 c_copy = dict(c)
                                 pad_val = int(c["knob_value"])
                                 c_copy["ld_pad"] = pad_val
@@ -629,7 +657,7 @@ def expand_probe_cells(
                                 cell_cands.append(c_copy)
                             cell_ld_pad: int | None = None
                         else:
-                            cell_cands = cands
+                            cell_cands = t_cands
                             cell_ld_pad = order_spec["ld_pad"] if order_spec else 0
                         cells.append(
                             {
@@ -926,9 +954,14 @@ def check_record_against_grid(
             if not allowed_layouts and isinstance(rec.get("knob_value"), int) and not isinstance(rec.get("knob_value"), bool):
                 for o in grid["orders"]:
                     allowed_layouts.add(probe_record.classify_layout(o["order"], rec["knob_value"]))
+                    ld_for_order = (
+                        (rec.get("row_stride") or rec.get("n"))
+                        if str(o["order"]).strip().lower() in ("c", "row", "row-major")
+                        else (rec.get("col_stride") or rec.get("m"))
+                    )
                     allowed_layouts.add(
                         probe_record.classify_layout(
-                            o["order"], rec["knob_value"], leading_dim=rec.get("col_stride") or rec.get("m"), mark_pow2=True
+                            o["order"], rec["knob_value"], leading_dim=ld_for_order, mark_pow2=True
                         )
                     )
             if allowed_layouts and lc not in allowed_layouts:
@@ -1054,7 +1087,7 @@ def validate_all_probe_grids(
     grids: dict[str, dict[str, Any]] = {}
     covered_classes: set[str] = set()
 
-    yaml_files = sorted(probes_dir.glob("*.yaml"))
+    yaml_files = sorted(probes_dir.rglob("*.yaml"))
     if not yaml_files:
         return {}, [f"no probe grid YAML files found under {probes_dir}"]
 
@@ -1070,9 +1103,9 @@ def validate_all_probe_grids(
         covered_classes.add(grid["class"])
         if grid["producer"]["status"] == "wired":
             ep_path = pathlib.Path(root) / grid["producer"]["entrypoint"]
-            if not ep_path.exists():
+            if not ep_path.is_file():
                 errors.append(
-                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} does not exist under {root}"
+                    f"{path}: wired producer entrypoint {grid['producer']['entrypoint']!r} is not a file under {root}"
                 )
         try:
             plan_probe_run(grid, root=root)

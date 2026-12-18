@@ -17,7 +17,8 @@ Hiroshi Shinaoka), and is taken from repositories that are `MIT`-licensed:
   `benchmarks/scripts/*.py`, `MIT, Copyright (c) 2026 Lukas Devos and tensor4all
   contributors`).
 - The measured fork, `tensor4all/faer`, is `MIT` (upstream copyright held in
-  `faer/LICENSE`), and nothing in this repository redistributes its source.
+  `faer/LICENSE`); nothing in this repository redistributes the faer library source
+  (the K1 probe's adaptation of the colmat-rs example is recorded below).
 
 Copied files keep their in-file attribution. No third-party license is
 reinterpreted: the code ported into faer itself from Eigen, LAPACK and SuiteSparse
@@ -87,3 +88,13 @@ in the report header and the coverage comparison -- are on the toolkit's `main`.
 The upstream pin `faer-v0.24.4` was established from the fork itself (tag
 ancestry, `faer/Cargo.toml`, `CHANGELOG.md`, `PATCHSET.md`), as recorded in
 `pins/upstream-faer.rev`. It is not a version string copied from a source file.
+
+## Adapted from `colmat-rs` at `a8d9f10b`
+
+`fbench/src/bin/probe_k1.rs` (the K1 microkernel probe, colmat-benchmark#268) adapts the
+structure of `faer/examples/gemm_microkernel.rs` from
+`tensor4all/colmat-rs@a8d9f10b` (the merged #278 E0 probe). That repository is MIT
+(`Copyright (c) 2026 sarah quiñones el kazdadi`); the full copyright and permission notice is
+kept in the header of `probe_k1.rs`. The tables and `call_microkernel` API are used from
+`t4a-private-gemm-x86` 0.1.30 as an ordinary crates.io dependency (its own MIT notice remains
+in the crate); no assembly is copied into this repository.

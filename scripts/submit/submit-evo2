@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""evo2 entry point: pass the evo2 host profile to the shared preflight core."""
+import os
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from preflight_core import main  # noqa: E402
+
+if __name__ == "__main__":
+    profile = os.environ.get("EVO2_SUBMIT_PROFILE") or HERE / "hosts" / "evo2.json"
+    sys.exit(main(sys.argv[1:], profile))

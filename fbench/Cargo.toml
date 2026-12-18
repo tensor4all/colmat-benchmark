@@ -37,7 +37,7 @@ fork-par-shape = []
 # parallel route; from 0.26 `Par::rayon` is gone, from 0.27 on threadteam 0.2). Set by
 # `scripts/build_for_faer_rev.sh` when the checkout declares `with_team`; a checkout that still
 # has `Par::rayon` is measured through the spindle group as before.
-fork-team = ["colmat/threadteam"]
+fork-team = ["colmat/threadteam", "dep:threadteam"]
 # The measured fork has the Sylvester solvers (`colmat::linalg::evd::sylvester*`, colmat-rs#325).
 # Set by `scripts/build_for_faer_rev.sh` from the checkout; off by default so the harness still builds
 # against the registry crate and against the earlier pins, where the `sylvester` families are `skipped`.
@@ -96,6 +96,9 @@ spindle = "0.2.6"
 # one of the two faer crates.
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
 rayon = "1"
+# Direct access to the exact `threadteam` crate that `colmat/threadteam` already links,
+# used by team-level probes (`probe_t1`, `probe_t1c`, `probe_t4p`, `probe_m`).
+threadteam = { version = "0.6", optional = true }
 
 # The vendor source crates only emit the native link flags; the harness declares
 # the CBLAS/LAPACKE symbols it calls itself (see `src/lapack.rs`). `blas-src` and
@@ -105,3 +108,16 @@ blas-src = { version = "0.14", default-features = false, optional = true }
 lapack-src = { version = "0.13", default-features = false, optional = true }
 openblas-src = { version = "0.10", optional = true }
 openblas-src-system = { package = "openblas-src", version = "0.10", default-features = false, features = ["system", "cblas", "lapacke"], optional = true }
+
+# K1 microkernel probe (`probe_k1`): the x86 assembly kernels are selected at run
+# time from the linked crate; the build itself uses the default compiler target.
+# Target-gated so non-x86/aarch64 builds of the rest of fbench keep working.
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
+# K1's find_tile depends on the ordering of the exported kernel tables.
+t4a-private-gemm-x86 = { version = "=0.1.33", default-features = false }
+libc = "0.2"
+
+[dev-dependencies]
+# `tests/child_cells.rs` kills the process group it created with `killpg` instead of spawning the
+# external `kill` (#291); the harness binary itself does not need it.
+libc = "0.2"
