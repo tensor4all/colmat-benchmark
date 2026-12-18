@@ -84,9 +84,9 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   (`K2`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending because the upstream
   kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing at the
   pinned revision. `B1-cache-blocking` tracks `tensor4all/t4a-private-gemm-x86#41` (implemented by
-  merged t4a-private-gemm-x86#58 but not present in the pinned 0.1.30 crate), `T4-placement` tracks
-  `tensor4all/colmat-next-rs#79` (with `t4a-private-gemm-x86#37` for the kernel-side packing
-  storage), and `K2-leaf-kernels` tracks `tensor4all/colmat-next-rs#78` for its `swap_rows`/`lu_leaf`
+  merged t4a-private-gemm-x86#58 but not present in the pinned 0.1.33 crate), `T4-placement` tracks
+  `tensor4all/colmat-next-rs#79` (with `tensor4all/t4a-private-gemm-x86#37` for shape-dependent scratch
+  sizing; the 0.1.33 pin already includes `PackDomain`), and `K2-leaf-kernels` tracks `tensor4all/colmat-next-rs#78` for its `swap_rows`/`lu_leaf`
   primitives; the remaining eight have no matching upstream issue and keep the follow-up #290
   (split from #281), umbrella #273.
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for

@@ -7,7 +7,7 @@ probe: gemm-l3-numa-placement
 producer:
   status: pending
   tracking_issue: tensor4all/colmat-next-rs#79
-  needed: "L3-domain / NUMA / per-domain packed-B placement runner emitting colmat-probe/1 (#269); blocked at pinned 0.1.30 on colmat-next-rs#79 (per-domain shared packed B) and t4a-private-gemm-x86#37 (caller-supplied per-L3-domain packing storage)"
+  needed: "L3-domain / NUMA / per-domain packed-B placement runner emitting colmat-probe/1 (#269); pinned t4a-private-gemm-x86 0.1.33 already supports caller-owned per-L3-domain packing via PackDomain; remaining gaps are shape-dependent gemm_stack_bytes sizing (tensor4all/t4a-private-gemm-x86#37) and colmat-side integration for per-domain shared packed B (colmat-next-rs#79)"
 description: >-
   Compares L3-domain-local vs cross-domain/NUMA placement, first touch, and per-L3 packed B
   against one shared copy (colmat-next-rs#79). Override --profile on multi-socket hosts.

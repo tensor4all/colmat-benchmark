@@ -52,7 +52,7 @@ def _context():
         "kernel_crate": {
             "name": "t4a-private-gemm-x86",
             "crate": "private_gemm_x86",
-            "version": "0.1.30",
+            "version": "0.1.33",
             "source": "registry+https://github.com/rust-lang/crates.io-index",
             "checksum": "0" * 64,
         },
