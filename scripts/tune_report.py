@@ -101,6 +101,20 @@ def _freq_stats(path: pathlib.Path, floor: int) -> tuple[dict[str, float | int],
     }, Counter(value for value in values if value < floor)
 
 
+def select_flat(cell: dict, pass_khz: list[int | None]) -> tuple[str, list[dict]]:
+    """Select the lowest candidate median, retaining every pass statistic inline."""
+    if cell["status"] != "flat":
+        raise ValueError("fastest_of_flat requires a flat analysis verdict")
+    candidates = cell["candidates"]
+    winner = min(candidates, key=lambda name: (candidates[name]["median_ns"], name))
+    evidence = [
+        {"candidate": name, "rep": rep, "set_ns": value, "active_min_khz": khz}
+        for name, candidate in sorted(candidates.items())
+        for rep, (value, khz) in enumerate(zip(candidate["set_values_ns"], pass_khz, strict=True))
+    ]
+    return winner, evidence
+
+
 def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]:
     """Return `(cells, passes, jobs)` records derived only from committed evidence."""
     scontrol = _scontrol_jobs(page_dir)
