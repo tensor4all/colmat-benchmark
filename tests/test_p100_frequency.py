@@ -259,6 +259,52 @@ class P100FrequencyVerdictTest(unittest.TestCase):
         self.assertEqual(cpus[8], "0-7")
         self.assertEqual(cpus[16], "0-15")
 
+    def test_colmat_fbench_order_option_forwards_fbench_order(self):
+        import unittest.mock as mock
+
+        captured_envs = []
+
+        def fake_run_guarded(cmd, cpus, log, env_extra=None, harness=None, pinned_csv=None,
+                             injected_khz=None, observer_spec=None):
+            captured_envs.append((cmd[1], env_extra))
+            if pinned_csv is not None:
+                pinned_csv.write_text("family,dtype,order,m,n,row,note,median_ms\n"
+                                      "trsyl,f64,f,48,48,colmat,unblocked,0.01\n")
+            return 0, {
+                "nproc": 16, "cpus": cpus, "wall_s": 0.5, "rc": 0,
+                "mhz_min": 2970.0, "mhz_median": 2975.0, "mhz_max": 2980.0,
+                "freq_source": "scaling_cur_freq", "freq_samples": 5,
+                "active_samples": 5, "idle_samples": 0,
+                "freq_threshold_khz": FLOOR, "freq_verdict": "PASS",
+                "freq_active_samples_khz": [2_975_000] * 5,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = pathlib.Path(tmp)
+            out = t / "out"
+            with mock.patch.object(measure, "build_fbench", return_value=t / "fbench"), \
+                 mock.patch.object(measure, "shell_source", return_value={"FAER_FORK_REV": "deadbeef"}), \
+                 mock.patch.object(measure, "run_guarded", side_effect=fake_run_guarded):
+                rc = measure.main([
+                    "colmat-fbench",
+                    "--harness", str(ROOT),
+                    "--repo", str(t),
+                    "--upstream", str(t),
+                    "--out", str(out),
+                    "--threads", "1",
+                    "--families", "trsyl",
+                    "--shapes", "48",
+                    "--dtypes", "f64",
+                    "--order", "f",
+                    "--rows", "colmat",
+                    "--repeats", "1",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured_envs, [
+                ("verify", {"FBENCH_ORDER": "f"}),
+                ("run", {"FBENCH_ORDER": "f"}),
+            ])
+
 
 if __name__ == "__main__":
     unittest.main()

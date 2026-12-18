@@ -558,6 +558,8 @@ def cmd_colmat_fbench(a) -> int:
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     only_fail = bool(a.only_fail or a.resume)
+    order = getattr(a, "order", None)
+    env_extra = {"FBENCH_ORDER": order} if order else None
     store = CellStore(out)
     threads_list = [int(x) for x in a.threads.split(",")]
     profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
@@ -579,8 +581,8 @@ def cmd_colmat_fbench(a) -> int:
             vcmd = [str(binp), "verify", "--threads", str(t), "--n", a.shapes,
                     "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                     "--rows", a.rows]
-            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", harness=harness,
-                                   observer_spec=obs_spec)
+            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", env_extra=env_extra,
+                                   harness=harness, observer_spec=obs_spec)
             store.save(vid, meta, [])
             store.summary(vid, meta, "run")
             if rc != 0:
@@ -599,8 +601,8 @@ def cmd_colmat_fbench(a) -> int:
                    "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                    "--rows", a.rows, "--reps", str(a.reps), "--prime-ms", str(a.prime_ms),
                    "--statistic", "median", "--csv", str(csv_path)]
-            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", harness=harness,
-                                   pinned_csv=csv_path, observer_spec=obs_spec)
+            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", env_extra=env_extra,
+                                   harness=harness, pinned_csv=csv_path, observer_spec=obs_spec)
             write_json(out / f"run-t{t}-r{rep}.json", meta)
             if rc != 0 or not csv_path.exists():
                 raise SystemExit(f"run failed t={t} rep={rep} rc={rc}")
@@ -631,6 +633,8 @@ def cmd_colmat_llt_281(a) -> int:
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     only_fail = bool(a.only_fail or a.resume)
+    order = getattr(a, "order", None)
+    env_extra = {"FBENCH_ORDER": order} if order else None
     store = CellStore(out)
     profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     env = os.environ.copy()
@@ -848,6 +852,8 @@ def cmd_tcontract_159(a) -> int:
     binp = repo / "target-p100/release/faer-limit-sweep"
     rows = []
     only_fail = bool(a.only_fail or a.resume)
+    order = getattr(a, "order", None)
+    env_extra = {"FBENCH_ORDER": order} if order else None
     store = CellStore(out)
     profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     unsets = ["RAYON_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -979,6 +985,7 @@ def main(argv=None) -> int:
     f.add_argument("--families", required=True)
     f.add_argument("--shapes", required=True)
     f.add_argument("--dtypes", default="f64,c64")
+    f.add_argument("--order", choices=["f", "c", "both"], default=None)
     f.add_argument("--rows", default="colmat,faer,lapack-openblas")
     f.add_argument("--regime", default="p100")
     f.add_argument("--repeats", type=int, default=3)
