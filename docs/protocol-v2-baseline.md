@@ -269,3 +269,15 @@ waiting for a quiet node per cell, spent only when the node is busy; a quiet nod
 attempt 1). Requeueing an arm on 75 needs the toolkit's `record_run.py`, which this repository does
 not carry, so it is not done here. The failure line now names the threads on the measured CPUs
 (`pid/tid: comm`) as this run's own tree or foreign.
+
+## Tuning-record frequency verdicts
+
+These verdicts apply to tuning records, not baseline acceptance. `PASS` means
+the job completed with exit `0:0` and all active frequency readings are at
+least 2,850,000 kHz. `FAIL` means the job did not complete successfully or an
+active reading fell below the floor. For a successful job with no active
+frequency evidence, record `no_mhz`, not `PASS`. In multi-thread jobs, the
+identical 2,000,000 kHz reading is an idle-sample artefact: keep raw and active
+readings in the record, but judge only the active readings. Do not make this
+exception for single-thread jobs. See [timing policy](timing-policy.md) for
+flat-cell selection and evidence.
