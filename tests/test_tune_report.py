@@ -12,6 +12,18 @@ import tune_report  # noqa: E402
 
 
 class TestTuneReport(unittest.TestCase):
+    def test_flat_selection_uses_candidate_median_and_retains_all_passes(self):
+        cell = {"status": "flat", "candidates": {
+            "team-1": {"median_ns": 110, "set_values_ns": [90, 130]},
+            "team-2": {"median_ns": 105, "set_values_ns": [100, 110]},
+        }}
+        winner, evidence = tune_report.select_flat(cell, [2850000, 2900000])
+        self.assertEqual(winner, "team-2")
+        self.assertEqual([(r["set_ns"], r["active_min_khz"]) for r in evidence],
+                         [(90, 2850000), (130, 2900000), (100, 2850000), (110, 2900000)])
+        with self.assertRaises(ValueError):
+            tune_report.select_flat(cell, [2850000])
+
     def test_committed_tuning_page_matches_its_evidence(self):
         page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
         with contextlib.redirect_stdout(io.StringIO()):
