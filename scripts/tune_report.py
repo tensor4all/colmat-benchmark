@@ -42,7 +42,16 @@ CELL_COLUMNS = [
     "winner_median_ns",
     "samples",
     "pass_width",
+    "selection",
+    "retained_samples",
 ]
+ACTIVE_CELL_COLUMNS = """job label cell_id m n k shape_group order threads status winner selection
+median_ns seconds gflops samples mhz_min_khz mhz_mean_khz active_rows temp_max_c floor_khz
+frequency_source verdict retained_samples""".split()
+ACTIVE_PASS_COLUMNS = """job label width rep file sample_rows active_rows idle_2000000_rows
+min_freq_khz median_freq_khz mean_freq_khz active_min_freq_khz active_mean_freq_khz temp_max_c
+below_floor_readings below_floor_active_readings min_freq_floor_khz frequency_ok_active""".split()
+LEGACY_FLOOR = "<!-- tune-report:legacy-recorded-floor -->"
 PASS_COLUMNS = [
     "job",
     "label",
@@ -65,10 +74,8 @@ def _scontrol_jobs(page_dir: pathlib.Path) -> dict[str, dict[str, str]]:
     scontrol = page_dir / "logs" / "scontrol_tuning.txt"
     if not scontrol.exists():
         return jobs
-    for line in scontrol.read_text(encoding="utf-8").splitlines():
-        if not line.startswith("JobId="):
-            continue
-        fields = dict(re.findall(r"(\w+)=(\S+)", line))
+    for record in re.split(r"(?m)^(?=JobId=)", scontrol.read_text(encoding="utf-8")):
+        fields = dict(re.findall(r"(\w+)=(\S+)", record))
         if "JobId" in fields and "JobName" in fields:
             jobs[fields["JobId"]] = fields
     return jobs
@@ -88,16 +95,17 @@ def _freq_rows(path: pathlib.Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-def _freq_stats(path: pathlib.Path, floor: int) -> tuple[dict[str, float | int], Counter[int]]:
+def _freq_stats(path: pathlib.Path, floor: int, *, width: int = 1) -> tuple[dict, Counter[int]]:
     rows = _freq_rows(path)
     values = [int(row["freq_khz"]) for row in rows]
     temps = [float(row["temp_max_c"]) for row in rows]
     return {
-        "min_freq_khz": min(values),
-        "median_freq_khz": statistics.median(values),
-        "mean_freq_khz": sum(values) / len(values),
-        "temp_max_c": max(temps),
+        "min_freq_khz": min(values, default=None),
+        "median_freq_khz": statistics.median(values) if values else None,
+        "mean_freq_khz": sum(values) / len(values) if values else None,
+        "temp_max_c": max(temps, default=None),
         "sample_rows": len(rows),
+        "active_values": [v for v in values if width == 1 or v != 2_000_000],
     }, Counter(value for value in values if value < floor)
 
 
@@ -115,7 +123,7 @@ def select_flat(cell: dict, pass_khz: list[int | None]) -> tuple[str, list[dict]
     return winner, evidence
 
 
-def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]:
+def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """Return `(cells, passes, jobs)` records derived only from committed evidence."""
     scontrol = _scontrol_jobs(page_dir)
     cells: list[dict] = []
@@ -124,20 +132,33 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
     for job_id, job_dir in _job_dirs(page_dir):
         meta = scontrol.get(str(job_id), {})
         label = meta.get("JobName", "")
-        manifest = json.loads((job_dir / "manifest.json").read_text(encoding="utf-8"))
+        manifest_path = job_dir / "manifest.json"
+        if not manifest_path.is_file():
+            print(f"skipping jobs/{job_id}: no manifest.json")
+            continue
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         analysis = json.loads((job_dir / "analysis.json").read_text(encoding="utf-8"))
         frequency = manifest["frequency"]
+        completed = meta.get("JobState") == "COMPLETED" and meta.get("ExitCode") == "0:0"
         wall = (
             f"{meta.get('Partition', '?')} / {meta.get('JobState', '?')} "
             f"{meta.get('ExitCode', '?')} / {meta.get('RunTime', '?')}"
         )
+        pass_khz: dict[int, list[int | None]] = {}
+        width_jobs = {}
         for width_key, row in sorted(frequency["rows"].items(), key=lambda item: int(item[0])):
             width = int(width_key)
             floor = row["min_freq_khz"]
             below_floor_values: Counter[int] = Counter()
+            active_values: list[int] = []
+            pass_khz[width] = []
             for rep, filename in enumerate(row["samples"]):
                 path = job_dir / filename
-                stats, rep_below = _freq_stats(path, floor)
+                stats, rep_below = _freq_stats(path, floor, width=width)
+                active = stats["active_values"]
+                active_values.extend(active)
+                active_min = min(active, default=None)
+                pass_khz[width].append(active_min)
                 below_floor_values.update(rep_below)
                 passes.append(
                     {
@@ -149,6 +170,12 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                         "min_freq_khz": stats["min_freq_khz"],
                         "median_freq_khz": stats["median_freq_khz"],
                         "mean_freq_khz": stats["mean_freq_khz"],
+                        "active_rows": len(active),
+                        "idle_2000000_rows": stats["sample_rows"] - len(active),
+                        "active_min_freq_khz": active_min,
+                        "active_mean_freq_khz": statistics.mean(active) if active else None,
+                        "below_floor_active_readings": sum(value < floor for value in active),
+                        "frequency_ok_active": active_min is not None and active_min >= floor,
                         "temp_max_c": stats["temp_max_c"],
                         "sample_rows": stats["sample_rows"],
                         "below_floor_readings": sum(rep_below.values()),
@@ -156,6 +183,13 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                     }
                 )
             aggregate = row.get("freq_khz", {})
+            active_min = min(active_values, default=None)
+            active_mean = statistics.mean(active_values) if active_values else None
+            active_below = Counter(v for v in active_values if v < floor)
+            if not completed or active_below:
+                verdict = "FAIL"
+            else:
+                verdict = "PASS" if active_values else "no_mhz"
             jobs.append(
                 {
                     "job": str(job_id),
@@ -171,18 +205,35 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                     "below_floor_values": below_floor_values,
                     "min_freq_floor_khz": floor,
                     "interval_s": frequency["interval_s"],
-                    "floor": "PASS" if frequency.get("ok") else "FAIL",
+                    "floor": ("PASS" if frequency.get("ok") else "FAIL") if legacy_floor else verdict,
+                    "active_min_khz": active_min,
+                    "active_mean_khz": active_mean,
+                    "active_rows": len(active_values),
+                    "active_below": active_below,
                 }
             )
-        for cell in analysis["cells"]:
+            width_jobs[width] = jobs[-1]
+        analyzed = analysis["cells"]
+        if not legacy_floor:
+            analyzed = sorted(analyzed, key=lambda c: (c["m"], c["n"], c["k"], c["order"], c["width_requested"]))
+        for cell in analyzed:
             status = cell["status"]
+            width = cell["width_requested"]
             winner = cell.get("winner") or cell.get("sole_candidate") or ""
+            selection = {"win": "winner", "single": "sole_candidate"}.get(status, "")
+            retained = []
+            if status == "flat":
+                readings = pass_khz.get(width) or [None] * manifest["grid"]["repetitions"]
+                winner, retained = select_flat(cell, readings)
+                selection = "fastest_of_flat"
             if winner and winner in cell["candidates"]:
                 winner_median = cell["candidates"][winner]["median_ns"]
             else:
                 winner = ""
                 winner_median = ""
             samples = sum(candidate["n_samples"] for candidate in cell["candidates"].values())
+            job = width_jobs.get(width, {})
+            mean = job.get("active_mean_khz")
             cells.append(
                 {
                     "job": str(job_id),
@@ -197,7 +248,21 @@ def collect(page_dir: pathlib.Path) -> tuple[list[dict], list[dict], list[dict]]
                     "winner": winner,
                     "winner_median_ns": winner_median,
                     "samples": samples,
-                    "pass_width": cell["width_requested"],
+                    "pass_width": width,
+                    "selection": selection,
+                    "retained_samples": json.dumps(retained, separators=(",", ":")) if retained else "",
+                    "cell_id": f"{cell['m']}x{cell['n']}x{cell['k']} {cell['order']} @{width}T",
+                    "threads": width,
+                    "median_ns": winner_median,
+                    "seconds": f"{winner_median / 1e9:.9f}" if winner_median else "",
+                    "gflops": f"{2 * cell['m'] * cell['n'] * cell['k'] / winner_median:.3f}" if winner_median else "",
+                    "mhz_min_khz": job.get("active_min_khz"),
+                    "mhz_mean_khz": f"{mean:.1f}" if mean is not None else "",
+                    "active_rows": job.get("active_rows", 0),
+                    "temp_max_c": job.get("temp_max_c"),
+                    "floor_khz": job.get("min_freq_floor_khz"),
+                    "frequency_source": f"jobs/{job_id}/freq-{width}T-rep<R>.csv active rows",
+                    "verdict": job.get("floor", "no_mhz" if completed else "FAIL"),
                 }
             )
     return cells, passes, jobs
@@ -208,7 +273,12 @@ def _csv_text(columns: list[str], rows: list[dict]) -> str:
     writer = csv.DictWriter(out, fieldnames=columns, lineterminator="\n")
     writer.writeheader()
     for row in rows:
-        writer.writerow({key: row[key] for key in columns})
+        values = {key: row[key] for key in columns}
+        if columns == ACTIVE_PASS_COLUMNS:
+            for key in ("mean_freq_khz", "active_mean_freq_khz"):
+                if values[key] is not None:
+                    values[key] = f"{values[key]:.3f}"
+        writer.writerow(values)
     return out.getvalue()
 
 
@@ -218,7 +288,7 @@ def _mhz(khz: float | int | None) -> str:
 
 def _jobs_table(jobs: list[dict]) -> str:
     lines = [
-        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings | Floor |",
+        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |",
         "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for job in jobs:
@@ -272,16 +342,21 @@ def _pass_table(passes: list[dict]) -> str:
 
 def _cell_table(cells: list[dict]) -> str:
     lines = [
-        "| Job | Cell | Group | Status | Winner | Winner median | Samples | Pass |",
-        "|---:|---|---|---|---|---:|---:|---|",
+        "| Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Retained flat statistics (candidate / repetition) |",
+        "|---:|---|---|---|---|---:|---:|---|---|",
     ]
     for cell in cells:
         median = "-" if cell["winner_median_ns"] == "" else f"{cell['winner_median_ns'] / 1000:.2f} us"
         winner = f"`{cell['winner']}`" if cell["winner"] else "``"
+        evidence = "; ".join(
+            f"{r['candidate']}/r{r['rep']}: {r['set_ns']} ns @ {r['active_min_khz']} kHz"
+            if r['active_min_khz'] is not None else f"{r['candidate']}/r{r['rep']}: {r['set_ns']} ns @ not recorded"
+            for r in json.loads(cell["retained_samples"] or "[]")
+        ) or "—"
         lines.append(
             f"| `{cell['job']}` | `{cell['m']}x{cell['n']}x{cell['k']} {cell['order']} @{cell['width_requested']}T` | "
             f"{cell['shape_group']} | {cell['status']} | {winner} | {median} | {cell['samples']} | "
-            f"`freq-{cell['pass_width']}T-rep<R>.csv` |"
+            f"`freq-{cell['pass_width']}T-rep<R>.csv` | {evidence} |"
         )
     return "\n".join(lines)
 
@@ -296,13 +371,25 @@ def _replace_block(text: str, name: str, content: str) -> str:
     return text[: begin + len(start)] + "\n" + content + "\n" + text[finish:]
 
 
+def _active_floor_verdict(cells: list[dict]) -> str:
+    counts = Counter(cell["verdict"] for cell in cells)
+    return (
+        f"**{counts['PASS']} PASS / {counts['FAIL']} FAIL / {counts['no_mhz']} no_mhz**. "
+        "PASS requires a completed job (exit `0:0`) and active readings at or above the "
+        "manifest floor. The identical 2,000,000 kHz reading is excluded only in multi-thread jobs. "
+        "Raw and active statistics are retained in `passes.csv`; they are shared pass readings, "
+        "not per-cell measurements."
+    )
+
+
 def rendered_report(page_dir: pathlib.Path, cells: list[dict], passes: list[dict], jobs: list[dict]) -> str:
     path = page_dir / "REPORT.md"
     if not path.exists():
         raise SystemExit(f"{path} not found")
     text = path.read_text(encoding="utf-8")
     text = _replace_block(text, "jobs", _jobs_table(jobs))
-    text = _replace_block(text, "floor-verdict", _floor_verdict(jobs))
+    verdict = _floor_verdict(jobs) if LEGACY_FLOOR in text else _active_floor_verdict(cells)
+    text = _replace_block(text, "floor-verdict", verdict)
     text = _replace_block(text, "passes", _pass_table(passes))
     text = _replace_block(text, "cells", _cell_table(cells))
     return text
@@ -317,10 +404,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     page_dir = args.page_dir
-    cells, passes, jobs = collect(page_dir)
+    legacy_floor = LEGACY_FLOOR in (page_dir / "REPORT.md").read_text(encoding="utf-8")
+    cells, passes, jobs = collect(page_dir, legacy_floor=legacy_floor)
     outputs = {
-        "cells.csv": _csv_text(CELL_COLUMNS, cells),
-        "passes.csv": _csv_text(PASS_COLUMNS, passes),
+        "cells.csv": _csv_text(CELL_COLUMNS if legacy_floor else ACTIVE_CELL_COLUMNS, cells),
+        "passes.csv": _csv_text(PASS_COLUMNS if legacy_floor else ACTIVE_PASS_COLUMNS, passes),
         "REPORT.md": rendered_report(page_dir, cells, passes, jobs),
     }
     if args.write:
