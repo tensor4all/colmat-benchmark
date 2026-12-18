@@ -16,7 +16,7 @@ when the jobs finish.
 
 | job | name | width | order | cells | state at submission |
 | --- | --- | --- | --- | --- | --- |
-| 285 | `gemm152-w1-f` | 1 | f | 22 (incl. the 11 `square-small` cells already recorded in job 154) | PENDING |
+| 293 | `gemm152-w1-f-rest` | 1 | f | 11 (the `square-small` cells are reused from job 154) | PENDING |
 | 286 | `gemm152-w1-c` | 1 | c | 22 | PENDING |
 | 287 | `gemm152-w2-f` | 2 | f | 22 | PENDING |
 | 288 | `gemm152-w2-c` | 2 | c | 22 | PENDING |
@@ -27,12 +27,13 @@ when the jobs finish.
 
 The 11 `w1-f-square-small` cells are the already-recorded historical set from
 Slurm job 154 (harness `00799258`) and are reused from
-`data/tuning/gemm-f64/2026-12-16/`; job 285 was submitted before that exclusion
-was applied, so its `square-small` rows are not used as the record for those
-cells.
+`data/tuning/gemm-f64/2026-12-16/`. An earlier attempt had queued job 285
+(`gemm152-w1-f`, all groups) before that exclusion was applied; it was cancelled
+while still pending (2026-12-18T16:18:13+09:00, before it ran) and replaced by
+job 293, so those 11 cells are not re-measured.
 
 Dry runs passed in the same checkout for every submitted filter,
 `scripts/tune_sweep.py --grid benchmarks/tuning/gemm-f64.yaml --profile
 evo2-zen5-16c-smt-off --widths <W> --orders <O> --dry-run`: 22 cells for each
-of the eight jobs, and 11 cells for the `w1-f` remainder
+of the `w1-c`..`w8-c` jobs, and 11 cells for `w1-f-rest`
 (`--groups square-cliff,skinny-m,skinny-n`).
