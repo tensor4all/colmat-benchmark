@@ -79,6 +79,18 @@ Host guard observed at the same time: `scaling_governor=performance`,
 `common.sh` wrapper re-checks every online CPU before the build, before
 `record_run.py` and after the measurement, and fails closed).
 
+## Re-verification after the runner kills (2026-12-18T16:36+09:00)
+
+The re-requested worker re-derived this state from the artifacts rather than from
+the interrupted attempt: `~/work/colmat-p38-2-2026-12-18/harness` is clean at
+`69fb4c75`, `out/` is still empty, and `scontrol` still shows jobs `286`-`292`
+PENDING (`286` on Resources until `17:25:12`, the rest on Priority) and `293`
+PENDING (Priority, start `20:20:00`). The eight dry runs above were re-run in
+that checkout and all exited `0` with the same 165 cell-widths (22 each for
+`w1-c`, `w2-f`, `w2-c`, `w4-f`, `w4-c`, `w8-f`, `w8-c`; 11 for `w1-f-rest`).
+No job was resubmitted and no recorded cell exists yet, so nothing is re-run or
+reused beyond the 11 `w1-f-square-small` cells from job `154`.
+
 Note for the reviewer: the per-job `--widths/--orders/--groups` filter arguments
 were passed to `sbatch` and are not retained in the Slurm job record, so the
 mapping above is the submission-time table (job name -> filter) checked by the
