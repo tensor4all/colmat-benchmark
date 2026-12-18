@@ -28,7 +28,7 @@ Read directly from `tensor4all/colmat-rs@945ad15eb32473dff898c5123acdabbdfd64e75
    - `trsyl3.rs:61-68`: `tile_counts` computes `nba0 = max(1, m.div_ceil(nb))`, `nbb0 = max(1, n.div_ceil(nb))`.
    - `trsyl3.rs:256-259`: `if Ord::min(nba0, nbb0) == 1 { return diag(a, b, c); }`.
    - Therefore, with default parameters (`blocked_threshold = 0`, `block_size = 0`), the effective switch from unblocked `?trsyl` to blocked `?trsyl3` occurs at:
-     - **`f64`**: `min(m, n) <= 48` -> unblocked (`trsyl_real`), **`min(m, n) >= 49`** -> blocked (`trsyl3`). (Note: `partition()` at `trsyl3.rs:130-155` shifts a tile boundary by `+1` if a real `2x2` quasi-triangular block straddles index `47..48`, so `50x50` is also included as guaranteed `>= 2` tiles in both axes.)
+     - **`f64`**: `min(m, n) <= 48` -> unblocked (`trsyl_real`), **`min(m, n) >= 49`** -> enters the blocked routine (`trsyl3`). If a real `2x2` block shifts the tile boundary to the end of a 49-element axis, `partition()` drops the last tile.
      - **`c64`**: `min(m, n) <= 24` -> unblocked (`trsyl_cplx`), **`min(m, n) >= 25`** -> blocked (`trsyl3`).
 
 ## Slurm job summary
@@ -49,13 +49,13 @@ For context only, the recorded unblocked 1T and 16T medians differ by up to abou
 1. **`f64` (effective switch `min(m, n) = 48 -> 49`)**:
    - At `min(m, n) <= 48`, `blocked` and `auto` fall back to `trsyl_real`, the same solver as `unblocked`.
    - The 1T data support keeping `blocked_threshold = 0` rather than raising it to `64`: the blocked/unblocked ratios are `0.689` and `0.696` for `49x128` and `128x49`, and `0.525` and `0.415` for `49x256` and `256x49`. The smaller differences at `49x64` and `64x49` are within the observed same-path offset.
-   - At `min(m, n) >= 64`, the 1T ratios range from `0.807` (`64x64`) to `0.064` (`512x512`).
+   - Among measured 1T cells with `min(m, n) >= 64`, the ratios range from `0.807` (`64x64`) to `0.064` (`512x512`).
 2. **`c64` (effective switch `min(m, n) = 24 -> 25`)**:
    - Below/at `min(m, n) <= 24`, `blocked` and `auto` fall back to `trsyl_cplx` (`blocked/unblocked ≈ 1.00`).
    - At 1T, the blocked/unblocked ratio is `1.189` for `25x25`, `1.108` for `25x32`, and `1.066` for `32x25`. Rectangles with a longer axis benefit from blocking: `0.840` for `25x64`, `0.829` for `64x25`, `0.594` for `25x128`, and `0.597` for `128x25`.
    - Keeping `blocked_threshold = 0` (effective `25`) preserves those rectangular gains. Raising it to `32` would avoid the near-square overhead but also disable blocking for those rectangles.
 3. **Rectangular discontinuity finding (`trsyl3.rs:257`)**: Because `trsyl3` falls back to unblocked whenever `Ord::min(nba0, nbb0) == 1`, tall/wide shapes just below `nb` on the short axis are forced unblocked despite large long-axis work, producing a sharp cliff:
-   - `f64`: `256x48` takes `3.10 ms` (unblocked) vs `256x49` `1.25 ms` (blocked, **2.48x faster** by adding 1 column!).
+   - `f64`: `256x48` takes `3.10 ms` (unblocked) vs `256x49` `1.25 ms` (blocked, **2.49x faster** by adding 1 column!).
    - `c64`: `128x24` takes `0.378 ms` (unblocked) vs `128x25` `0.235 ms` (blocked, **1.61x faster** by adding 1 column!).
    A future improvement in `colmat-rs` could gate blocking on total work / `max(nba0, nbb0) > 1` rather than requiring both dimensions to exceed `nb`.
 
