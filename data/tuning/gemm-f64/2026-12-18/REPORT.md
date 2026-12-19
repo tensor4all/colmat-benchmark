@@ -2,8 +2,8 @@
 
 Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4all/colmat-rs#262), tracked by PR #306.
 
+- `colmat`: `7b9ad9af145a9ee61eff22def10fdc9453562398` (0.35.0), matches pin, `dirty=false`; harness: `69fb4c754e4b8a9ac35416a6dfd3f3b45b2835eb`.
 - Host / profile / placement: `evo2` (`EVO-X2`, AMD Ryzen AI MAX+ 395, 16 cores, SMT off), `evo2-zen5-16c-smt-off`, `allocated`.
-- Harness: `69fb4c754e4b8a9ac35416a6dfd3f3b45b2835eb`; `colmat`: `7b9ad9af145a9ee61eff22def10fdc9453562398` (0.35.0), matches pin, `dirty=false`.
 - Declared grid: `benchmarks/tuning/gemm-f64.yaml` (sha256 `42e8e67faddd10e145090cbcdca78d8492f0c4537a01a90039c72bee1c45e92e`), 22 shapes x 2 orders x 4 widths = 176 cell-widths.
 - This page records the **165 cell-widths** measured in jobs `286`-`293`: 154 cells in jobs `286`-`292` (22 each for 1T/c, 2T/f, 2T/c, 4T/f, 4T/c, 8T/f, 8T/c) plus 11 `w1-f-rest` cells in job `293`. The remaining 11 `w1-f-square-small` cell-widths are the reused Job `154` set in `../2026-12-16/`.
 - Raw `samples.jsonl` remain on `evo2` at `/home/shinaoka/work/colmat-p38-2-2026-12-18/out/<job>/tuning/gemm-f64/`; this page commits the per-job `manifest.json`, `analysis.json`, `analysis.txt`, `dropped.jsonl`, `freq-*.csv`, `guard-*.log`, `affinity-*.txt`, Slurm logs and `scontrol` records, plus `cells.csv`, `passes.csv` and this report.

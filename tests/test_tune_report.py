@@ -63,19 +63,43 @@ class TestTuneReport(unittest.TestCase):
                 self.assertEqual(rev, manifest["revisions"]["colmat"]["commit"])
                 self.assertTrue(line.startswith(f"| `{rev}` | `{job}` |"))
 
-    def test_active_generation_requires_resolvable_revision(self):
+    def test_legacy_measurement_rows_start_with_job_manifest_revision(self):
+        page = ROOT / "data/tuning/gemm-f64/2026-12-16"
+        cells, passes, _ = tune_report.collect(page, legacy_floor=True)
+        for name, rows, table in (
+            ("cells.csv", cells, tune_report._cell_table),
+            ("passes.csv", passes, tune_report._pass_table),
+        ):
+            with (page / name).open(newline="", encoding="utf-8") as f:
+                header, *records = csv.reader(f)
+            self.assertEqual(header[:2], ["rev", "job"])
+            for record, line, row in zip(records, table(rows).splitlines()[2:], rows, strict=True):
+                job = row["job"]
+                manifest = json.loads((page / "jobs" / job / "manifest.json").read_text(encoding="utf-8"))
+                rev = manifest["revisions"]["colmat"]["commit"]
+                self.assertEqual(record[:2], [rev, job])
+                self.assertTrue(line.startswith(f"| `{rev}` | `{job}` |"))
+
+    def test_generation_requires_resolvable_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
             page = pathlib.Path(tmp)
             job = page / "jobs" / "123"
             job.mkdir(parents=True)
-            (page / "REPORT.md").touch()
-            for manifest in (None, {}, {"revisions": {"colmat": {"commit": "abc123"}}}):
-                with self.subTest(manifest=manifest):
-                    if manifest is not None:
-                        (job / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-                    with self.assertRaisesRegex(SystemExit, r"job 123: .*rev"):
-                        tune_report.main([str(page), "--write"])
-                    self.assertFalse((page / "cells.csv").exists())
+            report = page / "REPORT.md"
+            manifest_path = job / "manifest.json"
+            for marker in ("", tune_report.LEGACY_FLOOR):
+                report.write_text(marker, encoding="utf-8")
+                for manifest in (None, "{", "[]", "{}", '{"revisions":{"colmat":{"commit":"abc123"}}}'):
+                    with self.subTest(legacy=bool(marker), manifest=manifest):
+                        if manifest is None:
+                            manifest_path.unlink(missing_ok=True)
+                        else:
+                            manifest_path.write_text(manifest, encoding="utf-8")
+                        with self.assertRaisesRegex(SystemExit, r"job 123: .*rev"):
+                            tune_report.main([str(page), "--write"])
+                        self.assertFalse((page / "cells.csv").exists())
+                        self.assertFalse((page / "passes.csv").exists())
+                        self.assertEqual(report.read_text(encoding="utf-8"), marker)
 
     def test_generated_cell_uses_flat_selection_and_pass_evidence(self):
         page = ROOT / "data/tuning/gemm-f64/2026-12-16"

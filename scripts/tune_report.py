@@ -19,9 +19,9 @@ This script derives from them:
   Frequency statistics are shared by every cell timed in the pass, not measured per cell.
 * the marked tables in `REPORT.md` (jobs, per-pass frequency, per-cell timing).
 
-Active cell and pass rows start with `rev`, the full measured colmat commit
+Cell and pass rows start with `rev`, the full measured colmat commit
 from that job's `manifest.json`. Generation fails if the revision is missing
-or invalid. Legacy-format pages retain their existing columns.
+or invalid.
 
 Usage:
     python3 scripts/tune_report.py data/tuning/gemm-f64/2026-12-16 --write
@@ -42,6 +42,7 @@ from collections import Counter
 from cpu_sets import parse_cpu_list
 
 CELL_COLUMNS = [
+    "rev",
     "job",
     "label",
     "m",
@@ -68,6 +69,7 @@ below_floor_readings below_floor_active_readings min_freq_floor_khz frequency_ok
 observed_cpus nproc""".split()
 LEGACY_FLOOR = "<!-- tune-report:legacy-recorded-floor -->"
 PASS_COLUMNS = [
+    "rev",
     "job",
     "label",
     "width",
@@ -204,20 +206,19 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
         meta = scontrol.get(str(job_id), {})
         log = _log_evidence(page_dir, job_id)
         manifest_path = job_dir / "manifest.json"
-        if not manifest_path.is_file():
-            # Accounting-only jobs (such as cancelled job 285) have no measurements.
-            if not legacy_floor and {p.name for p in job_dir.iterdir()} != {"scontrol.txt"}:
-                raise SystemExit(f"job {job_id}: cannot resolve rev without manifest.json")
+        # Accounting-only jobs (such as cancelled job 285) have no measurements.
+        if not manifest_path.is_file() and {p.name for p in job_dir.iterdir()} == {"scontrol.txt"}:
             print(f"skipping jobs/{job_id}: no manifest.json")
             continue
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        rev = None
-        if not legacy_floor:
-            revisions = manifest.get("revisions")
-            colmat = revisions.get("colmat") if isinstance(revisions, dict) else None
-            rev = colmat.get("commit") if isinstance(colmat, dict) else None
-            if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", rev):
-                raise SystemExit(f"job {job_id}: manifest revisions.colmat.commit must be a 40-hex rev")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"job {job_id}: cannot resolve rev from manifest.json: {exc}") from None
+        revisions = manifest.get("revisions") if isinstance(manifest, dict) else None
+        colmat = revisions.get("colmat") if isinstance(revisions, dict) else None
+        rev = colmat.get("commit") if isinstance(colmat, dict) else None
+        if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", rev):
+            raise SystemExit(f"job {job_id}: manifest revisions.colmat.commit must be a 40-hex rev")
         analysis = json.loads((job_dir / "analysis.json").read_text(encoding="utf-8"))
         frequency = manifest["frequency"]
         if meta:
@@ -497,12 +498,12 @@ def _pass_table(passes: list[dict], *, active: bool = False) -> str:
             )
         return _placement_column(lines, passes)
     lines = [
-        "| Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings |",
-        "|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|",
+        "| rev | Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Temp max C | Below-floor CPU readings |",
+        "|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
     for item in passes:
         lines.append(
-            f"| `{item['job']}` | `{item['label']}` | {item['width']}T | {item['rep']} | "
+            f"| `{item['rev']}` | `{item['job']}` | `{item['label']}` | {item['width']}T | {item['rep']} | "
             f"`{item['file']}` | {item['sample_rows']} | {_mhz(item['min_freq_khz'])} | "
             f"{_mhz(item['median_freq_khz'])} | {_mhz(item['mean_freq_khz'])} | "
             f"{item['temp_max_c']} | {item['below_floor_readings']} |"
@@ -518,8 +519,8 @@ def _cell_table(cells: list[dict], *, active: bool = False) -> str:
         ]
     else:
         lines = [
-            "| Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Retained flat statistics (candidate / repetition) |",
-            "|---:|---|---|---|---|---:|---:|---|---|",
+            "| rev | Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Retained flat statistics (candidate / repetition) |",
+            "|---|---:|---|---|---|---|---:|---:|---|---|",
         ]
     for cell in cells:
         median = "-" if cell["winner_median_ns"] == "" else f"{cell['winner_median_ns'] / 1000:.2f} us"
@@ -530,14 +531,14 @@ def _cell_table(cells: list[dict], *, active: bool = False) -> str:
             for r in json.loads(cell["retained_samples"] or "[]")
         ) or "—"
         base = (
-            f"| `{cell['job']}` | `{cell['m']}x{cell['n']}x{cell['k']} {cell['order']} @{cell['width_requested']}T` | "
+            f"| `{cell['rev']}` | `{cell['job']}` | `{cell['m']}x{cell['n']}x{cell['k']} {cell['order']} @{cell['width_requested']}T` | "
             f"{cell['shape_group']} | {cell['status']} | {winner} | {median} | {cell['samples']} | "
             f"`freq-{cell['pass_width']}T-rep<R>.csv` |"
         )
         if active:
             observed = f"`{cell['observed_cpus']}`" if cell.get("observed_cpus") else ""
             lines.append(
-                f"| `{cell['rev']}` {base} {cell['verdict']} | {observed} | {cell.get('nproc', '')} | "
+                f"{base} {cell['verdict']} | {observed} | {cell.get('nproc', '')} | "
                 f"{cell.get('active_scaling_cur_freq_min_mhz', '')} | "
                 f"{cell.get('active_scaling_cur_freq_mean_mhz', '')} | {evidence} |"
             )
