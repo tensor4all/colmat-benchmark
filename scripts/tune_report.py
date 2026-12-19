@@ -146,7 +146,6 @@ def _placement(manifest: dict, width: str) -> dict[str, str]:
             "observer": observer, "observed": observed}
 
 
-
 def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """Return `(cells, passes, jobs)` records derived only from committed evidence."""
     scontrol = _scontrol_jobs(page_dir)
