@@ -7,7 +7,7 @@ Older pages (56): [HISTORY.md](HISTORY.md).
 
 - Reference fork revision (`pins/colmat.rev`): `7b9ad9af145a9ee61eff22def10fdc9453562398`
 - Reference upstream revision (`pins/upstream-faer.rev`): `faer-v0.24.4`
-- Newest recorded run: `2026-12-16T09:12:29.918443Z`
+- Newest recorded run: `2026-12-19T04:19:51.562977Z`
 - Every page below is one `(suite, hardware profile, fork revision, upstream revision,
   vendor arm)` and carries its commits, its hardware and the vendor library it linked.
 
@@ -22,7 +22,7 @@ rather than being implied by the other arm's page.
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |
-| `colmat-kernels-large` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-11 | partial | current | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-19 | partial | current | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md) |
 | `colmat-kernels-large` | `evo2-zen5-16c-smt-off` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-11 | partial | current | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `colmat-kernels-large` | `evo2-zen5-16c-smt-off` (optional) | `aocl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-11 | partial | current | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md) |
 | `colmat-kernels-large` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |

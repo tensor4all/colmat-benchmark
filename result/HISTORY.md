@@ -8,7 +8,7 @@ revisions it measured. The current pages are in [INDEX.md](INDEX.md).
 
 - Reference fork revision (`pins/colmat.rev`): `7b9ad9af145a9ee61eff22def10fdc9453562398`
 - Reference upstream revision (`pins/upstream-faer.rev`): `faer-v0.24.4`
-- Newest recorded run: `2026-12-16T09:12:29.918443Z`
+- Newest recorded run: `2026-12-19T04:19:51.562977Z`
 - Every page below is one `(suite, hardware profile, fork revision, upstream revision,
   vendor arm)` and carries its commits, its hardware and the vendor library it linked.
 
