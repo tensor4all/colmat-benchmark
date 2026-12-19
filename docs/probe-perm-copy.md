@@ -29,6 +29,12 @@ measurements. `--host-root` is for fixture tests only: a non-dry, non-self-test 
 `~/work/strided-perm-costs-<date>/` on the measuring host (worker slots and the checkout are
 refused).
 
+A full `--self-test` needs Python 3, `rustc` (unless supplying `--binary`), and an
+`objdump` or `llvm-objdump` that can disassemble the binary's format (GNU objdump
+on Linux, or a Mach-O-capable objdump on macOS). Without usable disassembly it
+prints an explicit skip and still runs the guard fixtures. Measurements target
+Linux; both measurement and dry-run invocations require the disassembly check to pass.
+
 ```sh
 python3 scripts/probe_perm_copy.py --self-test
 python3 scripts/probe_perm_copy.py --dry-run

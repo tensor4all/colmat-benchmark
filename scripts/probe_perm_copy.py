@@ -279,32 +279,55 @@ def build_binary(out_dir: pathlib.Path, target_cpu: str | None, binary_override:
 
 def check_transpose_symbol(binary: pathlib.Path) -> dict[str, Any]:
     """Verify the compiled `perm_copy_transpose` symbol does not call memcpy/memmove."""
-    objdump = shutil.which("objdump")
-    if not objdump:
-        return {"checked": False, "reason": "objdump not available", "ok": False}
-    proc = subprocess.run(
-        [objdump, "-d", "--disassemble=perm_copy_transpose", str(binary)],
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0 or "perm_copy_transpose" not in proc.stdout:
-        return {
-            "checked": False,
-            "reason": "objdump did not show perm_copy_transpose",
-            "ok": False,
-        }
-    body = proc.stdout
-    calls_memcpy = bool(re.search(r"(memcpy|memmove)", body))
-    return {
-        "checked": True,
-        "ok": not calls_memcpy,
-        "symbol": "perm_copy_transpose",
-        "calls_memcpy_or_memmove": calls_memcpy,
-        "disassembly_lines": len(body.splitlines()),
-    }
+    symbol = "perm_copy_transpose"
+    # GNU/LLVM ELF labels have an address and angle brackets; Apple objdump
+    # can emit a bare Mach-O label. Neither branch references nor names with
+    # a suffix count as definitions of the target.
+    label = re.compile(r"^\s*(?:[0-9a-fA-F]+\s+<([^>]+)>|(\S+)):\s*$")
+    found_tool = False
+    for tool, options in (
+        ("objdump", (f"--disassemble={symbol}",)),
+        ("objdump", ()),
+        ("llvm-objdump", ()),
+    ):
+        executable = shutil.which(tool)
+        if not executable:
+            continue
+        found_tool = True
+        try:
+            proc = subprocess.run(
+                [executable, "-d", *options, str(binary)],
+                capture_output=True, text=True, errors="replace",
+            )
+        except OSError:
+            continue
+        if proc.returncode != 0:
+            continue
+        in_symbol = False
+        body = []
+        for line in proc.stdout.splitlines():
+            match = label.fullmatch(line)
+            if match or line.startswith("Disassembly of section "):
+                if in_symbol:
+                    break
+                in_symbol = bool(match and (match[1] or match[2]) in (symbol, "_" + symbol))
+            elif in_symbol and re.match(r"^\s*[0-9a-fA-F]+[:\s]\s*\S", line):
+                body.append(line)
+        if body:
+            calls_memcpy = any(re.search(r"memcpy|memmove", line) for line in body)
+            return {
+                "checked": True,
+                "ok": not calls_memcpy,
+                "symbol": symbol,
+                "calls_memcpy_or_memmove": calls_memcpy,
+                "disassembly_lines": len(body),
+            }
+    reason = (f"no usable disassembly for {symbol}" if found_tool
+              else "neither objdump nor llvm-objdump is available")
+    return {"checked": False, "reason": reason, "ok": False}
 
 
-def rust_self_test(binary: pathlib.Path) -> dict[str, Any]:
+def rust_self_test(binary: pathlib.Path, *, allow_disassembly_skip: bool = False) -> dict[str, Any]:
     proc = subprocess.run([str(binary), "--self-test"], capture_output=True, text=True)
     if proc.returncode != 0:
         raise ProbeError(f"binary self-test failed (exit {proc.returncode}): {proc.stderr}\n{proc.stdout}")
@@ -315,9 +338,12 @@ def rust_self_test(binary: pathlib.Path) -> dict[str, Any]:
     if not payload.get("ok"):
         raise ProbeError(f"binary self-test did not pass: {payload}")
     payload["binary_sha256"] = _sha256(binary)
-    payload["disassembly"] = check_transpose_symbol(binary)
-    if not payload["disassembly"].get("ok"):
-        raise ProbeError(f"transpose anti-memcpy disassembly check failed: {payload['disassembly']}")
+    disassembly = payload["disassembly"] = check_transpose_symbol(binary)
+    if not disassembly["ok"]:
+        if allow_disassembly_skip and not disassembly["checked"]:
+            print(f"SKIP transpose anti-memcpy disassembly: {disassembly['reason']}")
+        else:
+            raise ProbeError(f"transpose anti-memcpy disassembly check failed: {disassembly}")
     return payload
 
 
@@ -500,12 +526,13 @@ def run_self_test(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     _check_no_native(args.target_cpu)
     build = build_binary(out_dir, args.target_cpu, args.binary)
+    guard_result = guard_self_test()
     summary = {
         "schema": "strided-perm-copy-selftest/1",
         "harness_sha": harness_revision()[0],
         "build": build,
-        "binary_self_test": rust_self_test(pathlib.Path(build["path"])),
-        "guard_self_test": guard_self_test(),
+        "binary_self_test": rust_self_test(pathlib.Path(build["path"]), allow_disassembly_skip=True),
+        "guard_self_test": guard_result,
     }
     (out_dir / "self-test.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
