@@ -7,7 +7,7 @@ Harness-only probe that measures three copy shapes for the shared
 |---|---|
 | `contiguous` | unit-stride copy of 8-byte elements |
 | `one-element-run` | strided source copy with explicit `run_len_elements = 1` (source stride 2 elements by default) |
-| `transpose` | 2-D transpose copy, source column direction → destination row direction, on a non-square matrix so it cannot collapse to memcpy |
+| `transpose` | 2-D transpose copy, source row-major row direction → destination column stride, on a non-square matrix so it cannot collapse to memcpy |
 
 Files:
 
@@ -23,7 +23,9 @@ target (for example `x86-64-v4` for AVX-512 or `x86-64-v3` for AVX2); `native` i
 The guard refuses records unless every online CPU has governor `performance`, boost/turbo is
 off, and `scaling_cur_freq` is readable. `--dry-run` uses a tiny payload with one rep, waives the
 guard refusal, and marks every row `dry_run: true, measurement: false`; dry-run values are never
-measurements. Raw data, logs and the built binary go under
+measurements. `--host-root` is for fixture tests only: a non-dry, non-self-test invocation with
+`--host-root` other than `/` is rejected with exit code 2 and writes no records, and the effective
+`host_root` is recorded in the manifest and every row. Raw data, logs and the built binary go under
 `~/work/strided-perm-costs-<date>/` on the measuring host (worker slots and the checkout are
 refused).
 

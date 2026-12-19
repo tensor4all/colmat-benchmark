@@ -11,7 +11,8 @@ Follows the repo's probe-producer conventions (`scripts/probe_b2_stride.py`,
   - one Python producer in `scripts/`, one Rust binary in `fbench/src/bin/`;
   - JSONL one row per cell, with a per-cell attempt file and affinity sidecar;
   - fail-closed quiet-host guard (governor == performance, boost off, scaling_cur_freq readable),
-    waived only by `--dry-run`;
+    waived only by `--dry-run`; `--host-root` is test-only and refused unless `--dry-run` or
+    `--self-test`;
   - raw data and logs under `~/work/strided-perm-costs-<date>/` (never a worker slot);
   - explicit build target, never `-C target-cpu=native`.
 
@@ -280,7 +281,7 @@ def check_transpose_symbol(binary: pathlib.Path) -> dict[str, Any]:
     """Verify the compiled `perm_copy_transpose` symbol does not call memcpy/memmove."""
     objdump = shutil.which("objdump")
     if not objdump:
-        return {"checked": False, "reason": "objdump not available", "ok": True}
+        return {"checked": False, "reason": "objdump not available", "ok": False}
     proc = subprocess.run(
         [objdump, "-d", "--disassemble=perm_copy_transpose", str(binary)],
         capture_output=True,
@@ -352,9 +353,32 @@ def guard_self_test() -> dict[str, Any]:
         no_freq = check_guard(root)
         assert not no_freq["ok"] and any("scaling_cur_freq" in r for r in no_freq["reasons"]), no_freq
 
+        non_dry_out = root / "non-dry-out"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(pathlib.Path(__file__).resolve()),
+                "--host-root",
+                str(root),
+                "--out",
+                str(non_dry_out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
+        assert not non_dry_out.exists(), f"non-dry run with --host-root wrote {non_dry_out}"
+        assert not list(root.rglob("records.jsonl")), "non-dry run with --host-root wrote records"
+
     return {
         "ok": True,
-        "checked": ["guard_pass", "boost_on_refused", "governor_refused", "unreadable_freq_refused"],
+        "checked": [
+            "guard_pass",
+            "boost_on_refused",
+            "governor_refused",
+            "unreadable_freq_refused",
+            "host_root_refused_non_dry",
+        ],
     }
 
 
@@ -493,7 +517,7 @@ def run_self_test(args: argparse.Namespace) -> int:
 
 def run_probe(args: argparse.Namespace) -> int:
     _check_no_native(args.target_cpu)
-    host_root = pathlib.Path(args.host_root)
+    host_root = pathlib.Path(args.host_root).resolve()
     out_arg = args.out or str(default_out_dir(args.dry_run))
     out_dir = validate_out_dir(out_arg)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -599,6 +623,7 @@ def run_probe(args: argparse.Namespace) -> int:
                 "dry_run": bool(args.dry_run),
                 "measurement": not bool(args.dry_run),
                 "host": os.uname().nodename,
+                "host_root": str(host_root),
                 "host_model": model,
                 "host_kind": hk,
                 "build_target": build["target_cpu"],
@@ -640,6 +665,7 @@ def run_probe(args: argparse.Namespace) -> int:
         "schema": SCHEMA,
         "dry_run": bool(args.dry_run),
         "measurement": not bool(args.dry_run),
+        "withdrawn": False,
         "created_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         "harness_sha": hsha,
         "harness_dirty": hdirty,
@@ -656,18 +682,25 @@ def run_probe(args: argparse.Namespace) -> int:
         "affinity": affinity_cpus,
         "records_count": len(records),
         "host": os.uname().nodename,
+        "host_root": str(host_root),
         "host_model": model,
         "host_kind": hk,
     }
-    (out_dir / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
     if not args.dry_run and not post_guard["ok"]:
         records_path.unlink(missing_ok=True)
+        manifest["measurement"] = False
+        manifest["withdrawn"] = True
+        manifest["records_count"] = 0
+        (out_dir / "manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
         raise ProbeError(
             "quiet-host guard failed after measurement; records withdrawn: "
             + "; ".join(post_guard["reasons"])
         )
+    (out_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     if args.dry_run:
         print(
             f"DRY RUN OK: {len(records)} dry-run row(s) written to {records_path} "
@@ -699,12 +732,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--reps", type=int, default=None, help="timed repetitions per cell")
     ap.add_argument("--prime-ms", type=int, default=None, help="priming spin before timing (ms)")
-    ap.add_argument("--host-root", default="/", help="sysfs root for quiet-host guard (tests only)")
+    ap.add_argument(
+        "--host-root",
+        default="/",
+        help="sysfs root for quiet-host guard (test-only; refused unless --dry-run or --self-test)",
+    )
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.dry_run and not args.self_test:
+        if pathlib.Path(args.host_root).resolve() != pathlib.Path("/"):
+            parser.error("--host-root is only allowed with --dry-run or --self-test")
     try:
         if args.self_test:
             return run_self_test(args)

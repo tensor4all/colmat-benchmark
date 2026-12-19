@@ -4,8 +4,8 @@
 //!   - `contiguous`: unit-stride copy of `n` 8-byte elements;
 //!   - `one-element-run`: strided copy whose source stride makes every contiguous run exactly
 //!     one element (`run_len_elements = 1`, source stride 2 elements by default);
-//!   - `transpose`: 2-D transpose copy, source column direction -> destination row direction,
-//!     on a non-square matrix so it cannot collapse to a memcpy.
+//!   - `transpose`: 2-D transpose copy, source row-major row direction -> destination column
+//!     stride, on a non-square matrix so it cannot collapse to a memcpy.
 //!
 //! Builds with plain `rustc` (no fbench/colmat dependencies). `scripts/probe_perm_copy.py`
 //! compiles it, enforces the quiet-host guard, samples `scaling_cur_freq` per cell, and writes
@@ -51,8 +51,9 @@ pub unsafe extern "C" fn perm_copy_one_element_run(
 }
 
 /// 2-D transpose copy: source is row-major `rows x cols`; destination is row-major
-/// `cols x rows`. Iterating source column `j` into destination row `j` is intentionally
-/// non-contiguous on both sides for a non-square matrix, so it cannot become memcpy.
+/// `cols x rows` (the transposed matrix). The inner loop scans a source row contiguously
+/// (`src[i * cols + j]`) and writes a destination column with stride `rows`
+/// (`dst[j * rows + i]`); for a non-square matrix this cannot become memcpy.
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn perm_copy_transpose(
@@ -347,14 +348,17 @@ fn main() {
     let mut samples_ns: Vec<u64> = Vec::with_capacity(args.reps);
     let mut rows = 0usize;
     let mut cols = 0usize;
-    let mut buffer_bytes = args.payload_bytes;
+    let mut buffer_bytes = 0usize;
     let mut src_stride_elements = 1usize;
-    let mut run_len_elements = n;
+    let mut run_len_elements = 0usize;
     let mut checksum_value = 0u64;
     let mut correctness = false;
 
     match args.pattern.as_str() {
         "contiguous" => {
+            buffer_bytes = 2 * args.payload_bytes;
+            src_stride_elements = 1;
+            run_len_elements = n;
             let mut src = vec![0u64; n];
             fill_pattern(&mut src, 101);
             let mut dst = vec![0u64; n];
@@ -399,7 +403,7 @@ fn main() {
                 eprintln!("probe_perm_copy: one-element-run correctness check failed");
                 std::process::exit(1);
             }
-            buffer_bytes = (n * stride) * ELEMENT_BYTES + args.payload_bytes;
+            buffer_bytes = (n * stride + n) * ELEMENT_BYTES;
             checksum_value = checksum(&dst);
             prime(args.prime_ms);
             for _ in 0..args.reps {
@@ -427,6 +431,9 @@ fn main() {
             };
             rows = r;
             cols = c;
+            buffer_bytes = 2 * args.payload_bytes;
+            src_stride_elements = 1;
+            run_len_elements = cols;
             let mut src = vec![0u64; n];
             fill_pattern(&mut src, 303);
             let mut dst = vec![0u64; n];
@@ -443,7 +450,6 @@ fn main() {
                 std::process::exit(1);
             }
             checksum_value = checksum(&dst);
-            buffer_bytes = 2 * args.payload_bytes;
             prime(args.prime_ms);
             for _ in 0..args.reps {
                 let t0 = Instant::now();
