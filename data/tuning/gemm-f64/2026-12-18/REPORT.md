@@ -13,16 +13,16 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 <!-- tune-report:jobs -->
 **Placement warning — 33 affected cells:** job `286` (1T: declared measured `8`, observed `0`, declared observer `0-7`; outside-measured, observer-overlap; 22 cells); job `293` (1T: declared measured `8`, observed `0`, declared observer `0-7`; outside-measured, observer-overlap; 11 cells). Placement flags are separate from the frequency verdict.
 
-| Job | Label | Width | Evidence / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict | Observed CPUs | nproc | Placement flag |
-|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|
-| `286` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:02:31 | 22 | 17532 | 2949.9 | 2970.2 | 2968.2 | 46.75 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
-| `287` | `gemm152-w2-f` | 2T | perf / COMPLETED 0:0 / 00:01:39 | 22 | 35492 | 2000.0 | 2969.7 | 2764.6 | 45.625 | 417 | PASS | `0-1` | 16 | — |
-| `288` | `gemm152-w2-c` | 2T | perf / COMPLETED 0:0 / 00:01:38 | 22 | 35487 | 2000.0 | 2969.7 | 2754.9 | 45.0 | 438 | PASS | `0-1` | 16 | — |
-| `289` | `gemm152-w4-f` | 4T | perf / COMPLETED 0:0 / 00:02:10 | 22 | 54230 | 2000.0 | 2961.4 | 2607.4 | 47.625 | 2178 | PASS | `0-3` | 16 | — |
-| `290` | `gemm152-w4-c` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54221 | 2000.0 | 2961.0 | 2608.6 | 47.625 | 2175 | PASS | `0-3` | 16 | — |
-| `291` | `gemm152-w8-f` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74441 | 2000.0 | 2934.1 | 2496.9 | 51.5 | 7582 | PASS | `0-7` | 16 | — |
-| `292` | `gemm152-w8-c` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74589 | 2000.0 | 2927.6 | 2491.9 | 51.75 | 7678 | PASS | `0-7` | 16 | — |
-| `293` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:00:54 | 11 | 6483 | 2967.1 | 2974.9 | 2974.4 | 43.5 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
+| rev | Job | Label | Width | Evidence / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict | Observed CPUs | Host logical CPUs | Placement flag |
+|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `286` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:02:31 | 22 | 17532 | 2949.9 | 2970.2 | 2968.2 | 46.75 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `287` | `gemm152-w2-f` | 2T | perf / COMPLETED 0:0 / 00:01:39 | 22 | 35492 | 2000.0 | 2969.7 | 2764.6 | 45.625 | 417 | PASS | `0-1` | 16 | — |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `288` | `gemm152-w2-c` | 2T | perf / COMPLETED 0:0 / 00:01:38 | 22 | 35487 | 2000.0 | 2969.7 | 2754.9 | 45.0 | 438 | PASS | `0-1` | 16 | — |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `289` | `gemm152-w4-f` | 4T | perf / COMPLETED 0:0 / 00:02:10 | 22 | 54230 | 2000.0 | 2961.4 | 2607.4 | 47.625 | 2178 | PASS | `0-3` | 16 | — |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `290` | `gemm152-w4-c` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54221 | 2000.0 | 2961.0 | 2608.6 | 47.625 | 2175 | PASS | `0-3` | 16 | — |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `291` | `gemm152-w8-f` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74441 | 2000.0 | 2934.1 | 2496.9 | 51.5 | 7582 | PASS | `0-7` | 16 | — |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `292` | `gemm152-w8-c` | 8T | perf / COMPLETED 0:0 / 00:02:41 | 22 | 74589 | 2000.0 | 2927.6 | 2491.9 | 51.75 | 7678 | PASS | `0-7` | 16 | — |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `293` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:00:54 | 11 | 6483 | 2967.1 | 2974.9 | 2974.4 | 43.5 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
 <!-- /tune-report:jobs -->
 
 ## Frequency floor and the 2,000,000 kHz idle reading
@@ -34,8 +34,8 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 ## Per-job pass evidence
 
 <!-- tune-report:passes -->
-| rev | Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Active min MHz | Active mean MHz | Temp max C | Below-floor CPU readings | Active below-floor | Verdict | Observed CPUs | nproc | Placement flag |
-|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|
+| rev | Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Active min MHz | Active mean MHz | Temp max C | Below-floor CPU readings | Active below-floor | Verdict | Observed CPUs | Host logical CPUs | Placement flag |
+|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|
 | `7b9ad9af145a9ee61eff22def10fdc9453562398` | `286` | `gemm152-w1-c` | 1T | 0 | `freq-1T-rep0.csv` | 104 | 2956.0 | 2962.6 | 2965.3 | 2956.0 | 2965.3 | 46.75 | 0 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
 | `7b9ad9af145a9ee61eff22def10fdc9453562398` | `286` | `gemm152-w1-c` | 1T | 1 | `freq-1T-rep1.csv` | 104 | 2953.8 | 2964.3 | 2967.2 | 2953.8 | 2967.2 | 46.0 | 0 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
 | `7b9ad9af145a9ee61eff22def10fdc9453562398` | `286` | `gemm152-w1-c` | 1T | 2 | `freq-1T-rep2.csv` | 103 | 2954.5 | 2963.0 | 2967.3 | 2954.5 | 2967.3 | 45.625 | 0 | 0 | PASS | `0` | 16 | outside-measured, observer-overlap |
@@ -83,7 +83,7 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 `cells.csv` includes the selected median in seconds and `gflops = 2*m*n*k / median_ns`. Flat cells retain all recorded per-pass statistics inline with the shared active minimum kHz, not cell-local readings. Raw inner timing samples are not preserved in this checkout.
 
 <!-- tune-report:cells -->
-| rev | Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Verdict | Observed CPUs | nproc | Active min MHz | Active mean MHz | Retained flat statistics (candidate / repetition) | Placement flag |
+| rev | Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Verdict | Observed CPUs | Host logical CPUs | Active min MHz | Active mean MHz | Retained flat statistics (candidate / repetition) | Placement flag |
 |---|---:|---|---|---|---|---:|---:|---|---|---|---:|---:|---:|---|---|
 | `7b9ad9af145a9ee61eff22def10fdc9453562398` | `286` | `4x512x512 c @1T` | skinny-m | single | `team-1` | 44.95 us | 1005 | `freq-1T-rep<R>.csv` | PASS | `0` | 16 | 2949.946 | 2968.163 | — | outside-measured, observer-overlap |
 | `7b9ad9af145a9ee61eff22def10fdc9453562398` | `286` | `8x512x512 c @1T` | skinny-m | single | `team-1` | 89.64 us | 1005 | `freq-1T-rep<R>.csv` | PASS | `0` | 16 | 2949.946 | 2968.163 | — | outside-measured, observer-overlap |

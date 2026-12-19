@@ -29,9 +29,10 @@ class TestTuneReport(unittest.TestCase):
             tune_report.select_flat(cell, [2850000])
 
     def test_committed_tuning_page_matches_its_evidence(self):
-        page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
+        for date in ("2026-12-16", "2026-12-18", "2026-12-19"):
+            page_dir = ROOT / "data/tuning/gemm-f64" / date
+            with self.subTest(date=date), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
 
     def test_active_measurement_rows_start_with_job_manifest_revision(self):
         source = ROOT / "data/tuning/gemm-f64/2026-12-19/jobs"
@@ -46,26 +47,41 @@ class TestTuneReport(unittest.TestCase):
             self.assert_active_measurement_revisions(page)
 
     def assert_active_measurement_revisions(self, page):
-        cells, passes, _ = tune_report.collect(page)
+        cells, passes, jobs = tune_report.collect(page)
         for columns, rows, table in (
             (tune_report.ACTIVE_CELL_COLUMNS, cells, tune_report._cell_table),
             (tune_report.ACTIVE_PASS_COLUMNS, passes, tune_report._pass_table),
         ):
+            self.assertIn("host_logical_cpus", columns)
+            self.assertNotIn("nproc", columns)
             fixtures = [next(row for row in rows if row["job"] == job) for job in ("343", "366")]
             header, *records = csv.reader(io.StringIO(tune_report._csv_text(columns, fixtures)))
             self.assertEqual(header[:2], ["rev", "job"])
             lines = table(fixtures, active=True).splitlines()
             self.assertTrue(lines[0].startswith("| rev | Job |"))
+            self.assertIn("| Host logical CPUs |", lines[0])
+            self.assertNotIn("| nproc |", lines[0])
             for record, line in zip(records, lines[2:], strict=True):
                 rev, job = record[:2]
                 manifest = json.loads((page / "jobs" / job / "manifest.json").read_text(encoding="utf-8"))
                 self.assertRegex(rev, r"\A[0-9a-fA-F]{40}\Z")
                 self.assertEqual(rev, manifest["revisions"]["colmat"]["commit"])
                 self.assertTrue(line.startswith(f"| `{rev}` | `{job}` |"))
+        job_fixtures = [next(row for row in jobs if row["job"] == job) for job in ("343", "366")]
+        job_lines = tune_report._jobs_table(job_fixtures, active=True).splitlines()
+        self.assertTrue(job_lines[0].startswith("| rev | Job |"))
+        self.assertIn("| Host logical CPUs |", job_lines[0])
+        self.assertNotIn("| nproc |", job_lines[0])
+        for row, line in zip(job_fixtures, job_lines[2:], strict=True):
+            manifest = json.loads((page / "jobs" / row["job"] / "manifest.json").read_text(encoding="utf-8"))
+            rev = manifest["revisions"]["colmat"]["commit"]
+            self.assertEqual(row["rev"], rev)
+            self.assertEqual(row["host_logical_cpus"], manifest["host"]["logical_cpus"])
+            self.assertTrue(line.startswith(f"| `{rev}` | `{row['job']}` |"))
 
     def test_legacy_measurement_rows_start_with_job_manifest_revision(self):
         page = ROOT / "data/tuning/gemm-f64/2026-12-16"
-        cells, passes, _ = tune_report.collect(page, legacy_floor=True)
+        cells, passes, jobs = tune_report.collect(page, legacy_floor=True)
         for name, rows, table in (
             ("cells.csv", cells, tune_report._cell_table),
             ("passes.csv", passes, tune_report._pass_table),
@@ -79,6 +95,25 @@ class TestTuneReport(unittest.TestCase):
                 rev = manifest["revisions"]["colmat"]["commit"]
                 self.assertEqual(record[:2], [rev, job])
                 self.assertTrue(line.startswith(f"| `{rev}` | `{job}` |"))
+        job_lines = tune_report._jobs_table(jobs).splitlines()
+        self.assertTrue(job_lines[0].startswith("| rev | Job |"))
+        for row, line in zip(jobs, job_lines[2:], strict=True):
+            manifest = json.loads((page / "jobs" / row["job"] / "manifest.json").read_text(encoding="utf-8"))
+            rev = manifest["revisions"]["colmat"]["commit"]
+            self.assertEqual(row["rev"], rev)
+            self.assertTrue(line.startswith(f"| `{rev}` | `{row['job']}` |"))
+        report = (page / "REPORT.md").read_text(encoding="utf-8")
+        job154_rows = [line for line in report.splitlines() if "| `154` |" in line]
+        self.assertEqual(len(job154_rows), 11)
+        for line in job154_rows:
+            self.assertRegex(line, r"\A\| `[0-9a-fA-F]{40}` \| `154` \|")
+
+    def test_active_floor_verdict_labels_host_logical_cpus_not_nproc(self):
+        page = ROOT / "data/tuning/gemm-f64/2026-12-19"
+        cells, passes, jobs = tune_report.collect(page)
+        verdict = tune_report._active_floor_verdict(cells, passes, jobs)
+        self.assertIn("`host_logical_cpus`", verdict)
+        self.assertNotIn("nproc", verdict)
 
     def test_generation_requires_resolvable_revision(self):
         with tempfile.TemporaryDirectory() as tmp:

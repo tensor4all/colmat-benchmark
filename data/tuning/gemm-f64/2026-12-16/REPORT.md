@@ -17,16 +17,16 @@ This is historical evidence, not a measurement of the current PR head. Job 59's 
 Each job ran one thread width. The min, median, mean and temperature columns are the manifest's aggregates across all passes in the job. Below-floor counts come directly from the `freq-<W>T-rep<R>.csv` sidecars. These are not per-cell values; see the pass table below and `passes.csv` for per-rep values. `Samples` is the job's timing sample count.
 
 <!-- tune-report:jobs -->
-| Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |
-|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `236` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:01:44 | 11 | 6487 | 2955.9 | 2975.6 | 2975.9 | 32.0 | 0 | PASS |
-| `237` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:01:44 | 22 | 17544 | 2958.3 | 2975.7 | 2976.0 | 32.5 | 0 | PASS |
-| `238` | `gemm152-w2-f` | 2T | perf / COMPLETED 0:0 / 00:01:41 | 22 | 35488 | 2000.0 | 2968.2 | 2751.5 | 35.125 | 451 | FAIL |
-| `239` | `gemm152-w2-c` | 2T | perf / COMPLETED 0:0 / 00:01:41 | 22 | 35481 | 2000.0 | 2963.4 | 2745.8 | 35.875 | 459 | FAIL |
-| `240` | `gemm152-w4-f` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54223 | 2000.0 | 2960.4 | 2601.5 | 40.5 | 2232 | FAIL |
-| `241` | `gemm152-w4-c` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54224 | 2000.0 | 2961.1 | 2599.0 | 42.0 | 2248 | FAIL |
-| `242` | `gemm152-w8-f` | 8T | perf / COMPLETED 0:0 / 00:02:42 | 22 | 74412 | 2000.0 | 2923.1 | 2488.8 | 47.5 | 7755 | FAIL |
-| `243` | `gemm152-w8-c` | 8T | perf / COMPLETED 0:0 / 00:02:42 | 22 | 74576 | 2000.0 | 2928.0 | 2490.6 | 49.375 | 7721 | FAIL |
+| rev | Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |
+|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `236` | `gemm152-w1-f-rest` | 1T | perf / COMPLETED 0:0 / 00:01:44 | 11 | 6487 | 2955.9 | 2975.6 | 2975.9 | 32.0 | 0 | PASS |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `237` | `gemm152-w1-c` | 1T | perf / COMPLETED 0:0 / 00:01:44 | 22 | 17544 | 2958.3 | 2975.7 | 2976.0 | 32.5 | 0 | PASS |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `238` | `gemm152-w2-f` | 2T | perf / COMPLETED 0:0 / 00:01:41 | 22 | 35488 | 2000.0 | 2968.2 | 2751.5 | 35.125 | 451 | FAIL |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `239` | `gemm152-w2-c` | 2T | perf / COMPLETED 0:0 / 00:01:41 | 22 | 35481 | 2000.0 | 2963.4 | 2745.8 | 35.875 | 459 | FAIL |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `240` | `gemm152-w4-f` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54223 | 2000.0 | 2960.4 | 2601.5 | 40.5 | 2232 | FAIL |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `241` | `gemm152-w4-c` | 4T | perf / COMPLETED 0:0 / 00:02:11 | 22 | 54224 | 2000.0 | 2961.1 | 2599.0 | 42.0 | 2248 | FAIL |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `242` | `gemm152-w8-f` | 8T | perf / COMPLETED 0:0 / 00:02:42 | 22 | 74412 | 2000.0 | 2923.1 | 2488.8 | 47.5 | 7755 | FAIL |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `243` | `gemm152-w8-c` | 8T | perf / COMPLETED 0:0 / 00:02:42 | 22 | 74576 | 2000.0 | 2928.0 | 2490.6 | 49.375 | 7721 | FAIL |
 <!-- /tune-report:jobs -->
 
 <!-- tune-report:legacy-recorded-floor -->
@@ -93,19 +93,19 @@ A dedicated post-idle-gate sampler check on `evo2` in Slurm Job `207` (`perf`, `
 
 These 11 declared cells were recorded on 2026-12-14 in Slurm Job `154` (`gemm152-w1-f-small`, `perf`, `EVO-X2`, `COMPLETED 0:0`, 11,055 samples, 0 drops, guard `ok=True`) and are carried here unchanged from the PR #262 Job `154` evidence comment; their raw run directory on `evo2` no longer exists. Slurm evidence is in `logs/jobcomp_154.txt`. All 11 are single-candidate `1T` `team-1` `f` `square-small` cells; the Job `154` frequency figures are job-level pass values (`2964.3` / `2969.0` MHz min/mean, `30.0` C, 0 below-floor CPU readings), not per-cell measurements, and the raw per-rep files no longer exist:
 
-| Job | Cell | Group | Status | Winner | Winner median |
-|---:|---|---|---|---|---:|
-| `154` | `32x32x32 f @1T` | square-small | single | `team-1` | 0.94 us |
-| `154` | `48x48x48 f @1T` | square-small | single | `team-1` | 2.67 us |
-| `154` | `64x64x64 f @1T` | square-small | single | `team-1` | 6.30 us |
-| `154` | `80x80x80 f @1T` | square-small | single | `team-1` | 11.84 us |
-| `154` | `96x96x96 f @1T` | square-small | single | `team-1` | 19.97 us |
-| `154` | `112x112x112 f @1T` | square-small | single | `team-1` | 33.02 us |
-| `154` | `128x128x128 f @1T` | square-small | single | `team-1` | 47.80 us |
-| `154` | `144x144x144 f @1T` | square-small | single | `team-1` | 68.79 us |
-| `154` | `160x160x160 f @1T` | square-small | single | `team-1` | 95.30 us |
-| `154` | `176x176x176 f @1T` | square-small | single | `team-1` | 124.22 us |
-| `154` | `192x192x192 f @1T` | square-small | single | `team-1` | 160.32 us |
+| rev | Job | Cell | Group | Status | Winner | Winner median |
+|---|---:|---|---|---|---|---:|
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `32x32x32 f @1T` | square-small | single | `team-1` | 0.94 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `48x48x48 f @1T` | square-small | single | `team-1` | 2.67 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `64x64x64 f @1T` | square-small | single | `team-1` | 6.30 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `80x80x80 f @1T` | square-small | single | `team-1` | 11.84 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `96x96x96 f @1T` | square-small | single | `team-1` | 19.97 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `112x112x112 f @1T` | square-small | single | `team-1` | 33.02 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `128x128x128 f @1T` | square-small | single | `team-1` | 47.80 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `144x144x144 f @1T` | square-small | single | `team-1` | 68.79 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `160x160x160 f @1T` | square-small | single | `team-1` | 95.30 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `176x176x176 f @1T` | square-small | single | `team-1` | 124.22 us |
+| `7b9ad9af145a9ee61eff22def10fdc9453562398` | `154` | `192x192x192 f @1T` | square-small | single | `team-1` | 160.32 us |
 
 ## Per-cell timing results (165 cell-widths re-recorded in jobs `236`-`243`)
 

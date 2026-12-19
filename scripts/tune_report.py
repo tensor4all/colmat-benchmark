@@ -10,16 +10,16 @@ This script derives from them:
 * `cells.csv` - one row per timed cell: job/cell identity, analysis status, winner
   and winner median, sample count, selection rule and retained flat timing statistics.
   Active-format pages also include the frequency verdict, shared active-frequency
-  statistics and source, per-row `observed_cpus`/`nproc` and active scaling_cur_freq
-  in MHz, and a placement flag.
+  statistics and source, per-row `observed_cpus`/`host_logical_cpus` (from
+  `manifest.host.logical_cpus`) and active scaling_cur_freq in MHz, and a placement flag.
 * `passes.csv` - one row per `(job, width, rep)` frequency pass: the `freq-<W>T-rep<R>.csv`
   file and its min/median/mean kHz, max temperature and below-floor tick count. The
   active format also records active/idle row counts, active min/mean kHz, active
-  below-floor count and verdict, `observed_cpus`/`nproc`, and a placement flag.
+  below-floor count and verdict, `observed_cpus`/`host_logical_cpus`, and a placement flag.
   Frequency statistics are shared by every cell timed in the pass, not measured per cell.
 * the marked tables in `REPORT.md` (jobs, per-pass frequency, per-cell timing).
 
-Cell and pass rows start with `rev`, the full measured colmat commit
+Job, cell, and pass rows start with `rev`, the full measured colmat commit
 from that job's `manifest.json`. Generation fails if the revision is missing
 or invalid.
 
@@ -61,12 +61,12 @@ CELL_COLUMNS = [
 ]
 ACTIVE_CELL_COLUMNS = """rev job label cell_id m n k shape_group order threads status winner selection
 median_ns seconds gflops samples mhz_min_khz mhz_mean_khz active_rows temp_max_c floor_khz
-frequency_source verdict retained_samples placement_flag observed_cpus nproc
+frequency_source verdict retained_samples placement_flag observed_cpus host_logical_cpus
 active_scaling_cur_freq_min_mhz active_scaling_cur_freq_mean_mhz""".split()
 ACTIVE_PASS_COLUMNS = """rev job label width rep file sample_rows active_rows idle_2000000_rows
 min_freq_khz median_freq_khz mean_freq_khz active_min_freq_khz active_mean_freq_khz temp_max_c
 below_floor_readings below_floor_active_readings min_freq_floor_khz frequency_ok_active placement_flag
-observed_cpus nproc""".split()
+observed_cpus host_logical_cpus""".split()
 LEGACY_FLOOR = "<!-- tune-report:legacy-recorded-floor -->"
 PASS_COLUMNS = [
     "rev",
@@ -234,7 +234,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
             completed = log["completed"]
             wall = log["wall"]
             evidence_source = "log" if log["present"] else "missing"
-        nproc = manifest.get("host", {}).get("logical_cpus", "")
+        host_logical_cpus = manifest.get("host", {}).get("logical_cpus", "")
         pass_khz: dict[int, list[int | None]] = {}
         width_jobs = {}
         for width_key, row in sorted(frequency["rows"].items(), key=lambda item: int(item[0])):
@@ -278,7 +278,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                         "min_freq_floor_khz": floor,
                         "placement_flag": placement["placement_flag"],
                         "observed_cpus": observed,
-                        "nproc": nproc,
+                        "host_logical_cpus": host_logical_cpus,
                     }
                 )
             observed_cpus = (
@@ -296,6 +296,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                 verdict = "PASS" if active_values else "no_mhz"
             jobs.append(
                 {
+                    "rev": rev,
                     "job": str(job_id),
                     "label": label,
                     "width": width,
@@ -315,7 +316,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                     "active_rows": len(active_values),
                     "active_below": active_below,
                     "observed_cpus": observed_cpus,
-                    "nproc": nproc,
+                    "host_logical_cpus": host_logical_cpus,
                     "evidence_source": evidence_source,
                     **placement,
                 }
@@ -374,7 +375,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                     "verdict": job.get("floor", "no_mhz" if completed else "FAIL"),
                     "placement_flag": job.get("placement_flag", ""),
                     "observed_cpus": job.get("observed_cpus", ""),
-                    "nproc": job.get("nproc", ""),
+                    "host_logical_cpus": job.get("host_logical_cpus", ""),
                     "active_scaling_cur_freq_min_mhz": (
                         f"{job['active_min_khz'] / 1000:.3f}"
                         if job.get("active_min_khz") is not None else ""),
@@ -429,25 +430,25 @@ def _placement_summary(jobs: list[dict], cells: list[dict]) -> str:
 def _jobs_table(jobs: list[dict], *, active: bool = False) -> str:
     if active:
         lines = [
-            "| Job | Label | Width | Evidence / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict | Observed CPUs | nproc | Placement flag |",
-            "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|",
+            "| rev | Job | Label | Width | Evidence / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict | Observed CPUs | Host logical CPUs | Placement flag |",
+            "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|",
         ]
         for job in jobs:
             observed = f"`{job['observed_cpus']}`" if job.get("observed_cpus") else ""
             lines.append(
-                f"| `{job['job']}` | `{job['label']}` | {job['width']}T | {job['wall']} | {job['cells']} | "
+                f"| `{job['rev']}` | `{job['job']}` | `{job['label']}` | {job['width']}T | {job['wall']} | {job['cells']} | "
                 f"{job['samples']} | {_mhz(job['min_freq_khz'])} | {_mhz(job['median_freq_khz'])} | "
                 f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {sum(job['below_floor_values'].values())} | "
-                f"{job['floor']} | {observed} | {job.get('nproc', '')} | {job['placement_flag'] or '—'} |"
+                f"{job['floor']} | {observed} | {job.get('host_logical_cpus', '')} | {job['placement_flag'] or '—'} |"
             )
         return "\n".join(lines)
     lines = [
-        "| Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |",
-        "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| rev | Job | Label | Width | Partition / state / wall | Cells | Samples | Raw min MHz | Raw median MHz | Raw mean MHz | Temp max C | Raw below-floor CPU readings | Verdict |",
+        "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for job in jobs:
         lines.append(
-            f"| `{job['job']}` | `{job['label']}` | {job['width']}T | {job['wall']} | {job['cells']} | "
+            f"| `{job['rev']}` | `{job['job']}` | `{job['label']}` | {job['width']}T | {job['wall']} | {job['cells']} | "
             f"{job['samples']} | {_mhz(job['min_freq_khz'])} | {_mhz(job['median_freq_khz'])} | "
             f"{_mhz(job['mean_freq_khz'])} | {job['temp_max_c']} | {sum(job['below_floor_values'].values())} | {job['floor']} |"
         )
@@ -482,8 +483,8 @@ def _floor_verdict(jobs: list[dict]) -> str:
 def _pass_table(passes: list[dict], *, active: bool = False) -> str:
     if active:
         lines = [
-            "| rev | Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Active min MHz | Active mean MHz | Temp max C | Below-floor CPU readings | Active below-floor | Verdict | Observed CPUs | nproc |",
-            "|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|",
+            "| rev | Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Active min MHz | Active mean MHz | Temp max C | Below-floor CPU readings | Active below-floor | Verdict | Observed CPUs | Host logical CPUs |",
+            "|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|",
         ]
         for item in passes:
             observed = f"`{item['observed_cpus']}`" if item.get("observed_cpus") else ""
@@ -494,7 +495,7 @@ def _pass_table(passes: list[dict], *, active: bool = False) -> str:
                 f"{_mhz(item['active_min_freq_khz'])} | {_mhz(item['active_mean_freq_khz'])} | "
                 f"{item['temp_max_c']} | {item['below_floor_readings']} | "
                 f"{item['below_floor_active_readings']} | "
-                f"{'PASS' if item['frequency_ok_active'] else 'FAIL'} | {observed} | {item.get('nproc', '')} |"
+                f"{'PASS' if item['frequency_ok_active'] else 'FAIL'} | {observed} | {item.get('host_logical_cpus', '')} |"
             )
         return _placement_column(lines, passes)
     lines = [
@@ -514,7 +515,7 @@ def _pass_table(passes: list[dict], *, active: bool = False) -> str:
 def _cell_table(cells: list[dict], *, active: bool = False) -> str:
     if active:
         lines = [
-            "| rev | Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Verdict | Observed CPUs | nproc | Active min MHz | Active mean MHz | Retained flat statistics (candidate / repetition) |",
+            "| rev | Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Verdict | Observed CPUs | Host logical CPUs | Active min MHz | Active mean MHz | Retained flat statistics (candidate / repetition) |",
             "|---|---:|---|---|---|---|---:|---:|---|---|---|---:|---:|---:|---|",
         ]
     else:
@@ -538,7 +539,7 @@ def _cell_table(cells: list[dict], *, active: bool = False) -> str:
         if active:
             observed = f"`{cell['observed_cpus']}`" if cell.get("observed_cpus") else ""
             lines.append(
-                f"{base} {cell['verdict']} | {observed} | {cell.get('nproc', '')} | "
+                f"{base} {cell['verdict']} | {observed} | {cell.get('host_logical_cpus', '')} | "
                 f"{cell.get('active_scaling_cur_freq_min_mhz', '')} | "
                 f"{cell.get('active_scaling_cur_freq_mean_mhz', '')} | {evidence} |"
             )
@@ -619,7 +620,8 @@ def _active_floor_verdict(cells: list[dict], passes: list[dict] | None = None,
                 )
         text += (
             " Raw and active statistics are retained in `passes.csv`; each row also records "
-            "`observed_cpus`, `nproc`, and active scaling_cur_freq in MHz in `cells.csv`."
+            "`observed_cpus`, `host_logical_cpus` (from `manifest.host.logical_cpus`), and "
+            "active scaling_cur_freq in MHz in `cells.csv`."
         )
     else:
         text += (
