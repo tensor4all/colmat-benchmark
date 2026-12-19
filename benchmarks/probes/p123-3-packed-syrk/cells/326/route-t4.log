@@ -1,0 +1,20 @@
+=== cmd ===
+~/work/colmat-p123-3-2026-12-18/colmat-rs/target/release/examples/llt_route_bench route 4 --reps 15 --warmup 3 --n 1024 --bs 64
+=== rc ===
+0
+=== stdout ===
+host cpu="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S" threads=4 avx512f=true packed_admitted_by_production=false
+check n=1024 bs=64 threads=4 arm=generic packed_blocks=0 planned=14 residual=4.63e-16
+check n=1024 bs=64 threads=4 arm=packed packed_blocks=56 planned=14 residual=4.63e-16
+check n=1024 bs=64 threads=4 arm=production packed_blocks=0 planned=14 residual=4.63e-16
+check n=1024 bs=64 threads=4 max|L_packed - L_generic|/max|L|=0.00e0 production==(generic) bitwise
+route threads=4 n=1024 bs=64 kind=update arm=generic median_ms=1.3269 iqr_ms=[1.3199,1.3295] gflops=245.34 ratio_to_generic=1.0000
+route threads=4 n=1024 bs=64 kind=update arm=packed median_ms=2.1875 iqr_ms=[2.1808,2.1891] gflops=148.82 ratio_to_generic=1.6485
+route threads=4 n=1024 bs=64 kind=update arm=production median_ms=1.3260 iqr_ms=[1.3235,1.3292] gflops=245.52 ratio_to_generic=0.9993
+route threads=4 n=1024 bs=64 kind=factor arm=generic median_ms=1.6703 iqr_ms=[1.6670,1.6753] gflops=214.28 ratio_to_generic=1.0000
+route threads=4 n=1024 bs=64 kind=factor arm=packed median_ms=2.5257 iqr_ms=[2.5231,2.5347] gflops=141.71 ratio_to_generic=1.5121
+route threads=4 n=1024 bs=64 kind=factor arm=production median_ms=1.6719 iqr_ms=[1.6683,1.6760] gflops=214.08 ratio_to_generic=1.0010
+
+=== stderr ===
+pinned.sh: cpus=0-3 placement=declared idle_window=3s max_busy=0.05 retries=3
+pinned.sh: cpus 0-3 idle before and after (attempt 1)
