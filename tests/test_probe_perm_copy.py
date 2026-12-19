@@ -38,6 +38,18 @@ class TestPermCopyDisassembly(unittest.TestCase):
                 self.assertIs(result["checked"], checked)
                 self.assertIs(result["ok"], ok)
 
+    def test_llvm_objdump_without_objdump(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, PATH=td):
+            root = Path(td)
+            executable(
+                root / "llvm-objdump",
+                '[ "$1" = -d ] || exit 1\n'
+                "printf '%s\\n' '0000000100001234 <_perm_copy_transpose>:' '100001234: ret'\n",
+            )
+            result = probe.check_transpose_symbol(root / "binary")
+            self.assertIs(result["checked"], True)
+            self.assertIs(result["ok"], True)
+
     def test_self_test_reports_skip_and_runs_guard(self):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, PATH=td):
