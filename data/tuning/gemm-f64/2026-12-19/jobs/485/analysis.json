@@ -1,0 +1,392 @@
+{
+  "noise_rule": {
+    "rule": "pair_feature_arms_v1",
+    "set_statistic": "median",
+    "spread": "range_over_median",
+    "min_sets": 2,
+    "require_non_overlapping_ranges": true,
+    "min_ratio_margin": 0.0
+  },
+  "correctness": {
+    "reference": "naive_f64_gemm",
+    "tolerance_formula": "tol * max(m, n, k) * max(frob(c_ref), 1.0)",
+    "tol": 1e-10,
+    "on_failure": "drop_candidate_from_cell"
+  },
+  "summary": {
+    "samples": 4824,
+    "cells": 1,
+    "dropped_events": 0,
+    "status_counts": {
+      "win": 1
+    },
+    "crossovers": 0
+  },
+  "warnings": [],
+  "provenance": {
+    "status": "valid",
+    "manifest_path": "/home/shinaoka/work/colmat-benchmark/p382-2026-12-19/raw/485/tuning/gemm-f64/manifest.json",
+    "errors": [],
+    "grid_id": "gemm-f64",
+    "grid_sha256": "bac73dedc80f39a3f9e8c45c307aa746bc4497f770eeb93709517b26c624cbcb",
+    "profile": "evo2-zen5-16c-smt-off",
+    "placement": "declared",
+    "timestamp_utc": "2026-12-19T15:36:42.962524Z",
+    "host": {
+      "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "logical_cpus": 16,
+      "power": {
+        "cpufreq_boost": "0",
+        "amd_pstate_status": "active",
+        "governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_max_freq_khz": "3000000",
+        "cpufreq_boost_per_cpu": {
+          "online": "0-15",
+          "values": {
+            "0": "0",
+            "1": "0",
+            "2": "0",
+            "3": "0",
+            "4": "0",
+            "5": "0",
+            "6": "0",
+            "7": "0",
+            "8": "0",
+            "9": "0",
+            "10": "0",
+            "11": "0",
+            "12": "0",
+            "13": "0",
+            "14": "0",
+            "15": "0"
+          },
+          "were_all_zero": true
+        },
+        "smt": {
+          "active": "0",
+          "control": "notsupported"
+        },
+        "boost_disabled": true
+      },
+      "numa": {
+        "nodes": 1,
+        "cpulists": {
+          "0": "0-15"
+        },
+        "balancing": "0"
+      },
+      "smt_siblings": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15"
+      ],
+      "l3_domains": [
+        "0-7",
+        "8-15"
+      ],
+      "hostname": "EVO-X2",
+      "system": "Linux",
+      "release": "7.0.0-44-generic",
+      "machine": "x86_64"
+    },
+    "revisions": {
+      "colmat": {
+        "commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+        "dirty": false,
+        "version": "0.35.0",
+        "features": "std,rayon",
+        "checkout": "/home/shinaoka/work/colmat-benchmark/p382-2026-12-19/harness/extern/colmat",
+        "pin_commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+        "matches_pin": true
+      },
+      "harness": {
+        "commit": "6f07c2c6f3d270714e3195f2cd29d589a2af9b71",
+        "dirty": false
+      }
+    },
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+      "target_cpu": "default",
+      "target_features": "default",
+      "target_source": "profile:evo2-zen5-16c-smt-off"
+    },
+    "binaries": {
+      "pinned": {
+        "path": "/home/shinaoka/work/colmat-benchmark/p382-2026-12-19/harness/target/faer-rev/7b9ad9af145a-none/release/tune_gemm",
+        "sha256": "b1016d6ace486ac30c00a45236795b2114a2ea3329fb8aab4a6e2ccfa13cd2b9",
+        "colmat_commit": "7b9ad9af145a9ee61eff22def10fdc9453562398",
+        "colmat_dirty": false,
+        "lock_sha256": "c2ba28ee500ab5ec306c54b8f489ea3da7fe2a68a2ee2e7e2c298bcf087ffcf0"
+      }
+    },
+    "frequency": {
+      "interval_s": 0.05,
+      "settle_s": 0.05,
+      "sampling_rule": "minimum scaling_cur_freq over observed_cpus (Cpus_allowed_list of tune_gemm) during active cell execution (after pre-idle gate and 50ms settle, before cell exit and post-idle gate; interval=0.05s)",
+      "source": "sysfs: each measured CPU's cpufreq/scaling_cur_freq and the highest /sys/class/hwmon/hwmon*/temp*_input",
+      "ok": false,
+      "rows": {
+        "8": {
+          "cpus": "8-15",
+          "declared_cpus": "8-15",
+          "observer_cpus": "0",
+          "observer_source": "evo2 batch taskset: profile 1T anchor and live L3 topology",
+          "unobserved": false,
+          "min_freq_khz": 2850000,
+          "samples": [
+            "freq-8T-rep0.csv",
+            "freq-8T-rep1.csv",
+            "freq-8T-rep2.csv",
+            "freq-8T-rep3.csv",
+            "freq-8T-rep4.csv"
+          ],
+          "cells": 5,
+          "freq_khz": {
+            "min": 2000000,
+            "median": 2953034.5,
+            "mean": 2525576.034
+          },
+          "temp_max_c": 33.0,
+          "sample_count": 80,
+          "status": "below_min_freq",
+          "problems": [
+            "the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz 2850000"
+          ],
+          "below_floor": [
+            {
+              "rep": 0,
+              "file": "freq-8T-rep0.csv",
+              "min_freq_khz": 2000000,
+              "median_freq_khz": 2944190.5,
+              "samples_below": 59,
+              "sample_count": 128,
+              "cells": [
+                "512x4x512:c"
+              ]
+            },
+            {
+              "rep": 1,
+              "file": "freq-8T-rep1.csv",
+              "min_freq_khz": 2000000,
+              "median_freq_khz": 2953056.5,
+              "samples_below": 59,
+              "sample_count": 128,
+              "cells": [
+                "512x4x512:c"
+              ]
+            },
+            {
+              "rep": 2,
+              "file": "freq-8T-rep2.csv",
+              "min_freq_khz": 2000000,
+              "median_freq_khz": 2954131.0,
+              "samples_below": 53,
+              "sample_count": 128,
+              "cells": [
+                "512x4x512:c"
+              ]
+            },
+            {
+              "rep": 3,
+              "file": "freq-8T-rep3.csv",
+              "min_freq_khz": 2000000,
+              "median_freq_khz": 2957806.0,
+              "samples_below": 57,
+              "sample_count": 128,
+              "cells": [
+                "512x4x512:c"
+              ]
+            },
+            {
+              "rep": 4,
+              "file": "freq-8T-rep4.csv",
+              "min_freq_khz": 2000000,
+              "median_freq_khz": 2471828.5,
+              "samples_below": 64,
+              "sample_count": 128,
+              "cells": [
+                "512x4x512:c"
+              ]
+            }
+          ],
+          "below_floor_count": 292
+        }
+      }
+    },
+    "dropped_candidates": [],
+    "dropped_candidates_count": 0
+  },
+  "cells": [
+    {
+      "primitive": "gemm",
+      "dtype": "f64",
+      "m": 512,
+      "n": 4,
+      "k": 512,
+      "order": "c",
+      "ld_pad": 0,
+      "width_requested": 8,
+      "shape_group": "skinny-n",
+      "binary_sha256": "b1016d6ace486ac30c00a45236795b2114a2ea3329fb8aab4a6e2ccfa13cd2b9",
+      "dropped_candidates": [],
+      "candidates": {
+        "team-1": {
+          "candidate": "team-1",
+          "width_effective": 1,
+          "n_sets": 5,
+          "n_samples": 1206,
+          "median_ns": 57818.0,
+          "min_set_ns": 57648.0,
+          "max_set_ns": 58208.5,
+          "spread": 0.009694212874883255,
+          "set_values_ns": [
+            57648.0,
+            58208.5,
+            57788.0,
+            57818.0,
+            58128.0
+          ]
+        },
+        "team-2": {
+          "candidate": "team-2",
+          "width_effective": 2,
+          "n_sets": 5,
+          "n_samples": 1206,
+          "median_ns": 28749.0,
+          "min_set_ns": 28609.0,
+          "max_set_ns": 29439.0,
+          "spread": 0.02887056941110995,
+          "set_values_ns": [
+            29439.0,
+            28644.5,
+            28609.0,
+            28749.0,
+            29329.0
+          ]
+        },
+        "team-4": {
+          "candidate": "team-4",
+          "width_effective": 4,
+          "n_sets": 5,
+          "n_samples": 1206,
+          "median_ns": 14299.0,
+          "min_set_ns": 14230.0,
+          "max_set_ns": 14590.0,
+          "spread": 0.02517658577522904,
+          "set_values_ns": [
+            14299.0,
+            14309.0,
+            14270.0,
+            14230.0,
+            14590.0
+          ]
+        },
+        "team-8": {
+          "candidate": "team-8",
+          "width_effective": 8,
+          "n_sets": 5,
+          "n_samples": 1206,
+          "median_ns": 7879.0,
+          "min_set_ns": 7800.0,
+          "max_set_ns": 7890.0,
+          "spread": 0.011422769386978043,
+          "set_values_ns": [
+            7890.0,
+            7830.0,
+            7800.0,
+            7879.0,
+            7880.0
+          ]
+        }
+      },
+      "status": "win",
+      "winner": "team-8",
+      "sole_candidate": null,
+      "runner_up": "team-4",
+      "runner_up_ratio": 1.8148242162711004,
+      "contenders": [
+        "team-8"
+      ],
+      "pairwise_vs_fastest": {
+        "team-4": {
+          "n_a": 5,
+          "n_b": 5,
+          "median_a": 7879.0,
+          "median_b": 14299.0,
+          "range_a": [
+            7800.0,
+            7890.0
+          ],
+          "range_b": [
+            14230.0,
+            14590.0
+          ],
+          "spread_a": 0.011422769386978043,
+          "spread_b": 0.02517658577522904,
+          "max_spread": 0.02517658577522904,
+          "ratio": 0.5510175536750822,
+          "ranges_overlap": false,
+          "verdict": "a_wins",
+          "winner": "a"
+        },
+        "team-2": {
+          "n_a": 5,
+          "n_b": 5,
+          "median_a": 7879.0,
+          "median_b": 28749.0,
+          "range_a": [
+            7800.0,
+            7890.0
+          ],
+          "range_b": [
+            28609.0,
+            29439.0
+          ],
+          "spread_a": 0.011422769386978043,
+          "spread_b": 0.02887056941110995,
+          "max_spread": 0.02887056941110995,
+          "ratio": 0.2740617064941389,
+          "ranges_overlap": false,
+          "verdict": "a_wins",
+          "winner": "a"
+        },
+        "team-1": {
+          "n_a": 5,
+          "n_b": 5,
+          "median_a": 7879.0,
+          "median_b": 57818.0,
+          "range_a": [
+            7800.0,
+            7890.0
+          ],
+          "range_b": [
+            57648.0,
+            58208.5
+          ],
+          "spread_a": 0.011422769386978043,
+          "spread_b": 0.009694212874883255,
+          "max_spread": 0.011422769386978043,
+          "ratio": 0.13627244110830536,
+          "ranges_overlap": false,
+          "verdict": "a_wins",
+          "winner": "a"
+        }
+      }
+    }
+  ],
+  "crossovers": []
+}
