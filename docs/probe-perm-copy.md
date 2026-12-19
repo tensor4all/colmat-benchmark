@@ -1,0 +1,35 @@
+# Copy-pattern probe for strided-perm cost constants (strided-rs#599)
+
+Harness-only probe that measures three copy shapes for the shared
+`strided-perm` copy-cost constants:
+
+| pattern | shape |
+|---|---|
+| `contiguous` | unit-stride copy of 8-byte elements |
+| `one-element-run` | strided source copy with explicit `run_len_elements = 1` (source stride 2 elements by default) |
+| `transpose` | 2-D transpose copy, source column direction → destination row direction, on a non-square matrix so it cannot collapse to memcpy |
+
+Files:
+
+- `scripts/probe_perm_copy.py` — producer, quiet-host guard, per-cell `scaling_cur_freq`
+  sampling, build and record schema (`strided-perm-copy-probe/1`, one JSON object per cell).
+- `fbench/src/bin/probe_perm_copy.rs` — standalone Rust timing binary (built with plain
+  `rustc`, no fbench/colmat dependency), with correctness checks and `--self-test`.
+
+Default payload sizes are 64 KiB, 256 KiB, 512 KiB, 2 MiB, 8 MiB and 32 MiB (`--sizes-bytes`
+overrides, bytes or K/M/G suffix). Default reps are 11; `--target-cpu` passes an explicit rustc
+target (for example `x86-64-v4` for AVX-512 or `x86-64-v3` for AVX2); `native` is refused.
+
+The guard refuses records unless every online CPU has governor `performance`, boost/turbo is
+off, and `scaling_cur_freq` is readable. `--dry-run` uses a tiny payload with one rep, waives the
+guard refusal, and marks every row `dry_run: true, measurement: false`; dry-run values are never
+measurements. Raw data, logs and the built binary go under
+`~/work/strided-perm-costs-<date>/` on the measuring host (worker slots and the checkout are
+refused).
+
+```sh
+python3 scripts/probe_perm_copy.py --self-test
+python3 scripts/probe_perm_copy.py --dry-run
+python3 scripts/probe_perm_copy.py --target-cpu x86-64-v4 --reps 11 \
+  --sizes-bytes 65536,262144,524288,2097152,8388608,33554432
+```
