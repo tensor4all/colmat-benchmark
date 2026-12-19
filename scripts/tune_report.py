@@ -19,6 +19,10 @@ This script derives from them:
   Frequency statistics are shared by every cell timed in the pass, not measured per cell.
 * the marked tables in `REPORT.md` (jobs, per-pass frequency, per-cell timing).
 
+Active cell and pass rows start with `rev`, the full measured colmat commit
+from that job's `manifest.json`. Generation fails if the revision is missing
+or invalid. Legacy-format pages retain their existing columns.
+
 Usage:
     python3 scripts/tune_report.py data/tuning/gemm-f64/2026-12-16 --write
     python3 scripts/tune_report.py data/tuning/gemm-f64/2026-12-16 --check
@@ -54,11 +58,11 @@ CELL_COLUMNS = [
     "selection",
     "retained_samples",
 ]
-ACTIVE_CELL_COLUMNS = """job label cell_id m n k shape_group order threads status winner selection
+ACTIVE_CELL_COLUMNS = """rev job label cell_id m n k shape_group order threads status winner selection
 median_ns seconds gflops samples mhz_min_khz mhz_mean_khz active_rows temp_max_c floor_khz
 frequency_source verdict retained_samples placement_flag observed_cpus nproc
 active_scaling_cur_freq_min_mhz active_scaling_cur_freq_mean_mhz""".split()
-ACTIVE_PASS_COLUMNS = """job label width rep file sample_rows active_rows idle_2000000_rows
+ACTIVE_PASS_COLUMNS = """rev job label width rep file sample_rows active_rows idle_2000000_rows
 min_freq_khz median_freq_khz mean_freq_khz active_min_freq_khz active_mean_freq_khz temp_max_c
 below_floor_readings below_floor_active_readings min_freq_floor_khz frequency_ok_active placement_flag
 observed_cpus nproc""".split()
@@ -201,9 +205,19 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
         log = _log_evidence(page_dir, job_id)
         manifest_path = job_dir / "manifest.json"
         if not manifest_path.is_file():
+            # Accounting-only jobs (such as cancelled job 285) have no measurements.
+            if not legacy_floor and {p.name for p in job_dir.iterdir()} != {"scontrol.txt"}:
+                raise SystemExit(f"job {job_id}: cannot resolve rev without manifest.json")
             print(f"skipping jobs/{job_id}: no manifest.json")
             continue
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rev = None
+        if not legacy_floor:
+            revisions = manifest.get("revisions")
+            colmat = revisions.get("colmat") if isinstance(revisions, dict) else None
+            rev = colmat.get("commit") if isinstance(colmat, dict) else None
+            if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", rev):
+                raise SystemExit(f"job {job_id}: manifest revisions.colmat.commit must be a 40-hex rev")
         analysis = json.loads((job_dir / "analysis.json").read_text(encoding="utf-8"))
         frequency = manifest["frequency"]
         if meta:
@@ -242,6 +256,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
                 rep_observed.append(observed)
                 passes.append(
                     {
+                        "rev": rev,
                         "job": str(job_id),
                         "label": label,
                         "width": width,
@@ -328,6 +343,7 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
             mean = job.get("active_mean_khz")
             cells.append(
                 {
+                    "rev": rev,
                     "job": str(job_id),
                     "label": label,
                     "m": cell["m"],
@@ -465,13 +481,13 @@ def _floor_verdict(jobs: list[dict]) -> str:
 def _pass_table(passes: list[dict], *, active: bool = False) -> str:
     if active:
         lines = [
-            "| Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Active min MHz | Active mean MHz | Temp max C | Below-floor CPU readings | Active below-floor | Verdict | Observed CPUs | nproc |",
-            "|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|",
+            "| rev | Job | Label | Width | Rep | Freq file | Sample rows | Min MHz | Median MHz | Mean MHz | Active min MHz | Active mean MHz | Temp max C | Below-floor CPU readings | Active below-floor | Verdict | Observed CPUs | nproc |",
+            "|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|",
         ]
         for item in passes:
             observed = f"`{item['observed_cpus']}`" if item.get("observed_cpus") else ""
             lines.append(
-                f"| `{item['job']}` | `{item['label']}` | {item['width']}T | {item['rep']} | "
+                f"| `{item['rev']}` | `{item['job']}` | `{item['label']}` | {item['width']}T | {item['rep']} | "
                 f"`{item['file']}` | {item['sample_rows']} | {_mhz(item['min_freq_khz'])} | "
                 f"{_mhz(item['median_freq_khz'])} | {_mhz(item['mean_freq_khz'])} | "
                 f"{_mhz(item['active_min_freq_khz'])} | {_mhz(item['active_mean_freq_khz'])} | "
@@ -497,8 +513,8 @@ def _pass_table(passes: list[dict], *, active: bool = False) -> str:
 def _cell_table(cells: list[dict], *, active: bool = False) -> str:
     if active:
         lines = [
-            "| Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Verdict | Observed CPUs | nproc | Active min MHz | Active mean MHz | Retained flat statistics (candidate / repetition) |",
-            "|---:|---|---|---|---|---:|---:|---|---|---|---:|---:|---:|---|",
+            "| rev | Job | Cell | Group | Status | Selected candidate | Selected median | Samples | Pass | Verdict | Observed CPUs | nproc | Active min MHz | Active mean MHz | Retained flat statistics (candidate / repetition) |",
+            "|---|---:|---|---|---|---|---:|---:|---|---|---|---:|---:|---:|---|",
         ]
     else:
         lines = [
@@ -521,7 +537,7 @@ def _cell_table(cells: list[dict], *, active: bool = False) -> str:
         if active:
             observed = f"`{cell['observed_cpus']}`" if cell.get("observed_cpus") else ""
             lines.append(
-                f"{base} {cell['verdict']} | {observed} | {cell.get('nproc', '')} | "
+                f"| `{cell['rev']}` {base} {cell['verdict']} | {observed} | {cell.get('nproc', '')} | "
                 f"{cell.get('active_scaling_cur_freq_min_mhz', '')} | "
                 f"{cell.get('active_scaling_cur_freq_mean_mhz', '')} | {evidence} |"
             )

@@ -1,7 +1,9 @@
 import contextlib
+import csv
 import io
 import json
 import pathlib
+import shutil
 import statistics
 import sys
 import tempfile
@@ -30,6 +32,50 @@ class TestTuneReport(unittest.TestCase):
         page_dir = ROOT / "data/tuning/gemm-f64/2026-12-16"
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
+
+    def test_active_measurement_rows_start_with_job_manifest_revision(self):
+        source = ROOT / "data/tuning/gemm-f64/2026-12-19/jobs"
+        with tempfile.TemporaryDirectory() as tmp:
+            page = pathlib.Path(tmp)
+            for job in ("343", "366"):
+                shutil.copytree(source / job, page / "jobs" / job)
+            manifest_path = page / "jobs/366/manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["revisions"]["colmat"]["commit"] = "a" * 40
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assert_active_measurement_revisions(page)
+
+    def assert_active_measurement_revisions(self, page):
+        cells, passes, _ = tune_report.collect(page)
+        for columns, rows, table in (
+            (tune_report.ACTIVE_CELL_COLUMNS, cells, tune_report._cell_table),
+            (tune_report.ACTIVE_PASS_COLUMNS, passes, tune_report._pass_table),
+        ):
+            fixtures = [next(row for row in rows if row["job"] == job) for job in ("343", "366")]
+            header, *records = csv.reader(io.StringIO(tune_report._csv_text(columns, fixtures)))
+            self.assertEqual(header[:2], ["rev", "job"])
+            lines = table(fixtures, active=True).splitlines()
+            self.assertTrue(lines[0].startswith("| rev | Job |"))
+            for record, line in zip(records, lines[2:], strict=True):
+                rev, job = record[:2]
+                manifest = json.loads((page / "jobs" / job / "manifest.json").read_text(encoding="utf-8"))
+                self.assertRegex(rev, r"\A[0-9a-fA-F]{40}\Z")
+                self.assertEqual(rev, manifest["revisions"]["colmat"]["commit"])
+                self.assertTrue(line.startswith(f"| `{rev}` | `{job}` |"))
+
+    def test_active_generation_requires_resolvable_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = pathlib.Path(tmp)
+            job = page / "jobs" / "123"
+            job.mkdir(parents=True)
+            (page / "REPORT.md").touch()
+            for manifest in (None, {}, {"revisions": {"colmat": {"commit": "abc123"}}}):
+                with self.subTest(manifest=manifest):
+                    if manifest is not None:
+                        (job / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, r"job 123: .*rev"):
+                        tune_report.main([str(page), "--write"])
+                    self.assertFalse((page / "cells.csv").exists())
 
     def test_generated_cell_uses_flat_selection_and_pass_evidence(self):
         page = ROOT / "data/tuning/gemm-f64/2026-12-16"
