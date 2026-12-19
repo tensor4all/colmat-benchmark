@@ -135,4 +135,5 @@ Tuning verdicts do not establish publication coverage or pin freshness.
 
 | Evidence date | Tuning record | PASS | FAIL | no_mhz |
 |---|---|---:|---:|---:|
+| 2026-12-19 | [gemm-f64](../data/tuning/gemm-f64/2026-12-19/REPORT.md) | 44 | 0 | 0 |
 | 2026-12-18 | [gemm-f64](../data/tuning/gemm-f64/2026-12-18/REPORT.md) | 165 | 0 | 0 |

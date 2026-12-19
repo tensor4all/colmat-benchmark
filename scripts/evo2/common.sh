@@ -864,8 +864,11 @@ evo2_run_tune_job() {
     [[ -d "$fork_checkout" ]] || evo2_die "fork checkout not found: $fork_checkout"
     [[ -d "$upstream_checkout" ]] || evo2_die "upstream checkout not found: $upstream_checkout"
 
-    # Placement comes from the profile (benchmarks/profiles.yaml), never a copy in the wrapper.
+    # The tuning runner validates and records any explicit batch-taskset override.
     evo2_resolve_placement "$checkout" "$profile" "$python_bin"
+    if [[ ${EVO2_TUNE_BATCH_TASKSET:-0} == 1 ]]; then
+        grep '^Cpus_allowed_list:' /proc/self/status
+    fi
 
     export PINNED_RETRIES=${PINNED_RETRIES:-8}
     export PINNED_WAIT=${PINNED_WAIT:-30}
@@ -879,7 +882,7 @@ evo2_run_tune_job() {
 
     local nproc_val
     nproc_val=$(evo2_trim "$(nproc)")
-    export CARGO_BUILD_JOBS="$nproc_val"
+    export CARGO_BUILD_JOBS=$((nproc_val < 4 ? nproc_val : 4))
 
     local bvar
     for bvar in BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \

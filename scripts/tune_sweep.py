@@ -1232,6 +1232,11 @@ def _clean_measured_env(root: pathlib.Path, placement: str, pinned_idle_seconds:
     return env
 
 
+def require_batch_cpus(allowed: set[int], required: set[int]) -> None:
+    if not required <= allowed:
+        raise SystemExit(f"Cpus_allowed_list: {cpu_sets.fmt_cpu_list(allowed)}; required: {cpu_sets.fmt_cpu_list(required)}")
+
+
 def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
     grid_path = pathlib.Path(args.grid).resolve()
     grid = load_grid(grid_path)
@@ -1250,7 +1255,25 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
     resolved_cpu_sets, profile_placement, profile_obj = resolve_profile_cpu_sets(
         profile_name, active_widths, grid=grid, root=root
     )
+    batch_taskset = os.environ.get("EVO2_TUNE_BATCH_TASKSET") == "1"
     effective_placement = "unpinned" if args.unpinned else profile_placement
+    if batch_taskset:
+        if args.unpinned or profile_name != "evo2-zen5-16c-smt-off":
+            raise GridError("evo2 batch taskset requires pinned evo2-zen5-16c-smt-off")
+        anchor, _, _ = resolve_profile_cpu_sets(profile_name, [1], grid={}, root=root)
+        measured = set(cpu_sets.parse_cpu_list(anchor["1"]["measured"]))
+        observer = min(cpu_sets.parse_cpu_list(anchor["1"]["observer"]))
+        domain = next((d for d in cpu_sets.l3_domains() if measured <= set(d)), [])
+        if not domain or observer in domain or any(w > len(domain) for w in active_widths):
+            raise GridError("evo2 batch taskset requires a separate observer and one measured L3 domain")
+        domain = sorted(domain)
+        for width in active_widths:
+            resolved_cpu_sets[str(width)] = {
+                "measured": cpu_sets.fmt_cpu_list(measured if width == 1 else domain[:width]),
+                "observer": str(observer),
+                "source": "evo2 batch taskset: profile 1T anchor and live L3 topology",
+            }
+        effective_placement = "declared"
 
     sets = args.sets if args.sets is not None else grid["repetitions"]["sets"]
     prime_ms = args.prime_ms if args.prime_ms is not None else grid["repetitions"]["prime_ms"]
@@ -1271,6 +1294,17 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
             cands = [c["name"] for c in eligible_candidates_for_width(grid["candidates"], w)]
             print(f"  {w}T: cpus={cs['measured']} observer={cs['observer'] or '(none)'} ({cs['source']}) candidates={cands}")
         return 0
+
+    if batch_taskset:
+        if not os.environ.get("SLURM_JOB_ID") or os.environ.get("SLURM_STEP_ID") not in (None, "batch"):
+            raise GridError("evo2 batch taskset needs the Slurm batch step")
+        allowed = os.sched_getaffinity(0)
+        print(f"Cpus_allowed_list: {cpu_sets.fmt_cpu_list(allowed)}", flush=True)
+        require_batch_cpus(allowed, {observer} | {cpu for row in resolved_cpu_sets.values()
+                                               for cpu in cpu_sets.parse_cpu_list(row["measured"])})
+        os.sched_setaffinity(0, {observer})
+        if os.sched_getaffinity(0) != {observer}:
+            raise SystemExit("evo2 batch taskset: observer affinity readback mismatch")
 
     now_utc = dt.datetime.now(dt.timezone.utc)
     stamp = now_utc.strftime("%Y%m%dT%H%M%SZ")
@@ -1461,8 +1495,13 @@ def run_sweep(args: argparse.Namespace, root: pathlib.Path = ROOT) -> int:
                     f"ERROR: sweep failed for width={width}T rep={rep} (exit {proc.returncode}); "
                     f"see {guard_log}\n{proc.stderr}"
                 )
-            if str(width) not in observed_affinity:
-                observed_affinity[str(width)] = _parse_affinity_file(affinity_file)
+            affinity = _parse_affinity_file(affinity_file)
+            if batch_taskset and (
+                set(cpu_sets.parse_cpu_list(affinity.get("observed_cpus", ""))) != set(measured_cpu_ids)
+                or affinity.get("placement") != "declared"
+            ):
+                raise SystemExit(f"evo2 batch taskset: measured affinity mismatch: {affinity_file}")
+            observed_affinity.setdefault(str(width), affinity)
 
             # Annotate every JSONL sample row written in this (width, rep) pass with its
             # sampled CPU frequency and temperature so every row carries frequency evidence.
