@@ -1,0 +1,46 @@
+name: bench-evo2
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: bench-evo2
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bench-evo2:
+    runs-on: [self-hosted, evo, bench-submit]
+    timeout-minutes: 360
+    steps:
+      - name: Submit smoke job
+        shell: bash
+        run: |
+          set +e
+          out=$(ssh -i ~/.ssh/id_ed25519_ci_evo2 -o IdentitiesOnly=yes -o BatchMode=yes shinaoka@192.168.100.22 submit colmat-benchmark "$GITHUB_SHA" smoke "$GITHUB_RUN_ID" 05:00:00)
+          status=$?
+          set -e
+          printf '%s\n' "$out"
+          {
+            echo "### bench-evo2 submit"
+            echo '```'
+            printf '%s\n' "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Fetch results
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf results
+          mkdir -p results
+          ssh -i ~/.ssh/id_ed25519_ci_evo2 -o IdentitiesOnly=yes -o BatchMode=yes shinaoka@192.168.100.22 fetch colmat-benchmark "$GITHUB_RUN_ID" | tar -xz -C results/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-evo2-${{ github.run_id }}
+          path: results/
+          retention-days: 30
