@@ -411,14 +411,14 @@ def _render_report(
         )
         lines.extend(
             [
-                f"> **Frequency note:** `{cov['idle_total']}` sampled readings at `scaling_min_freq` "
+                f"> **Frequency note:** `{cov['idle_total']}` sampled readings at `scaling_min_freq`"
                 + (
-                    "(" + ", ".join(f"`{v:,} kHz`" for v in cov["idle_min_freq_khz"]) + ", `frequency.idle_min_freq_khz`) "
+                    " = " + ", ".join(f"`{v:,} kHz`" for v in cov["idle_min_freq_khz"]) + " (`frequency.idle_min_freq_khz`)"
                     if cov["idle_min_freq_khz"]
                     else ""
                 )
-                + 
-                f"(`frequency.idle_min_freq_readings`, counted once per job) across the {len(cov['jobs_with'])} job(s) "
+                + "; counts from `frequency.idle_min_freq_readings`, taken once per job, "
+                f"across the {len(cov['jobs_with'])} job(s) "
                 f"whose records carry a `frequency` block ({cov['rows_with']}/{len(all_rows)} records).{excluded} "
                 "Every cell verdict uses the active-core peak (`freq_active_peak_min_khz`).",
                 "",

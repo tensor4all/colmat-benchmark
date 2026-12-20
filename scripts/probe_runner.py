@@ -31,6 +31,7 @@ import json
 import os
 import pathlib
 import re
+import statistics
 import shutil
 import subprocess
 import sys
@@ -109,32 +110,70 @@ def _cpus_from_spec(spec: str | None) -> list[int]:
     return cpu_sets.parse_cpu_list(spec) if spec else []
 
 
-def summarize_frequency(samples: list[dict[str, Any]], cpus: list[int], min_freq_khz: int) -> dict[str, Any]:
+def summarize_frequency(
+    samples: list[dict[str, Any]],
+    cpus: list[int],
+    min_freq_khz: int,
+    *,
+    idle_min_freq_khz: int | None = None,
+) -> dict[str, Any]:
     """Active-core peak-min frequency over the *accepted* measurement window only.
 
     `samples` are what `campaign_toolkit.frequency.Sampler` retained for the accepted attempt
     (`run_pinned` clears the window of every discarded attempt); pre-check, retry sleeps and
     post-check samples are never passed here. Only CPUs in `cpus` are evaluated (so when
     `placement=allocated` samples all online CPUs, idle non-allocated CPUs are excluded).
+
+    Besides the peak-min verdict it records the raw readings of those CPUs (min/max/count), the
+    number of readings at `idle_min_freq_khz` (the host's `scaling_min_freq`, `None` when unknown)
+    and the window's peak as one entry of `rep_peaks_khz`, so every record can carry the same
+    `frequency` block as the dedicated B2 producer.
     """
     cpu_filter = {str(c) for c in cpus}
     per_cpu_max: dict[str, int] = {}
+    raw: list[int] = []
     for sample in samples:
         for cpu_s, val in (sample.get("freq_khz") or {}).items():
             if cpu_s not in cpu_filter:
                 continue
-            if isinstance(val, int) and val > 0 and val > per_cpu_max.get(cpu_s, 0):
-                per_cpu_max[cpu_s] = val
+            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                raw.append(val)
+                if val > per_cpu_max.get(cpu_s, 0):
+                    per_cpu_max[cpu_s] = val
     out: dict[str, Any] = {
         "min_freq_khz": int(min_freq_khz),
         "sample_count": len(samples),
         "per_cpu_peak_khz": per_cpu_max,
+        "raw_cpu_readings": len(raw),
+        "raw_min_khz": min(raw) if raw else None,
+        "raw_max_khz": max(raw) if raw else None,
+        "idle_min_freq_khz": idle_min_freq_khz,
+        "idle_min_freq_readings": (
+            sum(1 for v in raw if v == int(idle_min_freq_khz)) if idle_min_freq_khz is not None else None
+        ),
+        "active_readings_ge_floor": sum(1 for v in raw if v >= int(min_freq_khz)),
     }
     if not per_cpu_max or len(per_cpu_max) < len(cpu_filter):
-        out.update({"freq_active_peak_min_khz": None, "freq_active_core_ok": False})
+        out.update(
+            {
+                "freq_active_peak_min_khz": None,
+                "freq_active_core_ok": False,
+                "rep_peaks_khz": [],
+                "freq_active_peak_max_khz": None,
+                "freq_active_peak_mean_mhz": None,
+            }
+        )
         return out
     peak_min = min(per_cpu_max.values())
-    out.update({"freq_active_peak_min_khz": int(peak_min), "freq_active_core_ok": bool(peak_min >= min_freq_khz)})
+    out.update(
+        {
+            "freq_active_peak_min_khz": int(peak_min),
+            "freq_active_core_ok": bool(peak_min >= min_freq_khz),
+            "rep_peaks_khz": [int(peak_min)],
+            "freq_active_peak_max_khz": int(peak_min),
+            "freq_active_peak_mean_mhz": round(peak_min / 1000.0, 2),
+        }
+    )
     return out
 
 
@@ -289,6 +328,16 @@ def resolve_out_dir(out_arg: str | None, grid_id: str, stamp: str, *, root: path
     if out_dir == root_r or root_r in out_dir.parents:
         raise ProbeRunnerError(f"output directory {out_dir} is inside the harness checkout {root_r}; use a results base outside it")
     return out_dir
+
+
+def _scaling_min_freq_khz(sysfs_root: pathlib.Path) -> int | None:
+    """The host's `scaling_min_freq` (kHz) from the first online CPU's cpufreq policy, else None."""
+    try:
+        first = _online_cpus(sysfs_root)[0]
+        p = pathlib.Path(sysfs_root) / "sys" / "devices" / "system" / "cpu" / f"cpu{first}" / "cpufreq" / "scaling_min_freq"
+        return int(p.read_text().strip())
+    except (ProbeRunnerError, IndexError, OSError, ValueError):
+        return None
 
 
 def _online_cpus(sysfs_root: pathlib.Path) -> list[int]:
@@ -866,6 +915,9 @@ def build_timing_records(
             "slurm_job_id": slurm_job_id,
             "freq_active_peak_min_khz": freq_info.get("freq_active_peak_min_khz"),
             "freq_active_core_ok": freq_info.get("freq_active_core_ok"),
+            # The full summary of this record's CPU set (raw min/max, active peak min/mean,
+            # idle-min readings), so the aggregator never has to fall back to the min alone.
+            "frequency": {k: v for k, v in freq_info.items() if k != "per_cpu_peak_khz"} if freq_info else None,
             "timing": timing,
             "counters": None,
             "residual": max(residuals) if residuals else None,
@@ -1308,14 +1360,34 @@ def _check_affinity(observed: dict[str, str], expected_spec: str, placement_mode
 
 
 def _merge_freq(prev: dict[str, Any] | None, cur: dict[str, Any], min_freq_khz: int) -> dict[str, Any]:
+    """Merge one accepted window's frequency summary into the running summary of its CPU set."""
     if prev is None:
         return {k: v for k, v in cur.items() if k != "per_cpu_peak_khz"}
     p1, p2 = prev["freq_active_peak_min_khz"], cur["freq_active_peak_min_khz"]
+
+    def _opt(fn: Any, a: Any, b: Any) -> Any:
+        vals = [v for v in (a, b) if v is not None]
+        return fn(vals) if vals else None
+
+    rep_peaks = list(prev.get("rep_peaks_khz") or []) + list(cur.get("rep_peaks_khz") or [])
+    idle_prev, idle_cur = prev.get("idle_min_freq_readings"), cur.get("idle_min_freq_readings")
     return {
         "freq_active_peak_min_khz": min(p1, p2) if (p1 is not None and p2 is not None) else None,
         "freq_active_core_ok": bool(prev["freq_active_core_ok"] and cur["freq_active_core_ok"]),
         "min_freq_khz": min_freq_khz,
         "sample_count": int(prev.get("sample_count", 0)) + int(cur.get("sample_count", 0)),
+        "rep_peaks_khz": rep_peaks,
+        "freq_active_peak_max_khz": max(rep_peaks) if rep_peaks else None,
+        "freq_active_peak_mean_mhz": round(statistics.fmean(rep_peaks) / 1000.0, 2) if rep_peaks else None,
+        "raw_cpu_readings": int(prev.get("raw_cpu_readings") or 0) + int(cur.get("raw_cpu_readings") or 0),
+        "raw_min_khz": _opt(min, prev.get("raw_min_khz"), cur.get("raw_min_khz")),
+        "raw_max_khz": _opt(max, prev.get("raw_max_khz"), cur.get("raw_max_khz")),
+        "idle_min_freq_khz": prev.get("idle_min_freq_khz", cur.get("idle_min_freq_khz")),
+        "idle_min_freq_readings": (
+            None if idle_prev is None or idle_cur is None else int(idle_prev) + int(idle_cur)
+        ),
+        "active_readings_ge_floor": int(prev.get("active_readings_ge_floor") or 0)
+        + int(cur.get("active_readings_ge_floor") or 0),
     }
 
 
@@ -1410,6 +1482,7 @@ def run_timing_probe(
         int(profile_obj.get("min_freq_khz") or 0),
         probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ,
     )
+    idle_min_freq_khz = _scaling_min_freq_khz(pathlib.Path(args.sysfs_root))
 
     with campaign_lock(root):
         build_info = build_probe_binary(
@@ -1560,7 +1633,9 @@ def run_timing_probe(
                         else measured_cpus
                     )
 
-                    freq_summary = summarize_frequency(accepted_samples, freq_cpus, min_freq_khz)
+                    freq_summary = summarize_frequency(
+                        accepted_samples, freq_cpus, min_freq_khz, idle_min_freq_khz=idle_min_freq_khz
+                    )
                     freq_report["accepted_window"] = freq_summary
                     freq_report["observed_cpus"] = observed.get("Cpus_allowed_list")
                     freq_by_width[set_key] = _merge_freq(freq_by_width.get(set_key), freq_summary, min_freq_khz)

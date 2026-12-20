@@ -755,6 +755,75 @@ class TestB2ShapeFilterAndActiveFreq(unittest.TestCase):
         self.assertEqual(summary["freq_active_peak_min_khz"], 2985000)
         self.assertEqual(summary["per_cpu_peak_khz"], {"0": 2985000})
 
+    def test_probe_runner_fresh_record_carries_frequency_block(self):
+        """A record built by probe_runner.build_timing_records carries the full `frequency` block
+        (raw min/max, active peak min/mean, idle-min readings), not just the peak min."""
+        import probe_runner
+
+        windows = [
+            [{"freq_khz": {"0": 2000000, "8": 2000000}}, {"freq_khz": {"0": 2984000, "8": 2000000}}],
+            [{"freq_khz": {"0": 2000000, "8": 2000000}}, {"freq_khz": {"0": 2990000, "8": 2000000}}],
+        ]
+        merged = None
+        for w in windows:
+            summ = probe_runner.summarize_frequency(w, [0], 2_850_000, idle_min_freq_khz=2_000_000)
+            merged = probe_runner._merge_freq(merged, summ, 2_850_000)
+        grid = probe_grid.load_probe_grid(ROOT / "benchmarks" / "probes" / "B2-stride-sensitivity.yaml")
+        rows = []
+        for cand, pad in (("pad-0", 0), ("pad-8", 8)):
+            ld = 512 + pad
+            for rep in range(2):
+                rows.append(
+                    {
+                        "primitive": "trsm", "dtype": "f64", "m": 512, "n": 16, "k": 512, "order": "f",
+                        "group": "aliasing-cliffs", "candidate": cand, "knob_value": pad,
+                        "layout_class": "col-major-pow2" if pad == 0 else "col-major-padded",
+                        "width_requested": 1, "width_effective": 1, "isa": "x86_64+avx2+fma",
+                        "strides": {"l": [1, ld], "c": [1, ld]}, "row_stride": 1, "col_stride": ld,
+                        "rep": rep, "passed": True, "residual": 1e-15,
+                        "samples_ns": [5000 + i for i in range(11)],
+                    }
+                )
+        records = probe_runner.build_timing_records(
+            grid,
+            rows,
+            harness_rev="1" * 40,
+            colmat_rev="2" * 40,
+            toolchain={"rustc": "rustc 1.100.0 (test)", "target_cpu": "default"},
+            binary_sha256="a" * 64,
+            host_class="x86_64-avx2-test-host",
+            placement_mode="declared",
+            observed_affinity={"1": {"placement": "declared", "Cpus_allowed_list": "0"}},
+            resolved_cpu_sets={"1": {"measured": "0"}},
+            freq_by_width={"1": merged},
+            slurm_job_id="4242",
+        )
+        self.assertEqual(len(records), 2)
+        for rec in records:
+            freq = rec["frequency"]
+            self.assertIsInstance(freq, dict)
+            self.assertEqual(freq["freq_active_peak_min_khz"], 2984000)
+            self.assertEqual(rec["freq_active_peak_min_khz"], 2984000)
+            self.assertEqual(freq["rep_peaks_khz"], [2984000, 2990000])
+            self.assertEqual(freq["freq_active_peak_mean_mhz"], 2987.0)
+            self.assertEqual(freq["raw_min_khz"], 2000000)
+            self.assertEqual(freq["raw_max_khz"], 2990000)
+            self.assertEqual(freq["idle_min_freq_khz"], 2000000)
+            # CPU 8 is outside the observed set: only CPU 0's two idle readings count.
+            self.assertEqual(freq["idle_min_freq_readings"], 2)
+            self.assertNotIn("per_cpu_peak_khz", freq)
+            errs = probe_record.validate_probe_record(rec, strict_binary_sha256=True, legacy=False)
+            self.assertEqual(errs, [], errs)
+
+    def test_probe_runner_idle_readings_unknown_without_scaling_min_freq(self):
+        import probe_runner
+
+        summ = probe_runner.summarize_frequency([{"freq_khz": {"0": 2984000}}], [0], 2_850_000)
+        self.assertIsNone(summ["idle_min_freq_khz"])
+        self.assertIsNone(summ["idle_min_freq_readings"])
+        merged = probe_runner._merge_freq(probe_runner._merge_freq(None, summ, 2_850_000), summ, 2_850_000)
+        self.assertIsNone(merged["idle_min_freq_readings"])
+
 
 if __name__ == "__main__":
     unittest.main()

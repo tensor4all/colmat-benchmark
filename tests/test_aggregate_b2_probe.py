@@ -122,6 +122,8 @@ class TestAggregateB2Probe(unittest.TestCase):
             self.assertIn("EVO-X2", report)
             self.assertIn("2985.00", report)
             self.assertIn("2,000,000 kHz", report)
+            self.assertIn("`host`: `EVO-X2` (12/12 rows)", report)
+            self.assertIn("`governor`: not recorded (0/12 rows)", report)
             csv_text = (out_dir / "cells.csv").read_text(encoding="utf-8")
             self.assertEqual(len(csv_text.strip().splitlines()), 13)  # header + 12 records
             recs_path = out_dir / "records" / "B2-trsm-upanel-234.jsonl"
@@ -215,6 +217,117 @@ class TestAggregateB2Probe(unittest.TestCase):
         self.assertIn("**1.838x**", report)
         # Both rows belong to job 701: its job-level idle count is taken once, not summed per record.
         self.assertIn("`10` sampled readings", report)
+
+    def _tracked_records_without_frequency(self, root: pathlib.Path) -> pathlib.Path:
+        """Write a tracked-style records/<grid>.jsonl where job 601 lacks the `frequency` block."""
+        gdir = root / "raw" / "B2-trsm-upanel-234"
+        recs = []
+        for order, job in (("f", "601"), ("c", "602")):
+            cdir = _make_cell_dir(gdir, order, job)
+            for line in (cdir / "records.jsonl").read_text(encoding="utf-8").splitlines():
+                rec = json.loads(line)
+                if job == "601":
+                    del rec["frequency"]
+                recs.append(rec)
+        rec_dir = root / "tracked"
+        rec_dir.mkdir()
+        (rec_dir / "B2-trsm-upanel-234.jsonl").write_text(
+            "\n".join(json.dumps(r, sort_keys=True) for r in recs) + "\n", encoding="utf-8"
+        )
+        return rec_dir
+
+    def test_record_without_frequency_gives_blank_mean_not_min(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            rec_dir = self._tracked_records_without_frequency(root)
+            _, _, rows = aggregate_b2_probe.aggregate_tracked_records(
+                B2_UPANEL_YAML, rec_dir / "B2-trsm-upanel-234.jsonl"
+            )
+            no_freq = [r for r in rows if r["job_id"] == "601"]
+            with_freq = [r for r in rows if r["job_id"] == "602"]
+            self.assertEqual(len(no_freq), 6)
+            for r in no_freq:
+                self.assertEqual(r["frequency_block"], "no")
+                self.assertEqual(r["freq_active_peak_min_mhz"], "2985.00")
+                self.assertEqual(r["freq_active_peak_mean_mhz"], "")
+                self.assertEqual(r["raw_min_khz"], "")
+                self.assertEqual(r["raw_max_khz"], "")
+                self.assertEqual(r["idle_min_freq_readings"], "")
+            for r in with_freq:
+                self.assertEqual(r["frequency_block"], "yes")
+                self.assertEqual(r["freq_active_peak_mean_mhz"], "2985.00")
+                self.assertEqual(r["idle_min_freq_readings"], 5)
+            report = aggregate_b2_probe._render_report(
+                [(probe_grid.load_probe_grid(B2_UPANEL_YAML), [], rows)], raw_source="x"
+            )
+            # Job 602's 5 idle readings counted once (not x6 records); job 601 named as excluded.
+            self.assertIn("`5` sampled readings", report)
+            self.assertIn("(1: `601`)", report)
+            self.assertIn("(6/12 records)", report)
+
+    def test_record_without_host_fields_does_not_fabricate_guard_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            rec_dir = self._tracked_records_without_frequency(root)
+            out_dir = root / "out"
+            rc = aggregate_b2_probe.main(
+                ["--records-dir", str(rec_dir), "--out-dir", str(out_dir), "--grid", str(B2_UPANEL_YAML)]
+            )
+            self.assertEqual(rc, 0)
+            report = (out_dir / "REPORT.md").read_text(encoding="utf-8")
+            for field in aggregate_b2_probe.GUARD_FIELDS:
+                self.assertIn(f"`{field}`: not recorded (0/12 rows)", report)
+            for claim in ("performance", "boost=0", "3000000", "SMT off", "EVO-X2", "nproc=16"):
+                self.assertNotIn(claim, report)
+            # --records-dir never rewrites the tracked records.
+            self.assertFalse((out_dir / "records").exists())
+            import csv as _csv
+
+            with (out_dir / "cells.csv").open(encoding="utf-8") as fh:
+                rows = list(_csv.DictReader(fh))
+            self.assertEqual({r["governor"] for r in rows}, {"not recorded"})
+            self.assertEqual({r["host"] for r in rows}, {"not recorded"})
+
+            # A guard the caller requires but the data lacks fails closed, writing nothing.
+            out2 = root / "out2"
+            rc = aggregate_b2_probe.main(
+                [
+                    "--records-dir", str(rec_dir), "--out-dir", str(out2),
+                    "--grid", str(B2_UPANEL_YAML), "--require-guard", "governor",
+                ]
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse(out2.exists())
+
+    def test_manifest_guard_fields_are_reported_when_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            gdir = root / "raw" / "B2-trsm-upanel-234"
+            for order, job in (("f", "601"), ("c", "602")):
+                cdir = _make_cell_dir(gdir, order, job)
+                mpath = cdir / "manifest.json"
+                m = json.loads(mpath.read_text(encoding="utf-8"))
+                m["host"]["power"] = {"governor": "performance", "scaling_max_freq_khz": 3000000, "cpufreq_boost": "0"}
+                mpath.write_text(json.dumps(m), encoding="utf-8")
+            out_dir = root / "out"
+            rc = aggregate_b2_probe.main(
+                [
+                    "--raw-root", str(root / "raw"), "--out-dir", str(out_dir),
+                    "--grid", str(B2_UPANEL_YAML),
+                    "--require-guard", "host,nproc,governor,boost,scaling_max_freq_khz",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            report = (out_dir / "REPORT.md").read_text(encoding="utf-8")
+            self.assertIn("`governor`: `performance` (12/12 rows)", report)
+            self.assertIn("`smt`: not recorded (0/12 rows)", report)
+            rc = aggregate_b2_probe.main(
+                [
+                    "--raw-root", str(root / "raw"), "--out-dir", str(root / "out3"),
+                    "--grid", str(B2_UPANEL_YAML), "--require-guard", "all",
+                ]
+            )
+            self.assertEqual(rc, 1)
 
     def test_committed_2026_12_20_b2_records_validate_fail_closed(self):
         rec_dir = ROOT / "data" / "probes" / "b2-stride-2026-12-20" / "records"
