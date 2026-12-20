@@ -76,25 +76,76 @@ if [[ " ${jobs[*]} " == *' t1c '* ]]; then
     [[ "$before" != "$after" ]] || die "pair resolves to the same commit: $original"
 fi
 
+check_grid_offline() {
+    local job=$1
+    "$python" - "$checkout" "$job" <<'PY'
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+job = sys.argv[2]
+sys.path.insert(0, str(root / "scripts"))
+
+import probe_grid  # noqa: E402
+import tune_sweep  # noqa: E402
+
+PROBE_YAMLS = {
+    "t1": root / "benchmarks" / "probes" / "T1-team-sync.yaml",
+    "t1c": root / "benchmarks" / "probes" / "T1c-team-contention.yaml",
+    "t3": root / "benchmarks" / "probes" / "T3-width-choice.yaml",
+    "t4p": root / "benchmarks" / "probes" / "T4p-placement-policy.yaml",
+}
+
+pg = probe_grid.load_probe_grid(PROBE_YAMLS[job])
+p_cells = probe_grid.expand_probe_cells(pg)
+cands = sum(len(c["candidates"]) for c in p_cells)
+sets = pg["repetitions"]["sets"]
+if job == "t3":
+    tg_path = root / "benchmarks" / "tuning" / "gemm-f64.yaml"
+    tg = tune_sweep.load_grid(tg_path)
+    t_cells = tune_sweep.expand_cells(tg)
+    if len(t_cells) != len(p_cells):
+        raise SystemExit(
+            f"ERROR: T3 probe grid ({len(p_cells)} cells) != gemm-f64.yaml ({len(t_cells)} cells)"
+        )
+    t_cands = sum(
+        len(tune_sweep.eligible_candidates_for_width(tg["candidates"], c["width_requested"]))
+        for c in t_cells
+    )
+    print(
+        f"grid-check ok: {job} ({PROBE_YAMLS[job].name} + {tg_path.name}) "
+        f"cells={len(t_cells)} cell_candidates={t_cands} sets={sets} timed_runs={t_cands * sets}"
+    )
+else:
+    print(
+        f"grid-check ok: {job} ({PROBE_YAMLS[job].name}) "
+        f"cells={len(p_cells)} cell_candidates={cands} sets={sets} timed_runs={cands * sets}"
+    )
+PY
+}
+
 plan() {
     local phase=$1 job sc grid widths width name wt rc sec seen="|"
     local -a args command
     for job in "${jobs[@]}"; do
-        case "$seen" in
-            *"|$job|"*) continue ;;
-        esac
-        seen="${seen}${job}|"
-        sc="scripts/evo2/p269/$job.sbatch"
         case "$job" in
             t1) grid=benchmarks/probes/T1-team-sync.yaml; wt=01:00:00;;
             t1c) grid=benchmarks/probes/T1c-team-contention.yaml; wt=00:30:00;;
             t3|t4p) grid=; wt=02:00:00;;
             *) die "unknown job $job";;
         esac
+        case "$seen" in
+            *"|$job|"*) continue ;;
+        esac
+        seen="${seen}${job}|"
+        sc="scripts/evo2/p269/$job.sbatch"
         wt=${time_override:-$wt}
         sec=$(evo2_parse_slurm_time_sec "$wt") || die "invalid walltime: $wt"
         [[ "$partition" != perf ]] || (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || die "walltime $wt exceeds perf ceiling"
         bash -n "$sc"
+        if [[ "$phase" == check ]]; then
+            check_grid_offline "$job" || die "offline grid check failed for $job; nothing submitted"
+        fi
         widths=family
         if [[ -n "$grid" ]]; then
             widths=$(PYTHONPATH="scripts${PYTHONPATH:+:$PYTHONPATH}" "$python" -c '
