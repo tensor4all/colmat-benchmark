@@ -200,7 +200,7 @@ def main(argv=None, root=None):
             toolkit.descriptor.set_root(root)
         campaign = toolkit.descriptor.current()
         absent = [campaign.identity(i)["extern_dir"] for i in campaign.identities
-                  if not (campaign.root / campaign.identity(i)["extern_dir"]).is_dir()]
+                  if not (campaign.checkout_dir(i) / ".git").exists()]
         if absent:
             print(f"{'FAIL' if strict else 'SKIP'} index check: missing {', '.join(absent)}",
                   file=sys.stderr)

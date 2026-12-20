@@ -15,8 +15,9 @@
 #     busy-spinner threads on the measured CPUs by design. This wrapper still runs a pre-job
 #     evo2_idle_gate check BEFORE launching probe_t1c.py so no foreign workload contaminates
 #     the controlled contention baseline, while probe_t1c.py skips per-attempt pinned.sh.
-#   - For paired threadteam-rs#102/#114 before/after runs, override EVO2_FORK_CHECKOUT and pass
-#     separate --out directories per revision.
+#   - For paired threadteam-rs#102/#114 before/after runs, pass --width <w> --pair <before> <after>
+#     (planned per width by scripts/evo2/p269/submit.sh); each arm writes to <out>/<sha> using its
+#     provenance-checked binary under $P269_T1C_BIN_ROOT/<sha>/probe_t1c.
 #
 # Cell counts (benchmarks/probes/T1c-team-contention.yaml):
 #   - 3 declared width cells (2T, 4T, 8T)
@@ -26,8 +27,8 @@
 # (also fits within partition `perf`'s 30-minute ceiling if submitted with -p perf).
 #
 # Usage:
-#   bash scripts/evo2/p269/t1c.sbatch --dry-run [--out <dir>] [-- <extra probe_t1c.py args>]
-#   sbatch --chdir=<checkout> scripts/evo2/p269/t1c.sbatch [--out <dir>] [-- <extra probe_t1c.py args>]
+#   bash scripts/evo2/p269/t1c.sbatch --dry-run [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]
+#   sbatch --chdir=<checkout> scripts/evo2/p269/t1c.sbatch [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]
 set -euo pipefail
 
 P269_FAMILY="t1c"
@@ -40,10 +41,11 @@ P269_DEFAULT_WALLTIME="00:30:00"
 p269_usage() {
     cat <<'EOF'
 Usage:
-  t1c.sbatch [--dry-run] [--out <dir>] [-- <extra probe_t1c.py args>]
+  t1c.sbatch [--dry-run] [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]
 
 Runs T1c-team-contention (benchmarks/probes/T1c-team-contention.yaml) on evo2-zen5-16c-smt-off
-(widths 2, 4, 8 x {shared-1x, oversub-2x}, idle_gate: skip inside probe_t1c.py).
+(widths 2, 4, 8 x {shared-1x, oversub-2x}, idle_gate: skip inside probe_t1c.py). With --pair, runs
+both full-SHA arms in one exclusive job for the selected --width.
 EOF
 }
 
@@ -80,18 +82,22 @@ evo2_locate_common() {
     p269_die "cannot locate scripts/evo2/common.sh (submit with --chdir=<checkout> or set EVO2_SCRIPTS_DIR)"
 }
 
+p269_realpath() {
+    "${EVO2_PYTHON:-python3}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 p269_validate_out_dir() {
     local checkout_real=$1
     local raw_out=$2
     local resolved home_real workers_real
 
     [[ "$raw_out" == /* ]] || raw_out="$checkout_real/$raw_out"
-    resolved=$(realpath -m -- "$raw_out")
+    resolved=$(p269_realpath "$raw_out")
     if [[ "$resolved" == "$checkout_real" || "$resolved" == "$checkout_real"/* ]]; then
         p269_die "refusing out_dir inside harness checkout: $resolved (checkout $checkout_real)"
     fi
-    home_real=$(realpath -m -- "${HOME:-/nonexistent}")
-    workers_real=$(realpath -m -- "$home_real/projects/workers")
+    home_real=$(p269_realpath "${HOME:-/nonexistent}")
+    workers_real=$(p269_realpath "$home_real/projects/workers")
     if [[ "$resolved" == "$workers_real" || "$resolved" == "$workers_real"/* ]]; then
         p269_die "refusing out_dir inside a worker slot: $resolved (workers root $workers_real)"
     fi
@@ -200,7 +206,7 @@ main() {
     local checkout
     checkout=$(p269_repo_root)
     [[ -d "$checkout" ]] || p269_die "checkout directory does not exist: $checkout"
-    checkout=$(realpath -- "$checkout")
+    checkout=$(p269_realpath "$checkout")
 
     local out_base=${P269_OUT_ROOT:-$HOME/work/colmat-p269/results}
     if [[ -z "$out_dir" ]]; then
@@ -261,6 +267,9 @@ main() {
             echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
         fi
         echo "  grid: $P269_GRID (3 width cells [2,4,8] x 2 candidates [shared-1x,oversub-2x] = 6 cell-candidates x 5 sets = 30 timed runs)"
+        if [[ -n "$before" ]]; then
+            echo "  revisions: $before $after"
+        fi
         echo "  note: every width (2, 4, 8) fits inside one 8-CPU L3 domain; which CPU mask each row got is read back from its evidence (allocated placement: srun names the CPUs); per-attempt idle_gate=skip by design"
         echo "  checkout: $checkout"
         echo "  out_dir: $out_dir"

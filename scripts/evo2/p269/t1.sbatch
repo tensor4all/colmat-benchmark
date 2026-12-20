@@ -33,8 +33,8 @@
 # on partition `bench` (may also be submitted to `perf` with -t 00:30:00 if build is warm).
 #
 # Usage:
-#   bash scripts/evo2/p269/t1.sbatch --dry-run [--out <dir>] [-- <extra probe_t1.py args>]
-#   sbatch --chdir=<checkout> scripts/evo2/p269/t1.sbatch [--out <dir>] [-- <extra probe_t1.py args>]
+#   bash scripts/evo2/p269/t1.sbatch --dry-run [--width <w>] [--out <dir>] [-- <extra probe_t1.py args>]
+#   sbatch --chdir=<checkout> scripts/evo2/p269/t1.sbatch [--width <w>] [--out <dir>] [-- <extra probe_t1.py args>]
 set -euo pipefail
 
 P269_FAMILY="t1"
@@ -49,11 +49,12 @@ P269_WIDTHS=()
 p269_usage() {
     cat <<'EOF'
 Usage:
-  t1.sbatch [--dry-run] [--out <dir>] [-- <extra probe_t1.py args>]
+  t1.sbatch [--dry-run] [--width <w>] [--out <dir>] [-- <extra probe_t1.py args>]
 
-Runs T1-team-sync (benchmarks/probes/T1-team-sync.yaml) on evo2-zen5-16c-smt-off across all
-5 declared widths (1, 2, 4, 8, 16). Each row's CPU mask, L3 domain count, single-/split-domain
-class and observer set are read back from the row's evidence into row-labels.tsv after it runs.
+Runs T1-team-sync (benchmarks/probes/T1-team-sync.yaml) on evo2-zen5-16c-smt-off for one
+--width cell (used by per-cell submission) or all 5 declared widths (1, 2, 4, 8, 16). Each row's
+CPU mask, L3 domain count, single-/split-domain class and observer set are read back from the
+row's evidence into row-labels.tsv after it runs.
 EOF
 }
 
@@ -101,18 +102,22 @@ p269_t1_row_label() {
     p269_die "T1 width $w is not one of the declared widths (${P269_WIDTHS[*]})"
 }
 
+p269_realpath() {
+    "${EVO2_PYTHON:-python3}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 p269_validate_out_dir() {
     local checkout_real=$1
     local raw_out=$2
     local resolved home_real workers_real
 
     [[ "$raw_out" == /* ]] || raw_out="$checkout_real/$raw_out"
-    resolved=$(realpath -m -- "$raw_out")
+    resolved=$(p269_realpath "$raw_out")
     if [[ "$resolved" == "$checkout_real" || "$resolved" == "$checkout_real"/* ]]; then
         p269_die "refusing out_dir inside harness checkout: $resolved (checkout $checkout_real)"
     fi
-    home_real=$(realpath -m -- "${HOME:-/nonexistent}")
-    workers_real=$(realpath -m -- "$home_real/projects/workers")
+    home_real=$(p269_realpath "${HOME:-/nonexistent}")
+    workers_real=$(p269_realpath "$home_real/projects/workers")
     if [[ "$resolved" == "$workers_real" || "$resolved" == "$workers_real"/* ]]; then
         p269_die "refusing out_dir inside a worker slot: $resolved (workers root $workers_real)"
     fi
@@ -208,7 +213,7 @@ main() {
     local checkout
     checkout=$(p269_repo_root)
     [[ -d "$checkout" ]] || p269_die "checkout directory does not exist: $checkout"
-    checkout=$(realpath -- "$checkout")
+    checkout=$(p269_realpath "$checkout")
 
     local out_base=${P269_OUT_ROOT:-$HOME/work/colmat-p269/results}
     if [[ -z "$out_dir" ]]; then
@@ -219,7 +224,16 @@ main() {
     local python_bin=${EVO2_PYTHON:-python3}
     if (( ${#P269_WIDTHS[@]} == 0 )); then
         local widths
-        widths=$(cd "$checkout" && "$python_bin" -c 'import sys; sys.path.insert(0, "scripts"); from probe_grid import load_probe_grid; print(*load_probe_grid(sys.argv[1])["team_widths"])' "$P269_GRID")
+        widths=$(cd "$checkout" && "$python_bin" -c '
+import pathlib, sys, yaml
+if pathlib.Path("scripts/probe_grid.py").is_file():
+    sys.path.insert(0, "scripts")
+    from probe_grid import load_probe_grid
+    widths = load_probe_grid(sys.argv[1])["team_widths"]
+else:
+    widths = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text())["team_widths"]
+print(*widths)
+' "$P269_GRID")
         read -r -a P269_WIDTHS <<< "$widths"
     fi
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}

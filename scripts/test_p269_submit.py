@@ -41,6 +41,8 @@ class SubmitTests(unittest.TestCase):
     def test_per_cell_and_paired_shas(self):
         result = self.plan('--job', 't1', '--job', 't1c', '--pair', 'HEAD~1', 'HEAD')
         self.assertEqual(result.returncode, 0, result.stderr)
+        before_sha = self.git('rev-parse', 'HEAD~1')
+        after_sha = self.git('rev-parse', 'HEAD')
         commands = [shlex.split(line) for line in result.stdout.splitlines()
                     if line.lstrip().startswith('sbatch ')]
         expected = []
@@ -50,22 +52,43 @@ class SubmitTests(unittest.TestCase):
                             for cell in probe_grid.expand_probe_cells(grid))
         self.assertEqual(len(commands), len(expected))
         for command, (job, width) in zip(commands, expected):
+            cell_name = f'p269-{job}-w{width}'
             self.assertIn('--exclusive', command)
-            self.assertEqual(command[command.index('-J') + 1], f'p269-{job}-w{width}')
+            self.assertEqual(command[command.index('-J') + 1], cell_name)
             self.assertEqual(command[command.index('--width') + 1], width)
             if job == 't1c':
+                self.assertIn(f'revisions: {before_sha} {after_sha} cell={cell_name}', result.stdout)
                 i = command.index('--pair')
-                self.assertEqual(command[i + 1:i + 3], [self.git('rev-parse', ref)
-                                                         for ref in ('HEAD~1', 'HEAD')])
+                self.assertEqual(command[i + 1:i + 3], [before_sha, after_sha])
+            else:
+                self.assertRegex(result.stdout, rf'revision: [0-9a-f]{{40}} cell={cell_name}')
+
+    def test_default_mode_is_dry_run_and_never_calls_sbatch(self):
+        result = subprocess.run(['bash', 'scripts/evo2/p269/submit.sh', '--job', 't1'],
+                                cwd=ROOT, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.tmp / 'sbatch-called').exists())
+        self.assertIn('sbatch ', result.stdout)
+
+    def test_portable_realpath_without_gnu_flags(self):
+        # BSD/macOS realpath rejects GNU -e and -m flags; dry runs must not rely on them.
+        stub = self.tmp / 'realpath'
+        stub.write_text('#!/bin/sh\necho "realpath: illegal option" >&2\nexit 1\n')
+        stub.chmod(0o755)
+        result = self.plan('--job', 't1', '--job', 't1c', '--pair', 'HEAD~1', 'HEAD')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('sbatch ', result.stdout)
 
     def test_missing_or_ambiguous_pair(self):
         self.git('branch', 'ambiguous')
         self.git('tag', 'ambiguous', 'HEAD~1')
-        for ref in ('missing', 'ambiguous'):
-            with self.subTest(ref=ref):
-                result = self.plan('--job', 't1c', '--pair', 'HEAD', ref)
+        for before, after in (('HEAD', 'missing'), ('missing', 'HEAD'),
+                              ('HEAD', 'ambiguous'), ('ambiguous', 'HEAD'),
+                              ('HEAD', 'HEAD')):
+            with self.subTest(pair=(before, after)):
+                result = self.plan('--job', 't1c', '--pair', before, after)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn(f'pair: HEAD / {ref}', result.stderr)
+                self.assertIn(f'{before} / {after}', result.stderr)
                 self.assertNotIn('sbatch ', result.stdout)
 
     def test_strict_missing_checkout(self):
@@ -77,6 +100,8 @@ class SubmitTests(unittest.TestCase):
         # A temporary descriptor fixture without external checkouts; no dependence on local setup.
         import shutil
         shutil.copytree(ROOT / 'benchmarks', self.tmp / 'benchmarks')
+        # An empty extern/colmat directory without .git must still count as missing.
+        (self.tmp / 'extern' / 'colmat').mkdir(parents=True)
         for args, code in [((), 0), (('--strict',), 1)]:
             result = subprocess.run(
                 [sys.executable, '-c', 'import gen_index, pathlib, sys; '

@@ -32,11 +32,18 @@ while (($#)); do
     esac
     shift
 done
+resolve_existing_path() {
+    "$python" -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' "$1" 2>/dev/null
+}
+resolve_path() {
+    "$python" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
 [[ "$partition" == bench || "$partition" == perf ]] || die 'expected bench or perf partition'
-checkout=$(realpath -e -- "$checkout")
+checkout=$(resolve_existing_path "$checkout") || die "checkout directory does not exist: $checkout"
+[[ -d "$checkout" ]] || die "checkout path is not a directory: $checkout"
 cd "$checkout"
-out=$(realpath -m -- "$out")
-workers=$(realpath -m -- "$HOME/projects/workers")
+out=$(resolve_path "$out")
+workers=$(resolve_path "$HOME/projects/workers")
 case "$out/" in "$checkout/"*|"$workers/"*|*/target/probes/*) die "output must be outside the checkout and worker slots: $out";; esac
 export EVO2_CHECKOUT="$checkout"
 source scripts/evo2/common.sh
