@@ -689,5 +689,60 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
             self.assertIn("evo2-zen5-16c-smt-off", argv)
 
 
+class TestB2ShapeFilterAndActiveFreq(unittest.TestCase):
+    def test_expand_probe_cells_shapes_single_cell_and_fail_closed(self):
+        grid = probe_grid.load_probe_grid(B2_270_YAML)
+        cells = probe_grid.expand_probe_cells(
+            grid, targets=["gemm"], orders=["f"], shapes=["512x512x512"]
+        )
+        self.assertEqual(len(cells), 1)
+        self.assertEqual((cells[0]["primitive"], cells[0]["order"], cells[0]["m"]), ("gemm", "f", 512))
+        with self.assertRaises(probe_grid.ProbeGridError):
+            probe_grid.expand_probe_cells(grid, shapes=["777x777x777"])
+
+    def test_probe_b2_stride_dry_run_single_shape_and_undeclared_shape(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_fake_evo2_root(pathlib.Path(td))
+            rc = probe_b2_stride.main(
+                [
+                    "--grid", str(B2_270_YAML),
+                    "--primitives", "gemm",
+                    "--orders", "f",
+                    "--shapes", "512x512x512",
+                    "--dry-run",
+                ],
+                host_root=root,
+            )
+            self.assertEqual(rc, 0)
+            with self.assertRaises(probe_b2_stride.ProbeB2Error):
+                probe_b2_stride.main(
+                    [
+                        "--grid", str(B2_270_YAML),
+                        "--shapes", "999x999x999",
+                        "--dry-run",
+                    ],
+                    host_root=root,
+                )
+
+    def test_summarize_freq_reps_tracks_idle_min_freq_samples_separately(self):
+        rep_samples = [
+            [
+                {"freq_khz": {"0": 2000000, "8": 2000000}, "temp_max_c": 40.0},
+                {"freq_khz": {"0": 2985000, "8": 2000000}, "temp_max_c": 42.0},
+            ]
+            for _ in range(5)
+        ]
+        summary = probe_b2_stride.summarize_freq_reps(
+            rep_samples,
+            rep_cpus=[[0] for _ in range(5)],
+            idle_min_freq_khz=2000000,
+        )
+        self.assertTrue(summary["freq_active_core_ok"])
+        self.assertEqual(summary["freq_active_peak_min_khz"], 2985000)
+        self.assertEqual(summary["raw_min_khz"], 2000000)
+        self.assertEqual(summary["idle_min_freq_readings"], 5)
+        self.assertEqual(summary["active_readings_ge_floor"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

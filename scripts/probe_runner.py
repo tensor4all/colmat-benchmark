@@ -911,6 +911,7 @@ def _make_base_parser(grid_default: pathlib.Path, description: str, *, counting:
     ap.add_argument("--targets", default=None, help="comma-separated subset of declared targets")
     ap.add_argument("--dtypes", default=None, help="comma-separated subset of declared dtypes")
     ap.add_argument("--groups", default=None, help="comma-separated subset of declared shape groups")
+    ap.add_argument("--shapes", default=None, help="comma-separated subset of declared shapes (e.g. 512x16x512)")
     ap.add_argument("--candidates", default=None, help="comma-separated subset of declared candidate names")
     ap.add_argument("--allow-dirty", action="store_true", help="allow running on a dirty git worktree (dev only)")
     if not counting:
@@ -934,6 +935,7 @@ def _parse_filters(args: argparse.Namespace) -> dict[str, Any]:
         "targets": [x.strip() for x in args.targets.split(",") if x.strip()] if args.targets else None,
         "dtypes": [x.strip() for x in args.dtypes.split(",") if x.strip()] if args.dtypes else None,
         "groups": [x.strip() for x in args.groups.split(",") if x.strip()] if args.groups else None,
+        "shapes": [x.strip() for x in args.shapes.split(",") if x.strip()] if args.shapes else None,
         "candidates": [x.strip() for x in args.candidates.split(",") if x.strip()] if args.candidates else None,
     }
 
@@ -1484,6 +1486,13 @@ def run_timing_probe(
                     measured_cpus_str = resolved_cpu_sets[set_key]["measured"]
                     measured_cpus = cpu_sets.parse_cpu_list(measured_cpus_str)
                     observer_cpus = _cpus_from_spec(resolved_cpu_sets[set_key].get("observer"))
+                    if placement_mode == "allocated":
+                        try:
+                            sampler_cpus = _online_cpus(pathlib.Path(args.sysfs_root))
+                        except ProbeRunnerError:
+                            sampler_cpus = measured_cpus
+                    else:
+                        sampler_cpus = measured_cpus
                     run_env = dict(env)
 
                     if use_idle_gate:
@@ -1505,7 +1514,7 @@ def run_timing_probe(
                     proc, freq_report, accepted_samples = run_measured_attempt(
                         cmd,
                         env=run_env,
-                        measured_cpus=measured_cpus,
+                        measured_cpus=sampler_cpus,
                         observer_cpus=observer_cpus,
                         use_idle_gate=use_idle_gate,
                         frequency_module=frequency,
@@ -1532,15 +1541,6 @@ def run_timing_probe(
                                 )
                         continue
 
-                    freq_summary = summarize_frequency(accepted_samples, measured_cpus, min_freq_khz)
-                    freq_report["accepted_window"] = freq_summary
-                    freq_by_width[set_key] = _merge_freq(freq_by_width.get(set_key), freq_summary, min_freq_khz)
-                    if not freq_summary["freq_active_core_ok"]:
-                        raise ProbeRunnerError(
-                            f"active-core frequency check failed for {stem}: {freq_summary} "
-                            f"(attempt retained in {attempts_dir})"
-                        )
-
                     observed = tune_sweep._parse_affinity_file(affinity_file)
                     _check_affinity(observed, measured_cpus_str, placement_mode, stem)
                     prev_obs = observed_affinity.get(set_key)
@@ -1550,6 +1550,21 @@ def run_timing_probe(
                             f"rep's {prev_obs.get('Cpus_allowed_list')!r}"
                         )
                     observed_affinity[set_key] = observed
+                    freq_cpus = (
+                        cpu_sets.parse_cpu_list(observed["Cpus_allowed_list"])
+                        if placement_mode == "allocated" and observed.get("Cpus_allowed_list")
+                        else measured_cpus
+                    )
+
+                    freq_summary = summarize_frequency(accepted_samples, freq_cpus, min_freq_khz)
+                    freq_report["accepted_window"] = freq_summary
+                    freq_report["observed_cpus"] = observed.get("Cpus_allowed_list")
+                    freq_by_width[set_key] = _merge_freq(freq_by_width.get(set_key), freq_summary, min_freq_khz)
+                    if not freq_summary["freq_active_core_ok"]:
+                        raise ProbeRunnerError(
+                            f"active-core frequency check failed for {stem}: {freq_summary} "
+                            f"(attempt retained in {attempts_dir})"
+                        )
 
                     attempt_rows = [
                         json.loads(line)

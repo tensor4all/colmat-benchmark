@@ -331,10 +331,17 @@ def summarize_freq_reps(
     *,
     min_freq_khz: int = probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ,
     rep_cpus: list[list[int]] | None = None,
+    idle_min_freq_khz: int | None = None,
 ) -> dict[str, Any]:
-    """Compute per-rep peak active-core frequency and verify >= min_freq_khz."""
+    """Compute per-rep peak active-core frequency and verify >= min_freq_khz.
+
+    Also tracks raw vs active-only sample counts so that idle scaling_min_freq
+    readings (e.g. 2,000,000 kHz between timing calls) are recorded transparently.
+    """
     rep_peaks: list[int] = []
     all_temps: list[float] = []
+    all_raw_khz: list[int] = []
+    idle_at_min_count = 0
     for rep, samples in enumerate(rep_samples):
         cpu_filter = {str(c) for c in rep_cpus[rep]} if rep_cpus is not None else None
         vals: list[int] = []
@@ -344,7 +351,11 @@ def summarize_freq_reps(
                 if cpu_filter is not None and str(cpu_key) not in cpu_filter:
                     continue
                 if type(v) in (int, float) and math.isfinite(v) and v >= 1:
-                    vals.append(round(v))
+                    khz = round(v)
+                    vals.append(khz)
+                    all_raw_khz.append(khz)
+                    if idle_min_freq_khz is not None and khz == int(idle_min_freq_khz):
+                        idle_at_min_count += 1
             t = s.get("temp_max_c")
             if isinstance(t, (int, float)) and not isinstance(t, bool):
                 all_temps.append(float(t))
@@ -359,6 +370,12 @@ def summarize_freq_reps(
             "rep_peaks_khz": [],
             "temp_max_c": max(all_temps) if all_temps else None,
             "sample_count": sum(len(s) for s in rep_samples),
+            "raw_cpu_readings": 0,
+            "raw_min_khz": None,
+            "raw_max_khz": None,
+            "idle_min_freq_khz": idle_min_freq_khz,
+            "idle_min_freq_readings": 0,
+            "active_readings_ge_floor": 0,
         }
     peak_min = min(rep_peaks)
     peak_max = max(rep_peaks)
@@ -371,6 +388,12 @@ def summarize_freq_reps(
         "rep_peaks_khz": rep_peaks,
         "temp_max_c": round(max(all_temps), 2) if all_temps else None,
         "sample_count": sum(len(s) for s in rep_samples),
+        "raw_cpu_readings": len(all_raw_khz),
+        "raw_min_khz": min(all_raw_khz),
+        "raw_max_khz": max(all_raw_khz),
+        "idle_min_freq_khz": idle_min_freq_khz,
+        "idle_min_freq_readings": idle_at_min_count,
+        "active_readings_ge_floor": sum(1 for v in all_raw_khz if v >= int(min_freq_khz)),
     }
 
 
@@ -654,6 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--slurm-job-id", default=None, help="Slurm job id (defaults to SLURM_JOB_ID)")
     ap.add_argument("--primitives", default=None, help="comma-separated subset of declared primitives")
     ap.add_argument("--orders", default=None, help="comma-separated subset of declared orders (f,c)")
+    ap.add_argument("--shapes", default=None, help="comma-separated subset of declared shapes (e.g. 512x512x512)")
     ap.add_argument("--dry-run", action="store_true", help="validate grid and print plan without measuring")
     ap.add_argument("--allow-dirty", action="store_true", help="allow dirty harness worktree for local smoke only")
     ap.add_argument("--skip-pinning", action="store_true", help="run binary directly without pinned.sh (local smoke only)")
@@ -675,21 +699,21 @@ def main(
     filters: dict[str, Any] = {}
     if args.orders:
         filters["orders"] = [x.strip() for x in args.orders.split(",") if x.strip()]
-    plan = probe_grid.plan_probe_run(
-        grid,
-        profile_name=args.profile,
-        target_cpu=args.target_cpu,
-        root=root,
-        **filters,
-    )
-    cells = probe_grid.expand_probe_cells(grid, **filters)
     if args.primitives:
-        wanted = {x.strip() for x in args.primitives.split(",") if x.strip()}
-        declared = set(grid["target"]["primitives"])
-        unknown = wanted - declared
-        if unknown:
-            raise ProbeB2Error(f"undeclared primitive(s) {sorted(unknown)}; declared: {sorted(declared)}")
-        cells = [c for c in cells if c["primitive"] in wanted]
+        filters["targets"] = [x.strip() for x in args.primitives.split(",") if x.strip()]
+    if args.shapes:
+        filters["shapes"] = [x.strip() for x in args.shapes.split(",") if x.strip()]
+    try:
+        plan = probe_grid.plan_probe_run(
+            grid,
+            profile_name=args.profile,
+            target_cpu=args.target_cpu,
+            root=root,
+            **filters,
+        )
+        cells = probe_grid.expand_probe_cells(grid, **filters)
+    except probe_grid.ProbeGridError as exc:
+        raise ProbeB2Error(str(exc)) from exc
 
     if not cells:
         raise ProbeB2Error("no cells requested")
@@ -899,7 +923,14 @@ def main(
                     failed_cells.extend(check_rep_rows(cells, ordered_cands, remaining_rep, []))
                 break
 
-    freq_summary = summarize_freq_reps(rep_freq_samples, rep_cpus=rep_cpus)
+    scaling_min_khz = _read_int_file(
+        pathlib.Path(host_root) / CPU_SYSFS / f"cpu{sampler_cpus[0]}" / "cpufreq" / "scaling_min_freq"
+    ) if sampler_cpus else None
+    freq_summary = summarize_freq_reps(
+        rep_freq_samples,
+        rep_cpus=rep_cpus,
+        idle_min_freq_khz=scaling_min_khz,
+    )
     manifest = {
         "schema": SCHEMA_PROBE_MANIFEST,
         "grid_id": grid["id"],
