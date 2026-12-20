@@ -112,29 +112,85 @@ class TestTuneReport(unittest.TestCase):
         page = ROOT / "data/tuning/gemm-f64/2026-12-19"
         cells, passes, jobs = tune_report.collect(page)
         verdict = tune_report._active_floor_verdict(cells, passes, jobs)
-        self.assertIn("`host_logical_cpus`", verdict)
+        self.assertIn("Host logical CPUs (CSV field `host_logical_cpus`", verdict)
+        self.assertNotIn("`host_logical_cpus` (from", verdict)
         self.assertNotIn("nproc", verdict)
 
-    def test_generation_requires_resolvable_revision(self):
+    def run_main(self, page, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = tune_report.main([str(page), *args])
+        return rc, out.getvalue()
+
+    @staticmethod
+    def csv_jobs(path):
+        with path.open(newline="", encoding="utf-8") as f:
+            return [row["job"] for row in csv.DictReader(f)]
+
+    def test_legacy_manifest_without_revisions_is_skipped_by_name(self):
+        source = ROOT / "data/tuning/gemm-f64/2026-12-16"
+        with tempfile.TemporaryDirectory() as tmp:
+            page = pathlib.Path(tmp) / "page"
+            shutil.copytree(source, page)
+            manifest_path = page / "jobs/240/manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            del manifest["revisions"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            rc, out = self.run_main(page, "--write")
+            self.assertEqual(rc, 0)
+            self.assertIn(
+                "skipping jobs/240: manifest.json has no revisions block (legacy manifest)", out)
+            self.assertNotIn("job 240:", out)
+            expected = {path.name for path in (page / "jobs").iterdir()} - {"240"}
+            for name in ("cells.csv", "passes.csv"):
+                jobs = self.csv_jobs(page / name)
+                self.assertNotIn("240", jobs)
+                self.assertEqual(set(jobs), expected)
+            report = (page / "REPORT.md").read_text(encoding="utf-8")
+            self.assertNotRegex(report, r"\| `[0-9a-fA-F]{40}` \| `240` \|")
+            for job in sorted(expected):
+                rev = json.loads((page / "jobs" / job / "manifest.json").read_text(
+                    encoding="utf-8"))["revisions"]["colmat"]["commit"]
+                self.assertRegex(report, rf"\| `{rev}` \| `{job}` \|")
+
+    def test_unusable_manifest_skips_job_by_directory_and_continues(self):
+        source = ROOT / "data/tuning/gemm-f64/2026-12-19"
+        cases = (
+            (None, "skipping jobs/285: no manifest.json"),
+            ("{", "skipping jobs/285: manifest.json is not valid JSON"),
+            ("[]", "skipping jobs/285: manifest.json is a JSON list, not an object"),
+            ('"text"', "skipping jobs/285: manifest.json is a JSON str, not an object"),
+            ("{}", "skipping jobs/285: manifest.json has no revisions block (legacy manifest)"),
+            ('{"revisions":{"colmat":{"commit":"abc123"}}}',
+             "skipping jobs/285: manifest.json revisions.colmat.commit is not a 40-hex rev"),
+        )
         with tempfile.TemporaryDirectory() as tmp:
             page = pathlib.Path(tmp)
-            job = page / "jobs" / "123"
-            job.mkdir(parents=True)
-            report = page / "REPORT.md"
-            manifest_path = job / "manifest.json"
-            for marker in ("", tune_report.LEGACY_FLOOR):
-                report.write_text(marker, encoding="utf-8")
-                for manifest in (None, "{", "[]", "{}", '{"revisions":{"colmat":{"commit":"abc123"}}}'):
-                    with self.subTest(legacy=bool(marker), manifest=manifest):
-                        if manifest is None:
-                            manifest_path.unlink(missing_ok=True)
-                        else:
-                            manifest_path.write_text(manifest, encoding="utf-8")
-                        with self.assertRaisesRegex(SystemExit, r"job 123: .*rev"):
-                            tune_report.main([str(page), "--write"])
-                        self.assertFalse((page / "cells.csv").exists())
-                        self.assertFalse((page / "passes.csv").exists())
-                        self.assertEqual(report.read_text(encoding="utf-8"), marker)
+            shutil.copy(source / "REPORT.md", page / "REPORT.md")
+            for job in ("343", "366"):
+                shutil.copytree(source / "jobs" / job, page / "jobs" / job)
+            bad = page / "jobs" / "285"
+            bad.mkdir()
+            (bad / "scontrol.txt").write_text("JobId=285 JobState=CANCELLED\n", encoding="utf-8")
+            manifest_path = bad / "manifest.json"
+            for manifest, message in cases:
+                with self.subTest(manifest=manifest):
+                    if manifest is None:
+                        manifest_path.unlink(missing_ok=True)
+                    else:
+                        manifest_path.write_text(manifest, encoding="utf-8")
+                    rc, out = self.run_main(page, "--write")
+                    self.assertEqual(rc, 0)
+                    self.assertIn(message, out)
+                    self.assertNotIn("job 285:", out)
+                    for name in ("cells.csv", "passes.csv"):
+                        self.assertEqual(set(self.csv_jobs(page / name)), {"343", "366"})
+                    report = (page / "REPORT.md").read_text(encoding="utf-8")
+                    self.assertNotIn("| `285` |", report)
+                    self.assertRegex(report, r"\| `[0-9a-fA-F]{40}` \| `366` \|")
+                    rc, out = self.run_main(page, "--check")
+                    self.assertEqual(rc, 0)
+                    self.assertIn(message, out)
 
     def test_generated_cell_uses_flat_selection_and_pass_evidence(self):
         page = ROOT / "data/tuning/gemm-f64/2026-12-16"

@@ -196,6 +196,26 @@ def _placement(manifest: dict, width: str) -> dict[str, str]:
             "observer": observer, "observed": observed}
 
 
+def _manifest_rev(manifest_path: pathlib.Path) -> tuple[dict | None, str | None, str | None]:
+    """Return `(manifest, rev, None)`, or `(None, None, reason)` when no 40-hex rev resolves."""
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, None, "no manifest.json"
+    except (OSError, ValueError) as exc:
+        return None, None, f"manifest.json is not valid JSON ({exc})"
+    if not isinstance(manifest, dict):
+        return None, None, f"manifest.json is a JSON {type(manifest).__name__}, not an object"
+    revisions = manifest.get("revisions")
+    if revisions is None:
+        return None, None, "manifest.json has no revisions block (legacy manifest)"
+    colmat = revisions.get("colmat") if isinstance(revisions, dict) else None
+    rev = colmat.get("commit") if isinstance(colmat, dict) else None
+    if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", rev):
+        return None, None, "manifest.json revisions.colmat.commit is not a 40-hex rev"
+    return manifest, rev, None
+
+
 def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """Return `(cells, passes, jobs)` records derived only from committed evidence."""
     scontrol = _scontrol_jobs(page_dir)
@@ -206,19 +226,13 @@ def collect(page_dir: pathlib.Path, *, legacy_floor: bool = False) -> tuple[list
         meta = scontrol.get(str(job_id), {})
         log = _log_evidence(page_dir, job_id)
         manifest_path = job_dir / "manifest.json"
-        # Accounting-only jobs (such as cancelled job 285) have no measurements.
-        if not manifest_path.is_file() and {p.name for p in job_dir.iterdir()} == {"scontrol.txt"}:
-            print(f"skipping jobs/{job_id}: no manifest.json")
+        # Accounting-only jobs (such as cancelled job 285) have no manifest and no measurements.
+        manifest, rev, problem = _manifest_rev(manifest_path)
+        if problem:
+            # No row is emitted without a manifest-backed rev, and no placeholder is invented:
+            # the job is named and left out, and the rest of the page is still reported.
+            print(f"skipping jobs/{job_id}: {problem}")
             continue
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"job {job_id}: cannot resolve rev from manifest.json: {exc}") from None
-        revisions = manifest.get("revisions") if isinstance(manifest, dict) else None
-        colmat = revisions.get("colmat") if isinstance(revisions, dict) else None
-        rev = colmat.get("commit") if isinstance(colmat, dict) else None
-        if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", rev):
-            raise SystemExit(f"job {job_id}: manifest revisions.colmat.commit must be a 40-hex rev")
         analysis = json.loads((job_dir / "analysis.json").read_text(encoding="utf-8"))
         frequency = manifest["frequency"]
         if meta:
@@ -620,8 +634,9 @@ def _active_floor_verdict(cells: list[dict], passes: list[dict] | None = None,
                 )
         text += (
             " Raw and active statistics are retained in `passes.csv`; each row also records "
-            "`observed_cpus`, `host_logical_cpus` (from `manifest.host.logical_cpus`), and "
-            "active scaling_cur_freq in MHz in `cells.csv`."
+            "the observed CPUs (`observed_cpus`), the Host logical CPUs (CSV field "
+            "`host_logical_cpus`, from `manifest.host.logical_cpus`), and active "
+            "scaling_cur_freq in MHz in `cells.csv`."
         )
     else:
         text += (
