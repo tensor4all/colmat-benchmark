@@ -136,6 +136,103 @@ class TestAggregateB2Probe(unittest.TestCase):
                 aggregate_b2_probe.aggregate_grid(B2_UPANEL_YAML, [c1])
             self.assertIn("missing 6 expected record(s)", str(ctx.exception))
 
+    def test_render_report_includes_pad0_vs_pad8_aliasing_summary(self):
+        grid = {"id": "B2-stride-sensitivity"}
+        rows = [
+            {
+                "rev": "b" * 40,
+                "harness_rev": "a" * 40,
+                "grid_id": "B2-stride-sensitivity",
+                "job_id": "701",
+                "host": "EVO-X2",
+                "host_class": "evo2-zen5-16c-smt-off",
+                "nproc": 16,
+                "observed_cpus": "0",
+                "placement_mode": "allocated",
+                "freq_active_peak_min_mhz": "2982.00",
+                "freq_active_peak_mean_mhz": "2982.00",
+                "raw_min_khz": 2000000,
+                "idle_min_freq_readings": 10,
+                "primitive": "trsm",
+                "order": "f",
+                "shape": "512x512x512",
+                "candidate": "pad-0",
+                "ld_pad": 0,
+                "ld": 512,
+                "layout_class": "col-major-pow2",
+                "median_ns": "3400000.0",
+                "gflops": "39.44",
+                "iqr_ns": "50000.0",
+                "samples": 79,
+                "binary_sha256": "d" * 64,
+                "status": "ok",
+            },
+            {
+                "rev": "b" * 40,
+                "harness_rev": "a" * 40,
+                "grid_id": "B2-stride-sensitivity",
+                "job_id": "701",
+                "host": "EVO-X2",
+                "host_class": "evo2-zen5-16c-smt-off",
+                "nproc": 16,
+                "observed_cpus": "0",
+                "placement_mode": "allocated",
+                "freq_active_peak_min_mhz": "2982.00",
+                "freq_active_peak_mean_mhz": "2982.00",
+                "raw_min_khz": 2000000,
+                "idle_min_freq_readings": 10,
+                "primitive": "trsm",
+                "order": "f",
+                "shape": "512x512x512",
+                "candidate": "pad-8",
+                "ld_pad": 8,
+                "ld": 520,
+                "layout_class": "col-major-padded",
+                "median_ns": "1850000.0",
+                "gflops": "72.38",
+                "iqr_ns": "5000.0",
+                "samples": 135,
+                "binary_sha256": "d" * 64,
+                "status": "ok",
+            },
+        ]
+        report = aggregate_b2_probe._render_report([(grid, [], rows)], raw_source="~/work/raw")
+        self.assertIn("aliasing summary (`pad-0` vs `pad-8`, 1 cells)", report)
+        self.assertIn("**1.838x**", report)
+
+    def test_committed_2026_12_20_b2_records_validate_fail_closed(self):
+        rec_dir = ROOT / "data" / "probes" / "b2-stride-2026-12-20" / "records"
+        grid_map = {
+            "B2-trsm-upanel-234.jsonl": (
+                ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-trsm-upanel-234.yaml",
+                12,
+            ),
+            "B2-stride-sensitivity.jsonl": (
+                ROOT / "benchmarks" / "probes" / "B2-stride-sensitivity.yaml",
+                16,
+            ),
+            "B2-stride-270.jsonl": (
+                ROOT / "benchmarks" / "probes" / "b2-stride" / "B2-stride-270.yaml",
+                64,
+            ),
+        }
+        for fname, (gpath, expected_count) in grid_map.items():
+            rpath = rec_dir / fname
+            self.assertTrue(rpath.is_file(), f"missing {rpath}")
+            grid = probe_grid.load_probe_grid(gpath)
+            rows = [
+                json.loads(line)
+                for line in rpath.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(rows), expected_count, fname)
+            for idx, rec in enumerate(rows, 1):
+                errs = probe_record.validate_probe_record(
+                    rec, strict_binary_sha256=True, legacy=False
+                )
+                errs.extend(probe_grid.check_record_against_grid(rec, grid, legacy=False))
+                self.assertEqual(errs, [], f"{fname}[{idx}]: {errs}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,6 +290,37 @@ def _render_report(
     # Per-grid aliasing pairs (pad-0 vs pad-8) and full per-row tables.
     for grid, _, rows in grids_data:
         cell_jobs = sorted({int(r["job_id"]) for r in rows})
+        by_cell: dict[tuple[str, str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
+        for r in rows:
+            by_cell[(r["primitive"], r["order"], r["shape"])][r["candidate"]] = r
+        paired_cells = [
+            (key, cands)
+            for key, cands in sorted(
+                by_cell.items(),
+                key=lambda kv: (kv[0][0], kv[0][1], tuple(int(x) for x in kv[0][2].split("x"))),
+            )
+            if "pad-0" in cands and "pad-8" in cands
+        ]
+        if paired_cells:
+            lines.extend(
+                [
+                    f"## Grid `{grid['id']}` aliasing summary (`pad-0` vs `pad-8`, {len(paired_cells)} cells)",
+                    "",
+                    "| rev | job | primitive | order | shape | ld (pad-0) | pad-0 ns | ld (pad-8) | pad-8 ns | pad-0/pad-8 ratio |",
+                    "|---|---:|---|---|---|---:|---:|---:|---:|---:|",
+                ]
+            )
+            for (prim, order, shape), cands in paired_cells:
+                r0, r8 = cands["pad-0"], cands["pad-8"]
+                t0, t8 = float(r0["median_ns"]), float(r8["median_ns"])
+                ratio = (t0 / t8) if t8 > 0 else 0.0
+                ratio_str = f"**{ratio:.3f}x**" if ratio >= 1.05 else f"{ratio:.3f}x"
+                lines.append(
+                    f"| `{r0['rev']}` | `{r0['job_id']}` | `{prim}` | `{order}` | `{shape}` | "
+                    f"{r0['ld']} | {t0:.1f} | {r8['ld']} | {t8:.1f} | {ratio_str} |"
+                )
+            lines.append("")
+
         lines.extend(
             [
                 f"## Grid `{grid['id']}` ({len(cell_jobs)} cell jobs, {len(rows)} records)",
