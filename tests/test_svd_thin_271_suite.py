@@ -146,6 +146,22 @@ class SvdThin271SuiteTest(unittest.TestCase):
             self.assertEqual(res["guard_fails"], [])
             self.assertEqual(res["rows"][0]["verdict"], "PASS")
 
+    def test_committed_svd_thin_271_records_validate_fail_closed(self):
+        cells_dir = ROOT / "docs/svd-thin-271/cells"
+        self.assertTrue(cells_dir.is_dir())
+        res = svd_thin_271.summarize_cells(cells_dir, ROOT)
+        self.assertEqual(res["total_expected"], 20)
+        self.assertEqual(res["recorded"], 20)
+        self.assertEqual(res["missing_cells"], [])
+        self.assertEqual(res["guard_fails"], [])
+        for row in res["rows"]:
+            self.assertEqual(row["colmat_sha"], svd_thin_271.TARGET_COLMAT_SHA)
+            self.assertEqual(row["governor"], "performance")
+            self.assertEqual(row["boost"], "0")
+            self.assertEqual(row["nproc"], "16")
+            self.assertEqual(row["guard_ok"], "True")
+            self.assertGreaterEqual(float(row["mhz_min"]), 2850.0)
+
 
 if __name__ == "__main__":
     unittest.main()
