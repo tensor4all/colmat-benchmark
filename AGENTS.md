@@ -78,12 +78,21 @@ is a set nobody verified. It now prints the recorded set per thread count beside
 is optional, the silence is not), and refuses to be built for an arm whose `threads.allocation.ok` is
 false - the same rows the run declines to publish (`tests/test_comparison_allocation.py`).
 
-**`measured.require_allocation: true` enables allocation judging for pinned baseline runs (#176).** The
-campaign descriptor supplies the flag; the profile supplies the expected placement. Before #176 the toolkit read the flag only to
-decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
-that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
-so a withdrawal is written down) is the placement every cell's sidecar must report; anything else fails the run
-and `publish_report` refuses it. `allocated` makes `pinned.sh` launch the row as `srun --ntasks=1
+**`measured.require_allocation: true` and the profile's `placement:` together drive allocation judging for
+pinned baseline runs (#176).** At the pinned toolkit revision (`requirements.txt` @ `ec01be2a`),
+`benchmarks/campaign.yaml` supplies the opt-in flag (`measured.require_allocation: true`) and
+`benchmarks/profiles.yaml` supplies each profile's expected `placement:` (`allocated` is the default, so a
+withdrawal is written down). At record time (`campaign_toolkit/record_run.py`), allocation judging is gated
+on `is_pinned and d.measured.get("require_allocation")`: only when the flag is set does the recorder read
+every cell's `<csv>.affinity` sidecar, judge it against the row's declared CPU set, the NUMA symmetry rule,
+and the profile's expected `placement:`, and write `threads.allocation` into `run.yaml`. When the flag is
+absent, `threads.allocation` is omitted from the manifest, `validate_run` accepts its absence, and
+`publish_report` never fires its refusal (`threads.allocation.ok` is false) — so dropping
+`measured.require_allocation: true` would silently turn allocation judging off for every campaign run. Before
+#176 the toolkit read the flag only to decide whether to judge, and the judge accepted `declared`, so rows
+the harness had pinned itself passed a flag that said they must not; now every cell's sidecar must also
+match the profile's `placement:`, or the run fails and `publish_report` refuses it. `allocated` makes
+`pinned.sh` launch the row as `srun --ntasks=1
 --cpus-per-task=<threads> --exact` with Slurm's default `--cpu-bind`: the wrapper no longer pins (no `taskset`),
 Slurm's binding replaces it, the row's list is only what the idle guard watches and what the recorded set is
 compared with, and the observer reservation is unchanged (the recorder stays off the measured CPUs). It refuses to
