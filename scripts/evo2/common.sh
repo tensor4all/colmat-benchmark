@@ -65,7 +65,7 @@ evo2_parse_slurm_time_sec() {
     local raw upper d h m s total
     raw=$(evo2_trim "${1:-}")
     [[ -n "$raw" ]] || return 1
-    upper=${raw^^}
+    upper=$(printf '%s' "$raw" | LC_ALL=C tr 'a-z' 'A-Z')
     case "$upper" in
         UNLIMITED|INFINITE|NOT_SET|PARTITION_LIMIT) return 1 ;;
     esac

@@ -189,25 +189,29 @@ main() {
         esac
     done
 
-    local arg
+    # The producer's argparse accepts any unique prefix of a long option, so an argument after
+    # '--' is refused when its option name is a prefix (abbreviation included) of one this
+    # wrapper manages: otherwise it would land after the managed one and override what was
+    # checked (e.g. --wid 4 overriding --width 2).
+    local -a managed=(out grid profile slurm-job-id widths colmat-checkout upstream-checkout
+                      allow-host-mismatch allow-boost)
+    local arg name m
     for arg in ${extra_args[@]+"${extra_args[@]}"}; do
-        case "$arg" in
-            --o|--o=*|--ou|--ou=*|--out|--out=*)
-                p269_die "pass output directory via --out before '--', not after '--'"
-                ;;
-            --grid|--grid=*|--profile|--profile=*|--slurm-job-id|--slurm-job-id=*)
-                p269_die "cannot override $arg after '--': managed by t1.sbatch"
-                ;;
-            --widths|--widths=*|--width|--width=*)
-                p269_die "cannot pass $arg after '--': t1.sbatch runs all 5 declared widths with L3 domain labels"
-                ;;
-            --colmat-checkout|--colmat-checkout=*|--upstream-checkout|--upstream-checkout=*)
-                p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead"
-                ;;
-            --allow-host-mismatch|--allow-boost)
-                p269_die "refusing $arg on evo2 measurement job"
-                ;;
-        esac
+        [[ "$arg" == --?* ]] || continue
+        name=${arg#--}
+        name=${name%%=*}
+        [[ -n "$name" ]] || continue
+        for m in "${managed[@]}"; do
+            [[ "$m" == "$name"* ]] || continue
+            case "$m" in
+                out) p269_die "pass output directory via --out before '--', not after '--' (got $arg)" ;;
+                widths) p269_die "cannot pass $arg after '--': --widths is managed by t1.sbatch" ;;
+                colmat-checkout|upstream-checkout)
+                    p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead" ;;
+                allow-host-mismatch|allow-boost) p269_die "refusing $arg on evo2 measurement job" ;;
+                *) p269_die "cannot override $arg after '--': --$m is managed by t1.sbatch" ;;
+            esac
+        done
     done
 
     local checkout

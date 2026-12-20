@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import shlex
 import site
 import subprocess
@@ -141,6 +142,87 @@ class SubmitTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn(extra[0], result.stderr)
                 self.assertNotIn('probe_t1c', result.stdout)
+        self.assertFalse((self.tmp / 'sbatch-called').exists())
+
+    def test_bash32_compat_and_job_deduplication(self):
+        # Stock macOS ships Bash 3.2, which rejects Bash 4+ constructs such as local/declare -A
+        # or ${var^^}. Reject those statically across the planner and its sourced dry-run path,
+        # then exercise the seen-job deduplication path under BASH_COMPAT=32.
+        bash4_patterns = (
+            (r'(?:^|[;\s])(?:local|declare|typeset)(?:\s+-[a-zA-Z]+)*\s+-[a-zA-Z]*[Anglu]\b',
+             'Bash 4+ local/declare flag (-A/-n/-g/-l/-u)'),
+            (r'\b(?:mapfile|readarray|coproc)\b', 'mapfile/readarray/coproc'),
+            (r'\$\{[^}\n]*(?:\^\^|,,)\}', 'Bash 4 case-modification expansion'),
+            (r'\|&|;;&|;&|&>>', 'Bash 4 redirection or case terminator'),
+        )
+        for rel in ('scripts/evo2/p269/submit.sh', 'scripts/evo2/p269/t1.sbatch',
+                    'scripts/evo2/p269/t1c.sbatch'):
+            text = (ROOT / rel).read_text(encoding='utf-8')
+            for pattern, desc in bash4_patterns:
+                with self.subTest(file=rel, feature=desc):
+                    self.assertIsNone(re.search(pattern, text, re.MULTILINE),
+                                      f'{rel} uses Bash 4+ {desc}')
+        common_text = (ROOT / 'scripts/evo2/common.sh').read_text(encoding='utf-8')
+        walltime_fn = re.search(r'evo2_parse_slurm_time_sec\(\)\s*\{.*?\n\}', common_text, re.DOTALL)
+        self.assertIsNotNone(walltime_fn)
+        for pattern, desc in bash4_patterns:
+            with self.subTest(file='scripts/evo2/common.sh:evo2_parse_slurm_time_sec', feature=desc):
+                self.assertIsNone(re.search(pattern, walltime_fn.group(0), re.MULTILINE),
+                                  f'evo2_parse_slurm_time_sec uses Bash 4+ {desc}')
+
+        env32 = dict(self.env, BASH_COMPAT='32')
+        # Put t1c before t1 and repeat both so deduplication and exact-delimiter matching are tested.
+        result = subprocess.run(
+            ['bash', 'scripts/evo2/p269/submit.sh', '--dry-run',
+             '--job', 't1c', '--job', 't1', '--job', 't1c', '--job', 't1',
+             '--pair', 'HEAD~1', 'HEAD'],
+            cwd=ROOT, env=env32, capture_output=True, text=True)
+        self.assertFalse((self.tmp / 'sbatch-called').exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [shlex.split(line) for line in result.stdout.splitlines()
+                    if line.lstrip().startswith('sbatch ')]
+        expected = []
+        for job, filename in [('t1c', 'T1c-team-contention'), ('t1', 'T1-team-sync')]:
+            grid = probe_grid.load_probe_grid(ROOT / 'benchmarks/probes' / f'{filename}.yaml')
+            expected.extend(f'p269-{job}-w{cell["width_requested"]}'
+                            for cell in probe_grid.expand_probe_cells(grid))
+        planned = [cmd[cmd.index('-J') + 1] for cmd in commands]
+        self.assertEqual(planned, expected)
+
+    def test_t1_width_guard_rejects_abbreviations(self):
+        # --width 2 must plan only width 2; abbreviated argparse overrides such as --wid 4 must
+        # be rejected and never silently override the row's width.
+        out = self.tmp / 'out-t1'
+
+        def t1(*args):
+            return subprocess.run(
+                ['bash', 'scripts/evo2/p269/t1.sbatch', '--dry-run', *args],
+                cwd=ROOT, env=self.env, capture_output=True, text=True)
+
+        ok = t1('--width', '2', '--out', str(out), '--', '--sets', '3')
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn('label=t1-w2', ok.stdout)
+        self.assertIn('  2T:', ok.stdout)
+        for other in ('1T', '4T', '8T', '16T'):
+            self.assertNotIn(f'  {other}:', ok.stdout)
+
+        for extra in (['--wid', '4'], ['--wid=4'], ['--w', '4'], ['--w=4'],
+                      ['--wi', '4'], ['--widt', '4'], ['--width', '4'],
+                      ['--widths', '4'], ['--widths=4'],
+                      ['--grid', 'x.yaml'], ['--gr=x.yaml'], ['--prof', 'p'],
+                      ['--slurm', '1'], ['--o', '/tmp/x'], ['--colmat-c', '/tmp/x'],
+                      ['--up', '/tmp/x'], ['--allow-h'], ['--allow-b']):
+            with self.subTest(extra=extra):
+                result = t1('--width', '2', '--out', str(out), '--', *extra)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(extra[0], result.stderr)
+                self.assertNotIn('4T:', result.stdout)
+                self.assertNotIn('grid: T1-team-sync', result.stdout)
+
+        all_widths = t1('--out', str(out), '--', '--wid', '4')
+        self.assertEqual(all_widths.returncode, 2, all_widths.stdout)
+        self.assertIn('--wid', all_widths.stderr)
+        self.assertNotIn('grid: T1-team-sync', all_widths.stdout)
         self.assertFalse((self.tmp / 'sbatch-called').exists())
 
     def test_index_invalid_option_fails_without_checkout(self):

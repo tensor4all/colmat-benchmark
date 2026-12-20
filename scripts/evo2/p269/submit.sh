@@ -77,12 +77,13 @@ if [[ " ${jobs[*]} " == *' t1c '* ]]; then
 fi
 
 plan() {
-    local phase=$1 job sc grid widths width name wt rc sec
+    local phase=$1 job sc grid widths width name wt rc sec seen="|"
     local -a args command
-    local -A seen=()
     for job in "${jobs[@]}"; do
-        [[ ! ${seen[$job]+yes} ]] || continue
-        seen[$job]=1
+        case "$seen" in
+            *"|$job|"*) continue ;;
+        esac
+        seen="${seen}${job}|"
         sc="scripts/evo2/p269/$job.sbatch"
         case "$job" in
             t1) grid=benchmarks/probes/T1-team-sync.yaml; wt=01:00:00;;
