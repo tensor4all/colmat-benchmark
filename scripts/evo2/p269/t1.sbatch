@@ -33,8 +33,8 @@
 # on partition `bench` (may also be submitted to `perf` with -t 00:30:00 if build is warm).
 #
 # Usage:
-#   bash scripts/evo2/p269/t1.sbatch --dry-run [--out <dir>] [-- <extra probe_t1.py args>]
-#   sbatch --chdir=<checkout> scripts/evo2/p269/t1.sbatch [--out <dir>] [-- <extra probe_t1.py args>]
+#   bash scripts/evo2/p269/t1.sbatch --dry-run [--width <w>] [--out <dir>] [-- <extra probe_t1.py args>]
+#   sbatch --chdir=<checkout> scripts/evo2/p269/t1.sbatch [--width <w>] [--out <dir>] [-- <extra probe_t1.py args>]
 set -euo pipefail
 
 P269_FAMILY="t1"
@@ -44,16 +44,17 @@ P269_DEFAULT_PROFILE="evo2-zen5-16c-smt-off"
 P269_OBSERVED_ROW="scripts/evo2/p269/observed_row.py"
 P269_DEFAULT_PARTITION="bench"
 P269_DEFAULT_WALLTIME="01:00:00"
-P269_WIDTHS=(1 2 4 8 16)
+P269_WIDTHS=()
 
 p269_usage() {
     cat <<'EOF'
 Usage:
-  t1.sbatch [--dry-run] [--out <dir>] [-- <extra probe_t1.py args>]
+  t1.sbatch [--dry-run] [--width <w>] [--out <dir>] [-- <extra probe_t1.py args>]
 
-Runs T1-team-sync (benchmarks/probes/T1-team-sync.yaml) on evo2-zen5-16c-smt-off across all
-5 declared widths (1, 2, 4, 8, 16). Each row's CPU mask, L3 domain count, single-/split-domain
-class and observer set are read back from the row's evidence into row-labels.tsv after it runs.
+Runs T1-team-sync (benchmarks/probes/T1-team-sync.yaml) on evo2-zen5-16c-smt-off for one
+--width cell (used by per-cell submission) or all 5 declared widths (1, 2, 4, 8, 16). Each row's
+CPU mask, L3 domain count, single-/split-domain class and observer set are read back from the
+row's evidence into row-labels.tsv after it runs.
 EOF
 }
 
@@ -101,18 +102,22 @@ p269_t1_row_label() {
     p269_die "T1 width $w is not one of the declared widths (${P269_WIDTHS[*]})"
 }
 
+p269_realpath() {
+    "${EVO2_PYTHON:-python3}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 p269_validate_out_dir() {
     local checkout_real=$1
     local raw_out=$2
     local resolved home_real workers_real
 
     [[ "$raw_out" == /* ]] || raw_out="$checkout_real/$raw_out"
-    resolved=$(realpath -m -- "$raw_out")
+    resolved=$(p269_realpath "$raw_out")
     if [[ "$resolved" == "$checkout_real" || "$resolved" == "$checkout_real"/* ]]; then
         p269_die "refusing out_dir inside harness checkout: $resolved (checkout $checkout_real)"
     fi
-    home_real=$(realpath -m -- "${HOME:-/nonexistent}")
-    workers_real=$(realpath -m -- "$home_real/projects/workers")
+    home_real=$(p269_realpath "${HOME:-/nonexistent}")
+    workers_real=$(p269_realpath "$home_real/projects/workers")
     if [[ "$resolved" == "$workers_real" || "$resolved" == "$workers_real"/* ]]; then
         p269_die "refusing out_dir inside a worker slot: $resolved (workers root $workers_real)"
     fi
@@ -157,6 +162,7 @@ main() {
         case "$tok" in
             --) in_extra=1 ;;
             --dry-run) dry_run=1 ;;
+            --width) P269_WIDTHS=("${1:?missing width}"); shift ;;
             --out)
                 [[ $# -gt 0 && -n "${1:-}" ]] || p269_die "--out requires a directory path"
                 out_dir=$1
@@ -183,31 +189,35 @@ main() {
         esac
     done
 
-    local arg
+    # The producer's argparse accepts any unique prefix of a long option, so an argument after
+    # '--' is refused when its option name is a prefix (abbreviation included) of one this
+    # wrapper manages: otherwise it would land after the managed one and override what was
+    # checked (e.g. --wid 4 overriding --width 2).
+    local -a managed=(out grid profile slurm-job-id widths colmat-checkout upstream-checkout
+                      allow-host-mismatch allow-boost)
+    local arg name m
     for arg in ${extra_args[@]+"${extra_args[@]}"}; do
-        case "$arg" in
-            --o|--o=*|--ou|--ou=*|--out|--out=*)
-                p269_die "pass output directory via --out before '--', not after '--'"
-                ;;
-            --grid|--grid=*|--profile|--profile=*|--slurm-job-id|--slurm-job-id=*)
-                p269_die "cannot override $arg after '--': managed by t1.sbatch"
-                ;;
-            --widths|--widths=*|--width|--width=*)
-                p269_die "cannot pass $arg after '--': t1.sbatch runs all 5 declared widths with L3 domain labels"
-                ;;
-            --colmat-checkout|--colmat-checkout=*|--upstream-checkout|--upstream-checkout=*)
-                p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead"
-                ;;
-            --allow-host-mismatch|--allow-boost)
-                p269_die "refusing $arg on evo2 measurement job"
-                ;;
-        esac
+        [[ "$arg" == --?* ]] || continue
+        name=${arg#--}
+        name=${name%%=*}
+        [[ -n "$name" ]] || continue
+        for m in "${managed[@]}"; do
+            [[ "$m" == "$name"* ]] || continue
+            case "$m" in
+                out) p269_die "pass output directory via --out before '--', not after '--' (got $arg)" ;;
+                widths) p269_die "cannot pass $arg after '--': --widths is managed by t1.sbatch" ;;
+                colmat-checkout|upstream-checkout)
+                    p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead" ;;
+                allow-host-mismatch|allow-boost) p269_die "refusing $arg on evo2 measurement job" ;;
+                *) p269_die "cannot override $arg after '--': --$m is managed by t1.sbatch" ;;
+            esac
+        done
     done
 
     local checkout
     checkout=$(p269_repo_root)
     [[ -d "$checkout" ]] || p269_die "checkout directory does not exist: $checkout"
-    checkout=$(realpath -- "$checkout")
+    checkout=$(p269_realpath "$checkout")
 
     local out_base=${P269_OUT_ROOT:-$HOME/work/colmat-p269/results}
     if [[ -z "$out_dir" ]]; then
@@ -216,6 +226,20 @@ main() {
     out_dir=$(p269_validate_out_dir "$checkout" "$out_dir")
 
     local python_bin=${EVO2_PYTHON:-python3}
+    if (( ${#P269_WIDTHS[@]} == 0 )); then
+        local widths
+        widths=$(cd "$checkout" && "$python_bin" -c '
+import pathlib, sys, yaml
+if pathlib.Path("scripts/probe_grid.py").is_file():
+    sys.path.insert(0, "scripts")
+    from probe_grid import load_probe_grid
+    widths = load_probe_grid(sys.argv[1])["team_widths"]
+else:
+    widths = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text())["team_widths"]
+print(*widths)
+' "$P269_GRID")
+        read -r -a P269_WIDTHS <<< "$widths"
+    fi
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
     local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}
 
@@ -246,7 +270,7 @@ main() {
             p269_build_row_argv "$python_bin" "$profile" "$w" "$out_dir/$ROW_LABEL" "$job_id" \
                 "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
             echo "  row: label=$ROW_LABEL width=${w}T cpus/l3_domains/domain_class/observer=read back after the run into row-labels.tsv"
-            echo "    cmd: cd $checkout && ${ROW_ARGV[*]}"
+            (cd "$checkout" && "${ROW_ARGV[@]}" --dry-run)
         done
         return 0
     fi

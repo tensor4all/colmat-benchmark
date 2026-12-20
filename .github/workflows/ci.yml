@@ -90,6 +90,9 @@ jobs:
           python3 scripts/test_cpu_sets.py -v
           python3 scripts/test_placement.py -v
           python3 scripts/test_cell_policy.py -v
+      - name: The p269 submit planner and job scripts refuse what they should (#269)
+        # Slurm-free: a shim `sbatch` fails the test if called; dry runs and the index skip only.
+        run: python3 scripts/test_p269_submit.py -v
       - name: The idle guard does not judge the run's own tree as foreign load (#231)
         # The verdict on a row measured on every online CPU: accepted when only the run's own tree is
         # on the measured CPUs, rejected when a foreign process is; the fake /proc keeps it hermetic.
@@ -131,7 +134,7 @@ jobs:
           sys.exit(1 if bad else 0)
           PY
       - name: Index is current, required cells present
-        run: python3 scripts/gen_index.py --check
+        run: python3 scripts/gen_index.py --check --strict
       - name: The pin has a current recording
         # Fails, with no exception, when pins/colmat.rev (with the upstream pin) names a revision no
         # publication was measured at, or when the newest publication was measured elsewhere: record

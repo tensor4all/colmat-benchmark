@@ -15,8 +15,9 @@
 #     busy-spinner threads on the measured CPUs by design. This wrapper still runs a pre-job
 #     evo2_idle_gate check BEFORE launching probe_t1c.py so no foreign workload contaminates
 #     the controlled contention baseline, while probe_t1c.py skips per-attempt pinned.sh.
-#   - For paired threadteam-rs#102/#114 before/after runs, override EVO2_FORK_CHECKOUT and pass
-#     separate --out directories per revision.
+#   - For paired threadteam-rs#102/#114 before/after runs, pass --width <w> --pair <before> <after>
+#     (planned per width by scripts/evo2/p269/submit.sh); each arm writes to <out>/<sha> using its
+#     provenance-checked binary under $P269_T1C_BIN_ROOT/<sha>/probe_t1c.
 #
 # Cell counts (benchmarks/probes/T1c-team-contention.yaml):
 #   - 3 declared width cells (2T, 4T, 8T)
@@ -26,8 +27,8 @@
 # (also fits within partition `perf`'s 30-minute ceiling if submitted with -p perf).
 #
 # Usage:
-#   bash scripts/evo2/p269/t1c.sbatch --dry-run [--out <dir>] [-- <extra probe_t1c.py args>]
-#   sbatch --chdir=<checkout> scripts/evo2/p269/t1c.sbatch [--out <dir>] [-- <extra probe_t1c.py args>]
+#   bash scripts/evo2/p269/t1c.sbatch --dry-run [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]
+#   sbatch --chdir=<checkout> scripts/evo2/p269/t1c.sbatch [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]
 set -euo pipefail
 
 P269_FAMILY="t1c"
@@ -40,10 +41,11 @@ P269_DEFAULT_WALLTIME="00:30:00"
 p269_usage() {
     cat <<'EOF'
 Usage:
-  t1c.sbatch [--dry-run] [--out <dir>] [-- <extra probe_t1c.py args>]
+  t1c.sbatch [--dry-run] [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]
 
 Runs T1c-team-contention (benchmarks/probes/T1c-team-contention.yaml) on evo2-zen5-16c-smt-off
-(widths 2, 4, 8 x {shared-1x, oversub-2x}, idle_gate: skip inside probe_t1c.py).
+(widths 2, 4, 8 x {shared-1x, oversub-2x}, idle_gate: skip inside probe_t1c.py). With --pair, runs
+both full-SHA arms in one exclusive job for the selected --width.
 EOF
 }
 
@@ -80,18 +82,22 @@ evo2_locate_common() {
     p269_die "cannot locate scripts/evo2/common.sh (submit with --chdir=<checkout> or set EVO2_SCRIPTS_DIR)"
 }
 
+p269_realpath() {
+    "${EVO2_PYTHON:-python3}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 p269_validate_out_dir() {
     local checkout_real=$1
     local raw_out=$2
     local resolved home_real workers_real
 
     [[ "$raw_out" == /* ]] || raw_out="$checkout_real/$raw_out"
-    resolved=$(realpath -m -- "$raw_out")
+    resolved=$(p269_realpath "$raw_out")
     if [[ "$resolved" == "$checkout_real" || "$resolved" == "$checkout_real"/* ]]; then
         p269_die "refusing out_dir inside harness checkout: $resolved (checkout $checkout_real)"
     fi
-    home_real=$(realpath -m -- "${HOME:-/nonexistent}")
-    workers_real=$(realpath -m -- "$home_real/projects/workers")
+    home_real=$(p269_realpath "${HOME:-/nonexistent}")
+    workers_real=$(p269_realpath "$home_real/projects/workers")
     if [[ "$resolved" == "$workers_real" || "$resolved" == "$workers_real"/* ]]; then
         p269_die "refusing out_dir inside a worker slot: $resolved (workers root $workers_real)"
     fi
@@ -121,7 +127,7 @@ p269_build_argv() {
 
 main() {
     local dry_run=0
-    local out_dir=""
+    local out_dir="" width="" before="" after=""
     local -a extra_args=()
     local in_extra=0 tok
 
@@ -135,6 +141,8 @@ main() {
         case "$tok" in
             --) in_extra=1 ;;
             --dry-run) dry_run=1 ;;
+            --width) width=${1:?missing width}; shift ;;
+            --pair) before=${1:?missing before SHA}; after=${2:?missing after SHA}; shift 2 ;;
             --out)
                 [[ $# -gt 0 && -n "${1:-}" ]] || p269_die "--out requires a directory path"
                 out_dir=$1
@@ -161,28 +169,44 @@ main() {
         esac
     done
 
-    local arg
+    if [[ -n "$before" ]]; then
+        [[ "$width" =~ ^[1-9][0-9]*$ ]] || p269_die 'paired jobs require one --width'
+        [[ "$before" =~ ^[0-9a-f]{40}$ && "$after" =~ ^[0-9a-f]{40}$ && "$before" != "$after" ]] || p269_die 'invalid revision pair'
+    fi
+
+    # The producer's argparse accepts any unique prefix of a long option, so an argument after
+    # '--' is refused when its option name is a prefix (abbreviation included) of one this
+    # wrapper manages: otherwise it would land after the managed one and override what was
+    # checked (the width, and in paired mode the provenance-checked binary and colmat rev).
+    local -a managed=(out grid profile slurm-job-id colmat-checkout upstream-checkout
+                      allow-host-mismatch allow-boost)
+    [[ -z "$width" ]] || managed+=(widths)
+    [[ -z "$before" ]] || managed+=(binary colmat-rev)
+    local arg name m
     for arg in ${extra_args[@]+"${extra_args[@]}"}; do
-        case "$arg" in
-            --o|--o=*|--ou|--ou=*|--out|--out=*)
-                p269_die "pass output directory via --out before '--', not after '--'"
-                ;;
-            --grid|--grid=*|--profile|--profile=*|--slurm-job-id|--slurm-job-id=*)
-                p269_die "cannot override $arg after '--': managed by t1c.sbatch"
-                ;;
-            --colmat-checkout|--colmat-checkout=*|--upstream-checkout|--upstream-checkout=*)
-                p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead"
-                ;;
-            --allow-host-mismatch|--allow-boost)
-                p269_die "refusing $arg on evo2 measurement job"
-                ;;
-        esac
+        [[ "$arg" == --?* ]] || continue
+        name=${arg#--}
+        name=${name%%=*}
+        [[ -n "$name" ]] || continue
+        for m in "${managed[@]}"; do
+            [[ "$m" == "$name"* ]] || continue
+            case "$m" in
+                out) p269_die "pass output directory via --out before '--', not after '--' (got $arg)" ;;
+                colmat-checkout|upstream-checkout)
+                    p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead" ;;
+                allow-host-mismatch|allow-boost) p269_die "refusing $arg on evo2 measurement job" ;;
+                *) p269_die "cannot override $arg after '--': --$m is managed by t1c.sbatch" ;;
+            esac
+        done
     done
+    if [[ -n "$width" ]]; then
+        extra_args+=(--widths "$width")
+    fi
 
     local checkout
     checkout=$(p269_repo_root)
     [[ -d "$checkout" ]] || p269_die "checkout directory does not exist: $checkout"
-    checkout=$(realpath -- "$checkout")
+    checkout=$(p269_realpath "$checkout")
 
     local out_base=${P269_OUT_ROOT:-$HOME/work/colmat-p269/results}
     if [[ -z "$out_dir" ]]; then
@@ -193,6 +217,35 @@ main() {
     local python_bin=${EVO2_PYTHON:-python3}
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
     local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}
+
+    run_probe() {
+        if [[ -z "$before" ]]; then
+            "${PROBE_ARGV[@]}" "$@"
+            return
+        fi
+        local sha arm_out binary colmat_rev digest previous=""
+        colmat_rev=${P269_T1C_COLMAT_REV:-$(<"$checkout/pins/colmat.rev")}
+        for sha in "$before" "$after"; do
+            arm_out=$(p269_validate_out_dir "$checkout" "$out_dir/$sha") || return
+            [[ "$arm_out" == "$out_dir/$sha" ]] || p269_die "unexpected paired output path: $arm_out"
+            binary="${P269_T1C_BIN_ROOT:-$out_dir}/$sha/probe_t1c"
+            if [[ $# == 0 || ${P269_CHECK_ARTIFACTS:-0} == 1 ]]; then
+                [[ ${P269_T1C_COLMAT_REV:-} =~ ^[0-9a-f]{40}$ && -x "$binary" ]] || p269_die "missing colmat revision or paired probe binary: $binary"
+                digest=$(sha256sum "$binary") || return
+                digest=${digest%% *}
+                [[ "$digest" != "$previous" ]] || p269_die 'T1c arms have identical binaries'
+                previous=$digest
+                # The builder attests both revisions and the exact artifact digest.
+                grep -Fxq "$sha $colmat_rev $digest" "$binary.provenance" || p269_die "missing or mismatched provenance: $binary.provenance"
+            fi
+            if [[ $# == 0 ]]; then
+                evo2_check_power_state "$host_root" "pre-$sha"
+            fi
+            "$python_bin" "$P269_PRODUCER" --grid "$P269_GRID" --profile "$profile" \
+                --slurm-job-id "$job_id" --out "$arm_out" --binary "$binary" \
+                --colmat-rev "$colmat_rev" "${extra_args[@]}" "$@" || return
+        done
+    }
 
     if [[ $dry_run -eq 1 ]]; then
         local profile=${EVO2_PROFILE:-$P269_DEFAULT_PROFILE}
@@ -214,10 +267,13 @@ main() {
             echo "  note: placement unresolved here (campaign_toolkit not importable in this shell); the live job reads it from benchmarks/profiles.yaml"
         fi
         echo "  grid: $P269_GRID (3 width cells [2,4,8] x 2 candidates [shared-1x,oversub-2x] = 6 cell-candidates x 5 sets = 30 timed runs)"
+        if [[ -n "$before" ]]; then
+            echo "  revisions: $before $after"
+        fi
         echo "  note: every width (2, 4, 8) fits inside one 8-CPU L3 domain; which CPU mask each row got is read back from its evidence (allocated placement: srun names the CPUs); per-attempt idle_gate=skip by design"
         echo "  checkout: $checkout"
         echo "  out_dir: $out_dir"
-        echo "  cmd: cd $checkout && ${PROBE_ARGV[*]}"
+        (cd "$checkout" && run_probe --dry-run)
         return 0
     fi
 
@@ -274,7 +330,8 @@ main() {
 
     local t0 rc=0
     t0=$(date +%s)
-    "${PROBE_ARGV[@]}" || rc=$?
+    local job_id=$SLURM_JOB_ID
+    run_probe || rc=$?
     echo "probe: family=$P269_FAMILY rc=$rc wall=$(( $(date +%s) - t0 ))s"
 
     if ! (evo2_check_power_state "$host_root" "post"); then

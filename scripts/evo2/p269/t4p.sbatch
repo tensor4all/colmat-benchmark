@@ -84,18 +84,22 @@ evo2_locate_common() {
     p269_die "cannot locate scripts/evo2/common.sh (submit with --chdir=<checkout> or set EVO2_SCRIPTS_DIR)"
 }
 
+p269_realpath() {
+    "${EVO2_PYTHON:-python3}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 p269_validate_out_dir() {
     local checkout_real=$1
     local raw_out=$2
     local resolved home_real workers_real
 
     [[ "$raw_out" == /* ]] || raw_out="$checkout_real/$raw_out"
-    resolved=$(realpath -m -- "$raw_out")
+    resolved=$(p269_realpath "$raw_out")
     if [[ "$resolved" == "$checkout_real" || "$resolved" == "$checkout_real"/* ]]; then
         p269_die "refusing out_dir inside harness checkout: $resolved (checkout $checkout_real)"
     fi
-    home_real=$(realpath -m -- "${HOME:-/nonexistent}")
-    workers_real=$(realpath -m -- "$home_real/projects/workers")
+    home_real=$(p269_realpath "${HOME:-/nonexistent}")
+    workers_real=$(p269_realpath "$home_real/projects/workers")
     if [[ "$resolved" == "$workers_real" || "$resolved" == "$workers_real"/* ]]; then
         p269_die "refusing out_dir inside a worker slot: $resolved (workers root $workers_real)"
     fi
@@ -186,7 +190,7 @@ main() {
     local checkout
     checkout=$(p269_repo_root)
     [[ -d "$checkout" ]] || p269_die "checkout directory does not exist: $checkout"
-    checkout=$(realpath -- "$checkout")
+    checkout=$(p269_realpath "$checkout")
 
     local out_base=${P269_OUT_ROOT:-$HOME/work/colmat-p269/results}
     if [[ -z "$out_dir" ]]; then
