@@ -12,8 +12,7 @@ set -euo pipefail
 COLMAT_VERSION="0.37.0"
 
 : "${CI_OUT:?CI_OUT must be set}"
-: "${CI_REPO:?CI_REPO must be set}"
-: "${CI_SHA:?CI_SHA must be set}"
+src="${CI_SRC:?CI_SRC must be set}"
 
 SHAPE=1024
 THREADS=16
@@ -31,16 +30,12 @@ mkdir -p "$CI_OUT"
 export CARGO_HOME="$work/cargo"
 unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER || true
 
-# Checkout and build inside the job only.
-git clone --quiet --no-checkout "$CI_REPO" "$work/repo"
-if ! git -C "$work/repo" cat-file -e "${CI_SHA}^{commit}" 2>/dev/null; then
-    git -C "$work/repo" fetch --quiet origin "$CI_SHA"
-fi
-git -C "$work/repo" -c advice.detachedHead=false checkout --quiet --detach "$CI_SHA"
+# Build a copy of the standalone crate without writing to CI_SRC.
+cp -a "$src/ci/evo2/smoke" "$work/smoke"
 
 build_start=$(date +%s)
 cargo build --quiet --release --locked \
-    --manifest-path "$work/repo/ci/evo2/smoke/Cargo.toml" \
+    --manifest-path "$work/smoke/Cargo.toml" \
     --target-dir "$work/target"
 build_seconds=$(( $(date +%s) - build_start ))
 printf 'build_seconds=%s\n' "$build_seconds" > "$CI_OUT/build_time.txt"
