@@ -21,6 +21,7 @@ first.
   written by `scripts/build_for_faer_rev.sh`), never from the reader's guess; a page recorded
   before that record existed says `unrecorded` rather than inheriting a neighbour's target.
 """
+import argparse
 import csv
 import json
 from collections import Counter
@@ -180,11 +181,21 @@ def collect():
 
 
 def main(argv=None, root=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    strict = "--strict" in argv or "--fail-on-stale" in argv
-    if "--strict" in argv:
-        argv.remove("--strict")
-    if "--check" in argv and not {"--help", "-h", "--write"}.intersection(argv):
+    # Validate the whole command line first: a typo must fail even when the skip below applies.
+    # Abbreviations are refused so the argv handed on is exactly the toolkit's own spelling.
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument("--check", action="store_true",
+                    help="fail if the committed file differs, or a required cell is missing/stale")
+    ap.add_argument("--fail-on-stale", action="store_true",
+                    help="also fail when a required cell is stale")
+    ap.add_argument("--write", action="store_true", help="write result/INDEX.md")
+    ap.add_argument("--strict", action="store_true",
+                    help="with --check, fail instead of skipping when a reference checkout is absent")
+    args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    strict = args.strict or args.fail_on_stale
+    argv = [flag for flag, on in (("--check", args.check), ("--fail-on-stale", args.fail_on_stale),
+                                  ("--write", args.write)) if on]
+    if args.check and not args.write:
         if root is not None:
             toolkit.descriptor.set_root(root)
         campaign = toolkit.descriptor.current()

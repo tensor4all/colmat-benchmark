@@ -302,7 +302,7 @@ main() {
     local nproc_val
     nproc_val=$(evo2_trim "$(nproc)")
     [[ "$nproc_val" =~ ^[1-9][0-9]*$ ]] || evo2_die "invalid nproc output '$nproc_val'"
-    export CARGO_BUILD_JOBS=$((nproc_val < 4 ? nproc_val : 4))
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$nproc_val}"
     unset BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \
         FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 

@@ -86,3 +86,48 @@ class SubmitTests(unittest.TestCase):
             self.assertEqual(result.returncode, code, result.stderr)
             self.assertIn('extern/colmat', result.stderr)
             self.assertIn('extern/upstream-faer', result.stderr)
+
+    def test_paired_rejects_management_overrides(self):
+        # Slurm-free: the job script's own dry run, with a pair that needs no artifacts.
+        before, after = 'a' * 40, 'b' * 40
+        out = self.tmp / 'out'
+
+        def t1c(*extra):
+            return subprocess.run(
+                ['bash', 'scripts/evo2/p269/t1c.sbatch', '--dry-run', '--width', '2',
+                 '--pair', before, after, '--out', str(out), '--', *extra],
+                cwd=ROOT, env=self.env, capture_output=True, text=True)
+
+        ok = t1c('--sets', '3')
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        for extra in (['--widths', '4'], ['--widths=4'], ['--wid', '4'], ['--w=4'],
+                      ['--binary', '/tmp/other'], ['--bin=/tmp/other'],
+                      ['--colmat-rev', 'c' * 40], ['--colmat-r', 'c' * 40],
+                      ['--grid', 'x.yaml'], ['--gr=x.yaml'], ['--prof', 'p'],
+                      ['--slurm', '1'], ['--o', '/tmp/x'], ['--colmat-c', '/tmp/x'],
+                      ['--allow-host', '']):
+            with self.subTest(extra=extra):
+                result = t1c(*extra)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(extra[0], result.stderr)
+                self.assertNotIn('probe_t1c', result.stdout)
+        self.assertFalse((self.tmp / 'sbatch-called').exists())
+
+    def test_index_invalid_option_fails_without_checkout(self):
+        # Arguments are validated before the missing-checkout skip: a typo never exits 0.
+        import shutil
+        shutil.copytree(ROOT / 'benchmarks', self.tmp / 'benchmarks')
+        for args in (('--check', '--strcit'), ('--check', '--str'), ('--bogus',)):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, '-c', 'import gen_index, pathlib, sys; '
+                     'sys.exit(gen_index.main(sys.argv[2:], root=pathlib.Path(sys.argv[1])))',
+                     str(self.tmp), *args], cwd=ROOT / 'scripts', env=self.env,
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('unrecognized arguments', result.stderr)
+                self.assertNotIn('SKIP', result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

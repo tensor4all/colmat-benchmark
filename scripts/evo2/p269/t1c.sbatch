@@ -163,31 +163,39 @@ main() {
         esac
     done
 
-    if [[ -n "$width" ]]; then
-        extra_args+=(--widths "$width")
-    fi
     if [[ -n "$before" ]]; then
         [[ "$width" =~ ^[1-9][0-9]*$ ]] || p269_die 'paired jobs require one --width'
         [[ "$before" =~ ^[0-9a-f]{40}$ && "$after" =~ ^[0-9a-f]{40}$ && "$before" != "$after" ]] || p269_die 'invalid revision pair'
     fi
 
-    local arg
+    # The producer's argparse accepts any unique prefix of a long option, so an argument after
+    # '--' is refused when its option name is a prefix (abbreviation included) of one this
+    # wrapper manages: otherwise it would land after the managed one and override what was
+    # checked (the width, and in paired mode the provenance-checked binary and colmat rev).
+    local -a managed=(out grid profile slurm-job-id colmat-checkout upstream-checkout
+                      allow-host-mismatch allow-boost)
+    [[ -z "$width" ]] || managed+=(widths)
+    [[ -z "$before" ]] || managed+=(binary colmat-rev)
+    local arg name m
     for arg in ${extra_args[@]+"${extra_args[@]}"}; do
-        case "$arg" in
-            --o|--o=*|--ou|--ou=*|--out|--out=*)
-                p269_die "pass output directory via --out before '--', not after '--'"
-                ;;
-            --grid|--grid=*|--profile|--profile=*|--slurm-job-id|--slurm-job-id=*)
-                p269_die "cannot override $arg after '--': managed by t1c.sbatch"
-                ;;
-            --colmat-checkout|--colmat-checkout=*|--upstream-checkout|--upstream-checkout=*)
-                p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead"
-                ;;
-            --allow-host-mismatch|--allow-boost)
-                p269_die "refusing $arg on evo2 measurement job"
-                ;;
-        esac
+        [[ "$arg" == --?* ]] || continue
+        name=${arg#--}
+        name=${name%%=*}
+        [[ -n "$name" ]] || continue
+        for m in "${managed[@]}"; do
+            [[ "$m" == "$name"* ]] || continue
+            case "$m" in
+                out) p269_die "pass output directory via --out before '--', not after '--' (got $arg)" ;;
+                colmat-checkout|upstream-checkout)
+                    p269_die "cannot pass $arg after '--': set EVO2_FORK_CHECKOUT / EVO2_UPSTREAM_CHECKOUT instead" ;;
+                allow-host-mismatch|allow-boost) p269_die "refusing $arg on evo2 measurement job" ;;
+                *) p269_die "cannot override $arg after '--': --$m is managed by t1c.sbatch" ;;
+            esac
+        done
     done
+    if [[ -n "$width" ]]; then
+        extra_args+=(--widths "$width")
+    fi
 
     local checkout
     checkout=$(p269_repo_root)
@@ -300,7 +308,7 @@ main() {
     local nproc_val
     nproc_val=$(evo2_trim "$(nproc)")
     [[ "$nproc_val" =~ ^[1-9][0-9]*$ ]] || evo2_die "invalid nproc output '$nproc_val'"
-    export CARGO_BUILD_JOBS=$((nproc_val < 4 ? nproc_val : 4))
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$nproc_val}"
     unset BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \
         FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
