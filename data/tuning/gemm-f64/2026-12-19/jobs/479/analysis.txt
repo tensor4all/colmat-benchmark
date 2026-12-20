@@ -1,0 +1,12 @@
+=== Tuning Sweep Analysis ===
+provenance=valid grid=gemm-f64 profile=evo2-zen5-16c-smt-off placement=declared colmat=7b9ad9af145a harness=6f07c2c6f3d2
+frequency ok=False 8T:min=2.000GHz/med=2.938GHz/mean=2.488GHz(below_min_freq)
+rule=pair_feature_arms_v1 set_stat=median spread=range_over_median min_sets=2 non_overlapping=True min_ratio_margin=0.0
+samples=4020 cells=1 dropped_events=0 statuses={'win': 1} crossovers=0
+
+--- Per-cell winners ---
+cell                                 status       winner                    median  spread runner_up    ratio  candidates
+gemm/f64 16x512x512 c @8T            win          team-8                  22.46 us    7.0% team-4      1.706x  team-8=22.46 us(7.0%,n=5), team-4=38.31 us(4.3%,n=5), team-2=65.59 us(0.7%,n=5), team-1=129.44 us(0.2%,n=5)
+
+--- Crossovers per axis ---
+(no decisive crossovers found)

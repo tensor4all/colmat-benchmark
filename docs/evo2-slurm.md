@@ -57,6 +57,8 @@ ssh evo2 "sacct -j $jid --format=JobID,Partition,State,Elapsed,ExitCode -P"
 
 ## Fail-closed in-job gates
 
+As a local debug check to run by hand before `sbatch` (not part of any Slurm job), use `target/release/fbench info --threads 1` as the non-timing startup probe; `fbench --help` prints usage and exits 2.
+
 Both `scripts/evo2/run.sbatch` and `scripts/evo2/perf.sbatch` share
 [`scripts/evo2/common.sh`](../scripts/evo2/common.sh), print the sourced `common.sh` path and all
 effective override/test-hook variables on the first log line, and exit `2` (fail closed) on any
