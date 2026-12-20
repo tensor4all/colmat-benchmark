@@ -27,6 +27,10 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$CI_OUT"
 
+# Keep all Cargo writes inside the job's own work directory.
+export CARGO_HOME="$work/cargo"
+unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER || true
+
 # Checkout and build inside the job only.
 git clone --quiet --no-checkout "$CI_REPO" "$work/repo"
 if ! git -C "$work/repo" cat-file -e "${CI_SHA}^{commit}" 2>/dev/null; then

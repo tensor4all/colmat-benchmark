@@ -2,7 +2,8 @@
 //!
 //! Emits CSV rows with columns
 //! `version,host,nproc,mhz,shape,threads,rep,time_ms` to stdout.
-//! One unrecorded warm-up call is followed by `--reps` timed calls.
+//! One unrecorded warm-up call is followed by `--reps` timed calls, and the
+//! result is checked against a naive dot product before any CSV is printed.
 
 use colmat::{linalg::matmul::matmul, Accum, Mat};
 use std::fs;
@@ -59,6 +60,14 @@ fn cpu_mhz() -> f64 {
     }
 }
 
+fn a_val(i: usize, j: usize) -> f64 {
+    ((i * 31 + j * 17) % 23) as f64 * 0.125 - 0.75
+}
+
+fn b_val(i: usize, j: usize) -> f64 {
+    ((i * 13 + j * 29) % 19) as f64 * 0.125 - 0.5
+}
+
 fn main() {
     let mut shape = 1024usize;
     let mut threads = 16usize;
@@ -76,22 +85,11 @@ fn main() {
     }
     assert!(shape > 0 && threads > 0 && reps > 0);
 
-    let a = Mat::from_fn(shape, shape, |i, j| {
-        ((i * 31 + j * 17) % 23) as f64 * 0.125 - 0.75
-    });
-    let b = Mat::from_fn(shape, shape, |i, j| {
-        ((i * 13 + j * 29) % 19) as f64 * 0.125 - 0.5
-    });
+    let a = Mat::from_fn(shape, shape, |i, j| a_val(i, j));
+    let b = Mat::from_fn(shape, shape, |i, j| b_val(i, j));
     let mut c = Mat::<f64>::zeros(shape, shape);
 
-    let host = host_name();
-    let nproc = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(0);
-    let shape_text = format!("{shape}x{shape}x{shape}");
-
-    println!("version,host,nproc,mhz,shape,threads,rep,time_ms");
-
+    let mut samples: Vec<(f64, f64)> = Vec::with_capacity(reps);
     colmat::team::with_team(threads, |mut par| {
         // One warm-up call, not recorded.
         matmul(
@@ -103,7 +101,7 @@ fn main() {
             par.reborrow(),
         );
 
-        for rep in 1..=reps {
+        for _ in 0..reps {
             let mhz = cpu_mhz();
             let start = Instant::now();
             matmul(
@@ -115,9 +113,36 @@ fn main() {
                 par.reborrow(),
             );
             let time_ms = start.elapsed().as_secs_f64() * 1000.0;
-            println!(
-                "{VERSION},{host},{nproc},{mhz:.1},{shape_text},{threads},{rep},{time_ms:.3}"
-            );
+            samples.push((mhz, time_ms));
         }
     });
+
+    // Correctness before timing output: compare representative entries with a
+    // naive reference product computed outside the timed loop.
+    let tol = 1e-9 * shape as f64;
+    for (i, j) in [(0, 0), (shape / 2, shape / 3), (shape - 1, shape - 1)] {
+        let mut expected = 0.0;
+        for k in 0..shape {
+            expected += a_val(i, k) * b_val(k, j);
+        }
+        let actual = *c.get(i, j);
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= tol,
+            "gemm check failed at ({i},{j}): got {actual}, expected {expected} (tol {tol})"
+        );
+    }
+
+    let host = host_name();
+    let nproc = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    let shape_text = format!("{shape}x{shape}x{shape}");
+
+    println!("version,host,nproc,mhz,shape,threads,rep,time_ms");
+    for (index, (mhz, time_ms)) in samples.iter().enumerate() {
+        println!(
+            "{VERSION},{host},{nproc},{mhz:.1},{shape_text},{threads},{},{time_ms:.3}",
+            index + 1
+        );
+    }
 }
