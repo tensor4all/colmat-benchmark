@@ -145,13 +145,20 @@ class TestAggregateB2Probe(unittest.TestCase):
                 "grid_id": "B2-stride-sensitivity",
                 "job_id": "701",
                 "host": "EVO-X2",
+                "nproc": "16",
+                "smt": "not recorded",
+                "governor": "not recorded",
+                "boost": "not recorded",
+                "scaling_max_freq_khz": "not recorded",
                 "host_class": "evo2-zen5-16c-smt-off",
-                "nproc": 16,
                 "observed_cpus": "0",
                 "placement_mode": "allocated",
+                "frequency_block": "yes",
                 "freq_active_peak_min_mhz": "2982.00",
-                "freq_active_peak_mean_mhz": "2982.00",
+                "freq_active_peak_mean_mhz": "2983.10",
                 "raw_min_khz": 2000000,
+                "raw_max_khz": 2984000,
+                "idle_min_freq_khz": 2000000,
                 "idle_min_freq_readings": 10,
                 "primitive": "trsm",
                 "order": "f",
@@ -173,13 +180,20 @@ class TestAggregateB2Probe(unittest.TestCase):
                 "grid_id": "B2-stride-sensitivity",
                 "job_id": "701",
                 "host": "EVO-X2",
+                "nproc": "16",
+                "smt": "not recorded",
+                "governor": "not recorded",
+                "boost": "not recorded",
+                "scaling_max_freq_khz": "not recorded",
                 "host_class": "evo2-zen5-16c-smt-off",
-                "nproc": 16,
                 "observed_cpus": "0",
                 "placement_mode": "allocated",
+                "frequency_block": "yes",
                 "freq_active_peak_min_mhz": "2982.00",
-                "freq_active_peak_mean_mhz": "2982.00",
+                "freq_active_peak_mean_mhz": "2983.10",
                 "raw_min_khz": 2000000,
+                "raw_max_khz": 2984000,
+                "idle_min_freq_khz": 2000000,
                 "idle_min_freq_readings": 10,
                 "primitive": "trsm",
                 "order": "f",
@@ -199,6 +213,8 @@ class TestAggregateB2Probe(unittest.TestCase):
         report = aggregate_b2_probe._render_report([(grid, [], rows)], raw_source="~/work/raw")
         self.assertIn("aliasing summary (`pad-0` vs `pad-8`, 1 cells)", report)
         self.assertIn("**1.838x**", report)
+        # Both rows belong to job 701: its job-level idle count is taken once, not summed per record.
+        self.assertIn("`10` sampled readings", report)
 
     def test_committed_2026_12_20_b2_records_validate_fail_closed(self):
         rec_dir = ROOT / "data" / "probes" / "b2-stride-2026-12-20" / "records"

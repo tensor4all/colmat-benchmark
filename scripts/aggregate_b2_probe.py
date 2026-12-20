@@ -6,8 +6,13 @@ Reads per-cell Slurm output directories (1 cell = 1 exclusive Slurm job), valida
 `probe_grid.check_record_against_grid`, verifies full grid coverage with zero missing or
 duplicate `(cell, candidate)` entries, and writes:
   - `records/<grid_id>.jsonl` (combined validated records per grid)
-  - `cells.csv` (one row per record, leading with full colmat pin SHA, job id, host, MHz, nproc)
+  - `cells.csv` (one row per record, leading with full colmat pin SHA, job id and the host/guard fields)
   - `REPORT.md` (human-readable summary including aliasing ratios and per-row evidence)
+
+Host/guard fields (`host`, `nproc`, `smt`, `governor`, `boost`, `scaling_max_freq_khz`) are reported only
+when the record or its cell manifest carries them, else `not recorded`; `--require-guard` makes an absent
+field fatal. Frequency mean/raw/idle fields come only from a record's own `frequency` block.
+`--records-dir` re-renders `cells.csv`/`REPORT.md` from tracked records without rewriting them.
 """
 from __future__ import annotations
 
@@ -38,33 +43,80 @@ def _load_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _extract_host_and_nproc(manifest: dict[str, Any], rec: dict[str, Any]) -> tuple[str, int | None]:
-    host_info = manifest.get("host") or {}
-    hostname = host_info.get("hostname") or host_info.get("host") or rec.get("host_class") or "unknown"
-    nproc = host_info.get("logical_cpus")
-    if nproc is None:
-        nproc = host_info.get("nproc")
-    return str(hostname), (int(nproc) if isinstance(nproc, int) else None)
+# Host / guard fields reported per row. Each is taken only from a field the data actually carries
+# (the record's own `host` mapping first, then the cell manifest's `host` mapping); an absent field
+# is reported as `not recorded`. Nothing is filled in from `host_class`, a profile name or a default.
+GUARD_FIELDS: tuple[str, ...] = ("host", "nproc", "smt", "governor", "boost", "scaling_max_freq_khz")
+NOT_RECORDED = "not recorded"
+
+_GUARD_SOURCES: dict[str, tuple[tuple[str, ...], ...]] = {
+    "host": (("hostname",), ("host",)),
+    "nproc": (("logical_cpus",), ("nproc",)),
+    "smt": (("smt_active",), ("smt",), ("smt", "active")),
+    "governor": (("power", "governor"), ("governor",)),
+    "boost": (("power", "cpufreq_boost"), ("cpufreq_boost",), ("boost",)),
+    "scaling_max_freq_khz": (("power", "scaling_max_freq_khz"), ("scaling_max_freq_khz",)),
+}
 
 
-def _extract_freq_mhz(manifest: dict[str, Any], rec: dict[str, Any]) -> tuple[float | None, float | None, int | None, int | None]:
-    freq = rec.get("frequency") or manifest.get("frequency") or {}
+def _dig(obj: Any, path: tuple[str, ...]) -> Any:
+    for key in path:
+        if not isinstance(obj, dict) or key not in obj:
+            return None
+        obj = obj[key]
+    return obj
+
+
+def _extract_guard(manifest: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any]:
+    """Return {field: value or None} for GUARD_FIELDS from the record, then the manifest. No fallback."""
+    sources = [rec.get("host"), manifest.get("host")]
+    out: dict[str, Any] = {}
+    for field in GUARD_FIELDS:
+        val = None
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for path in _GUARD_SOURCES[field]:
+                cand = _dig(src, path)
+                if cand is not None and not isinstance(cand, (dict, list)) and str(cand) != "":
+                    val = cand
+                    break
+            if val is not None:
+                break
+        out[field] = val
+    return out
+
+
+def _extract_freq(rec: dict[str, Any]) -> dict[str, Any]:
+    """Frequency evidence for one record.
+
+    `freq_active_peak_min_khz` is a required record field. Everything else (mean, raw min/max,
+    idle-min readings) comes only from the record's own `frequency` block; when that block is absent
+    those fields are None. A mean is never synthesized from the min.
+    """
+    freq = rec.get("frequency") if isinstance(rec.get("frequency"), dict) else None
     min_khz = rec.get("freq_active_peak_min_khz")
-    if min_khz is None:
+    if min_khz is None and freq is not None:
         min_khz = freq.get("freq_active_peak_min_khz")
-    min_mhz = round(float(min_khz) / 1000.0, 2) if isinstance(min_khz, (int, float)) else None
-
+    out: dict[str, Any] = {
+        "has_frequency": freq is not None,
+        "min_mhz": round(float(min_khz) / 1000.0, 2) if isinstance(min_khz, (int, float)) else None,
+        "mean_mhz": None,
+        "raw_min_khz": None,
+        "raw_max_khz": None,
+        "idle_min_freq_khz": None,
+        "idle_min_freq_readings": None,
+    }
+    if freq is None:
+        return out
     mean_mhz = freq.get("freq_active_peak_mean_mhz")
     if mean_mhz is None and isinstance(freq.get("rep_peaks_khz"), list) and freq["rep_peaks_khz"]:
-        mean_mhz = round(statistics.fmean(freq["rep_peaks_khz"]) / 1000.0, 2)
-    if mean_mhz is None:
-        mean_mhz = min_mhz
-    else:
-        mean_mhz = round(float(mean_mhz), 2)
-
-    raw_min_khz = freq.get("raw_min_khz")
-    idle_min_readings = freq.get("idle_min_freq_readings")
-    return min_mhz, mean_mhz, raw_min_khz, idle_min_readings
+        mean_mhz = statistics.fmean(freq["rep_peaks_khz"]) / 1000.0
+    out["mean_mhz"] = round(float(mean_mhz), 2) if isinstance(mean_mhz, (int, float)) else None
+    for key in ("raw_min_khz", "raw_max_khz", "idle_min_freq_khz", "idle_min_freq_readings"):
+        if isinstance(freq.get(key), int) and not isinstance(freq.get(key), bool):
+            out[key] = freq[key]
+    return out
 
 
 def _leading_dim(rec: dict[str, Any]) -> int:
@@ -112,13 +164,9 @@ def aggregate_grid(
     grid_path: pathlib.Path,
     cell_dirs: list[pathlib.Path],
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    grid = probe_grid.load_probe_grid(grid_path)
-    expected = _expected_keys(grid)
-    seen: dict[tuple[Any, ...], str] = {}
-    records: list[dict[str, Any]] = []
-    flat_rows: list[dict[str, Any]] = []
+    """Aggregate per-cell raw output directories (`manifest.json` + `records.jsonl`)."""
+    sources: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
     errors: list[str] = []
-
     for cdir in sorted(cell_dirs):
         mpath = cdir / "manifest.json"
         rpath = cdir / "records.jsonl"
@@ -136,41 +184,85 @@ def aggregate_grid(
         if not cell_recs:
             errors.append(f"{cdir}: records.jsonl is empty")
             continue
+        sources.append((f"{cdir}/records.jsonl", manifest, cell_recs))
+    return _aggregate_sources(grid_path, sources, errors)
+
+
+def aggregate_tracked_records(
+    grid_path: pathlib.Path,
+    records_path: pathlib.Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Aggregate an already-combined, tracked `records/<grid_id>.jsonl` (no manifest available).
+
+    Only what the records themselves carry is reported; manifest-only fields are `not recorded`.
+    """
+    errors: list[str] = []
+    sources: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+    if not records_path.is_file():
+        errors.append(f"{records_path}: missing")
+    else:
+        recs = _load_jsonl(records_path)
+        if not recs:
+            errors.append(f"{records_path}: empty")
+        else:
+            sources.append((str(records_path), {}, recs))
+    return _aggregate_sources(grid_path, sources, errors)
+
+
+def _aggregate_sources(
+    grid_path: pathlib.Path,
+    sources: list[tuple[str, dict[str, Any], list[dict[str, Any]]]],
+    errors: list[str],
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    grid = probe_grid.load_probe_grid(grid_path)
+    expected = _expected_keys(grid)
+    seen: dict[tuple[Any, ...], str] = {}
+    records: list[dict[str, Any]] = []
+    flat_rows: list[dict[str, Any]] = []
+
+    for label, manifest, cell_recs in sources:
         for idx, rec in enumerate(cell_recs, 1):
             errs = probe_record.validate_probe_record(rec, strict_binary_sha256=True, legacy=False)
             errs.extend(probe_grid.check_record_against_grid(rec, grid, legacy=False))
             if errs:
-                errors.append(f"{cdir}/records.jsonl[{idx}]: " + "; ".join(errs))
+                errors.append(f"{label}[{idx}]: " + "; ".join(errs))
                 continue
             key = _record_key(rec)
             if key in seen:
-                errors.append(f"{cdir}: duplicate key {key} (already seen in {seen[key]})")
+                errors.append(f"{label}: duplicate key {key} (already seen in {seen[key]})")
                 continue
-            seen[key] = str(cdir)
+            seen[key] = label
             records.append(rec)
 
-            hostname, nproc = _extract_host_and_nproc(manifest, rec)
-            min_mhz, mean_mhz, raw_min_khz, idle_min_readings = _extract_freq_mhz(manifest, rec)
+            guard = _extract_guard(manifest, rec)
+            fq = _extract_freq(rec)
             med_ns = float(rec["timing"]["median_ns"])
             iqr_ns = float(rec["timing"]["iqr_ns"])
             fl = probe_b2_stride.flops_for_cell(rec["primitive"], int(rec["m"]), int(rec["n"]), int(rec["k"]))
             gflops = (fl / med_ns) if med_ns > 0 else 0.0
             ld = _leading_dim(rec)
-            flat_rows.append(
+            row: dict[str, Any] = {
+                "rev": rec["revisions"]["colmat"],
+                "harness_rev": rec["revisions"]["harness"],
+                "grid_id": grid["id"],
+                "job_id": str(rec["slurm_job_id"]),
+            }
+            for field in GUARD_FIELDS:
+                row[field] = NOT_RECORDED if guard[field] is None else str(guard[field])
+            row.update(
                 {
-                    "rev": rec["revisions"]["colmat"],
-                    "harness_rev": rec["revisions"]["harness"],
-                    "grid_id": grid["id"],
-                    "job_id": str(rec["slurm_job_id"]),
-                    "host": hostname,
                     "host_class": rec["host_class"],
-                    "nproc": nproc if nproc is not None else "",
                     "observed_cpus": str((rec.get("placement") or {}).get("cpus") or ""),
                     "placement_mode": str((rec.get("placement") or {}).get("mode") or ""),
-                    "freq_active_peak_min_mhz": f"{min_mhz:.2f}" if min_mhz is not None else "",
-                    "freq_active_peak_mean_mhz": f"{mean_mhz:.2f}" if mean_mhz is not None else "",
-                    "raw_min_khz": raw_min_khz if raw_min_khz is not None else "",
-                    "idle_min_freq_readings": idle_min_readings if idle_min_readings is not None else "",
+                    "frequency_block": "yes" if fq["has_frequency"] else "no",
+                    "freq_active_peak_min_mhz": f"{fq['min_mhz']:.2f}" if fq["min_mhz"] is not None else "",
+                    "freq_active_peak_mean_mhz": f"{fq['mean_mhz']:.2f}" if fq["mean_mhz"] is not None else "",
+                    "raw_min_khz": fq["raw_min_khz"] if fq["raw_min_khz"] is not None else "",
+                    "raw_max_khz": fq["raw_max_khz"] if fq["raw_max_khz"] is not None else "",
+                    "idle_min_freq_khz": fq["idle_min_freq_khz"] if fq["idle_min_freq_khz"] is not None else "",
+                    "idle_min_freq_readings": (
+                        fq["idle_min_freq_readings"] if fq["idle_min_freq_readings"] is not None else ""
+                    ),
                     "primitive": rec["primitive"],
                     "order": (rec.get("flags") or {}).get("order") or "",
                     "shape": f"{rec['m']}x{rec['n']}x{rec['k']}",
@@ -186,6 +278,7 @@ def aggregate_grid(
                     "status": rec.get("status", "ok"),
                 }
             )
+            flat_rows.append(row)
 
     missing = expected - set(seen.keys())
     if missing:
@@ -220,6 +313,58 @@ def aggregate_grid(
     return grid, records, flat_rows
 
 
+def _guard_summary(all_rows: list[dict[str, Any]]) -> list[str]:
+    """One line per guard field: the distinct recorded values and how many rows carry the field."""
+    total = len(all_rows)
+    out: list[str] = []
+    for field in GUARD_FIELDS:
+        vals = sorted({r[field] for r in all_rows if r[field] != NOT_RECORDED})
+        n = sum(1 for r in all_rows if r[field] != NOT_RECORDED)
+        if n == 0:
+            out.append(f"  - `{field}`: not recorded (0/{total} rows)")
+        else:
+            shown = ", ".join(f"`{v}`" for v in vals)
+            out.append(f"  - `{field}`: {shown} ({n}/{total} rows)" + ("" if n == total else f"; not recorded in {total - n}"))
+    return out
+
+
+def missing_guard_fields(all_rows: list[dict[str, Any]], required: list[str]) -> list[str]:
+    """Errors for every required guard field that some row does not carry."""
+    errs: list[str] = []
+    for field in required:
+        jobs = sorted({r["job_id"] for r in all_rows if r[field] == NOT_RECORDED}, key=lambda j: (len(j), j))
+        if jobs:
+            errs.append(f"guard field {field!r} not recorded for job(s) {', '.join(jobs)}")
+    return errs
+
+
+def frequency_coverage(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-job frequency evidence. Every record of a job carries the same job-level `frequency`
+    block, so totals are taken once per job, never summed over records."""
+    per_job: dict[str, dict[str, Any]] = {}
+    without: set[str] = set()
+    for r in all_rows:
+        if r["frequency_block"] != "yes":
+            without.add(r["job_id"])
+            continue
+        per_job.setdefault(r["job_id"], r)
+    key = lambda j: (len(j), j)  # noqa: E731
+    idle_total = sum(
+        int(r["idle_min_freq_readings"]) for r in per_job.values() if str(r["idle_min_freq_readings"]).isdigit()
+    )
+    raw_max = [int(r["raw_max_khz"]) for r in per_job.values() if str(r["raw_max_khz"]).isdigit()]
+    return {
+        "jobs_with": sorted(per_job, key=key),
+        "jobs_without": sorted(without - set(per_job), key=key),
+        "rows_with": sum(1 for r in all_rows if r["frequency_block"] == "yes"),
+        "idle_total": idle_total,
+        "raw_max_khz": max(raw_max) if raw_max else None,
+        "idle_min_freq_khz": sorted(
+            {int(r["idle_min_freq_khz"]) for r in per_job.values() if str(r["idle_min_freq_khz"]).isdigit()}
+        ),
+    }
+
+
 def _render_report(
     grids_data: list[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]],
     *,
@@ -229,37 +374,58 @@ def _render_report(
     all_rows = [r for _, _, rows in grids_data for r in rows]
     colmat_revs = sorted({r["rev"] for r in all_rows})
     harness_revs = sorted({r["harness_rev"] for r in all_rows})
-    hosts = sorted({r["host"] for r in all_rows})
-    nprocs = sorted({str(r["nproc"]) for r in all_rows})
+    host_classes = sorted({r["host_class"] for r in all_rows})
     jobs = sorted({int(r["job_id"]) for r in all_rows})
     min_mhz_vals = [float(r["freq_active_peak_min_mhz"]) for r in all_rows if r["freq_active_peak_min_mhz"]]
-    idle_readings_total = sum(
-        int(r["idle_min_freq_readings"])
-        for r in all_rows
-        if str(r["idle_min_freq_readings"]).isdigit()
-    )
+    cov = frequency_coverage(all_rows)
 
     lines: list[str] = [
         "# B2 Stride Sensitivity Probes on `evo2` (2026-12-20)",
         "",
-        f"- **colmat pin SHA:** `{'`, `'.join(colmat_revs)}` (`colmat 0.35.0`, `dirty=false`)",
-        f"- **harness SHA:** `{'`, `'.join(harness_revs)}` (`dirty=false`)",
-        f"- **Host / nproc:** `{', '.join(hosts)}` (`evo2-zen5-16c-smt-off`, SMT off, `nproc={', '.join(nprocs)}`, governor=`performance`, `boost=0`, `scaling_max_freq=3000000 kHz`)",
-        f"- **Isolation:** 1 cell = 1 exclusive Slurm job (`sbatch --exclusive`), {len(jobs)} measurement job(s) (`{min(jobs)}..{max(jobs)}`)"
-        + (f", prebuild Slurm job `{build_job_id}`" if build_job_id else ""),
-        f"- **Active-core MHz (across all cells):** min `{min(min_mhz_vals):.2f} MHz`, max `{max(min_mhz_vals):.2f} MHz` (floor `2850.00 MHz`, all cells PASS)",
-        f"- **Raw evidence on `evo2`:** `{raw_source}`",
-        "",
+        f"- **colmat pin SHA (record `revisions.colmat`):** `{'`, `'.join(colmat_revs)}`",
+        f"- **harness SHA (record `revisions.harness`):** `{'`, `'.join(harness_revs)}`",
+        f"- **host_class (record field):** `{'`, `'.join(host_classes)}`",
+        "- **Host / guard fields per row** (from the record's or the cell manifest's `host` mapping only; "
+        "a field neither carries is `not recorded`, never filled in):",
+        *_guard_summary(all_rows),
+        f"- **Slurm jobs:** {len(jobs)} distinct `slurm_job_id` value(s) (`{min(jobs)}..{max(jobs)}`), one per cell; "
+        "the allocation flags (e.g. `--exclusive`) are not recorded in the records"
+        + (f"; prebuild Slurm job `{build_job_id}` (given to the aggregator, not in the records)" if build_job_id else ""),
+        f"- **Active-core peak MHz (record `freq_active_peak_min_khz`, {len(min_mhz_vals)}/{len(all_rows)} rows):** "
+        f"lowest per-cell minimum `{min(min_mhz_vals):.2f} MHz`, highest per-cell minimum `{max(min_mhz_vals):.2f} MHz` "
+        "(every record passes the `2850 MHz` floor check of `probe_record.validate_probe_record`)",
     ]
-    if idle_readings_total > 0:
+    if cov["raw_max_khz"] is not None:
+        lines.append(
+            f"- **Highest active-core reading** (`frequency.raw_max_khz`, {len(cov['jobs_with'])} job(s) with a "
+            f"`frequency` block): `{cov['raw_max_khz'] / 1000.0:.2f} MHz`"
+        )
+    lines.extend([f"- **Raw evidence on `evo2` (not tracked):** `{raw_source}`", ""])
+    if cov["jobs_with"]:
+        excluded = (
+            f" Jobs without a `frequency` block ({len(cov['jobs_without'])}: "
+            f"`{'`, `'.join(cov['jobs_without'])}`) record only `freq_active_peak_min_khz`; their mean, raw min/max "
+            "and idle-reading counts are not recorded and are left blank in `cells.csv`, not included in this total."
+            if cov["jobs_without"]
+            else ""
+        )
         lines.extend(
             [
-                f"> **Frequency note:** `{idle_readings_total}` idle-core `2,000,000 kHz` (`scaling_min_freq`) readings "
-                "occurred between timed calls during sampling windows; every cell verdict uses active-core peak "
-                f"samples (`min={min(min_mhz_vals):.2f} MHz >= 2850 MHz`).",
+                f"> **Frequency note:** `{cov['idle_total']}` sampled readings at `scaling_min_freq` "
+                + (
+                    "(" + ", ".join(f"`{v:,} kHz`" for v in cov["idle_min_freq_khz"]) + ", `frequency.idle_min_freq_khz`) "
+                    if cov["idle_min_freq_khz"]
+                    else ""
+                )
+                + 
+                f"(`frequency.idle_min_freq_readings`, counted once per job) across the {len(cov['jobs_with'])} job(s) "
+                f"whose records carry a `frequency` block ({cov['rows_with']}/{len(all_rows)} records).{excluded} "
+                "Every cell verdict uses the active-core peak (`freq_active_peak_min_khz`).",
                 "",
             ]
         )
+    else:
+        lines.extend(["> **Frequency note:** no record carries a `frequency` block; only `freq_active_peak_min_khz` is recorded.", ""])
 
     # Highlight colmat-rs#234 U-panel reproduction if present.
     for grid, _, rows in grids_data:
@@ -341,9 +507,46 @@ def _render_report(
     return "\n".join(lines)
 
 
+CSV_FIELDS: list[str] = [
+    "rev",
+    "harness_rev",
+    "grid_id",
+    "job_id",
+    *GUARD_FIELDS,
+    "host_class",
+    "observed_cpus",
+    "placement_mode",
+    "frequency_block",
+    "freq_active_peak_min_mhz",
+    "freq_active_peak_mean_mhz",
+    "raw_min_khz",
+    "raw_max_khz",
+    "idle_min_freq_khz",
+    "idle_min_freq_readings",
+    "primitive",
+    "order",
+    "shape",
+    "candidate",
+    "ld_pad",
+    "ld",
+    "layout_class",
+    "median_ns",
+    "gflops",
+    "iqr_ns",
+    "samples",
+    "binary_sha256",
+    "status",
+]
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--raw-root", required=True, help="directory containing <grid_id>/<cell_dir>/ outputs")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--raw-root", help="directory containing <grid_id>/<cell_dir>/ outputs (manifest + records)")
+    src.add_argument(
+        "--records-dir",
+        help="directory containing tracked <grid_id>.jsonl records (re-render only; records are not rewritten)",
+    )
     ap.add_argument("--out-dir", required=True, help="output directory for REPORT.md, cells.csv, records/")
     ap.add_argument(
         "--grid",
@@ -353,63 +556,59 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--raw-source", default="~/work/cb-probes-2026-12-20/raw", help="human-readable raw source path")
     ap.add_argument("--build-job-id", default=None, help="optional Slurm build job id")
+    ap.add_argument(
+        "--require-guard",
+        default="",
+        help=f"comma-separated guard fields every row must carry, or 'all' ({', '.join(GUARD_FIELDS)}); "
+        "exit 1 without writing anything if any row lacks one",
+    )
     args = ap.parse_args(argv)
 
-    raw_root = pathlib.Path(args.raw_root).resolve()
-    out_dir = pathlib.Path(args.out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    rec_out_dir = out_dir / "records"
-    rec_out_dir.mkdir(parents=True, exist_ok=True)
+    if args.require_guard.strip() == "all":
+        required = list(GUARD_FIELDS)
+    else:
+        required = [x.strip() for x in args.require_guard.split(",") if x.strip()]
+    unknown = [f for f in required if f not in GUARD_FIELDS]
+    if unknown:
+        ap.error(f"unknown --require-guard field(s) {unknown}; known: {list(GUARD_FIELDS)}")
 
+    out_dir = pathlib.Path(args.out_dir).resolve()
     grids_data: list[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
     all_rows: list[dict[str, Any]] = []
 
     for graw in args.grid:
         gpath = pathlib.Path(graw).resolve()
         grid = probe_grid.load_probe_grid(gpath)
-        gdir = raw_root / grid["id"]
-        if not gdir.is_dir():
-            raise SystemExit(f"ERROR: missing grid raw directory: {gdir}")
-        cell_dirs = sorted(p for p in gdir.iterdir() if p.is_dir())
-        g_obj, recs, rows = aggregate_grid(gpath, cell_dirs)
-        (rec_out_dir / f"{g_obj['id']}.jsonl").write_text(
-            "\n".join(json.dumps(r, sort_keys=True) for r in recs) + "\n",
-            encoding="utf-8",
-        )
+        if args.raw_root:
+            gdir = pathlib.Path(args.raw_root).resolve() / grid["id"]
+            if not gdir.is_dir():
+                raise SystemExit(f"ERROR: missing grid raw directory: {gdir}")
+            cell_dirs = sorted(p for p in gdir.iterdir() if p.is_dir())
+            g_obj, recs, rows = aggregate_grid(gpath, cell_dirs)
+        else:
+            rpath = pathlib.Path(args.records_dir).resolve() / f"{grid['id']}.jsonl"
+            g_obj, recs, rows = aggregate_tracked_records(gpath, rpath)
         grids_data.append((g_obj, recs, rows))
         all_rows.extend(rows)
 
+    guard_errs = missing_guard_fields(all_rows, required)
+    if guard_errs:
+        print("ERROR: required guard evidence missing:\n  " + "\n  ".join(guard_errs), file=sys.stderr)
+        return 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if args.raw_root:
+        rec_out_dir = out_dir / "records"
+        rec_out_dir.mkdir(parents=True, exist_ok=True)
+        for g_obj, recs, _ in grids_data:
+            (rec_out_dir / f"{g_obj['id']}.jsonl").write_text(
+                "\n".join(json.dumps(r, sort_keys=True) for r in recs) + "\n",
+                encoding="utf-8",
+            )
+
     csv_path = out_dir / "cells.csv"
-    fieldnames = [
-        "rev",
-        "harness_rev",
-        "grid_id",
-        "job_id",
-        "host",
-        "host_class",
-        "nproc",
-        "observed_cpus",
-        "placement_mode",
-        "freq_active_peak_min_mhz",
-        "freq_active_peak_mean_mhz",
-        "raw_min_khz",
-        "idle_min_freq_readings",
-        "primitive",
-        "order",
-        "shape",
-        "candidate",
-        "ld_pad",
-        "ld",
-        "layout_class",
-        "median_ns",
-        "gflops",
-        "iqr_ns",
-        "samples",
-        "binary_sha256",
-        "status",
-    ]
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=fieldnames)
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
         w.writeheader()
         w.writerows(all_rows)
 
