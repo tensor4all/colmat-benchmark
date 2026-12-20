@@ -743,6 +743,18 @@ class TestB2ShapeFilterAndActiveFreq(unittest.TestCase):
         self.assertEqual(summary["idle_min_freq_readings"], 5)
         self.assertEqual(summary["active_readings_ge_floor"], 5)
 
+    def test_probe_runner_summarize_frequency_filters_to_observed_cpus(self):
+        import probe_runner
+
+        samples = [
+            {"freq_khz": {"0": 2985000, "8": 2000000}},
+            {"freq_khz": {"0": 2000000, "8": 2000000}},
+        ]
+        summary = probe_runner.summarize_frequency(samples, [0], 2_850_000)
+        self.assertTrue(summary["freq_active_core_ok"])
+        self.assertEqual(summary["freq_active_peak_min_khz"], 2985000)
+        self.assertEqual(summary["per_cpu_peak_khz"], {"0": 2985000})
+
 
 if __name__ == "__main__":
     unittest.main()

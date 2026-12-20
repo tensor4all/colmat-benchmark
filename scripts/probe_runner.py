@@ -102,7 +102,7 @@ def campaign_lock(root: pathlib.Path = ROOT) -> Iterator[pathlib.Path]:
             fh.close()
 
 
-FREQ_SAMPLE_INTERVAL_S = 0.5
+FREQ_SAMPLE_INTERVAL_S = 0.2
 
 
 def _cpus_from_spec(spec: str | None) -> list[int]:
@@ -114,11 +114,15 @@ def summarize_frequency(samples: list[dict[str, Any]], cpus: list[int], min_freq
 
     `samples` are what `campaign_toolkit.frequency.Sampler` retained for the accepted attempt
     (`run_pinned` clears the window of every discarded attempt); pre-check, retry sleeps and
-    post-check samples are never passed here.
+    post-check samples are never passed here. Only CPUs in `cpus` are evaluated (so when
+    `placement=allocated` samples all online CPUs, idle non-allocated CPUs are excluded).
     """
+    cpu_filter = {str(c) for c in cpus}
     per_cpu_max: dict[str, int] = {}
     for sample in samples:
         for cpu_s, val in (sample.get("freq_khz") or {}).items():
+            if cpu_s not in cpu_filter:
+                continue
             if isinstance(val, int) and val > 0 and val > per_cpu_max.get(cpu_s, 0):
                 per_cpu_max[cpu_s] = val
     out: dict[str, Any] = {
@@ -126,7 +130,7 @@ def summarize_frequency(samples: list[dict[str, Any]], cpus: list[int], min_freq
         "sample_count": len(samples),
         "per_cpu_peak_khz": per_cpu_max,
     }
-    if not per_cpu_max or len(per_cpu_max) < len(set(cpus)):
+    if not per_cpu_max or len(per_cpu_max) < len(cpu_filter):
         out.update({"freq_active_peak_min_khz": None, "freq_active_core_ok": False})
         return out
     peak_min = min(per_cpu_max.values())
