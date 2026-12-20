@@ -9,8 +9,13 @@
 
 using LinearAlgebra
 using Printf
-using Statistics
 using PureBLAS
+
+function median_val(xs::Vector{Float64})::Float64
+    s = sort(xs)
+    n = length(s)
+    return isodd(n) ? s[(n + 1) ÷ 2] : 0.5 * (s[n ÷ 2] + s[n ÷ 2 + 1])
+end
 
 function fbench_seed(m::Int, n::Int, salt::Int)::UInt64
     s = UInt64(m) * UInt64(0x9E3779B9)
@@ -167,7 +172,7 @@ function main()
         s_in = measure_inplace(A0, prime_ms, reps)
         s_own = measure_owning(A0, prime_ms, reps)
 
-        agg(xs) = stat == "median" ? median(xs) : minimum(xs)
+        agg(xs) = stat == "median" ? median_val(xs) : minimum(xs)
         fmt_samples(xs) = "[" * join([@sprintf("%.6f", x) for x in xs], ", ") * "]"
 
         open(out_tsv, "w") do io

@@ -446,21 +446,38 @@ def cmd_build_verify(args) -> int:
         if rc != 0:
             raise SystemExit(f"ERROR: fbench verify failed at {t}T (rc={rc})")
 
-    # Verify PureBLAS.jl at 1T for n=96,128.
+    # Materialise an offline Julia environment pointing at the preinstalled PureBLAS depot,
+    # then verify PureBLAS.jl at 1T for n=96,128.
+    julia_project = work_dir / "julia-pureblas-env"
+    julia_project.mkdir(parents=True, exist_ok=True)
     pb_env = {
         "JULIA_DEPOT_PATH": args.julia_depot,
         "JULIA_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
     }
+    if not (julia_project / "Manifest.toml").exists():
+        subprocess.run(
+            [
+                args.julia_bin,
+                f"--project={julia_project}",
+                "-e",
+                'using Pkg; Pkg.offline(true); Pkg.add("PureBLAS")',
+            ],
+            env={**os.environ, **pb_env},
+            check=True,
+        )
     pb_info = subprocess.check_output(
-        [args.julia_bin, "--threads=1", str(harness / "scripts/pureblas_svd_thin.jl"), "info"],
+        [
+            args.julia_bin, f"--project={julia_project}", "--threads=1",
+            str(harness / "scripts/pureblas_svd_thin.jl"), "info",
+        ],
         env={**os.environ, **pb_env},
         text=True,
     )
     (build_dir / "pureblas-info.txt").write_text(pb_info)
 
     pb_vcmd = [
-        args.julia_bin, "--threads=1",
+        args.julia_bin, f"--project={julia_project}", "--threads=1",
         str(harness / "scripts/pureblas_svd_thin.jl"),
         "verify", "--n", "96,128",
     ]
@@ -485,6 +502,7 @@ def cmd_build_verify(args) -> int:
         "fbench_sha256": bin_sha,
         "julia_bin": args.julia_bin,
         "julia_depot": args.julia_depot,
+        "julia_project": str(julia_project),
         "fbench_info": info_out.strip().splitlines(),
         "pureblas_info": pb_info.strip().splitlines(),
     }
@@ -613,7 +631,7 @@ def cmd_cell(args) -> int:
                 "OPENBLAS_NUM_THREADS": "1",
             }
             pb_cmd = [
-                prov["julia_bin"], "--threads=1",
+                prov["julia_bin"], f"--project={prov['julia_project']}", "--threads=1",
                 str(harness / "scripts/pureblas_svd_thin.jl"),
                 "run",
                 "--n", str(cell.n),
