@@ -4,8 +4,8 @@ Planning only: no Slurm jobs submitted and no timings or MHz samples collected.
 The evo2 topology inventory reports one socket, one NUMA node, and 16 logical
 CPUs with SMT off. The two L3 domains cover CPUs 0–7 and 8–15.
 
-The first campaign-toolkit schema revision with `measured.require_allocation`
-is `4a0c251c8f714bb3bfebd77c887811c38d5181f4`. It still rejects this campaign's
+The first campaign-toolkit schema revision that accepted this campaign's
+`measured` block is `4a0c251c8f714bb3bfebd77c887811c38d5181f4`. It still rejects this campaign's
 `row_samples`. Use `ec01be2a6729722109f117e8b645999f044fb1a8`, already pinned in
 `requirements.txt`; there is no toolkit pin under `pins/`. All four producer
 plans and the submit-helper grid checks passed with that revision on `PYTHONPATH`.

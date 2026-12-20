@@ -78,12 +78,13 @@ is a set nobody verified. It now prints the recorded set per thread count beside
 is optional, the silence is not), and refuses to be built for an arm whose `threads.allocation.ok` is
 false - the same rows the run declines to publish (`tests/test_comparison_allocation.py`).
 
-**`measured.require_allocation: true` enables allocation judging for pinned baseline runs (#176).** The
-campaign descriptor supplies the flag; the profile supplies the expected placement. Before #176 the toolkit read the flag only to
-decide whether to judge, and the judge accepted `declared`, so rows the harness had pinned itself passed a flag
-that said they must not. Now a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default,
-so a withdrawal is written down) is the placement every cell's sidecar must report; anything else fails the run
-and `publish_report` refuses it. `allocated` makes `pinned.sh` launch the row as `srun --ntasks=1
+**The profile's `placement` is the whole allocation mechanism (#176).** The campaign descriptor no longer
+emits `measured.require_allocation`: the key is gone. The toolkit's #176 change (campaign-toolkit#101,
+`33bf3a3`) made a profile's `placement:` in `benchmarks/profiles.yaml` (`allocated` is the default, so a
+withdrawal is written down) the placement every cell's sidecar must report; anything else fails the run and
+`publish_report` refuses it. The pinned toolkit `ec01be2` still accepts the old key, but a newer toolkit
+schema rejects an unknown key under `measured:`, and the descriptor no longer carries it. `allocated` makes
+`pinned.sh` launch the row as `srun --ntasks=1
 --cpus-per-task=<threads> --exact` with Slurm's default `--cpu-bind`: the wrapper no longer pins (no `taskset`),
 Slurm's binding replaces it, the row's list is only what the idle guard watches and what the recorded set is
 compared with, and the observer reservation is unchanged (the recorder stays off the measured CPUs). It refuses to
