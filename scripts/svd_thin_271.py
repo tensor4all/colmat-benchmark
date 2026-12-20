@@ -456,12 +456,21 @@ def cmd_build_verify(args) -> int:
         "OPENBLAS_NUM_THREADS": "1",
     }
     if not (julia_project / "Manifest.toml").exists():
+        julia_setup = (
+            'using Pkg; Pkg.offline(true); '
+            'try '
+            'Pkg.add(url="https://github.com/el-oso/PureBLAS.jl", rev="078149195bd4740cee67b6c85baa28fd9b3511cb"); '
+            'catch; '
+            'pb_dir = first(sort(readdir(joinpath(ENV["JULIA_DEPOT_PATH"], "packages", "PureBLAS"), join=true))); '
+            'Pkg.develop(path=pb_dir); '
+            'end'
+        )
         subprocess.run(
             [
                 args.julia_bin,
                 f"--project={julia_project}",
                 "-e",
-                'using Pkg; Pkg.offline(true); Pkg.add("PureBLAS")',
+                julia_setup,
             ],
             env={**os.environ, **pb_env},
             check=True,
