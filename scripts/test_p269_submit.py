@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import shlex
+import site
 import subprocess
 import sys
 import tempfile
@@ -16,11 +17,15 @@ class SubmitTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        userbase = os.environ.get('PYTHONUSERBASE') or site.getuserbase()
         self.env = dict(os.environ, HOME=tmp.name, EVO2_CHECKOUT=str(ROOT),
                         THREADTEAM_CHECKOUT=tmp.name, EVO2_PYTHON=sys.executable,
                         EVO2_FORK_CHECKOUT=str(self.tmp / 'missing-colmat'),
                         EVO2_UPSTREAM_CHECKOUT=str(self.tmp / 'missing-faer'),
                         PATH=f'{tmp.name}:{os.environ["PATH"]}')
+        if userbase:
+            # Isolating HOME must not hide user-site packages (e.g. pip installs in CI).
+            self.env['PYTHONUSERBASE'] = userbase
         sbatch = self.tmp / 'sbatch'
         sbatch.write_text('#!/bin/sh\ntouch "$HOME/sbatch-called"\nexit 99\n')
         sbatch.chmod(0o755)
