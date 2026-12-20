@@ -1,0 +1,109 @@
+schema_version: 1
+id: svd-thin-271
+description: >-
+  Acceptance and guard grid for colmat-rs#372 (commit b2b8eefe3e0a5007264f548f2d9338c6a62780b8,
+  Refs colmat-rs#271): thin SVD (`svd_thin`) in column-major (`f`) order at the exact sizes and
+  thread counts named by the core lead's acceptance table. Block A (`f64`, `n = 32, 64`, 1/4/8T,
+  OpenBLAS + colmat), Block B (`f64`, `n = 96, 128`, 1T, PureBLAS + colmat — the PureBLAS arm
+  runs through Julia `PureBLAS.jl` alongside the native `fbench` colmat row because PureBLAS is
+  a Julia library outside `fbench`), Block C (`c64`, `n = 32, 64`, 1/4/8T, OpenBLAS + colmat),
+  and Block D guard (`f64` and `c64`, `n = 256`, 1/4/8T against the recorded baseline). Declared
+  as a focused suite of its own so that `colmat-kernels` keeps its measured grid and cost.
+# Only paths in the *measured* fork whose change can alter a measured result. The
+# harness and the timing protocol live in this repository, not in the fork, so
+# they cannot appear here; see docs/results.md for how a harness change is
+# recorded. Deliberately not `docs/**` or `tests/**`: an edit there does not make
+# a measurement stale.
+invalidated_by:
+  - faer/src/**
+  - faer-traits/src/**
+  - faer-macros/src/**
+  - Cargo.toml
+  - Cargo.lock
+stale_after: 20
+required_profiles: []
+optional_profiles:
+  - evo2-zen5-16c-smt-off
+
+family_groups:
+  svd_thin_271:              # colmat-rs#271 / #372 acceptance & guard thin SVD
+    - svd_thin
+
+workloads:
+  name: colmat thin SVD acceptance grid (colmat-rs#271 / #372), with upstream faer and vendor LAPACK
+  description: >-
+    Direct thin SVD (`svd_thin`, JOBZ='S') calls into one colmat revision and its upstream faer
+    baseline alongside the linked OpenBLAS arm, `f64` and `c64`, column-major (`f`) order,
+    at square sizes `n = 32, 64` (Blocks A and C), `n = 96, 128` (Block B sizes, paired with the
+    Julia `PureBLAS.jl` 1T route in the acceptance record), and `n = 256` (Block D guard) across
+    1, 4, and 8 threads.
+  source: >-
+    The fork's own public API (`faer/src/linalg/svd`, `ComputeSvdVectors::Thin`) on prepared
+    buffers against LAPACKE `?gesdd_work` (`JOBZ='S'`). Inputs are seeded from the case, so
+    `verify` and `run` measure the same matrices. Block B pairs the `f64` 1T `n = 96, 128`
+    thin SVD against `PureBLAS.jl` (`Julia 1.13.4`) under the same frozen timing budget.
+  known_blind_spots:
+    - "Only the colmat, upstream faer, and linked OpenBLAS entry points run inside `fbench`, following the conventions of `colmat-kernels` (prepared buffers, `_work` vendor entry points, `api-inclusive` owning routes kept separate, no allocation inside the timed call on primary F-order rows)."
+    - "Column-major (`order: [f]`) only: LAPACKE's row-major `?gesdd_work` transposes inside the call, so the colmat vs vendor comparison exists in F order only."
+    - "Block B (`f64`, `n = 96, 128`, 1T) compares colmat against `PureBLAS.jl`, which is a Julia library and not linked into Rust `fbench`; its PureBLAS arm is measured via the dedicated evo2 Slurm job under the same frozen timing budget (`--prime-ms 250 --reps 5 --aa 3 --statistic median`) on bit-identical seeded matrices and recorded beside the `fbench` cells."
+    - "Not part of the per-PR gate: a candidate pair is gated on `colmat-kernels` only (docs/timing-policy.md)."
+
+engines_doc:
+  colmat:
+    provider: colmat
+    summary: >-
+      The measured library: the tensor4all fork (`colmat`, `[lib] name = "colmat"`)
+      at the checkout the harness linked by path.
+    identity: >-
+      the fork revision in this run's manifest (`library.commit`), pinned by
+      `pins/colmat.rev` (or the explicit checkout `b2b8eefe3e0a5007264f548f2d9338c6a62780b8`
+      recorded for the colmat-rs#372 acceptance grid)
+    caveat: >-
+      The fork crate is `colmat` (`[lib] name = "colmat"`); the upstream baseline is
+      `faer` (`faer_upstream = { package = "faer" }`). Acceptance runs for colmat-rs#372
+      measure commit `b2b8eefe3e0a5007264f548f2d9338c6a62780b8` explicitly without
+      moving `pins/colmat.rev`.
+  faer:
+    provider: faer
+    summary: >-
+      Upstream `faer` at the tag the fork is based on, in the same binary as the
+      fork row. The baseline that says whether a fork change moved the number.
+    identity: >-
+      the upstream revision in this run's manifest (`upstream.commit`), pinned by
+      `pins/upstream-faer.rev`
+    caveat: >-
+      Same crate-name and feature-unification caveat as `colmat`.
+  lapack-openblas:
+    provider: openblas
+    summary: >-
+      LAPACK `?gesdd_work` linked against OpenBLAS: vendor calls and their
+      marshalling, vendor-owned threading. The vendor's own thread budget is set
+      by the harness before the row and read back, and the vendor identity and
+      the dispatched kernel are recorded in the manifest.
+    identity: the OpenBLAS build recorded in this run's manifest (`providers[openblas]`)
+    caveat: >-
+      LAPACK owns its threading, so this row's thread budget is the vendor's,
+      not the harness pool's.
+
+runs:
+  - threads: [1, 4, 8]
+    cpu_sets: {evo2-zen5-16c-smt-off: ["8", "0-3", "0-7"]}
+    dtypes: [f64, c64]
+    order: [f]
+    engines: [colmat, faer, lapack-openblas]
+    populations:
+      # Blocks A (f64) and C (c64): colmat vs OpenBLAS at n = 32, 64, threads 1/4/8.
+      - regime: svd-thin-271-small
+        groups: [svd_thin_271]
+        n: ["32", "64"]
+        batch: [1]
+      # Block B sizes (f64, 1T against PureBLAS.jl; also records native colmat/faer/OpenBLAS).
+      - regime: svd-thin-271-pureblas
+        groups: [svd_thin_271]
+        n: ["96", "128"]
+        batch: [1]
+      # Block D guard (f64 + c64, n = 256, threads 1/4/8 vs recorded baseline).
+      - regime: svd-thin-271-guard
+        groups: [svd_thin_271]
+        n: ["256"]
+        batch: [1]

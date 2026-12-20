@@ -2803,7 +2803,7 @@ macro_rules! explicit_ops {
                                 MemStack::new(&mut s.mem),
                                 s.params,
                             )
-                            .map_err(|e| format!("{} failed: {e}", s.what))?;
+                            .map_err(|e| format!("{} failed: {e:?}", s.what))?;
                         }
                         Ok(())
                     },
