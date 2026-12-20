@@ -556,6 +556,12 @@ def eligible_probe_candidates(candidates: list[dict[str, Any]], width_requested:
     return out
 
 
+def _shape_key(shape: dict[str, Any]) -> str:
+    if shape["k"] is None:
+        return f"{shape['m']}x{shape['n']}"
+    return f"{shape['m']}x{shape['n']}x{shape['k']}"
+
+
 def expand_probe_cells(
     grid: dict[str, Any],
     *,
@@ -565,6 +571,7 @@ def expand_probe_cells(
     dtypes: list[str] | None = None,
     targets: list[str] | None = None,
     candidates: list[str] | None = None,
+    shapes: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Expand a declared probe grid into concrete cells. Refuses any undeclared filter value."""
     declared_widths = grid["team_widths"]
@@ -606,6 +613,17 @@ def expand_probe_cells(
         use_shapes: list[dict[str, Any] | None] = [s for s in grid["shapes"] if s["group"] in set(groups)]
     else:
         use_shapes = list(grid["shapes"]) if grid["shapes"] else [None]
+
+    if shapes is not None:
+        declared_shape_keys = {_shape_key(s) for s in grid["shapes"]}
+        norm_shapes = [s.strip().lower() for s in shapes if s.strip()]
+        bad = [s for s in norm_shapes if s not in declared_shape_keys]
+        if bad:
+            raise ProbeGridError(f"undeclared shape(s) {bad}; declared shapes: {sorted(declared_shape_keys)}")
+        want_s = set(norm_shapes)
+        use_shapes = [s for s in use_shapes if s is not None and _shape_key(s) in want_s]
+        if not use_shapes:
+            raise ProbeGridError(f"no declared shape matches shapes={norm_shapes} within selected group(s)")
 
     declared_order_names = {o["name"] for o in grid["orders"]} | {o["order"] for o in grid["orders"]}
     if orders is not None:
@@ -692,6 +710,7 @@ def plan_probe_run(
     dtypes: list[str] | None = None,
     targets: list[str] | None = None,
     candidates: list[str] | None = None,
+    shapes: list[str] | None = None,
     target_cpu: str | None = None,
     root: pathlib.Path = ROOT,
 ) -> dict[str, Any]:
@@ -712,6 +731,7 @@ def plan_probe_run(
         dtypes=dtypes,
         targets=targets,
         candidates=candidates,
+        shapes=shapes,
     )
     active_widths = sorted({c["width_requested"] for c in cells})
     counting = probe_record.is_counting_class(grid["class"])

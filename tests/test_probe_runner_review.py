@@ -521,7 +521,13 @@ def _fake_measured_attempt(cmd, *, env, measured_cpus, observer_cpus, use_idle_g
                 for line in lines) + "\n")
     report = {"pre_check": None, "post_check": None, "accepted_window_samples": 1,
               **probe_runner.parse_pinned_guard("")}
-    samples = [{"timestamp": 0.0, "freq_khz": {str(c): 3_000_000 for c in measured_cpus}, "temp_max_c": None}]
+    # The sidecar claims the probe ran on the declared CPUs, so the fake sampler must have seen them
+    # too: under `allocated` placement `run_timing_probe` samples the host's online CPUs but judges
+    # the frequency on the observed `Cpus_allowed_list` (and fails closed if none of it was sampled).
+    sampled = {str(c) for c in measured_cpus}
+    if declared is not None:
+        sampled |= {str(c) for c in probe_runner.cpu_sets.parse_cpu_list(declared)}
+    samples = [{"timestamp": 0.0, "freq_khz": {c: 3_000_000 for c in sorted(sampled)}, "temp_max_c": None}]
     return proc, report, samples
 
 
