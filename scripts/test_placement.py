@@ -1,8 +1,9 @@
-"""#176: a profile's `placement` and the rows' sidecars must agree.
+"""#176: `measured.require_allocation: true`, a profile's `placement` and the rows' sidecars must agree.
 
-The profile says which placement its rows have (`allocated`: launched through `srun -c <threads>`;
-`declared`: pinned with taskset, the page says "declared set") and the judge refuses a sidecar that
-says anything else, so a dataset cannot publish a row that contradicts the profile."""
+The flag asserted a guarantee that nothing enforced: the toolkit judged the recorded CPU set but accepted
+`placement: declared`. Now the profile says which placement its rows have (`allocated`: launched through
+`srun -c <threads>`; `declared`: pinned with taskset, the page says "declared set") and the judge refuses a
+sidecar that says anything else, so a dataset cannot publish a row that contradicts the flag."""
 from pathlib import Path
 import os
 import sys
@@ -36,7 +37,10 @@ def verdict(profile, row, placement):
     return allocation.judge({str(row['threads']): cpus}, {row['threads']: cells}, numa, required(profile))
 
 
-class PlacementAgreesWithTheProfileTest(unittest.TestCase):
+class PlacementAgreesWithTheFlagTest(unittest.TestCase):
+    def test_the_campaign_asks_for_allocation(self):
+        self.assertIs(descriptor.set_root(ROOT).measured.get('require_allocation'), True)
+
     def test_every_measured_profile_has_a_known_placement(self):
         # absent means allocated (toolkit default); the string-referenced profiles resolve from the package
         # without the field, so their effective placement is allocated until the package declares otherwise
