@@ -121,7 +121,7 @@ p269_build_argv() {
 
 main() {
     local dry_run=0
-    local out_dir=""
+    local out_dir="" width="" before="" after=""
     local -a extra_args=()
     local in_extra=0 tok
 
@@ -135,6 +135,8 @@ main() {
         case "$tok" in
             --) in_extra=1 ;;
             --dry-run) dry_run=1 ;;
+            --width) width=${1:?missing width}; shift ;;
+            --pair) before=${1:?missing before SHA}; after=${2:?missing after SHA}; shift 2 ;;
             --out)
                 [[ $# -gt 0 && -n "${1:-}" ]] || p269_die "--out requires a directory path"
                 out_dir=$1
@@ -160,6 +162,14 @@ main() {
                 ;;
         esac
     done
+
+    if [[ -n "$width" ]]; then
+        extra_args+=(--widths "$width")
+    fi
+    if [[ -n "$before" ]]; then
+        [[ "$width" =~ ^[1-9][0-9]*$ ]] || p269_die 'paired jobs require one --width'
+        [[ "$before" =~ ^[0-9a-f]{40}$ && "$after" =~ ^[0-9a-f]{40}$ && "$before" != "$after" ]] || p269_die 'invalid revision pair'
+    fi
 
     local arg
     for arg in ${extra_args[@]+"${extra_args[@]}"}; do
@@ -194,6 +204,35 @@ main() {
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
     local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}
 
+    run_probe() {
+        if [[ -z "$before" ]]; then
+            "${PROBE_ARGV[@]}" "$@"
+            return
+        fi
+        local sha arm_out binary colmat_rev digest previous=""
+        colmat_rev=${P269_T1C_COLMAT_REV:-$(<"$checkout/pins/colmat.rev")}
+        for sha in "$before" "$after"; do
+            arm_out=$(p269_validate_out_dir "$checkout" "$out_dir/$sha") || return
+            [[ "$arm_out" == "$out_dir/$sha" ]] || p269_die "unexpected paired output path: $arm_out"
+            binary="${P269_T1C_BIN_ROOT:-$out_dir}/$sha/probe_t1c"
+            if [[ $# == 0 || ${P269_CHECK_ARTIFACTS:-0} == 1 ]]; then
+                [[ ${P269_T1C_COLMAT_REV:-} =~ ^[0-9a-f]{40}$ && -x "$binary" ]] || p269_die "missing colmat revision or paired probe binary: $binary"
+                digest=$(sha256sum "$binary") || return
+                digest=${digest%% *}
+                [[ "$digest" != "$previous" ]] || p269_die 'T1c arms have identical binaries'
+                previous=$digest
+                # The builder attests both revisions and the exact artifact digest.
+                grep -Fxq "$sha $colmat_rev $digest" "$binary.provenance" || p269_die "missing or mismatched provenance: $binary.provenance"
+            fi
+            if [[ $# == 0 ]]; then
+                evo2_check_power_state "$host_root" "pre-$sha"
+            fi
+            "$python_bin" "$P269_PRODUCER" --grid "$P269_GRID" --profile "$profile" \
+                --slurm-job-id "$job_id" --out "$arm_out" --binary "$binary" \
+                --colmat-rev "$colmat_rev" "${extra_args[@]}" "$@" || return
+        done
+    }
+
     if [[ $dry_run -eq 1 ]]; then
         local profile=${EVO2_PROFILE:-$P269_DEFAULT_PROFILE}
         local job_id=${SLURM_JOB_ID:-<SLURM_JOB_ID>}
@@ -217,7 +256,7 @@ main() {
         echo "  note: every width (2, 4, 8) fits inside one 8-CPU L3 domain; which CPU mask each row got is read back from its evidence (allocated placement: srun names the CPUs); per-attempt idle_gate=skip by design"
         echo "  checkout: $checkout"
         echo "  out_dir: $out_dir"
-        echo "  cmd: cd $checkout && ${PROBE_ARGV[*]}"
+        (cd "$checkout" && run_probe --dry-run)
         return 0
     fi
 
@@ -261,7 +300,7 @@ main() {
     local nproc_val
     nproc_val=$(evo2_trim "$(nproc)")
     [[ "$nproc_val" =~ ^[1-9][0-9]*$ ]] || evo2_die "invalid nproc output '$nproc_val'"
-    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$nproc_val}"
+    export CARGO_BUILD_JOBS=$((nproc_val < 4 ? nproc_val : 4))
     unset BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \
         FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
@@ -274,7 +313,8 @@ main() {
 
     local t0 rc=0
     t0=$(date +%s)
-    "${PROBE_ARGV[@]}" || rc=$?
+    local job_id=$SLURM_JOB_ID
+    run_probe || rc=$?
     echo "probe: family=$P269_FAMILY rc=$rc wall=$(( $(date +%s) - t0 ))s"
 
     if ! (evo2_check_power_state "$host_root" "post"); then

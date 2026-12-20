@@ -16,8 +16,7 @@ for family in t1 t1c t4p; do
   python3 "scripts/probe_${family}.py" --dry-run --profile evo2-zen5-16c-smt-off
 done
 python3 scripts/tune_sweep.py --dry-run --profile evo2-zen5-16c-smt-off
-bash scripts/evo2/p269/submit.sh --dry-run \
-  --out-root "$HOME/work/colmat-bench-269/results"
+bash scripts/evo2/p269/submit.sh --dry-run --job t1 --job t1c
 ```
 
 | Grid | Cells | Cell-candidates | Planned outer sets | Inner samples per outer set |
@@ -53,9 +52,19 @@ measured process - never a mask inferred from the topology.
   A row whose evidence is incomplete or contradictory, or whose read-back mask
   includes a CPU of the observer reservation (the frequency sampler then sat on
   measured CPUs), fails the job.
-- **T1c:** Use the three-cell plan for a paired before/after staged-wait dry
-  run. The generic dry run exits before checking or building either revision;
-  it does not validate the revision pair or wait-stage instrumentation.
+- **T1c:** The submit helper resolves the before/after pair locally if
+  `THREADTEAM_CHECKOUT` is set, otherwise via GitHub REST for the default pins.
+  `--pair BEFORE AFTER` requires the local checkout. Each width gets one
+  exclusive job containing both arms, before first. Plans never build or
+  submit. `--strict` requires the external checkouts.
+
+  Live submission is opt-in (`--submit`). Paired jobs need prepared executables
+  at `$P269_T1C_BIN_ROOT/<threadteam-sha>/probe_t1c`, built against the same
+  `$P269_T1C_COLMAT_REV`. The builder supplies an adjacent `probe_t1c.provenance`
+  line with `threadteam-sha colmat-sha binary-sha256`; submission and the job
+  check that attestation and reject identical binaries. The preflight does not
+  build the artifacts, verify their instrumentation, or authenticate the builder.
+
 - **T2:** Blocked on [#281](https://github.com/tensor4all/colmat-benchmark/issues/281):
   no producer forces tile-grid versus job-grid.
 - **T3:** Record `slurm_job_id` per cell when collecting evidence. The current

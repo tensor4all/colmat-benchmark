@@ -44,7 +44,7 @@ P269_DEFAULT_PROFILE="evo2-zen5-16c-smt-off"
 P269_OBSERVED_ROW="scripts/evo2/p269/observed_row.py"
 P269_DEFAULT_PARTITION="bench"
 P269_DEFAULT_WALLTIME="01:00:00"
-P269_WIDTHS=(1 2 4 8 16)
+P269_WIDTHS=()
 
 p269_usage() {
     cat <<'EOF'
@@ -157,6 +157,7 @@ main() {
         case "$tok" in
             --) in_extra=1 ;;
             --dry-run) dry_run=1 ;;
+            --width) P269_WIDTHS=("${1:?missing width}"); shift ;;
             --out)
                 [[ $# -gt 0 && -n "${1:-}" ]] || p269_die "--out requires a directory path"
                 out_dir=$1
@@ -216,6 +217,11 @@ main() {
     out_dir=$(p269_validate_out_dir "$checkout" "$out_dir")
 
     local python_bin=${EVO2_PYTHON:-python3}
+    if (( ${#P269_WIDTHS[@]} == 0 )); then
+        local widths
+        widths=$(cd "$checkout" && "$python_bin" -c 'import sys; sys.path.insert(0, "scripts"); from probe_grid import load_probe_grid; print(*load_probe_grid(sys.argv[1])["team_widths"])' "$P269_GRID")
+        read -r -a P269_WIDTHS <<< "$widths"
+    fi
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
     local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}
 
@@ -246,7 +252,7 @@ main() {
             p269_build_row_argv "$python_bin" "$profile" "$w" "$out_dir/$ROW_LABEL" "$job_id" \
                 "$fork_checkout" "$upstream_checkout" ${extra_args[@]+"${extra_args[@]}"}
             echo "  row: label=$ROW_LABEL width=${w}T cpus/l3_domains/domain_class/observer=read back after the run into row-labels.tsv"
-            echo "    cmd: cd $checkout && ${ROW_ARGV[*]}"
+            (cd "$checkout" && "${ROW_ARGV[@]}" --dry-run)
         done
         return 0
     fi
@@ -296,7 +302,7 @@ main() {
     local nproc_val
     nproc_val=$(evo2_trim "$(nproc)")
     [[ "$nproc_val" =~ ^[1-9][0-9]*$ ]] || evo2_die "invalid nproc output '$nproc_val'"
-    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$nproc_val}"
+    export CARGO_BUILD_JOBS=$((nproc_val < 4 ? nproc_val : 4))
     unset BENCH_BUILD_PROFILE FBENCH_FORK_EXTRA_FEATURES FBENCH_OPENBLAS_SYSTEM \
         FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 

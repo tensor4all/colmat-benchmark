@@ -180,6 +180,20 @@ def collect():
 
 
 def main(argv=None, root=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    strict = "--strict" in argv or "--fail-on-stale" in argv
+    if "--strict" in argv:
+        argv.remove("--strict")
+    if "--check" in argv and not {"--help", "-h", "--write"}.intersection(argv):
+        if root is not None:
+            toolkit.descriptor.set_root(root)
+        campaign = toolkit.descriptor.current()
+        absent = [campaign.identity(i)["extern_dir"] for i in campaign.identities
+                  if not (campaign.root / campaign.identity(i)["extern_dir"]).is_dir()]
+        if absent:
+            print(f"{'FAIL' if strict else 'SKIP'} index check: missing {', '.join(absent)}",
+                  file=sys.stderr)
+            return int(strict)
     # The toolkit's `main` renders through the module's own names and collects the same way, so
     # these are the whole seam.
     toolkit.collect, toolkit._row = collect, _row
