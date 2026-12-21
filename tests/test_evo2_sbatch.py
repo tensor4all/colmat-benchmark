@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 EVO2_DIR = ROOT / "scripts" / "evo2"
 RUN_SBATCH = EVO2_DIR / "run.sbatch"
 PERF_SBATCH = EVO2_DIR / "perf.sbatch"
+PROBE_SBATCH = EVO2_DIR / "probe.sbatch"
+P100_SBATCH = EVO2_DIR / "p100.sbatch"
+SVD_THIN_271_SBATCH = EVO2_DIR / "svd_thin_271.sbatch"
 COMMON_SH = EVO2_DIR / "common.sh"
 P269_T1_SBATCH = EVO2_DIR / "p269" / "t1.sbatch"
 
@@ -381,7 +384,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
     # ---- Syntax & SBATCH headers ----
 
     def test_shell_syntax_passes_bash_n(self):
-        for path in (COMMON_SH, RUN_SBATCH, PERF_SBATCH):
+        for path in (COMMON_SH, RUN_SBATCH, PERF_SBATCH, PROBE_SBATCH, P100_SBATCH, SVD_THIN_271_SBATCH):
             with self.subTest(script=path.name):
                 res = subprocess.run(["bash", "-n", str(path)], text=True, capture_output=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -962,6 +965,187 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertIn("campaign_toolkit.allocation.PLACEMENTS", res.stderr)
         self.assertFalse((state / "build.json").exists())
         self.assertFalse((state / "record.json").exists())
+
+    def _make_wrapper_env(
+        self,
+        *,
+        placement: str | None = None,
+        need_gnu_realpath: bool = False,
+    ) -> tuple[Path, Path, Path, dict[str, str]]:
+        """Build a synthetic evo2 host, checkout, and clean Slurm perf env for auxiliary sbatch wrappers."""
+        tmp = tempfile.TemporaryDirectory(prefix="evo2-aux-sbatch-test-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        host_root = make_synthetic_host(root / "host")
+        state_dir = root / "state"
+        state_dir.mkdir()
+        checkout = make_fake_checkout(root / "checkout", state_dir, placement=placement)
+        bindir = make_fake_bin(root / "bin")
+        if need_gnu_realpath:
+            chk = subprocess.run(["realpath", "-m", "--", "/"], capture_output=True)
+            if chk.returncode != 0:
+                rp = bindir / "realpath"
+                rp.write_text(
+                    f"#!{sys.executable}\n"
+                    "import os, sys\n"
+                    "args = [a for a in sys.argv[1:] if a not in ('-m', '--')]\n"
+                    "for a in args:\n"
+                    "    print(os.path.realpath(a))\n"
+                )
+                rp.chmod(0o755)
+        clean_prefixes = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(clean_prefixes)}
+        env.update(
+            {
+                "PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "HOME": str(root / "home"),
+                "PYTHONUSERBASE": site.getuserbase(),
+                "EVO2_HOST_ROOT": str(host_root),
+                "EVO2_ROOT": str(host_root),
+                "EVO2_SCRIPTS_DIR": str(checkout / "scripts" / "evo2"),
+                "EVO2_CHECKOUT": str(checkout),
+                "EVO2_PYTHON": sys.executable,
+                "EVO2_DISABLE_SQUEUE": "1",
+                "EVO2_SKIP_POST_VALIDATE": "1",
+                "PINNED_IDLE_SECONDS": "0",
+                "PINNED_RETRIES": "1",
+                "PINNED_WAIT": "0",
+                "TEST_STATE_DIR": str(state_dir),
+                "SLURM_JOB_ID": "4242",
+                "SLURM_JOB_PARTITION": "perf",
+                "SLURM_TIMELIMIT": "00:30:00",
+            }
+        )
+        return root, state_dir, checkout, env
+
+    def test_probe_sbatch_resolves_placement_from_profile_and_refuses_contradiction(self):
+        # Step p62.4: both probe.sbatch entry paths must read placement via evo2_resolve_placement,
+        # never hardcode PINNED_PLACEMENT=allocated, and refuse a contradicting ambient value.
+        stub_body = (
+            "import json, os, pathlib\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "(state / 'probe_env.json').write_text("
+            "json.dumps({'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT')}))\n"
+        )
+        for profile_placement, bad_ambient in (("allocated", "declared"), ("declared", "allocated")):
+            for mode in ("grid", "legacy"):
+                with self.subTest(profile_placement=profile_placement, mode=mode):
+                    root, state, checkout, env = self._make_wrapper_env(
+                        placement=profile_placement, need_gnu_realpath=(mode == "legacy")
+                    )
+                    (checkout / "benchmarks" / "probes").mkdir(parents=True, exist_ok=True)
+                    (checkout / "scripts" / "probe_t1c.py").write_text(stub_body)
+                    (checkout / "benchmarks" / "probes" / "T1c-team-contention.yaml").write_text(
+                        "schema: colmat-probe-grid/1\n"
+                        "schema_version: 1\n"
+                        "id: T1c-team-contention\n"
+                        "class: T1c\n"
+                        "probe: team-sync-contention\n"
+                        "idle_gate: skip\n"
+                        "producer:\n"
+                        "  status: wired\n"
+                        "  entrypoint: scripts/probe_t1c.py\n"
+                    )
+                    env["EVO2_PROBE_WORK_ROOT"] = str(root / "work" / "probes")
+                    if mode == "grid":
+                        argv = ["bash", str(PROBE_SBATCH), "T1c-team-contention"]
+                    else:
+                        argv = [
+                            "bash", str(PROBE_SBATCH),
+                            "scripts/probe_t1c.py",
+                            "benchmarks/probes/T1c-team-contention.yaml",
+                            str(root / "work" / "legacy-out"),
+                        ]
+
+                    res = subprocess.run(argv, cwd=checkout, env=env, text=True, capture_output=True)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertIn(
+                        f"evo2 placement: profile=evo2-zen5-16c-smt-off placement={profile_placement}",
+                        res.stdout,
+                    )
+                    got = json.loads((state / "probe_env.json").read_text())["PINNED_PLACEMENT"]
+                    self.assertEqual(got, profile_placement)
+                    if profile_placement == "allocated":
+                        self.assertNotEqual(got, "declared")
+
+                    (state / "probe_env.json").unlink()
+                    bad_env = {**env, "PINNED_PLACEMENT": bad_ambient}
+                    bad = subprocess.run(argv, cwd=checkout, env=bad_env, text=True, capture_output=True)
+                    self.assertEqual(bad.returncode, 2, bad.stderr)
+                    self.assertIn(f"PINNED_PLACEMENT={bad_ambient} is refused", bad.stderr)
+                    self.assertIn(f"declares placement: {profile_placement}", bad.stderr)
+                    self.assertFalse((state / "probe_env.json").exists())
+
+    def test_p100_sbatch_resolves_placement_from_profile_and_refuses_contradiction(self):
+        # Step p62.4: p100.sbatch must resolve placement from the profile (not hardcode declared),
+        # so against an `allocated` profile it never emits `declared` and refuses ambient `declared`.
+        _, state, checkout, env = self._make_wrapper_env(placement="allocated")
+        p100_dir = checkout / "scripts" / "p100"
+        p100_dir.mkdir(parents=True, exist_ok=True)
+        (p100_dir / "measure.py").write_text(
+            "import json, os, pathlib\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "(state / 'p100_env.json').write_text("
+            "json.dumps({'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT')}))\n"
+        )
+
+        res = subprocess.run(["bash", str(P100_SBATCH)], cwd=checkout, env=env, text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated", res.stdout)
+        got = json.loads((state / "p100_env.json").read_text())["PINNED_PLACEMENT"]
+        self.assertEqual(got, "allocated")
+        self.assertNotEqual(got, "declared")
+
+        (state / "p100_env.json").unlink()
+        bad = subprocess.run(
+            ["bash", str(P100_SBATCH)],
+            cwd=checkout,
+            env={**env, "PINNED_PLACEMENT": "declared"},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(bad.returncode, 2, bad.stderr)
+        self.assertIn("PINNED_PLACEMENT=declared is refused", bad.stderr)
+        self.assertIn("declares placement: allocated", bad.stderr)
+        self.assertFalse((state / "p100_env.json").exists())
+
+    def test_svd_thin_271_sbatch_resolves_placement_from_profile_and_refuses_contradiction(self):
+        # Step p62.4: svd_thin_271.sbatch must resolve placement from the profile (not hardcode
+        # declared), so against an `allocated` profile it never emits `declared` and refuses ambient `declared`.
+        _, state, checkout, env = self._make_wrapper_env(placement="allocated")
+        env["SVD271_HARNESS_DIR"] = str(checkout)
+        (checkout / "scripts" / "svd_thin_271.py").write_text(
+            "import json, os, pathlib\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "(state / 'svd_env.json').write_text("
+            "json.dumps({'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT')}))\n"
+        )
+
+        res = subprocess.run(
+            ["bash", str(SVD_THIN_271_SBATCH), "cell", "A-f64-n32-1t"],
+            cwd=checkout,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated", res.stdout)
+        got = json.loads((state / "svd_env.json").read_text())["PINNED_PLACEMENT"]
+        self.assertEqual(got, "allocated")
+        self.assertNotEqual(got, "declared")
+
+        (state / "svd_env.json").unlink()
+        bad = subprocess.run(
+            ["bash", str(SVD_THIN_271_SBATCH), "cell", "A-f64-n32-1t"],
+            cwd=checkout,
+            env={**env, "PINNED_PLACEMENT": "declared"},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(bad.returncode, 2, bad.stderr)
+        self.assertIn("PINNED_PLACEMENT=declared is refused", bad.stderr)
+        self.assertIn("declares placement: allocated", bad.stderr)
+        self.assertFalse((state / "svd_env.json").exists())
 
     def test_bench_cli_time_validation(self):
         for bad_time in ("not-a-duration", "UNLIMITED", "0"):

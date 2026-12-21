@@ -108,7 +108,7 @@ evo2_run_probe_job() {
     [[ -r "$probe_script" ]] || evo2_die "probe script not found: $probe_script"
     [[ -r "$grid_yaml" ]] || evo2_die "probe grid YAML not found: $grid_yaml"
 
-    export PINNED_PLACEMENT=allocated
+    evo2_resolve_placement "$checkout" "$profile" "$python_bin"
     export PINNED_RETRIES=${PINNED_RETRIES:-3}
     export PINNED_WAIT=${PINNED_WAIT:-30}
     export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-${EVO2_EVIDENCE_ROOT:-$checkout/failed-evidence}/$SLURM_JOB_ID}"
@@ -377,7 +377,6 @@ evo2_probe_run() {
     local profile allocated_cpus
     profile=$(evo2_detect_profile "$host_root")
     allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
-    export PINNED_PLACEMENT=allocated
 
     # 2. Resolve checkout directory.
     local checkout=""
@@ -392,6 +391,7 @@ evo2_probe_run() {
     fi
     checkout=$(cd "$checkout" 2>/dev/null && pwd -P) || evo2_die "cannot resolve checkout path: $checkout"
     cd "$checkout" || evo2_die "cannot cd to checkout: $checkout"
+    evo2_resolve_placement "$checkout" "$profile" "$python_bin"
 
     # 3. Resolve declared grid YAML (accept grid ID or path).
     local grid_arg=${pos[0]}
