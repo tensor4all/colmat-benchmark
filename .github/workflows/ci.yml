@@ -160,6 +160,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: The harness compiles against the committed lock
         run: cargo check -p fbench --locked
+      - name: The collaborator collector compiles against the committed lock
+        run: cargo check -p colmat-probe --locked
       - name: The harness tests compile and pass (registry arm)
         # `--bins` would skip `fbench/tests/`, which is where the parent/child kill contract is
         # tested; the registry arm builds both the binary and its integration tests.

@@ -27,6 +27,7 @@ measured at colmat's own API, with upstream `faer` as the baseline row. It has t
 | Provenance | [`docs/provenance.md`](docs/provenance.md) |
 | colmat-next's LLT and LU drivers against colmat-rs, one thread (standalone, not a suite) | [`driver-bench/README.md`](driver-bench/README.md) (tensor4all/colmat-next-rs#83) |
 | Stage 1 tuning harness: per-primitive candidate sweep (`f64` GEMM, not a publication suite) | [`docs/tuning-harness.md`](docs/tuning-harness.md) (`benchmarks/tuning/gemm-f64.yaml`, `scripts/tune_sweep.py`, `scripts/tune_analyze.py`; #152) |
+| Collaborator one-command probe collection on Linux hosts (`colmat-probe collect`, bundle import/replay) | [`docs/collect.md`](docs/collect.md) (#274) |
 
 It is not colmat's per-PR gate, not tlinalg/tenferro marshalling (their own benchmarks' rows), and
 not upstream's website bench page. No API change to `colmat` follows from it.

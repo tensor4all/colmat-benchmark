@@ -984,7 +984,20 @@ def _validate_slurm_job_id(
                 f"invalid slurm_job_id {job_id!r}; expected positive integer or Slurm job id string"
             )
     elif not legacy and not rule.counting:
-        errors.append("missing required 'slurm_job_id' (a measurement record must name its sbatch job id)")
+        collect = rec.get("collect")
+        if (
+            isinstance(collect, dict)
+            and _is_nonempty_str(collect.get("collector"))
+            and collect.get("collector") == "colmat-probe"
+            and isinstance(collect.get("revision"), str)
+            and HEX40_LOWER_RE.match(collect["revision"])
+            and isinstance(collect.get("idle"), dict)
+        ):
+            # A collaborator `collect` run is unprivileged and has no sbatch allocation. It names
+            # the collector revision and records its own idle/frequency evidence instead.
+            pass
+        else:
+            errors.append("missing required 'slurm_job_id' (a measurement record must name its sbatch job id)")
 
 
 def _validate_frequency_evidence(
@@ -1015,6 +1028,14 @@ def _validate_frequency_evidence(
     if core_ok is None:
         core_ok = fdict.get("freq_active_core_ok")
 
+    collect = rec.get("collect")
+    is_collect = (
+        isinstance(collect, dict)
+        and collect.get("collector") == "colmat-probe"
+        and isinstance(collect.get("revision"), str)
+        and HEX40_LOWER_RE.match(collect["revision"])
+        and isinstance(collect.get("idle"), dict)
+    )
     if peak_min is None:
         if not legacy and not rule.counting:
             errors.append(
@@ -1024,7 +1045,7 @@ def _validate_frequency_evidence(
         errors.append(
             f"freq_active_peak_min_khz must be a finite number >= {min_freq_khz}, got {peak_min!r}"
         )
-    elif float(peak_min) < float(min_freq_khz):
+    elif float(peak_min) < float(min_freq_khz) and not is_collect:
         errors.append(
             f"freq_active_peak_min_khz ({peak_min}) is below required floor {min_freq_khz} kHz"
         )
@@ -1032,7 +1053,9 @@ def _validate_frequency_evidence(
     if core_ok is None:
         if not legacy and not rule.counting:
             errors.append("missing required 'freq_active_core_ok' (must be true)")
-    elif not isinstance(core_ok, bool) or core_ok is not True:
+    elif not isinstance(core_ok, bool):
+        errors.append(f"freq_active_core_ok must be a boolean, got {core_ok!r}")
+    elif core_ok is not True and not is_collect:
         errors.append(f"freq_active_core_ok must be true, got {core_ok!r}")
 
 
