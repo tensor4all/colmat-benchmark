@@ -454,6 +454,46 @@ def _check_external_probe_inputs(bin_name: str, root: pathlib.Path) -> str:
     return pin_rev
 
 
+def _cargo_build_binary(cmd: list[str], env: dict[str, str], bin_name: str) -> pathlib.Path:
+    """Run `cargo build` and return the executable path Cargo reports for `bin_name`.
+
+    The compiler-artifact message carries the executable of this build, so the path honors
+    CARGO_TARGET_DIR and CARGO_BUILD_TARGET instead of guessing `target/<profile>/`.
+    """
+    cmd = [*cmd, "--message-format=json-render-diagnostics"]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ProbeRunnerError(
+            f"cargo build for {bin_name} failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
+        )
+    if proc.stderr.strip():
+        sys.stderr.write(proc.stderr)
+    executable: pathlib.Path | None = None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        target = msg.get("target") or {}
+        if target.get("name") != bin_name or "bin" not in (target.get("kind") or []):
+            continue
+        exe = msg.get("executable")
+        if exe:
+            executable = pathlib.Path(exe).resolve()
+    if executable is None:
+        raise ProbeRunnerError(
+            f"cargo build for {bin_name} succeeded but reported no executable artifact"
+        )
+    if not executable.is_file():
+        raise ProbeRunnerError(f"cargo build reported {executable}, which does not exist")
+    return executable
+
+
 def _build_external_probe(
     bin_name: str,
     workspace_dir: str,
@@ -471,7 +511,7 @@ def _build_external_probe(
     ws = root / workspace_dir
     lock = ws / "Cargo.lock"
     revisions = revisions_for(lock, pin_rev)
-    if binary_override:
+    if binary_override is not None:
         bin_path = pathlib.Path(binary_override).resolve()
         if not bin_path.is_file():
             raise ProbeRunnerError(f"--binary {bin_path} does not exist or is not a file")
@@ -508,12 +548,7 @@ def _build_external_probe(
     if target_cpu:
         existing = env.get("RUSTFLAGS", "").strip()
         env["RUSTFLAGS"] = f"{existing} -C target-cpu={target_cpu}".strip()
-    subprocess.run(cmd, check=True, env=env)
-    sub_dir = "release" if build_profile == "release" else "debug"
-    target_root = pathlib.Path(env.get("CARGO_TARGET_DIR") or (ws / "target"))
-    bin_path = (target_root / sub_dir / bin_name).resolve()
-    if not bin_path.is_file():
-        raise ProbeRunnerError(f"cargo build succeeded but {bin_path} does not exist")
+    bin_path = _cargo_build_binary(cmd, env, bin_name)
     return {
         "path": str(bin_path),
         "sha256": tune_sweep.sha256_file(bin_path),
@@ -540,7 +575,12 @@ def build_probe_binary(
     """Resolve or build `fbench` binary `bin_name` (or an external probe workspace) and return
     its provenance metadata."""
     _check_no_native_env(target_cpu)
-    _reject_external_probe_binary(bin_name, binary_override)
+    _reject_external_probe_binary(
+        bin_name,
+        binary_override,
+        colmat_checkout=colmat_checkout,
+        colmat_rev=colmat_rev_override,
+    )
     if bin_name in NEXT_PROBE_BINS:
         return _build_external_probe(
             bin_name,
@@ -571,7 +611,7 @@ def build_probe_binary(
         )
     pin_rev = tune_sweep.read_pin_rev(root / "pins" / "colmat.rev")
 
-    if binary_override:
+    if binary_override is not None:
         bin_path = pathlib.Path(binary_override).resolve()
         if not bin_path.is_file():
             raise ProbeRunnerError(f"--binary {bin_path} does not exist or is not a file")
@@ -658,12 +698,7 @@ def build_probe_binary(
     if target_cpu:
         existing = env.get("RUSTFLAGS", "").strip()
         env["RUSTFLAGS"] = f"{existing} -C target-cpu={target_cpu}".strip()
-    subprocess.run(cmd, check=True, env=env)
-    sub_dir = "release" if build_profile == "release" else "debug"
-    target_root = pathlib.Path(env.get("CARGO_TARGET_DIR") or (root / "target"))
-    bin_path = (target_root / sub_dir / bin_name).resolve()
-    if not bin_path.is_file():
-        raise ProbeRunnerError(f"cargo build succeeded but {bin_path} does not exist")
+    bin_path = _cargo_build_binary(cmd, env, bin_name)
     return {
         "path": str(bin_path),
         "sha256": tune_sweep.sha256_file(bin_path),
@@ -1182,21 +1217,39 @@ def _write_manifest(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _reject_external_probe_binary(bin_name: str | None, binary: str | None) -> None:
-    if not binary or bin_name not in EXTERNAL_PROBE_WORKSPACES:
+def _reject_external_probe_binary(
+    bin_name: str | None,
+    binary: str | None,
+    *,
+    colmat_checkout: str | None = None,
+    colmat_rev: str | None = None,
+) -> None:
+    if bin_name not in EXTERNAL_PROBE_WORKSPACES:
         return
     workspace_dir, _package = EXTERNAL_PROBE_WORKSPACES[bin_name]
-    raise ProbeRunnerError(
-        f"{bin_name}: --binary is refused for the standalone probe workspace {workspace_dir!r}: its "
-        "colmat revision is read from pins/colmat.rev and the workspace Cargo.lock, not from the "
-        "supplied executable, so records would be attributed to a commit the binary was not built "
-        "from. Build from the workspace instead (omit --binary)."
-    )
+    if binary is not None:
+        raise ProbeRunnerError(
+            f"{bin_name}: --binary is refused for the standalone probe workspace {workspace_dir!r}: its "
+            "colmat revision is read from pins/colmat.rev and the workspace Cargo.lock, not from the "
+            "supplied executable, so records would be attributed to a commit the binary was not built "
+            "from. Build from the workspace instead (omit --binary)."
+        )
+    if colmat_checkout is not None or colmat_rev is not None:
+        raise ProbeRunnerError(
+            f"{bin_name}: --colmat-rev and --colmat-checkout are refused for the standalone probe "
+            f"workspace {workspace_dir!r}: its colmat revision is read from pins/colmat.rev and the "
+            "workspace Cargo.lock, not from a flag. Build from the workspace instead (omit both)."
+        )
 
 
 def _require_binary_identity(args: argparse.Namespace, bin_name: str | None = None) -> None:
-    _reject_external_probe_binary(bin_name, args.binary)
-    if args.binary and not args.colmat_rev and not args.colmat_checkout:
+    _reject_external_probe_binary(
+        bin_name,
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
+    if args.binary is not None and not args.colmat_rev and not args.colmat_checkout:
         raise ProbeRunnerError(
             "--binary needs --colmat-rev <40-hex> (or --colmat-checkout): the colmat revision a prebuilt "
             "binary was linked against is not assumed from pins/colmat.rev"
@@ -1432,7 +1485,12 @@ def run_counting_probe_f1(argv: list[str] | None = None, *, root: pathlib.Path =
     if grid["class"] != "F1":
         raise ProbeRunnerError(f"probe_f1 expects class 'F1', got {grid['class']!r}")
     filters = _parse_filters(args)
-    _reject_external_probe_binary("probe_f1", args.binary)
+    _reject_external_probe_binary(
+        "probe_f1",
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
     if not args.dry_run:
         _check_external_probe_inputs("probe_f1", root)
         _require_binary_identity(args, "probe_f1")
@@ -1621,7 +1679,12 @@ def run_counting_probe_s1(argv: list[str] | None = None, *, root: pathlib.Path =
     if grid["class"] != "S1":
         raise ProbeRunnerError(f"probe_s1 expects class 'S1', got {grid['class']!r}")
     filters = _parse_filters(args)
-    _reject_external_probe_binary("probe_s1", args.binary)
+    _reject_external_probe_binary(
+        "probe_s1",
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
     if not args.dry_run:
         _check_external_probe_inputs("probe_s1", root)
         _require_binary_identity(args, "probe_s1")
@@ -1992,7 +2055,12 @@ def run_timing_probe(
         raise ProbeRunnerError(f"{bin_name} expects class {expected_class!r}, got {grid['class']!r}")
 
     filters = _parse_filters(args)
-    _reject_external_probe_binary(bin_name, args.binary)
+    _reject_external_probe_binary(
+        bin_name,
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
     if not args.dry_run:
         _check_external_probe_inputs(bin_name, root)
         _require_binary_identity(args, bin_name)

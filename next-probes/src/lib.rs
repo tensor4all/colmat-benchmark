@@ -110,6 +110,15 @@ pub fn parse_candidates(spec: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// Absolute difference that propagates a non-finite operand as `+inf`.
+///
+/// A `d > worst` residual reduction is false for NaN, so an all-NaN result would otherwise
+/// pass with zero residual. Use this difference before reducing so non-finite output fails.
+pub fn finite_abs_diff(got: f64, want: f64) -> f64 {
+    let d = (got - want).abs();
+    if d.is_finite() { d } else { f64::INFINITY }
+}
+
 /// Escape a string for a JSON string literal.
 pub fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -293,5 +302,24 @@ pub fn write_row(path: Option<&str>, line: &str) -> Result<(), String> {
             println!("{line}");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_finite_difference_is_not_a_zero_residual() {
+        let mut worst = 0.0f64;
+        for (got, want) in [(f64::NAN, 1.0), (f64::INFINITY, 1.0), (1.0, 1.0)] {
+            let d = finite_abs_diff(got, want);
+            if d > worst {
+                worst = d;
+            }
+        }
+        assert!(!worst.is_finite());
+        assert!(!(worst <= 1.0e-10));
+        assert_eq!(finite_abs_diff(1.0, f64::NAN), f64::INFINITY);
     }
 }

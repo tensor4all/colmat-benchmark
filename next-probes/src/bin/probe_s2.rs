@@ -10,8 +10,8 @@ use colmat_primitives::matmul::{matmul_scratch, matmul_with_scratch};
 use colmat_primitives::tuning::{ENV_FORCE_KERNEL, HostCaps, TuningConfig, with_config};
 use dyn_stack::{MemBuffer, MemStack};
 use next_probes::{
-    TimingArgs, detect_isa, json_str, measure_samples, parse_candidates, parse_cells_file,
-    parse_timing_args, truncate_out, write_affinity_file, write_row,
+    TimingArgs, detect_isa, finite_abs_diff, json_str, measure_samples, parse_candidates,
+    parse_cells_file, parse_timing_args, truncate_out, write_affinity_file, write_row,
 };
 use std::hint::black_box;
 use std::path::Path;
@@ -149,7 +149,7 @@ fn measure_one(
     for j in 0..n {
         for i in 0..m {
             let off = (i as isize * c_rs + j as isize * c_cs) as usize;
-            let d = (c[off] - c_ref[i + j * m]).abs();
+            let d = finite_abs_diff(c[off], c_ref[i + j * m]);
             if d > worst {
                 worst = d;
             }

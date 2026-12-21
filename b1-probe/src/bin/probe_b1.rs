@@ -110,6 +110,11 @@ fn write_affinity_file(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to write affinity file {}: {e}", path.display()))
 }
 
+fn finite_abs_diff(got: f64, want: f64) -> f64 {
+    let d = (got - want).abs();
+    if d.is_finite() { d } else { f64::INFINITY }
+}
+
 fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -343,7 +348,7 @@ fn main() -> ExitCode {
             );
             let mut worst = 0.0f64;
             for (got, want) in c.iter().zip(c_ref.iter()) {
-                let d = (got - want).abs();
+                let d = finite_abs_diff(*got, *want);
                 if d > worst {
                     worst = d;
                 }
@@ -375,4 +380,22 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_finite_difference_is_not_a_zero_residual() {
+        let mut worst = 0.0f64;
+        for (got, want) in [(f64::NAN, 1.0), (1.0, 1.0)] {
+            let d = finite_abs_diff(got, want);
+            if d > worst {
+                worst = d;
+            }
+        }
+        assert!(!worst.is_finite());
+        assert!(!(worst <= 1.0e-10));
+    }
 }

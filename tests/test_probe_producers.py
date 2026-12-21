@@ -85,6 +85,8 @@ def _clean_env(**extra: str) -> dict[str, str]:
     }
     env.pop("RUSTFLAGS", None)
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    env.pop("CARGO_TARGET_DIR", None)
+    env.pop("CARGO_BUILD_TARGET", None)
     env.update(extra)
     return env
 
@@ -303,6 +305,30 @@ class TestWiredProbeProducers(unittest.TestCase):
                 finally:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
+    def _write_fake_cargo(self, cargo_bin: pathlib.Path, stub: pathlib.Path) -> None:
+        cargo_bin.mkdir()
+        fake_cargo = cargo_bin / "cargo"
+        fake_cargo.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, os, pathlib, shutil, sys\n"
+            "args = sys.argv[1:]\n"
+            "manifest = pathlib.Path(args[args.index('--manifest-path') + 1])\n"
+            "bin_name = args[args.index('--bin') + 1]\n"
+            "profile = 'release' if '--release' in args else 'debug'\n"
+            "target_root = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or (manifest.parent / 'target'))\n"
+            "triple = os.environ.get('CARGO_BUILD_TARGET')\n"
+            "dest_dir = (target_root / triple / profile) if triple else (target_root / profile)\n"
+            "dest_dir.mkdir(parents=True, exist_ok=True)\n"
+            "dest = dest_dir / bin_name\n"
+            f"shutil.copy2({str(stub)!r}, dest)\n"
+            "dest.chmod(0o755)\n"
+            "print(json.dumps({'reason': 'compiler-artifact',\n"
+            "                  'target': {'name': bin_name, 'kind': ['bin']},\n"
+            "                  'executable': str(dest)}))\n",
+            encoding="utf-8",
+        )
+        fake_cargo.chmod(0o755)
+
     def _run_counting_producer(self, script: str, stub_source: str, extra_args: list[str]) -> tuple[int, dict, list[dict]]:
         with tempfile.TemporaryDirectory(prefix="probe-counting-") as td:
             root = pathlib.Path(td)
@@ -311,26 +337,12 @@ class TestWiredProbeProducers(unittest.TestCase):
             stub.write_text("#!" + sys.executable + "\n" + stub_source, encoding="utf-8")
             stub.chmod(0o755)
             # Standalone-workspace producers refuse --binary, so drive the normal cargo build path
-            # with a fake cargo that installs the stub at the workspace target binary path.
+            # with a fake cargo that installs the stub under the fixture-owned target dir and
+            # reports that executable as a compiler-artifact message.
             cargo_bin = root / "bin"
-            cargo_bin.mkdir()
-            fake_cargo = cargo_bin / "cargo"
-            fake_cargo.write_text(
-                "#!" + sys.executable + "\n"
-                "import pathlib, shutil, sys\n"
-                "args = sys.argv[1:]\n"
-                "manifest = pathlib.Path(args[args.index('--manifest-path') + 1])\n"
-                "bin_name = args[args.index('--bin') + 1]\n"
-                "profile = 'release' if '--release' in args else 'debug'\n"
-                "dest_dir = manifest.parent / 'target' / profile\n"
-                "dest_dir.mkdir(parents=True, exist_ok=True)\n"
-                "dest = dest_dir / bin_name\n"
-                f"shutil.copy2({str(stub)!r}, dest)\n"
-                "dest.chmod(0o755)\n",
-                encoding="utf-8",
-            )
-            fake_cargo.chmod(0o755)
+            self._write_fake_cargo(cargo_bin, stub)
             out = root / "out"
+            target_dir = root / "cargo-target"
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -339,7 +351,10 @@ class TestWiredProbeProducers(unittest.TestCase):
                     *extra_args,
                 ],
                 cwd=str(checkout),
-                env=_clean_env(PATH=str(cargo_bin) + os.pathsep + os.environ.get("PATH", "")),
+                env=_clean_env(
+                    PATH=str(cargo_bin) + os.pathsep + os.environ.get("PATH", ""),
+                    CARGO_TARGET_DIR=str(target_dir),
+                ),
                 capture_output=True,
                 text=True,
             )
@@ -351,6 +366,111 @@ class TestWiredProbeProducers(unittest.TestCase):
                 if line.strip()
             ]
             return proc.returncode, manifest, records
+
+    def test_cargo_executable_path_comes_from_cargo_report_not_guessed_profile_dir(self):
+        # With CARGO_BUILD_TARGET set, Cargo writes under target/<triple>/<profile>/; a stale
+        # binary parked at the guessed target/<profile>/ path must not be picked up.
+        with tempfile.TemporaryDirectory(prefix="probe-cargo-target-") as td:
+            root = pathlib.Path(td)
+            checkout = make_fake_checkout(root / "checkout", with_git=True)
+            stub = root / "fake_probe_f1"
+            stub.write_text("#!" + sys.executable + "\n" + FAKE_PROBE_F1, encoding="utf-8")
+            stub.chmod(0o755)
+            cargo_bin = root / "bin"
+            self._write_fake_cargo(cargo_bin, stub)
+            target_dir = root / "cargo-target"
+            guessed = target_dir / "release" / "probe_f1"
+            guessed.parent.mkdir(parents=True, exist_ok=True)
+            guessed.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            guessed.chmod(0o755)
+            out = root / "out"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "probe_f1.py"),
+                    "--out", str(out),
+                    "--dtypes", "f64",
+                    "--shapes", "16x16",
+                ],
+                cwd=str(checkout),
+                env=_clean_env(
+                    PATH=str(cargo_bin) + os.pathsep + os.environ.get("PATH", ""),
+                    CARGO_TARGET_DIR=str(target_dir),
+                    CARGO_BUILD_TARGET="x86_64-unknown-linux-gnu",
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            actual = (target_dir / "x86_64-unknown-linux-gnu" / "release" / "probe_f1").resolve()
+            self.assertEqual(pathlib.Path(manifest["binary"]["path"]), actual)
+            self.assertNotEqual(pathlib.Path(manifest["binary"]["path"]), guessed.resolve())
+            self.assertEqual(manifest["binary"]["sha256"], probe_runner.tune_sweep.sha256_file(actual))
+
+    def test_new_producers_refuse_colmat_flags_without_binary(self):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+            for flag in ("--colmat-rev", "--colmat-checkout"):
+                for dry_run in (False, True):
+                    with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
+                        prefix="probe-colmat-flag-"
+                    ) as td:
+                        tmp = pathlib.Path(td)
+                        identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                        out = tmp / "out"
+                        argv = [
+                            sys.executable,
+                            str(self.checkout / "scripts" / script),
+                            flag, identity,
+                            "--out", str(out),
+                        ]
+                        if dry_run:
+                            argv.append("--dry-run")
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(self.checkout),
+                            env=_clean_env(),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("ERROR:", proc.stderr)
+                        self.assertIn("--colmat-rev", proc.stderr)
+                        self.assertIn("--colmat-checkout", proc.stderr)
+                        self.assertFalse(out.exists())
+
+    def test_new_producers_refuse_empty_binary_for_external_workspaces(self):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+            for flag in ("--colmat-rev", "--colmat-checkout"):
+                for dry_run in (False, True):
+                    with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
+                        prefix="probe-empty-binary-"
+                    ) as td:
+                        tmp = pathlib.Path(td)
+                        identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                        out = tmp / "out"
+                        argv = [
+                            sys.executable,
+                            str(self.checkout / "scripts" / script),
+                            "--binary", "",
+                            flag, identity,
+                            "--out", str(out),
+                        ]
+                        if dry_run:
+                            argv.append("--dry-run")
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(self.checkout),
+                            env=_clean_env(),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("ERROR:", proc.stderr)
+                        self.assertIn("--binary is refused", proc.stderr)
+                        self.assertFalse(out.exists())
 
     def test_new_producers_refuse_binary_for_external_workspaces(self):
         for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
