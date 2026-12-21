@@ -382,11 +382,15 @@ def _validate_manifest(
             if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
                 errors.append(f"manifest: self_check.cells[{i}].{key} must be a finite number")
     comparisons = self_check.get("comparisons")
-    if comparisons is not None:
-        if not isinstance(comparisons, int) or isinstance(comparisons, bool) or comparisons < 0:
-            errors.append("manifest: self_check.comparisons must be a non-negative integer")
-        elif comparisons == 0 and quiet is True:
+    if not isinstance(comparisons, int) or isinstance(comparisons, bool) or comparisons < 0:
+        errors.append("manifest: self_check.comparisons must be a non-negative integer")
+    else:
+        if comparisons == 0 and quiet is True:
             errors.append("manifest: self_check.quiet=true with zero start/end comparisons")
+        if isinstance(cells, list) and comparisons != len(cells):
+            errors.append(
+                f"manifest: self_check.comparisons={comparisons} disagrees with {len(cells)} cell(s)"
+            )
     if isinstance(quiet, bool) and isinstance(flagged, list) and quiet != (len(flagged) == 0):
         errors.append(
             f"manifest: self_check.quiet={quiet!r} disagrees with flagged={len(flagged)}"

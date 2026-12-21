@@ -84,7 +84,7 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             self.assertNotIn("/Users/", body.decode("utf-8", errors="ignore"))
         bundle = json.loads(files["bundle.json"])
         self.assertNotIn('"hostname":', json.dumps(bundle))
-        # A leak in bundle metadata is rejected even though the content digest does not cover it.
+        # A leak in bundle metadata is rejected (even if the digest is also stale).
         leaky = dict(files)
         b = json.loads(leaky["bundle.json"])
         b["host"]["hostname"] = "secret-host"
@@ -249,6 +249,12 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         b_zero["self_check"]["comparisons"] = 0
         b_zero["self_check"]["quiet"] = True
         cases.append(("zero-comparisons-quiet", b_zero, "zero start/end comparisons"))
+        b_missing_cmp = json.loads(files["bundle.json"])
+        del b_missing_cmp["self_check"]["comparisons"]
+        cases.append(("missing-comparisons", b_missing_cmp, "self_check.comparisons"))
+        b_cmp_cells = json.loads(files["bundle.json"])
+        b_cmp_cells["self_check"]["comparisons"] = 1
+        cases.append(("comparisons-cells-mismatch", b_cmp_cells, "self_check.comparisons=1"))
         for label, bundle, needle in cases:
             with self.subTest(label=label):
                 tampered = dict(files)
@@ -274,6 +280,19 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             proc = _run_cli("validate", str(p))
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("privacy", proc.stderr)
+        # The current user name in any member must be rejected too.
+        username = probe_import.getpass.getuser()
+        if len(username) >= 3:
+            user_grid = dict(files)
+            user_grid[grid_name] = user_grid[grid_name] + f"# owner {username}\n".encode()
+            b_user = json.loads(user_grid["bundle.json"])
+            _set_bundle_json(user_grid, b_user)
+            with tempfile.TemporaryDirectory() as td:
+                p = pathlib.Path(td) / "user-leak.tar.zst"
+                _write_bundle(p, user_grid)
+                proc = _run_cli("validate", str(p))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("user name", proc.stderr)
         # A credential in a record member must be rejected too.
         cred = dict(files)
         recs = [json.loads(l) for l in cred["records.jsonl"].decode().splitlines() if l.strip()]
