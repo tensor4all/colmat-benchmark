@@ -420,6 +420,40 @@ def _lock_git_rev(lock_path: pathlib.Path, package: str) -> str:
     raise ProbeRunnerError(f"{lock_path}: no git revision for {package!r}")
 
 
+EXTERNAL_PROBE_WORKSPACES = {
+    **{name: ("next-probes", "colmat-core") for name in NEXT_PROBE_BINS},
+    **{name: ("b1-probe", "t4a-private-gemm-x86") for name in B1_PROBE_BINS},
+}
+
+
+def _check_external_probe_inputs(bin_name: str, root: pathlib.Path) -> str:
+    """Fail loudly and early when an external probe workspace or its pin is missing."""
+    spec = EXTERNAL_PROBE_WORKSPACES.get(bin_name)
+    if spec is None:
+        return ""
+    workspace_dir, package = spec
+    pin_path = root / "pins" / "colmat.rev"
+    if not pin_path.is_file():
+        raise ProbeRunnerError(
+            f"{bin_name}: missing pin file {pin_path}; external probe workspace "
+            f"{workspace_dir!r} needs pins/colmat.rev"
+        )
+    try:
+        pin_rev = tune_sweep.read_pin_rev(pin_path)
+    except (OSError, tune_sweep.GridError) as exc:
+        raise ProbeRunnerError(f"{bin_name}: cannot read pin file {pin_path}: {exc}") from exc
+    ws = root / workspace_dir
+    if not ws.is_dir():
+        raise ProbeRunnerError(
+            f"{bin_name}: missing probe checkout {ws}; external probe workspace {workspace_dir!r} is required"
+        )
+    lock = ws / "Cargo.lock"
+    if not lock.is_file():
+        raise ProbeRunnerError(f"{bin_name}: probe checkout {ws} has no Cargo.lock")
+    _lock_git_rev(lock, package)
+    return pin_rev
+
+
 def _build_external_probe(
     bin_name: str,
     workspace_dir: str,
@@ -433,7 +467,7 @@ def _build_external_probe(
 ) -> dict[str, Any]:
     """Resolve or build a binary of an external standalone probe workspace."""
     _check_no_native_env(target_cpu)
-    pin_rev = tune_sweep.read_pin_rev(root / "pins" / "colmat.rev")
+    pin_rev = _check_external_probe_inputs(bin_name, root)
     ws = root / workspace_dir
     lock = ws / "Cargo.lock"
     revisions = revisions_for(lock, pin_rev)
@@ -1384,6 +1418,8 @@ def run_counting_probe_f1(argv: list[str] | None = None, *, root: pathlib.Path =
     if grid["class"] != "F1":
         raise ProbeRunnerError(f"probe_f1 expects class 'F1', got {grid['class']!r}")
     filters = _parse_filters(args)
+    if not args.dry_run:
+        _check_external_probe_inputs("probe_f1", root)
     plan = probe_grid.plan_probe_run(grid, target_cpu=args.target_cpu, root=root, **filters)
     if args.dry_run:
         _print_dry_run(plan, grid_path)
@@ -1570,6 +1606,8 @@ def run_counting_probe_s1(argv: list[str] | None = None, *, root: pathlib.Path =
     if grid["class"] != "S1":
         raise ProbeRunnerError(f"probe_s1 expects class 'S1', got {grid['class']!r}")
     filters = _parse_filters(args)
+    if not args.dry_run:
+        _check_external_probe_inputs("probe_s1", root)
     plan = probe_grid.plan_probe_run(grid, target_cpu=args.target_cpu, root=root, **filters)
     if args.dry_run:
         _print_dry_run(plan, grid_path)
@@ -1938,6 +1976,8 @@ def run_timing_probe(
         raise ProbeRunnerError(f"{bin_name} expects class {expected_class!r}, got {grid['class']!r}")
 
     filters = _parse_filters(args)
+    if not args.dry_run:
+        _check_external_probe_inputs(bin_name, root)
     plan = probe_grid.plan_probe_run(
         grid,
         profile_name=args.profile,
