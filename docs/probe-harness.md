@@ -234,8 +234,9 @@ python3 scripts/probe_grid.py check-records \
 (`collector: colmat-probe`, a 40-char collector revision, the set name and the idle evidence)
 instead of a Slurm job id: a collaborator host has no sbatch allocation, and the run is
 unprivileged. `probe_record.validate_probe_record` therefore accepts the collect provenance in
-place of `slurm_job_id`, and accepts a recorded below-floor frequency (keeping
-`freq_active_core_ok` truthful) for collect records; the frequency floor still fails closed for
-Slurm/native records. `scripts/probe_import.py` validates the bundle digest, privacy, every
+place of `slurm_job_id` only when the importer declares collect mode, rejects mixed
+collect/Slurm provenance, and accepts a recorded below-floor frequency (keeping
+`freq_active_core_ok` truthful) only for those collect-mode records; the frequency floor still
+fails closed for Slurm/native records. `scripts/probe_import.py` validates the bundle digest, privacy, every
 record and its bundle grid, and provides offline replay, import, holdout and candidate-table
 subcommands.

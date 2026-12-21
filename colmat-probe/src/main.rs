@@ -10,7 +10,7 @@ mod measure;
 mod probes;
 
 use host::HostInfo;
-use measure::{Context, RepConfig, SetOutput, SkippedCell};
+use measure::{current_affinity, pin_current, Context, RepConfig, SetOutput, SkippedCell};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -121,9 +121,29 @@ fn utc_date() -> String {
     format!("{y:04}{m:02}{d:02}")
 }
 
-fn load_set_file(path: &Path) -> Result<SetOutput, String> {
+fn execution_identity(ctx: &Context) -> Value {
+    json!({
+        "collector": "colmat-probe",
+        "version": ctx.collector_version,
+        "harness_rev": ctx.harness_rev,
+        "colmat_rev": ctx.colmat_rev,
+        "binary_sha256": ctx.binary_sha256,
+        "host_class": ctx.host.host_class,
+    })
+}
+
+fn load_set_file(path: &Path, expected_identity: &Value) -> Result<SetOutput, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let identity = v
+        .get("execution_identity")
+        .ok_or_else(|| format!("{}: checkpoint has no execution_identity; refusing unverified resume", path.display()))?;
+    if identity != expected_identity {
+        return Err(format!(
+            "{}: resume execution identity mismatch: checkpoint={identity}, current={expected_identity}",
+            path.display()
+        ));
+    }
     let mut out = SetOutput::default();
     if let Some(recs) = v.get("records").and_then(|r| r.as_array()) {
         out.records = recs.clone();
@@ -146,13 +166,18 @@ fn load_set_file(path: &Path) -> Result<SetOutput, String> {
     Ok(out)
 }
 
-fn save_set_file(path: &Path, out: &SetOutput) -> Result<(), String> {
+fn save_set_file(path: &Path, out: &SetOutput, identity: &Value) -> Result<(), String> {
     let skipped: Vec<Value> = out
         .skipped
         .iter()
         .map(|s| json!({"set": s.set, "class": s.class, "cell": s.cell, "reason": s.reason}))
         .collect();
-    let v = json!({"records": out.records, "grids": out.grids, "skipped": skipped});
+    let v = json!({
+        "execution_identity": identity,
+        "records": out.records,
+        "grids": out.grids,
+        "skipped": skipped,
+    });
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
@@ -160,20 +185,42 @@ fn save_set_file(path: &Path, out: &SetOutput) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-fn load_state(out: &Path) -> Vec<String> {
+fn load_state(out: &Path, expected_identity: &Value) -> Result<Vec<String>, String> {
     let p = out.join("state.json");
-    if let Ok(text) = fs::read_to_string(&p) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if let Some(arr) = v.get("completed_sets").and_then(|a| a.as_array()) {
-                return arr.iter().filter_map(|x| x.as_str().map(|s| s.to_owned())).collect();
-            }
-        }
+    if !p.exists() {
+        return Ok(Vec::new());
     }
-    Vec::new()
+    let text = fs::read_to_string(&p).map_err(|e| format!("read state: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("parse state: {e}"))?;
+    let identity = v
+        .get("execution_identity")
+        .ok_or("state.json has no execution_identity; refusing unverified resume")?;
+    if identity != expected_identity {
+        return Err(format!(
+            "resume execution identity mismatch: state={identity}, current={expected_identity}"
+        ));
+    }
+    let arr = v
+        .get("completed_sets")
+        .and_then(|a| a.as_array())
+        .ok_or("state.json completed_sets must be a list")?;
+    let mut completed = Vec::new();
+    for item in arr {
+        let name = item
+            .as_str()
+            .ok_or("state.json completed_sets entries must be strings")?;
+        completed.push(name.to_owned());
+    }
+    Ok(completed)
 }
 
-fn save_state(out: &Path, completed: &[String]) -> Result<(), String> {
-    let v = json!({"completed_sets": completed, "collector": "colmat-probe", "version": VERSION});
+fn save_state(out: &Path, completed: &[String], identity: &Value) -> Result<(), String> {
+    let v = json!({
+        "completed_sets": completed,
+        "collector": "colmat-probe",
+        "version": VERSION,
+        "execution_identity": identity,
+    });
     fs::write(out.join("state.json"), serde_json::to_string_pretty(&v).unwrap_or_default())
         .map_err(|e| format!("write state: {e}"))
 }
@@ -282,23 +329,66 @@ fn measure_self_cell(size: usize) -> Result<(f64, f64), String> {
     Ok((median, spread.max(median * 0.08)))
 }
 
-fn self_check_json(host: &HostInfo, sets: &[String], start: &[(String, f64, f64)], end: &[(String, f64, f64)], out: &SetOutput) -> Value {
+fn self_check_json(
+    host: &HostInfo,
+    sets: &[String],
+    start: &[(String, Result<(f64, f64), String>)],
+    end: &[(String, Result<(f64, f64), String>)],
+    out: &SetOutput,
+    extra_errors: &[String],
+) -> Value {
     let mut cells = Vec::new();
     let mut flagged = Vec::new();
-    for ((name, s_med, s_spread), (_, e_med, _)) in start.iter().zip(end.iter()) {
-        let diff = (e_med - s_med).abs();
-        let tol = s_spread.max(s_med * 0.10);
-        let flag = diff > tol;
-        if flag {
-            flagged.push(json!({"cell": name, "reason": "end median moved beyond start spread", "start_median_ns": s_med, "end_median_ns": e_med, "spread_ns": s_spread}));
+    let mut comparisons = 0usize;
+    for (name, start_res) in start {
+        let end_res = end.iter().find(|(n, _)| n == name).map(|(_, r)| r);
+        match (start_res, end_res) {
+            (Ok((s_med, s_spread)), Some(Ok((e_med, _)))) => {
+                comparisons += 1;
+                let diff = (e_med - s_med).abs();
+                let tol = s_spread.max(s_med * 0.10);
+                let flag = diff > tol;
+                if flag {
+                    flagged.push(json!({"cell": name, "reason": "end median moved beyond start spread", "start_median_ns": s_med, "end_median_ns": e_med, "spread_ns": s_spread}));
+                }
+                cells.push(json!({
+                    "cell": name,
+                    "start_median_ns": s_med,
+                    "end_median_ns": e_med,
+                    "start_spread_ns": s_spread,
+                    "relative_drift": if *s_med > 0.0 { (e_med - s_med) / s_med } else { 0.0 },
+                    "flagged": flag,
+                }));
+            }
+            (Err(err), _) => flagged.push(json!({
+                "cell": name,
+                "reason": format!("start self-check failed: {err}"),
+            })),
+            (Ok(_), None) => flagged.push(json!({
+                "cell": name,
+                "reason": "end self-check missing for start cell",
+            })),
+            (Ok(_), Some(Err(err))) => flagged.push(json!({
+                "cell": name,
+                "reason": format!("end self-check failed: {err}"),
+            })),
         }
-        cells.push(json!({
-            "cell": name,
-            "start_median_ns": s_med,
-            "end_median_ns": e_med,
-            "start_spread_ns": s_spread,
-            "relative_drift": if *s_med > 0.0 { (e_med - s_med) / s_med } else { 0.0 },
-            "flagged": flag,
+    }
+    for (name, _) in end {
+        if !start.iter().any(|(n, _)| n == name) {
+            flagged.push(json!({
+                "cell": name,
+                "reason": "end self-check has no matching start cell",
+            }));
+        }
+    }
+    for err in extra_errors {
+        flagged.push(json!({"cell": "self-check", "reason": err}));
+    }
+    if comparisons == 0 {
+        flagged.push(json!({
+            "cell": "self-check",
+            "reason": "self-check produced zero start/end comparisons",
         }));
     }
     // Idle/topology flags from the records themselves.
@@ -327,6 +417,7 @@ fn self_check_json(host: &HostInfo, sets: &[String], start: &[(String, f64, f64)
     }
     json!({
         "cells": cells,
+        "comparisons": comparisons,
         "flagged": flagged,
         "quiet": flagged.is_empty(),
         "topology_ok": topology_ok,
@@ -357,26 +448,12 @@ fn write_bundle(
         .iter()
         .map(|s| json!({"set": s.set, "class": s.class, "cell": s.cell, "reason": s.reason}))
         .collect();
-    // Content digest over records + grids (deterministic, sorted paths).
-    let mut hash_inputs: BTreeMap<String, String> = BTreeMap::new();
-    hash_inputs.insert("records.jsonl".into(), records_lines.clone());
-    for (p, t) in &grids_text {
-        hash_inputs.insert(p.clone(), t.clone());
-    }
-    let mut h = Sha256::new();
-    for (name, body) in &hash_inputs {
-        h.update(name.as_bytes());
-        h.update([0]);
-        h.update(body.as_bytes());
-        h.update([0]);
-    }
-    let digest = format!("{:x}", h.finalize());
     let host_json = host.json();
     let mut bundle = json!({
         "schema": "colmat-probe/1",
         "kind": "collect-bundle",
         "bundle_schema_version": 1,
-        "content_digest": digest,
+        "content_digest": "0".repeat(64),
         "host": host_json,
         "sets_requested": args.sets,
         "sets_completed": completed,
@@ -403,6 +480,23 @@ fn write_bundle(
             "excluded": ["hostname", "username", "paths"],
         },
     });
+    // Content digest over the manifest (with content_digest zeroed), records and grids.
+    let manifest_for_digest = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    let mut hash_inputs: BTreeMap<String, String> = BTreeMap::new();
+    hash_inputs.insert("bundle.json".into(), manifest_for_digest);
+    hash_inputs.insert("records.jsonl".into(), records_lines.clone());
+    for (p, t) in &grids_text {
+        hash_inputs.insert(p.clone(), t.clone());
+    }
+    let mut h = Sha256::new();
+    for (name, body) in &hash_inputs {
+        h.update(name.as_bytes());
+        h.update([0]);
+        h.update(body.as_bytes());
+        h.update([0]);
+    }
+    let digest = format!("{:x}", h.finalize());
+    bundle["content_digest"] = json!(digest);
     let bundle_text = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
 
     let out_dir = args.out.clone().unwrap_or_else(|| PathBuf::from("probe-run"));
@@ -425,11 +519,6 @@ fn write_bundle(
         add("records.jsonl", records_lines.as_bytes())?;
         for (p, t) in &grids_text {
             add(p, t.as_bytes())?;
-        }
-        for set in completed {
-            if let Ok(text) = fs::read_to_string(out_dir.join("sets").join(format!("{set}.json"))) {
-                let _ = add(&format!("sets/{set}.json"), text.as_bytes());
-            }
         }
         tar.finish().map_err(|e| e.to_string())?;
     }
@@ -513,14 +602,7 @@ fn run() -> Result<(), String> {
         return Err("target_cpu='native' is forbidden; collect is a baseline build with run-time dispatch".into());
     }
     let out_dir = args.out.clone().unwrap_or_else(|| PathBuf::from("probe-run"));
-    let completed_before = if args.resume { load_state(&out_dir) } else { Vec::new() };
-    if args.plan {
-        let (gemm_ms, t1_ms) = calibration();
-        let plan = estimate_plan(&host, &args.sets, &completed_before, gemm_ms, t1_ms);
-        println!("{}", serde_json::to_string_pretty(&plan).unwrap());
-        return Ok(());
-    }
-    // Actual collection.
+    // Actual collection context (also needed to verify resume identity before any work).
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let ctx = Context {
         host: host.clone(),
@@ -529,25 +611,33 @@ fn run() -> Result<(), String> {
         colmat_rev: env!("COLMAT_PROBE_COLMAT_REV").to_owned(),
         collector_version: VERSION.to_owned(),
     };
+    let identity = execution_identity(&ctx);
+    let completed_before = if args.resume { load_state(&out_dir, &identity)? } else { Vec::new() };
+    if args.plan {
+        let (gemm_ms, t1_ms) = calibration();
+        let mut plan = estimate_plan(&host, &args.sets, &completed_before, gemm_ms, t1_ms);
+        if let Some(obj) = plan.as_object_mut() {
+            obj.insert("execution_identity".into(), identity.clone());
+        }
+        println!("{}", serde_json::to_string_pretty(&plan).unwrap());
+        return Ok(());
+    }
+    let original_affinity = current_affinity().unwrap_or_else(|_| host.all_cpus().to_vec());
     fs::create_dir_all(out_dir.join("sets")).map_err(|e| format!("mkdir sets: {e}"))?;
     let mut completed: Vec<String> = completed_before.clone();
     let mut resumed: Vec<String> = Vec::new();
     let mut aggregate = SetOutput::default();
-    let mut selected_non_contention = args.sets.iter().any(|s| s != "contention");
-    let mut start_cells: Vec<(String, f64, f64)> = Vec::new();
-    let mut end_cells: Vec<(String, f64, f64)> = Vec::new();
+    let selected_non_contention = args.sets.iter().any(|s| s != "contention");
+    let mut start_cells: Vec<(String, Result<(f64, f64), String>)> = Vec::new();
+    let mut end_cells: Vec<(String, Result<(f64, f64), String>)> = Vec::new();
     if selected_non_contention {
-        if let Ok(c) = measure_self_cell(128) {
-            start_cells.push(("gemm.128^3@1".into(), c.0, c.1));
-        }
-        if let Ok(c) = measure_self_cell(256) {
-            start_cells.push(("gemm.256^3@1".into(), c.0, c.1));
-        }
+        start_cells.push(("gemm.128^3@1".into(), measure_self_cell(128)));
+        start_cells.push(("gemm.256^3@1".into(), measure_self_cell(256)));
     }
     for set in &args.sets {
         let set_path = out_dir.join("sets").join(format!("{set}.json"));
         if args.resume && completed_before.contains(set) && set_path.exists() {
-            let loaded = load_set_file(&set_path)?;
+            let loaded = load_set_file(&set_path, &identity)?;
             aggregate.merge(loaded);
             if !resumed.contains(set) {
                 resumed.push(set.clone());
@@ -558,26 +648,35 @@ fn run() -> Result<(), String> {
         eprintln!("collecting set {set} ...");
         let t0 = Instant::now();
         let out = probes::collect_set(&ctx, set)?;
-        save_set_file(&set_path, &out)?;
+        save_set_file(&set_path, &out, &identity)?;
         eprintln!("finished set {set}: {} records in {:.1}s", out.records.len(), t0.elapsed().as_secs_f64());
         aggregate.merge(out);
         if !completed.contains(set) {
             completed.push(set.clone());
         }
-        save_state(&out_dir, &completed)?;
+        save_state(&out_dir, &completed, &identity)?;
         if set == "contention" {
             // contention runs last; self-check end is taken before it when possible
         }
     }
-    if selected_non_contention {
-        if let Ok(c) = measure_self_cell(128) {
-            end_cells.push(("gemm.128^3@1".into(), c.0, c.1));
-        }
-        if let Ok(c) = measure_self_cell(256) {
-            end_cells.push(("gemm.256^3@1".into(), c.0, c.1));
-        }
+    let mut self_check_errors: Vec<String> = Vec::new();
+    if let Err(err) = pin_current(&original_affinity) {
+        self_check_errors.push(format!(
+            "failed to restore original CPU affinity before terminal self-check: {err}"
+        ));
     }
-    let self_check = self_check_json(&host, &args.sets, &start_cells, &end_cells, &aggregate);
+    if selected_non_contention {
+        end_cells.push(("gemm.128^3@1".into(), measure_self_cell(128)));
+        end_cells.push(("gemm.256^3@1".into(), measure_self_cell(256)));
+    }
+    let self_check = self_check_json(
+        &host,
+        &args.sets,
+        &start_cells,
+        &end_cells,
+        &aggregate,
+        &self_check_errors,
+    );
     let (bundle_path, digest, _bundle) =
         write_bundle(&host, &args, &completed, &resumed, &aggregate, &self_check, &ctx)?;
     println!("host_class: {}", host.host_class);
@@ -587,4 +686,57 @@ fn run() -> Result<(), String> {
     println!("content_digest: {digest}");
     println!("bundle: {}", bundle_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_check_zero_comparisons_is_not_quiet() {
+        let host = HostInfo::detect(None).expect("host detect");
+        let out = SetOutput::default();
+        let sc = self_check_json(&host, &["core".into()], &[], &[], &out, &[]);
+        assert_eq!(sc.get("comparisons").and_then(|v| v.as_u64()), Some(0));
+        assert_eq!(sc.get("quiet").and_then(|v| v.as_bool()), Some(false));
+        let flagged = sc.get("flagged").and_then(|v| v.as_array()).unwrap();
+        assert!(flagged.iter().any(|f| {
+            f.get("reason").and_then(|r| r.as_str()).unwrap_or("").contains("zero start/end comparisons")
+        }));
+    }
+
+    #[test]
+    fn self_check_start_failure_is_flagged_not_dropped() {
+        let host = HostInfo::detect(None).expect("host detect");
+        let out = SetOutput::default();
+        let start = vec![("gemm.128^3@1".to_string(), Err("simulated start failure".to_string()))];
+        let end = vec![("gemm.128^3@1".to_string(), Ok((100.0, 5.0)))];
+        let sc = self_check_json(&host, &["core".into()], &start, &end, &out, &[]);
+        assert_eq!(sc.get("quiet").and_then(|v| v.as_bool()), Some(false));
+        let flagged = sc.get("flagged").and_then(|v| v.as_array()).unwrap();
+        assert!(flagged.iter().any(|f| {
+            f.get("reason").and_then(|r| r.as_str()).unwrap_or("").contains("simulated start failure")
+        }));
+    }
+
+    #[test]
+    fn self_check_extra_error_from_pin_restore_is_flagged() {
+        let host = HostInfo::detect(None).expect("host detect");
+        let out = SetOutput::default();
+        let start = vec![("gemm.128^3@1".to_string(), Ok((100.0, 5.0)))];
+        let end = vec![("gemm.128^3@1".to_string(), Ok((101.0, 5.0)))];
+        let sc = self_check_json(
+            &host,
+            &["core".into()],
+            &start,
+            &end,
+            &out,
+            &["failed to restore original CPU affinity before terminal self-check".into()],
+        );
+        assert_eq!(sc.get("quiet").and_then(|v| v.as_bool()), Some(false));
+        let flagged = sc.get("flagged").and_then(|v| v.as_array()).unwrap();
+        assert!(flagged.iter().any(|f| {
+            f.get("reason").and_then(|r| r.as_str()).unwrap_or("").contains("restore original CPU affinity")
+        }));
+    }
 }

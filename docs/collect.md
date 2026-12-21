@@ -49,7 +49,7 @@ The output is one file `probe-<hostclass>-<date>.tar.zst` containing:
 
 - `bundle.json` (`schema: colmat-probe/1`, `kind: collect-bundle`, content digest, host class,
   requested/completed sets, skipped cells with reasons, self-check, collector and measured
-  revisions, toolchain, binary sha256);
+  revisions, toolchain, binary sha256); the manifest fields are covered by the content digest;
 - `records.jsonl`: `colmat-probe/1` records (`scripts/probe_record.py`), each also validated
   against its declared `colmat-probe-grid/1` grid in `grids/<id>.yaml`;
 - per-candidate samples, timings (median, IQR, min, repetition medians, sample count, order),
@@ -57,7 +57,8 @@ The output is one file `probe-<hostclass>-<date>.tar.zst` containing:
   node, socket).
 
 **Privacy.** The bundle carries the CPU model, caches, topology, OS and kernel version, and
-toolchain only. It contains no host name, user name or path in metadata, logs or filenames. A
+toolchain only. It contains no host name, user name, path or credential in any member, metadata,
+log or filename, and it ships no raw per-set checkpoint files (`sets/` is not a bundle member). A
 topology override for a mis-detected machine can be supplied with `--topology FILE` (JSON with
 `sockets`, `nodes`, `l3_domains`, `cores` and optional `allowed_cpus`).
 
@@ -78,5 +79,6 @@ Import keeps the original file by content digest, records its retrieval referenc
 and validation status, and retains per-candidate samples and skipped-cell reasons. Re-importing
 identical data does not increase its weight. Incomplete sets, failed checks, discarded runs and
 noisy comparisons cannot select a winner. `candidate` produces a deterministic candidate table and
-a diff (or an explicit `no-change` result when the shipped default wins); an unseen host lacking
-adequate evidence keeps the default.
+a diff (or an explicit `no-change` result when the shipped default wins); an unseen host, an
+incomplete set, an idle/self-check failure or a missing independent-host evaluation pins the
+decision to `no-change` and keeps the default.

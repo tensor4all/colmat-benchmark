@@ -828,6 +828,7 @@ def check_record_against_grid(
     grid: dict[str, Any],
     *,
     legacy: bool = False,
+    collect_mode: bool = False,
 ) -> list[str]:
     """Verify that `rec` is a valid `colmat-probe/1` record AND belongs strictly to `grid`.
 
@@ -847,6 +848,7 @@ def check_record_against_grid(
         rec,
         strict_binary_sha256=not legacy,
         legacy=legacy,
+        collect_mode=collect_mode,
     )
     if rec_errors:
         errors.extend(rec_errors)

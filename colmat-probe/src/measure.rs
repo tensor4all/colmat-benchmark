@@ -199,45 +199,87 @@ pub fn pin_current(cpus: &[usize]) -> Result<(), String> {
     Ok(())
 }
 
-fn proc_stat_busy(cpus: &[usize]) -> (u64, u64) {
+pub fn current_affinity() -> Result<Vec<usize>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            let rc = libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set);
+            if rc != 0 {
+                return Err(format!(
+                    "sched_getaffinity failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut cpus = Vec::new();
+            for c in 0..libc::CPU_SETSIZE as usize {
+                if libc::CPU_ISSET(c, &set) {
+                    cpus.push(c);
+                }
+            }
+            if cpus.is_empty() {
+                return Err("sched_getaffinity returned an empty CPU set".into());
+            }
+            Ok(cpus)
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+fn parse_proc_stat(text: &str, cpus: &[usize]) -> Option<(u64, u64)> {
     let wanted: std::collections::BTreeSet<usize> = cpus.iter().copied().collect();
     let mut busy = 0u64;
     let mut total = 0u64;
-    if let Ok(text) = std::fs::read_to_string("/proc/stat") {
-        for line in text.lines() {
-            if !line.starts_with("cpu") || line.starts_with("cpu ") {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let label = parts.next().unwrap_or("");
-            let id = match label.strip_prefix("cpu").and_then(|s| s.parse::<usize>().ok()) {
-                Some(id) if wanted.contains(&id) => id,
-                _ => continue,
-            };
-            let _ = id;
-            let nums: Vec<u64> = parts.filter_map(|p| p.parse::<u64>().ok()).collect();
-            if nums.len() < 4 {
-                continue;
-            }
-            let sum: u64 = nums.iter().copied().sum();
-            let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
-            total += sum;
-            busy += sum.saturating_sub(idle);
+    let mut matched = 0usize;
+    for line in text.lines() {
+        if !line.starts_with("cpu") || line.starts_with("cpu ") {
+            continue;
         }
+        let mut parts = line.split_whitespace();
+        let label = parts.next().unwrap_or("");
+        let id = match label.strip_prefix("cpu").and_then(|s| s.parse::<usize>().ok()) {
+            Some(id) if wanted.contains(&id) => id,
+            _ => continue,
+        };
+        let _ = id;
+        let nums: Vec<u64> = parts.filter_map(|p| p.parse::<u64>().ok()).collect();
+        if nums.len() < 4 {
+            continue;
+        }
+        matched += 1;
+        let sum: u64 = nums.iter().copied().sum();
+        let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+        total += sum;
+        busy += sum.saturating_sub(idle);
     }
-    (busy, total)
+    if matched == 0 || total == 0 {
+        None
+    } else {
+        Some((busy, total))
+    }
 }
 
-fn idle_ratio(cpus: &[usize], window: Duration) -> f64 {
-    let (b0, t0) = proc_stat_busy(cpus);
-    std::thread::sleep(window);
-    let (b1, t1) = proc_stat_busy(cpus);
-    let dt = t1.saturating_sub(t0);
-    if dt == 0 {
-        0.0
-    } else {
-        b1.saturating_sub(b0) as f64 / dt as f64
+fn proc_stat_busy(cpus: &[usize]) -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/stat").ok()?;
+    parse_proc_stat(&text, cpus)
+}
+
+fn busy_ratio_delta(b0: u64, t0: u64, b1: u64, t1: u64) -> Option<f64> {
+    if t1 <= t0 || b1 < b0 {
+        return None;
     }
+    let dt = t1 - t0;
+    Some((b1 - b0) as f64 / dt as f64)
+}
+
+fn idle_ratio(cpus: &[usize], window: Duration) -> Option<f64> {
+    let (b0, t0) = proc_stat_busy(cpus)?;
+    std::thread::sleep(window);
+    let (b1, t1) = proc_stat_busy(cpus)?;
+    busy_ratio_delta(b0, t0, b1, t1)
 }
 
 pub struct IdleTracker {
@@ -253,11 +295,31 @@ impl IdleTracker {
             return IdleTracker { before_ok: true, during_ok: true, paused_ms: 0, max_busy_ratio: 0.0 };
         }
         let mut paused = 0u64;
-        let mut ratio = idle_ratio(cpus, Duration::from_millis(60));
+        let mut ratio = match idle_ratio(cpus, Duration::from_millis(60)) {
+            Some(r) => r,
+            None => {
+                return IdleTracker {
+                    before_ok: false,
+                    during_ok: true,
+                    paused_ms: 0,
+                    max_busy_ratio: 1.0,
+                }
+            }
+        };
         while ratio > 0.05 && paused < 1500 {
             std::thread::sleep(Duration::from_millis(100));
             paused += 100;
-            ratio = idle_ratio(cpus, Duration::from_millis(60));
+            ratio = match idle_ratio(cpus, Duration::from_millis(60)) {
+                Some(r) => r,
+                None => {
+                    return IdleTracker {
+                        before_ok: false,
+                        during_ok: true,
+                        paused_ms: paused,
+                        max_busy_ratio: 1.0,
+                    }
+                }
+            };
         }
         IdleTracker {
             before_ok: ratio <= 0.05,
@@ -271,7 +333,16 @@ impl IdleTracker {
         if skip {
             return;
         }
-        let ratio = idle_ratio(cpus, Duration::from_millis(10));
+        let ratio = match idle_ratio(cpus, Duration::from_millis(10)) {
+            Some(r) => r,
+            None => {
+                self.during_ok = false;
+                if self.max_busy_ratio < 1.0 {
+                    self.max_busy_ratio = 1.0;
+                }
+                return;
+            }
+        };
         if ratio > self.max_busy_ratio {
             self.max_busy_ratio = ratio;
         }
@@ -281,7 +352,17 @@ impl IdleTracker {
             while r > 0.10 && waited < 1000 {
                 std::thread::sleep(Duration::from_millis(50));
                 waited += 50;
-                r = idle_ratio(cpus, Duration::from_millis(10));
+                r = match idle_ratio(cpus, Duration::from_millis(10)) {
+                    Some(v) => v,
+                    None => {
+                        self.paused_ms += waited;
+                        self.during_ok = false;
+                        if self.max_busy_ratio < 1.0 {
+                            self.max_busy_ratio = 1.0;
+                        }
+                        return;
+                    }
+                };
             }
             self.paused_ms += waited;
             if r > 0.10 {
@@ -728,4 +809,41 @@ pub fn grid_json(
     g.insert("correctness".into(), json!({"reference": correctness_ref, "tol": 1.0, "on_failure": "fail_run"}));
     g.insert("counters_required".into(), json!(counters_required));
     Value::Object(g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_proc_stat_delta_is_not_treated_as_idle() {
+        assert_eq!(parse_proc_stat("not a stat file", &[0]), None);
+        assert_eq!(parse_proc_stat("cpu 1 2 3 4\n", &[0]), None);
+        assert_eq!(busy_ratio_delta(10, 50, 10, 50), None);
+        assert_eq!(busy_ratio_delta(10, 50, 5, 60), None);
+        let text = "cpu 10 0 10 80 0 0 0 0 0 0\ncpu0 5 0 5 40 0 0 0 0 0 0\n";
+        let (busy, total) = parse_proc_stat(text, &[0]).expect("cpu0 line");
+        assert_eq!((busy, total), (10, 50));
+        assert!((busy_ratio_delta(10, 50, 20, 100).unwrap() - 0.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn idle_tracker_fails_closed_when_proc_stat_is_unavailable() {
+        let mut tracker = IdleTracker::start(&[], false);
+        assert!(!tracker.before_ok, "missing delta must not be treated as idle");
+        tracker.observe(&[], false);
+        assert!(!tracker.during_ok, "failed during-run observation must fail the idle gate");
+        let skipped = IdleTracker::start(&[], true);
+        assert!(skipped.before_ok && skipped.during_ok);
+    }
+
+    #[test]
+    fn affinity_roundtrip_restores_original_cpu_set() {
+        let original = current_affinity().expect("current affinity");
+        let target = vec![original[0]];
+        pin_current(&target).expect("pin to first allowed CPU");
+        assert_eq!(current_affinity().expect("pinned affinity"), target);
+        pin_current(&original).expect("restore original affinity");
+        assert_eq!(current_affinity().expect("restored affinity"), original);
+    }
 }

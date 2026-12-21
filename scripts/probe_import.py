@@ -21,6 +21,7 @@ import getpass
 import hashlib
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -47,6 +48,16 @@ FORBIDDEN_KEYS = {
 }
 PATH_RE = re.compile(r"(^|[\s\"'])(/(home|Users|root|tmp|var|mnt|opt|etc|usr|proc|sys)/|[A-Za-z]:\\)")
 ALLOWED_TOP = {"bundle.json", "records.jsonl"}
+KNOWN_SET_NAMES = {"core", "tables", "drivers", "placement", "contention", "repeat"}
+CREDENTIAL_PATTERNS = [
+    re.compile(r"(?i)\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*\S+"),
+    re.compile(r"(?i)\bAuthorization\s*:\s*Bearer\s+\S+"),
+    re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@"),
+]
 
 
 class BundleError(RuntimeError):
@@ -80,7 +91,15 @@ def read_bundle_files(path: pathlib.Path) -> tuple[bytes, dict[str, bytes]]:
                     raise BundleError(f"unsafe bundle member path {name!r}")
                 if not member.isfile():
                     raise BundleError(f"non-regular bundle member {name!r}")
-                if name not in ALLOWED_TOP and not name.startswith("grids/") and not name.startswith("sets/"):
+                if name.startswith("sets/"):
+                    raise BundleError(
+                        f"unexpected bundle member {name!r}: raw set checkpoints are not shipped"
+                    )
+                if name not in ALLOWED_TOP and not (
+                    name.startswith("grids/")
+                    and len(name) > len("grids/")
+                    and "/" not in name[len("grids/"):]
+                ):
                     raise BundleError(f"unexpected bundle member {name!r}")
                 if name in files:
                     raise BundleError(f"duplicate bundle member {name!r}")
@@ -97,15 +116,55 @@ def read_bundle_files(path: pathlib.Path) -> tuple[bytes, dict[str, bytes]]:
     return raw, files
 
 
+def _bundle_manifest_for_digest(files: dict[str, bytes]) -> bytes:
+    """Canonicalize bundle.json for hashing by zeroing content_digest in place.
+
+    The manifest (completed sets, self-check, skipped cells, record counts) is therefore covered
+    by the digest, while the digest itself is not part of its own input. The replacement keeps
+    the JSON text byte-for-byte identical except for the digest value, so Rust and Python hash the
+    same bytes without relying on cross-language float formatting.
+    """
+    raw = files.get("bundle.json", b"")
+    text = raw.decode("utf-8")
+    zeroed, n = re.subn(
+        r'("content_digest"\s*:\s*")([0-9a-fA-F]{64})(")',
+        lambda m: m.group(1) + "0" * 64 + m.group(3),
+        text,
+    )
+    if n > 1:
+        raise BundleError("bundle.json has more than one content_digest field")
+    return zeroed.encode("utf-8")
+
+
 def content_digest(files: dict[str, bytes]) -> str:
-    names = sorted(["records.jsonl"] + [n for n in files if n.startswith("grids/")])
+    names = sorted(["bundle.json", "records.jsonl"] + [n for n in files if n.startswith("grids/")])
     h = hashlib.sha256()
     for name in names:
         h.update(name.encode("utf-8"))
         h.update(b"\0")
-        h.update(files.get(name, b""))
+        if name == "bundle.json":
+            body = _bundle_manifest_for_digest(files)
+        else:
+            body = files.get(name, b"")
+        h.update(body)
         h.update(b"\0")
     return h.hexdigest()
+
+
+def _scan_privacy_text(text: str, ctx: str, errors: list[str], hostname: str, username: str, home: str) -> None:
+    if PATH_RE.search(text):
+        errors.append(f"privacy: path-like string at {ctx}")
+    if home and home != "/" and home in text:
+        errors.append(f"privacy: home path appears at {ctx}")
+    if hostname and len(hostname) >= 4 and hostname.lower() in text.lower():
+        errors.append(f"privacy: host name appears at {ctx}")
+    if username and len(username) >= 3 and re.search(
+        rf"(?<![a-z0-9]){re.escape(username.lower())}(?![a-z0-9])", text.lower()
+    ):
+        errors.append(f"privacy: user name appears at {ctx}")
+    for pat in CREDENTIAL_PATTERNS:
+        if pat.search(text):
+            errors.append(f"privacy: credential-like string at {ctx}")
 
 
 def _scan_privacy(value: Any, ctx: str, errors: list[str], hostname: str, username: str, home: str) -> None:
@@ -118,14 +177,7 @@ def _scan_privacy(value: Any, ctx: str, errors: list[str], hostname: str, userna
         for i, v in enumerate(value):
             _scan_privacy(v, f"{ctx}[{i}]", errors, hostname, username, home)
     elif isinstance(value, str):
-        if PATH_RE.search(value):
-            errors.append(f"privacy: path-like string at {ctx}: {value!r}")
-        if hostname and len(hostname) >= 4 and hostname.lower() in value.lower():
-            errors.append(f"privacy: host name appears at {ctx}")
-        if username and len(username) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(username.lower())}(?![a-z0-9])", value.lower()):
-            errors.append(f"privacy: user name appears at {ctx}")
-        if home and home != "/" and home in value:
-            errors.append(f"privacy: home path appears at {ctx}")
+        _scan_privacy_text(value, ctx, errors, hostname, username, home)
 
 
 def _grid_candidates_for_record(record: dict[str, Any], grids: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -143,6 +195,204 @@ def _grid_candidates_for_record(record: dict[str, Any], grids: dict[str, dict[st
             continue
         out.append(grid)
     return out
+
+
+def _is_hex_digest(value: Any, length: int) -> bool:
+    return isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is not None
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
+
+
+def _validate_manifest(
+    bundle: dict[str, Any],
+    records: list[dict[str, Any]],
+    grids: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    if not _is_hex_digest(bundle.get("content_digest"), 64):
+        errors.append("manifest: content_digest must be a 64-character lowercase hex string")
+    if not _is_hex_digest(bundle.get("binary_sha256"), 64):
+        errors.append("manifest: binary_sha256 must be a 64-character lowercase hex string")
+
+    host = bundle.get("host")
+    if not isinstance(host, dict):
+        errors.append("manifest: host must be a mapping")
+        host = {}
+    host_class = host.get("host_class")
+    if not isinstance(host_class, str) or not host_class.strip():
+        errors.append("manifest: host.host_class must be a non-empty string")
+    if not isinstance(host.get("caches"), dict):
+        errors.append("manifest: host.caches must be a mapping")
+    if not isinstance(host.get("topology"), dict):
+        errors.append("manifest: host.topology must be a mapping")
+
+    requested = bundle.get("sets_requested")
+    completed = bundle.get("sets_completed")
+    resumed = bundle.get("sets_resumed")
+    if not _is_str_list(requested) or not requested:
+        errors.append("manifest: sets_requested must be a non-empty list of set names")
+        requested = []
+    if len(set(requested)) != len(requested):
+        errors.append("manifest: sets_requested contains duplicate set names")
+    unknown_req = sorted(set(requested) - KNOWN_SET_NAMES)
+    if unknown_req:
+        errors.append(f"manifest: sets_requested has unknown set names {unknown_req}")
+    if not _is_str_list(completed) or not completed:
+        errors.append("manifest: sets_completed must be a non-empty list of set names")
+        completed = []
+    if len(set(completed)) != len(completed):
+        errors.append("manifest: sets_completed contains duplicate set names")
+    if not set(completed).issubset(set(requested)):
+        errors.append(
+            f"manifest: sets_completed {completed!r} is not a subset of sets_requested {requested!r}"
+        )
+    if not _is_str_list(resumed):
+        errors.append("manifest: sets_resumed must be a list of set names")
+        resumed = []
+    if len(set(resumed)) != len(resumed):
+        errors.append("manifest: sets_resumed contains duplicate set names")
+    if not set(resumed).issubset(set(completed)):
+        errors.append(f"manifest: sets_resumed {resumed!r} is not a subset of sets_completed")
+
+    skipped = bundle.get("skipped_cells")
+    if not isinstance(skipped, list):
+        errors.append("manifest: skipped_cells must be a list")
+        skipped = []
+    for i, item in enumerate(skipped):
+        if not isinstance(item, dict):
+            errors.append(f"manifest: skipped_cells[{i}] must be a mapping")
+            continue
+        for key in ("set", "class", "cell", "reason"):
+            if not isinstance(item.get(key), str) or not item.get(key).strip():
+                errors.append(f"manifest: skipped_cells[{i}].{key} must be a non-empty string")
+        if isinstance(item.get("set"), str) and item["set"] not in completed:
+            errors.append(
+                f"manifest: skipped_cells[{i}].set={item['set']!r} is not in sets_completed"
+            )
+
+    grid_ids = bundle.get("grids")
+    if not _is_str_list(grid_ids):
+        errors.append("manifest: grids must be a list of grid ids")
+    else:
+        if len(set(grid_ids)) != len(grid_ids):
+            errors.append("manifest: grids contains duplicate ids")
+        if set(grid_ids) != set(grids):
+            errors.append(
+                f"manifest: grids list {sorted(grid_ids)!r} disagrees with grid files {sorted(grids)!r}"
+            )
+
+    revisions = bundle.get("revisions")
+    if not isinstance(revisions, dict):
+        errors.append("manifest: revisions must be a mapping")
+        revisions = {}
+    for key in ("harness", "colmat"):
+        if not _is_hex_digest(revisions.get(key), 40):
+            errors.append(f"manifest: revisions.{key} must be a 40-character lowercase hex SHA")
+    if "colmat_probe" in revisions and not _is_hex_digest(revisions.get("colmat_probe"), 40):
+        errors.append("manifest: revisions.colmat_probe must be a 40-character lowercase hex SHA")
+
+    counts = bundle.get("record_counts")
+    if not isinstance(counts, dict):
+        errors.append("manifest: record_counts must be a mapping")
+        counts = {}
+    total = counts.get("total")
+    if not isinstance(total, int) or isinstance(total, bool) or total != len(records):
+        errors.append(
+            f"manifest: record_counts.total={total!r} disagrees with {len(records)} records"
+        )
+    by_set = counts.get("by_set")
+    actual_by_set: dict[str, int] = {}
+    for i, rec in enumerate(records):
+        collect = rec.get("collect") if isinstance(rec, dict) else None
+        if not isinstance(collect, dict):
+            continue
+        set_name = collect.get("set")
+        if not isinstance(set_name, str) or not set_name.strip():
+            errors.append(f"manifest: record {i} has no collect.set name")
+            continue
+        if set_name not in completed:
+            errors.append(
+                f"manifest: record {i} belongs to set {set_name!r} which is not in sets_completed"
+            )
+        actual_by_set[set_name] = actual_by_set.get(set_name, 0) + 1
+        if isinstance(rec.get("host_class"), str) and host_class and rec["host_class"] != host_class:
+            errors.append(
+                f"manifest: record {i} host_class={rec['host_class']!r} disagrees with bundle host_class={host_class!r}"
+            )
+        rec_revs = rec.get("revisions")
+        if isinstance(rec_revs, dict):
+            if rec_revs.get("harness") != revisions.get("harness"):
+                errors.append(
+                    f"manifest: record {i} revisions.harness disagrees with bundle revisions.harness"
+                )
+            if rec_revs.get("colmat") != revisions.get("colmat"):
+                errors.append(
+                    f"manifest: record {i} revisions.colmat disagrees with bundle revisions.colmat"
+                )
+        if rec.get("binary_sha256") != bundle.get("binary_sha256"):
+            errors.append(f"manifest: record {i} binary_sha256 disagrees with bundle binary_sha256")
+    if not isinstance(by_set, dict):
+        errors.append("manifest: record_counts.by_set must be a mapping")
+    else:
+        if any(not isinstance(k, str) or not isinstance(v, int) or isinstance(v, bool) for k, v in by_set.items()):
+            errors.append("manifest: record_counts.by_set must map set names to integer counts")
+        elif by_set != actual_by_set:
+            errors.append(
+                f"manifest: record_counts.by_set={by_set!r} disagrees with records {actual_by_set!r}"
+            )
+
+    self_check = bundle.get("self_check")
+    if not isinstance(self_check, dict):
+        errors.append("manifest: self_check must be a mapping")
+        self_check = {}
+    quiet = self_check.get("quiet")
+    topology_ok = self_check.get("topology_ok")
+    flagged = self_check.get("flagged")
+    cells = self_check.get("cells")
+    if not isinstance(quiet, bool):
+        errors.append("manifest: self_check.quiet must be a boolean")
+    if not isinstance(topology_ok, bool):
+        errors.append("manifest: self_check.topology_ok must be a boolean")
+    if not isinstance(flagged, list):
+        errors.append("manifest: self_check.flagged must be a list")
+        flagged = []
+    if not isinstance(cells, list):
+        errors.append("manifest: self_check.cells must be a list")
+        cells = []
+    for i, item in enumerate(flagged):
+        if not isinstance(item, dict):
+            errors.append(f"manifest: self_check.flagged[{i}] must be a mapping")
+            continue
+        if not isinstance(item.get("cell"), str) or not item["cell"].strip():
+            errors.append(f"manifest: self_check.flagged[{i}].cell must be a non-empty string")
+        if not isinstance(item.get("reason"), str) or not item["reason"].strip():
+            errors.append(f"manifest: self_check.flagged[{i}].reason must be a non-empty string")
+    for i, item in enumerate(cells):
+        if not isinstance(item, dict):
+            errors.append(f"manifest: self_check.cells[{i}] must be a mapping")
+            continue
+        if not isinstance(item.get("cell"), str) or not item["cell"].strip():
+            errors.append(f"manifest: self_check.cells[{i}].cell must be a non-empty string")
+        if not isinstance(item.get("flagged"), bool):
+            errors.append(f"manifest: self_check.cells[{i}].flagged must be a boolean")
+        for key in ("start_median_ns", "end_median_ns", "start_spread_ns", "relative_drift"):
+            val = item.get(key)
+            if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+                errors.append(f"manifest: self_check.cells[{i}].{key} must be a finite number")
+    comparisons = self_check.get("comparisons")
+    if comparisons is not None:
+        if not isinstance(comparisons, int) or isinstance(comparisons, bool) or comparisons < 0:
+            errors.append("manifest: self_check.comparisons must be a non-negative integer")
+        elif comparisons == 0 and quiet is True:
+            errors.append("manifest: self_check.quiet=true with zero start/end comparisons")
+    if isinstance(quiet, bool) and isinstance(flagged, list) and quiet != (len(flagged) == 0):
+        errors.append(
+            f"manifest: self_check.quiet={quiet!r} disagrees with flagged={len(flagged)}"
+        )
+    if quiet is True and any(isinstance(c, dict) and c.get("flagged") is True for c in cells):
+        errors.append("manifest: self_check.quiet=true but a cell is flagged")
 
 
 def validate_bundle_files(files: dict[str, bytes], *, forbid_host: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, dict[str, Any]], list[str]]:
@@ -166,13 +416,14 @@ def validate_bundle_files(files: dict[str, bytes], *, forbid_host: bool = True) 
     username = getpass.getuser() if forbid_host else ""
     home = str(pathlib.Path.home()) if forbid_host else ""
     _scan_privacy(bundle, "bundle", errors, hostname, username, home)
-    for name in files:
-        if name == "bundle.json":
+    for name, body in files.items():
+        _scan_privacy_text(name, f"filename {name!r}", errors, hostname, username, home)
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            errors.append(f"privacy: bundle member {name!r} is not UTF-8 text")
             continue
-        if hostname and len(hostname) >= 4 and hostname.lower() in name.lower():
-            errors.append(f"privacy: host name appears in filename {name!r}")
-        if username and len(username) >= 3 and username.lower() in name.lower():
-            errors.append(f"privacy: user name appears in filename {name!r}")
+        _scan_privacy_text(text, f"member {name!r}", errors, hostname, username, home)
 
     records: list[dict[str, Any]] = []
     try:
@@ -206,7 +457,9 @@ def validate_bundle_files(files: dict[str, bytes], *, forbid_host: bool = True) 
     if not records:
         errors.append("bundle contains no records")
     for i, rec in enumerate(records):
-        rec_errors = probe_record.validate_probe_record(rec, strict_binary_sha256=True)
+        rec_errors = probe_record.validate_probe_record(
+            rec, strict_binary_sha256=True, collect_mode=True
+        )
         if rec_errors:
             errors.extend(f"record {i} ({rec.get('class')}): {e}" for e in rec_errors)
             continue
@@ -218,13 +471,14 @@ def validate_bundle_files(files: dict[str, bytes], *, forbid_host: bool = True) 
             continue
         grid_errors: list[str] = []
         for g in cands:
-            errs = probe_grid.check_record_against_grid(rec, g, legacy=False)
+            errs = probe_grid.check_record_against_grid(rec, g, legacy=False, collect_mode=True)
             if not errs:
                 grid_errors = []
                 break
             grid_errors = errs
         if grid_errors:
             errors.extend(f"record {i}: {e}" for e in grid_errors)
+    _validate_manifest(bundle, records, grids, errors)
     # completed sets must have a record or a skipped reason (an explicit, inspectable skip)
     completed = bundle.get("sets_completed") or []
     skipped = bundle.get("skipped_cells") or []
@@ -487,7 +741,9 @@ def cmd_holdout(args: argparse.Namespace) -> int:
                 ratio = float(t) / ref
                 if ratio < 0.5 or ratio > 2.0:
                     disagreements.append({"cell": list(key), "bundle_median_ns": t, "known_median_ns": ref, "ratio": ratio})
-    decision = "keep-default" if status == "unseen" or not records else ("compare" if overlap else "keep-default-no-overlap")
+    # Same-host-class absolute-time comparison is only a diagnostic; it is not an independent
+    # held-out evaluation, so it never changes the shipped default.
+    decision = "keep-default"
     print(json.dumps({
         "host_class": host_class,
         "status": status,
@@ -495,6 +751,8 @@ def cmd_holdout(args: argparse.Namespace) -> int:
         "known_host_count": len(known),
         "overlap_cells": overlap,
         "disagreements": disagreements,
+        "comparison_kind": "same-host-class-absolute-time-diagnostic-only",
+        "independent_host_evaluation": False,
         "decision": decision,
     }, indent=2, sort_keys=True))
     return 0
@@ -558,11 +816,74 @@ def _hardware_rule_candidate(records: list[dict[str, Any]], host: dict[str, Any]
     return _default_candidate(records, host)
 
 
-def candidate_table(bundle: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]:
+def _candidate_eligibility(
+    bundle: dict[str, Any],
+    records: list[dict[str, Any]],
+    root: pathlib.Path,
+) -> tuple[dict[str, int], str | None, bool, list[dict[str, Any]], list[dict[str, Any]], list[str], dict[str, Any]]:
+    known = known_host_classes(root)
+    host_class = (bundle.get("host") or {}).get("host_class")
+    host_known = isinstance(host_class, str) and host_class in known
+    blocked: list[str] = []
+    if not host_known:
+        blocked.append(f"unseen host class {host_class!r}; known classes: {sorted(known)}")
+    requested = bundle.get("sets_requested")
+    completed = bundle.get("sets_completed")
+    if not isinstance(requested, list) or not isinstance(completed, list) or not requested or not completed:
+        blocked.append("incomplete sets: missing requested/completed set manifest")
+        completed_set: set[str] = set()
+    else:
+        completed_set = set(completed)
+        if set(completed) != set(requested):
+            missing = sorted(set(requested) - set(completed))
+            blocked.append(
+                f"incomplete sets: requested={requested!r} completed={completed!r} missing={missing!r}"
+            )
+    self_check = bundle.get("self_check") or {}
+    if self_check.get("quiet") is not True:
+        blocked.append("self-check is not quiet")
+    if self_check.get("topology_ok") is not True:
+        blocked.append("self-check topology_ok is not true")
+    if self_check.get("flagged"):
+        blocked.append(f"self-check flagged {len(self_check['flagged'])} issue(s)")
+    eligible: list[dict[str, Any]] = []
+    excluded: list[dict[str, Any]] = []
+    for i, rec in enumerate(records):
+        collect = rec.get("collect") if isinstance(rec, dict) else None
+        if not isinstance(collect, dict):
+            excluded.append({"index": i, "reason": "missing collect provenance"})
+            continue
+        set_name = collect.get("set")
+        if set_name not in completed_set:
+            excluded.append({"index": i, "reason": f"set {set_name!r} is not completed"})
+            continue
+        idle = collect.get("idle") or {}
+        if idle.get("skipped") is not True and (
+            idle.get("before_ok") is not True or idle.get("during_ok") is not True
+        ):
+            excluded.append({"index": i, "reason": "idle check failed"})
+            continue
+        eligible.append(rec)
+    independent = {
+        "available": False,
+        "reason": "no independent-host candidate evaluation is available; decision pinned to no-change",
+    }
+    return known, host_class, host_known, eligible, excluded, blocked, independent
+
+
+def candidate_table(
+    bundle: dict[str, Any],
+    records: list[dict[str, Any]],
+    *,
+    root: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    root = root or ROOT
+    _known, host_class, host_known, eligible_records, excluded, blocked, independent = (
+        _candidate_eligibility(bundle, records, root)
+    )
     host = bundle.get("host") or {}
-    host_class = host.get("host_class")
     groups: dict[tuple, list[dict[str, Any]]] = {}
-    for r in records:
+    for r in eligible_records:
         if not r.get("timing"):
             continue
         if r.get("class") not in {"B1", "B2", "S2", "T3", "D"}:
@@ -606,7 +927,13 @@ def candidate_table(bundle: dict[str, Any], records: list[dict[str, Any]]) -> di
         rows.append(row)
         best_id = best.get("candidate") or str(best.get("knob_value"))
         def_id = default.get("candidate") or str(default.get("knob_value"))
-        if adequate and ratio > margin and best_id != def_id:
+        if (
+            adequate
+            and ratio > margin
+            and best_id != def_id
+            and not blocked
+            and independent["available"]
+        ):
             proposed.append({
                 "cell": row["cell"],
                 "from": def_id,
@@ -620,12 +947,23 @@ def candidate_table(bundle: dict[str, Any], records: list[dict[str, Any]]) -> di
             diff_lines.append(f"- {p['cell']}: default={p['from']}")
             diff_lines.append(f"+ {p['cell']}: proposed={p['to']} (ratio={p['expected_ratio_minus_1']:.4f})")
     else:
-        diff_lines.append("no-change: the shipped default is retained for every cell in this bundle")
+        reasons = list(blocked)
+        if not independent["available"]:
+            reasons.append(independent["reason"])
+        if not reasons:
+            reasons.append("the shipped default is retained for every cell in this bundle")
+        diff_lines.append("no-change: " + "; ".join(reasons))
     return {
         "schema": "colmat-probe-candidate-table/1",
         "bundle_digest": bundle.get("content_digest"),
         "host_class": host_class,
+        "host_known": host_known,
         "decision": decision,
+        "decision_reason": "; ".join(blocked + [independent["reason"]]) if decision == "no-change" else "proposed exceptions",
+        "independent_host_evaluation": independent,
+        "blocked_reasons": blocked,
+        "eligible_records": len(eligible_records),
+        "excluded_records": excluded,
         "rows": rows,
         "proposed_diff": "\n".join(diff_lines) + "\n",
         "proposed_exceptions": proposed,
@@ -638,7 +976,7 @@ def candidate_table(bundle: dict[str, Any], records: list[dict[str, Any]]) -> di
 
 def cmd_candidate(args: argparse.Namespace) -> int:
     bundle, records, _grids, _raw = validate_bundle(pathlib.Path(args.bundle))
-    out = candidate_table(bundle, records)
+    out = candidate_table(bundle, records, root=pathlib.Path(args.root))
     path = pathlib.Path(args.out)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out, indent=2, sort_keys=True) + "\n", encoding="utf-8")

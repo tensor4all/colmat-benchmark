@@ -57,6 +57,14 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _set_bundle_json(files: dict[str, bytes], bundle: dict) -> None:
+    bundle["content_digest"] = "0" * 64
+    files["bundle.json"] = (json.dumps(bundle, indent=2, sort_keys=True) + "\n").encode()
+    digest = probe_import.content_digest(files)
+    bundle["content_digest"] = digest
+    files["bundle.json"] = (json.dumps(bundle, indent=2, sort_keys=True) + "\n").encode()
+
+
 class TestCollectBundleWorkflow(unittest.TestCase):
     def test_fixture_bundles_validate(self):
         for path in (RETURNED, KNOWN, PILOT):
@@ -202,6 +210,134 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         self.assertEqual(known["status"], "known")
         self.assertIn(known["host_class"], known["known_host_classes"])
 
+    def test_bundle_ships_no_raw_checkpoints_and_manifest_is_in_digest(self):
+        files = _read_files(RETURNED)
+        self.assertFalse([n for n in files if n.startswith("sets/")])
+        with_sets = dict(files)
+        with_sets["sets/core.json"] = b'{"records": []}'
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "with-sets.tar.zst"
+            _write_bundle(p, with_sets)
+            proc = _run_cli("validate", str(p))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("raw set checkpoints are not shipped", proc.stderr)
+        # Tampering with the manifest (self-check) without updating the digest must fail the digest.
+        tampered = dict(files)
+        b = json.loads(tampered["bundle.json"])
+        b["self_check"]["quiet"] = False
+        tampered["bundle.json"] = (json.dumps(b, indent=2, sort_keys=True) + "\n").encode()
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "tampered-manifest.tar.zst"
+            _write_bundle(p, tampered)
+            proc = _run_cli("validate", str(p))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("content digest mismatch", proc.stderr)
+
+    def test_manifest_type_and_consistency_are_validated(self):
+        files = _read_files(RETURNED)
+        cases = []
+        b_counts = json.loads(files["bundle.json"])
+        b_counts["record_counts"]["total"] = 999
+        cases.append(("bad-counts", b_counts, "record_counts.total"))
+        b_self = json.loads(files["bundle.json"])
+        b_self["self_check"]["quiet"] = False
+        cases.append(("bad-selfcheck-consistency", b_self, "self_check.quiet"))
+        b_sets = json.loads(files["bundle.json"])
+        b_sets["sets_completed"] = ["not-a-set"]
+        cases.append(("bad-sets", b_sets, "not a subset"))
+        b_zero = json.loads(files["bundle.json"])
+        b_zero["self_check"]["comparisons"] = 0
+        b_zero["self_check"]["quiet"] = True
+        cases.append(("zero-comparisons-quiet", b_zero, "zero start/end comparisons"))
+        for label, bundle, needle in cases:
+            with self.subTest(label=label):
+                tampered = dict(files)
+                _set_bundle_json(tampered, bundle)
+                with tempfile.TemporaryDirectory() as td:
+                    p = pathlib.Path(td) / f"{label}.tar.zst"
+                    _write_bundle(p, tampered)
+                    proc = _run_cli("validate", str(p))
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(needle, proc.stderr)
+
+    def test_privacy_scans_every_member_and_rejects_credentials(self):
+        files = _read_files(RETURNED)
+        grid_name = next(n for n in files if n.startswith("grids/"))
+        # A path leak in a grid member must be rejected even though records/bundle are clean.
+        leaky_grid = dict(files)
+        leaky_grid[grid_name] = leaky_grid[grid_name] + b"# leaked /home/someone/private\n"
+        b = json.loads(leaky_grid["bundle.json"])
+        _set_bundle_json(leaky_grid, b)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "grid-leak.tar.zst"
+            _write_bundle(p, leaky_grid)
+            proc = _run_cli("validate", str(p))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("privacy", proc.stderr)
+        # A credential in a record member must be rejected too.
+        cred = dict(files)
+        recs = [json.loads(l) for l in cred["records.jsonl"].decode().splitlines() if l.strip()]
+        recs[0]["collect"]["note"] = "token=ghp_" + "A" * 36
+        cred["records.jsonl"] = ("\n".join(json.dumps(r) for r in recs) + "\n").encode()
+        b2 = json.loads(cred["bundle.json"])
+        _set_bundle_json(cred, b2)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "credential-leak.tar.zst"
+            _write_bundle(p, cred)
+            proc = _run_cli("validate", str(p))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("credential", proc.stderr)
+
+    def test_candidate_uses_root_and_excludes_idle_self_check_incomplete(self):
+        returned = json.loads(_read_files(RETURNED)["bundle.json"])
+        host_class = returned["host"]["host_class"]
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "root"
+            (root / "data").mkdir(parents=True)
+            (root / "data" / "known.jsonl").write_text(
+                json.dumps({"schema": "colmat-probe/1", "host_class": host_class}) + "\n",
+                encoding="utf-8",
+            )
+            out = pathlib.Path(td) / "candidate.json"
+            proc = _run_cli("candidate", str(RETURNED), "--out", str(out), "--root", str(root))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(out.read_text())
+            self.assertTrue(data["host_known"])
+            self.assertNotIn("unseen host", " ".join(data["blocked_reasons"]))
+            self.assertEqual(data["decision"], "no-change")
+            self.assertFalse(data["independent_host_evaluation"]["available"])
+        # Idle failure record is excluded from candidate rows/proposals.
+        files = _read_files(RETURNED)
+        recs = [json.loads(l) for l in files["records.jsonl"].decode().splitlines() if l.strip()]
+        timing_idx = next(
+            i for i, r in enumerate(recs)
+            if r.get("collect", {}).get("idle", {}).get("skipped") is not True
+            and r.get("timing")
+        )
+        recs[timing_idx]["collect"]["idle"]["before_ok"] = False
+        files["records.jsonl"] = ("\n".join(json.dumps(r) for r in recs) + "\n").encode()
+        bundle = json.loads(files["bundle.json"])
+        _set_bundle_json(files, bundle)
+        _, records, _grids, errors = probe_import.validate_bundle_files(files)
+        self.assertEqual(errors, [])
+        table = probe_import.candidate_table(bundle, records, root=ROOT)
+        self.assertEqual(table["decision"], "no-change")
+        self.assertTrue(any("idle" in item["reason"] for item in table["excluded_records"]))
+        # Incomplete sets and self-check failures block proposals even with a known host.
+        bundle2 = json.loads(json.dumps(bundle))
+        bundle2["sets_requested"] = ["core", "tables"]
+        bundle2["sets_completed"] = ["core"]
+        bundle2["sets_resumed"] = []
+        table2 = probe_import.candidate_table(bundle2, records, root=ROOT)
+        self.assertEqual(table2["decision"], "no-change")
+        self.assertTrue(any("incomplete sets" in r for r in table2["blocked_reasons"]))
+        bundle3 = json.loads(json.dumps(bundle))
+        bundle3["self_check"]["quiet"] = False
+        bundle3["self_check"]["flagged"] = [{"cell": "idle", "reason": "foreign load"}]
+        table3 = probe_import.candidate_table(bundle3, records, root=ROOT)
+        self.assertEqual(table3["decision"], "no-change")
+        self.assertTrue(any("self-check" in r for r in table3["blocked_reasons"]))
+
     def test_interrupted_set_resume_skips_completed_set(self):
         exe = None
         for cand in (ROOT / "target" / "release" / "colmat-probe", ROOT / "target" / "debug" / "colmat-probe"):
@@ -211,12 +347,43 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         if exe is None:
             self.skipTest("colmat-probe binary not built; run cargo build -p colmat-probe first")
         files = _read_files(RETURNED)
+        recs = [json.loads(l) for l in files["records.jsonl"].decode().splitlines() if l.strip()]
+        core_recs = [r for r in recs if r["collect"]["set"] == "core"]
+        grids = {}
+        for name, body in files.items():
+            if name.startswith("grids/"):
+                grid = json.loads(body.decode("utf-8"))
+                grids[grid["id"]] = grid
+        plan = subprocess.run(
+            [str(exe), "collect", "--plan", "--sets", "core"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        identity = json.loads(plan.stdout)["execution_identity"]
+        # Re-stamp the fixture records with the current execution identity (as a real interrupted
+        # run of this binary would have recorded them).
+        for r in core_recs:
+            r["host_class"] = identity["host_class"]
+            r["revisions"] = {
+                "harness": identity["harness_rev"],
+                "colmat": identity["colmat_rev"],
+                "colmat_probe": identity["harness_rev"],
+            }
+            r["binary_sha256"] = identity["binary_sha256"]
+            r["collect"]["revision"] = identity["harness_rev"]
         with tempfile.TemporaryDirectory() as td:
             out = pathlib.Path(td) / "run"
             (out / "sets").mkdir(parents=True)
-            # The fixture carries a completed `core` set file. Simulate a run interrupted after core.
-            (out / "sets" / "core.json").write_bytes(files["sets/core.json"])
-            (out / "state.json").write_text(json.dumps({"completed_sets": ["core"]}))
+            (out / "sets" / "core.json").write_text(json.dumps({
+                "execution_identity": identity,
+                "records": core_recs,
+                "grids": grids,
+                "skipped": [],
+            }), encoding="utf-8")
+            (out / "state.json").write_text(json.dumps({
+                "completed_sets": ["core"],
+                "execution_identity": identity,
+            }), encoding="utf-8")
             bundle_path = pathlib.Path(td) / "resumed.tar.zst"
             proc = subprocess.run(
                 [str(exe), "collect", "--sets", "core", "--resume", "--out", str(out), "--bundle", str(bundle_path)],
@@ -227,8 +394,26 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             self.assertNotIn("collecting set core", proc.stderr)
             bundle, records, _grids, _raw = probe_import.validate_bundle(bundle_path)
             self.assertEqual(bundle["sets_resumed"], ["core"])
-            self.assertEqual(len(records), len([r for r in json.loads(files["sets/core.json"])["records"]]))
-
+            self.assertEqual(len(records), len(core_recs))
+            # No raw checkpoint member is shipped.
+            raw_files = _read_files(bundle_path)
+            self.assertFalse([n for n in raw_files if n.startswith("sets/")])
+            # A mismatched resume identity is refused.
+            bad = pathlib.Path(td) / "bad"
+            (bad / "sets").mkdir(parents=True)
+            (bad / "sets" / "core.json").write_bytes((out / "sets" / "core.json").read_bytes())
+            wrong = dict(identity)
+            wrong["binary_sha256"] = "0" * 64
+            (bad / "state.json").write_text(json.dumps({
+                "completed_sets": ["core"],
+                "execution_identity": wrong,
+            }), encoding="utf-8")
+            bad_proc = subprocess.run(
+                [str(exe), "collect", "--sets", "core", "--resume", "--out", str(bad), "--bundle", str(pathlib.Path(td) / "bad.tar.zst")],
+                capture_output=True, text=True, cwd=str(ROOT),
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+            self.assertIn("resume execution identity mismatch", bad_proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()

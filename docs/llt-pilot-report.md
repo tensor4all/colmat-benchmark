@@ -10,7 +10,7 @@ capacity and panel footprint explain the LLT block choice on one thread (f64, `D
 - **Training host:** `x86_64-avx512-amd-ryzen-ai-9-hx-470-w-radeon-890m` (AMD Ryzen AI 9 HX 470,
   Zen 5/Zen 5c mobile APU). The fixed-input fixture bundle is
   `tests/fixtures/collect/llt-pilot-training.tar.zst` (digest
-  `dae2adb7128c882affbc7a4b9165ee98d971e5f07ea1367ff0a88db3dbca4eeb`), produced by the unprivileged
+  `754aa7ea65fb9fad6fa04449a807961f712dc98a1da1b66174797e3e45156bdd`), produced by the unprivileged
   `colmat-probe collect --sets drivers` path on the baseline `colmat 0.35.0` build.
 - **Held-out host:** `evo2` (`x86_64-avx512-amd-ryzen-ai-max-395-w-radeon-8060s`, 32 MiB L3
   domains, single socket). No evo2 `drivers` run is available from the slot that prepared this
