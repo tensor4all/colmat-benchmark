@@ -152,6 +152,8 @@ Measured numbers for tensor4all/colmat-benchmark#152 (stage-1 sweep for tensor4a
 
 ## Frequency floor and the 2,000,000 kHz idle reading
 
+The [p172.2 re-judgement](../p172.2-frequency-floor/REPORT.md#2026-12-19) supersedes the original PASS labels below for jobs `366`–`497`: **CONDITIONAL PASS**, with raw `frequency.ok=false`. The generated tables remain the original snapshot.
+
 <!-- tune-report:floor-verdict -->
 **176 PASS / 0 FAIL / 0 no_mhz** across 135 jobs and 176 cells. No scontrol records exist for jobs `366`-`497`; their completion evidence is `log rc=0 / post-power-ok`, and scontrol evidence covers `343`-`345` only. PASS requires completed job evidence (`rc=0` and `ok` post power check for jobs `366`-`497`; `COMPLETED 0:0` scontrol evidence for jobs `343`-`345`) and active readings at or above the manifest floor. The identical 2,000,000 kHz reading is retained in the committed raw sidecars and excluded only when computing active statistics for multi-thread jobs. For the 132 new cells (jobs `366`-`497`), the global active minimum is 2852.328 MHz (job `458`, rep 3), above the 2,850,000 kHz floor. Raw and active statistics are retained in `passes.csv`; each row also records the observed CPUs (`observed_cpus`), the Host logical CPUs (CSV field `host_logical_cpus`, from `manifest.host.logical_cpus`), and active scaling_cur_freq in MHz in `cells.csv`.
 <!-- /tune-report:floor-verdict -->
