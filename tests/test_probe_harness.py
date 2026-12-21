@@ -427,6 +427,40 @@ class TestProbeRecordSchema(unittest.TestCase):
         self.assertEqual(probe_record.validate_probe_record(at_floor), [])
         self.assertEqual(probe_grid.check_record_against_grid(at_floor, t3_grid), [])
 
+    def test_collect_frequency_exception_is_collect_mode_only_and_rejects_mixed(self):
+        collect = {
+            "collector": "colmat-probe",
+            "version": "0.1.0",
+            "revision": "c" * 40,
+            "set": "core",
+            "idle": {"before_ok": True, "during_ok": True, "paused_ms": 0, "max_busy_ratio": 0.0},
+        }
+        rec = _base_t3_record(freq_active_peak_min_khz=1000000, freq_active_core_ok=False)
+        del rec["slurm_job_id"]
+        rec["collect"] = collect
+        # Without the importer declaring collect mode, a collect-shaped record gets no exception.
+        errs = probe_record.validate_probe_record(rec)
+        self.assertTrue(any("collect provenance" in e for e in errs), errs)
+        self.assertTrue(any("freq_active_peak_min_khz" in e for e in errs), errs)
+        self.assertTrue(any("freq_active_core_ok" in e for e in errs), errs)
+        # In importer-declared collect mode the below-floor collect record is accepted truthfully.
+        self.assertEqual(probe_record.validate_probe_record(rec, collect_mode=True), [])
+
+        # Mixed provenance (collect + slurm_job_id) is rejected in both modes and gets no floor exception.
+        mixed = copy.deepcopy(rec)
+        mixed["slurm_job_id"] = "4242"
+        for collect_mode in (False, True):
+            with self.subTest(collect_mode=collect_mode):
+                errs = probe_record.validate_probe_record(mixed, collect_mode=collect_mode)
+                self.assertTrue(any("mixed provenance" in e for e in errs), errs)
+                self.assertTrue(any("freq_active_peak_min_khz" in e for e in errs), errs)
+                self.assertTrue(any("freq_active_core_ok" in e for e in errs), errs)
+
+        # A native Slurm record is not accepted inside collect mode (mixed bundle provenance).
+        native = _base_t3_record()
+        errs = probe_record.validate_probe_record(native, collect_mode=True)
+        self.assertTrue(any("collect mode requires" in e for e in errs), errs)
+
     def test_revisions_require_40_char_lowercase_hex(self):
         t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
         valid_hex = "0123456789abcdef" * 2 + "01234567"

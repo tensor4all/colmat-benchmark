@@ -959,14 +959,42 @@ def _is_valid_slurm_job_id(v: Any) -> bool:
     return False
 
 
+def _is_valid_collect_provenance(collect: Any) -> bool:
+    return (
+        isinstance(collect, dict)
+        and _is_nonempty_str(collect.get("collector"))
+        and collect.get("collector") == "colmat-probe"
+        and isinstance(collect.get("revision"), str)
+        and HEX40_LOWER_RE.match(collect["revision"])
+        and isinstance(collect.get("idle"), dict)
+        and _is_nonempty_str(collect.get("set"))
+    )
+
+
+def _slurm_job_id(rec: dict[str, Any]) -> tuple[Any, bool]:
+    """Return (job_id, invalid_slurm_object) without emitting errors."""
+    top_val = rec.get("slurm_job_id")
+    slurm_obj = rec.get("slurm")
+    nested_val: Any = None
+    invalid_obj = False
+    if slurm_obj is not None:
+        if not isinstance(slurm_obj, dict):
+            invalid_obj = True
+        else:
+            nested_val = slurm_obj.get("job_id")
+    job_id = top_val if top_val is not None else nested_val
+    return job_id, invalid_obj
+
+
 def _validate_slurm_job_id(
     rec: dict[str, Any],
     rule: ClassRule,
     *,
     legacy: bool,
+    collect_mode: bool,
     errors: list[str],
 ) -> None:
-    """Require a valid Slurm job id on measurement records (fail closed)."""
+    """Require a valid Slurm job id, or collect provenance only in importer-declared collect mode."""
     top_val = rec.get("slurm_job_id")
     slurm_obj = rec.get("slurm")
     nested_val: Any = None
@@ -978,12 +1006,40 @@ def _validate_slurm_job_id(
     if top_val is not None and nested_val is not None and str(top_val).strip() != str(nested_val).strip():
         errors.append(f"slurm_job_id ({top_val!r}) disagrees with slurm.job_id ({nested_val!r})")
     job_id = top_val if top_val is not None else nested_val
+    collect = rec.get("collect")
+    collect_present = collect is not None
+    slurm_present = top_val is not None or slurm_obj is not None or job_id is not None
+
+    if collect_mode:
+        if not collect_present:
+            errors.append(
+                "collect mode requires 'collect' provenance; mixed/native provenance is rejected"
+            )
+        elif not _is_valid_collect_provenance(collect):
+            errors.append(
+                "invalid collect provenance; expected collector='colmat-probe', a 40-character "
+                "lowercase hex revision, an idle mapping and a set name"
+            )
+        if slurm_present:
+            errors.append(
+                "mixed provenance: a collect-mode record must not carry 'slurm_job_id' or 'slurm'"
+            )
+        elif not legacy and not rule.counting and not collect_present:
+            errors.append("missing required 'slurm_job_id' (a measurement record must name its sbatch job id)")
+        return
+
+    if collect_present:
+        errors.append(
+            "collect provenance is only accepted when the importer declares collect mode "
+            "(mixed provenance rejected)"
+        )
+
     if job_id is not None:
         if not _is_valid_slurm_job_id(job_id):
             errors.append(
                 f"invalid slurm_job_id {job_id!r}; expected positive integer or Slurm job id string"
             )
-    elif not legacy and not rule.counting:
+    elif not legacy and not rule.counting and not collect_present:
         errors.append("missing required 'slurm_job_id' (a measurement record must name its sbatch job id)")
 
 
@@ -992,6 +1048,7 @@ def _validate_frequency_evidence(
     rule: ClassRule,
     *,
     legacy: bool,
+    collect_mode: bool,
     min_freq_khz: int,
     errors: list[str],
 ) -> None:
@@ -1015,6 +1072,15 @@ def _validate_frequency_evidence(
     if core_ok is None:
         core_ok = fdict.get("freq_active_core_ok")
 
+    collect = rec.get("collect")
+    job_id, _ = _slurm_job_id(rec)
+    is_collect = (
+        collect_mode
+        and _is_valid_collect_provenance(collect)
+        and job_id is None
+        and rec.get("slurm_job_id") is None
+        and rec.get("slurm") is None
+    )
     if peak_min is None:
         if not legacy and not rule.counting:
             errors.append(
@@ -1024,7 +1090,7 @@ def _validate_frequency_evidence(
         errors.append(
             f"freq_active_peak_min_khz must be a finite number >= {min_freq_khz}, got {peak_min!r}"
         )
-    elif float(peak_min) < float(min_freq_khz):
+    elif float(peak_min) < float(min_freq_khz) and not is_collect:
         errors.append(
             f"freq_active_peak_min_khz ({peak_min}) is below required floor {min_freq_khz} kHz"
         )
@@ -1032,7 +1098,9 @@ def _validate_frequency_evidence(
     if core_ok is None:
         if not legacy and not rule.counting:
             errors.append("missing required 'freq_active_core_ok' (must be true)")
-    elif not isinstance(core_ok, bool) or core_ok is not True:
+    elif not isinstance(core_ok, bool):
+        errors.append(f"freq_active_core_ok must be a boolean, got {core_ok!r}")
+    elif core_ok is not True and not is_collect:
         errors.append(f"freq_active_core_ok must be true, got {core_ok!r}")
 
 
@@ -1131,6 +1199,7 @@ def validate_probe_record(
     *,
     strict_binary_sha256: bool = False,
     legacy: bool = False,
+    collect_mode: bool = False,
     min_freq_khz: int = MIN_FREQ_ACTIVE_PEAK_KHZ,
 ) -> list[str]:
     """Validate one `colmat-probe/1` record. Returns a list of human-readable error strings."""
@@ -1148,8 +1217,11 @@ def validate_probe_record(
     rule = CLASS_RULES[cls]
 
     _validate_row_status(rec, errors)
-    _validate_slurm_job_id(rec, rule, legacy=legacy, errors=errors)
-    _validate_frequency_evidence(rec, rule, legacy=legacy, min_freq_khz=min_freq_khz, errors=errors)
+    _validate_slurm_job_id(rec, rule, legacy=legacy, collect_mode=collect_mode, errors=errors)
+    _validate_frequency_evidence(
+        rec, rule, legacy=legacy, collect_mode=collect_mode,
+        min_freq_khz=min_freq_khz, errors=errors,
+    )
 
     if not _is_nonempty_str(rec.get("probe")):
         errors.append("'probe' must be a non-empty string")
