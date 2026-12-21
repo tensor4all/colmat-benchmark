@@ -50,6 +50,16 @@ SBATCH_SCRIPT="$HARNESS_DIR/scripts/evo2/gemm_nano_gate_438.sbatch"
 
 mkdir -p "$WORK_DIR/logs" "$WORK_DIR/dry"
 
+# 0. Preflight: verify target interpreter can import campaign_toolkit and resolve placement
+# (matches EVO2-PREFLIGHT.md step 1a; prevents queued Slurm jobs from failing at startup).
+if [[ "${NANO438_SKIP_TOOLKIT_CHECK:-0}" != "1" ]]; then
+    if ! bash -c 'source "$1" && evo2_placement_value "$2" "$3" "$4" >/dev/null' _ \
+        "$HARNESS_DIR/scripts/evo2/common.sh" "$HARNESS_DIR" "$PROFILE" "$PYTHON_BIN"; then
+        echo "ERROR: $PYTHON_BIN cannot import campaign_toolkit or resolve placement for $PROFILE; pass --python <venv/bin/python3>" >&2
+        exit 8
+    fi
+fi
+
 # 1. Harness dry-run plan validation
 "$PYTHON_BIN" "$HARNESS_DIR/scripts/gemm_nano_gate_438.py" \
     --harness "$HARNESS_DIR" --profile "$PROFILE" plan --dry-run \

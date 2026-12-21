@@ -308,7 +308,7 @@ def read_affinity_sidecar(csv_path: pathlib.Path) -> tuple[str, str]:
     cpus = "unknown"
     placement = "unknown"
     for line in aff_path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("Cpus_allowed_list:"):
+        if line.startswith("observed_cpus:") or line.startswith("Cpus_allowed_list:"):
             cpus = line.split(":", 1)[1].strip()
         elif line.startswith("placement:"):
             placement = line.split(":", 1)[1].strip()

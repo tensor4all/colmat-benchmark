@@ -108,13 +108,29 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
             )
             fake_sbatch.chmod(0o755)
             work = td_p / "work"
+            fake_bad_py = td_p / "bad_python"
+            fake_bad_py.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            fake_bad_py.chmod(0o755)
+            bad_py_proc = subprocess.run(
+                [
+                    "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
+                    "--work-dir", str(work),
+                    "--python", str(fake_bad_py),
+                    "--dry-run",
+                ],
+                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bad_py_proc.returncode, 8, bad_py_proc.stdout + bad_py_proc.stderr)
+            self.assertFalse(log_file.exists())
+
             proc = subprocess.run(
                 [
                     "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
                     "--work-dir", str(work),
                     "--dry-run",
                 ],
-                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch)},
+                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -128,10 +144,27 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
                     "--work-dir", "/home/shinaoka/projects/workers/evo-w1/out",
                     "--dry-run",
                 ],
-                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch)},
+                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(bad.returncode, 2)
+
+    def test_read_affinity_sidecar_handles_observed_cpus_and_legacy_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            csv1 = td_p / "a.csv"
+            pathlib.Path(f"{csv1}.affinity").write_text(
+                "observed_cpus: 8\ncpu_count: 1\nthreads: 1\nplacement: declared\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(gemm_nano_gate_438.read_affinity_sidecar(csv1), ("8", "declared"))
+
+            csv2 = td_p / "b.csv"
+            pathlib.Path(f"{csv2}.affinity").write_text(
+                "Cpus_allowed_list: 8\nplacement: allocated\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(gemm_nano_gate_438.read_affinity_sidecar(csv2), ("8", "allocated"))
 
     def test_probe_s1_cells_file_format_and_summarize(self):
         with tempfile.TemporaryDirectory() as td:
