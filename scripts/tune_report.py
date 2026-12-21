@@ -644,9 +644,31 @@ def _active_floor_verdict(cells: list[dict], passes: list[dict] | None = None,
             "active readings at or above the manifest floor."
             " The identical 2,000,000 kHz reading is retained in the committed raw sidecars and "
             "excluded only when computing active statistics for multi-thread jobs."
-            " Raw and active statistics are retained in `passes.csv`; they are shared pass "
-            "readings, not per-cell measurements."
         )
+        if jobs and all(job.get("cells") == 1 for job in jobs):
+            if passes:
+                active_passes = [item for item in passes if item.get("active_min_freq_khz") is not None]
+                if active_passes:
+                    lowest = min(active_passes, key=lambda item: (
+                        item["active_min_freq_khz"], int(item["job"]), item["rep"]))
+                    floor = lowest["min_freq_floor_khz"]
+                    relation = "above" if lowest["active_min_freq_khz"] >= floor else "below"
+                    text += (
+                        f" The global active minimum is {lowest['active_min_freq_khz'] / 1000:.3f} MHz "
+                        f"(job `{lowest['job']}`, rep {lowest['rep']}), {relation} the "
+                        f"{floor:,} kHz floor."
+                    )
+            text += (
+                " Raw and active statistics are retained in `passes.csv` (one cell per job); "
+                "each row also records the observed CPUs (`observed_cpus`), the Host logical CPUs "
+                "(CSV field `host_logical_cpus`, from `manifest.host.logical_cpus`), and active "
+                "scaling_cur_freq in MHz in `cells.csv`."
+            )
+        else:
+            text += (
+                " Raw and active statistics are retained in `passes.csv`; they are shared pass "
+                "readings, not per-cell measurements."
+            )
     return text
 
 
