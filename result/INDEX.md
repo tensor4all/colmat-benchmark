@@ -113,6 +113,7 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
+| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |
 | `svd-thin-271` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
 
 `missing` is a normal cell, not an error: the campaign is not run on every
