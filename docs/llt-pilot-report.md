@@ -24,12 +24,12 @@ capacity and panel footprint explain the LLT block choice on one thread (f64, `D
 | evo (Ryzen AI 9 HX 470) | training | 64, 256 | 16, 32, 64, 128 | 8 | f64, 1 thread, LLT only; residual checked |
 | evo2 (Ryzen AI MAX+ 395) | held-out | — | — | 0 | pending lead run; no claim made |
 
-The measured training medians (ns) are:
+The measured training medians (ns) are (full measured `colmat` revision first):
 
-| n | block 16 | block 32 (default) | block 64 | block 128 |
-|---|---|---|---|---|
-| 64 | 10340 | 10910 | 10470 | 10560 |
-| 256 | 187610 | 183973 | 180276 | 180406 |
+| revision | n | block 16 | block 32 (default) | block 64 | block 128 |
+|---|---|---|---|---|---|
+| 7b9ad9af145a9ee61eff22def10fdc9453562398 | 64 | 10340 | 10910 | 10470 | 10560 |
+| 7b9ad9af145a9ee61eff22def10fdc9453562398 | 256 | 187610 | 183973 | 180276 | 180406 |
 
 At n = 64 the default block 32 is within about 6 % of the fastest measured block, and at n = 256
 all four blocks are within about 4 % (IQRs of a few thousand ns at n = 256). The differences are
