@@ -1,0 +1,179 @@
+"""Contract tests for suite `gemm-nano-gate-438` (colmat-rs#438)."""
+import csv
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import gemm_nano_gate_438  # noqa: E402
+
+
+class GemmNanoGate438SuiteTest(unittest.TestCase):
+    def setUp(self):
+        self.suite = yaml.safe_load(
+            (ROOT / "benchmarks/suites/gemm-nano-gate-438.yaml").read_text(encoding="utf-8")
+        )
+
+    def test_suite_declares_expected_id_grid_and_populations(self):
+        self.assertEqual(self.suite["id"], "gemm-nano-gate-438")
+        self.assertEqual(self.suite["required_profiles"], [])
+        self.assertIn("evo2-zen5-16c-smt-off", self.suite["optional_profiles"])
+        self.assertEqual(self.suite["family_groups"], {"gemm": ["gemm"]})
+
+        run = self.suite["runs"][0]
+        self.assertEqual(run["threads"], [1])
+        self.assertEqual(run["dtypes"], ["f64"])
+        self.assertEqual(run["order"], ["f"])
+        self.assertEqual(run["engines"], ["colmat", "faer"])
+
+        pops = {p["regime"]: p["n"] for p in run["populations"]}
+        self.assertEqual(pops["gemm-nano-gate-a"], ["256x2x2", "1024x2x2", "1025x2x2", "4096x2x2"])
+        self.assertEqual(
+            pops["gemm-nano-gate-b"],
+            ["256x2x3", "682x2x3", "683x2x3", "1024x2x3", "1025x2x3", "4096x2x3"],
+        )
+
+    def test_cell_grid_and_gate_boundaries(self):
+        grid = gemm_nano_gate_438.build_cell_grid()
+        self.assertEqual(len(grid), 10)
+        by_id = {c.cell_id: c for c in grid}
+        self.assertEqual(by_id["A-f64-1024x2x2-1t"].expected_gate, "nano_gemm")
+        self.assertEqual(by_id["A-f64-1025x2x2-1t"].expected_gate, "general")
+        self.assertEqual(by_id["B-f64-682x2x3-1t"].expected_gate, "nano_gemm")
+        self.assertEqual(by_id["B-f64-683x2x3-1t"].expected_gate, "general")
+
+    def test_colmat_sha_is_first_column(self):
+        self.assertEqual(gemm_nano_gate_438.TSV_COLUMNS[0], "colmat_sha")
+        self.assertEqual(gemm_nano_gate_438.SUMMARY_COLUMNS[0], "colmat_sha")
+
+    def test_dry_run_plan_and_sbatch_syntax(self):
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/gemm_nano_gate_438.py"), "plan", "--dry-run"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 11)  # header + 10 cells
+        self.assertIn("dry-run OK: suite=gemm-nano-gate-438", proc.stderr)
+        self.assertIn(gemm_nano_gate_438.TARGET_COLMAT_SHA, proc.stderr)
+
+        for script in ("scripts/evo2/gemm_nano_gate_438.sbatch", "scripts/evo2/submit_gemm_nano_gate_438.sh"):
+            chk = subprocess.run(["bash", "-n", str(ROOT / script)], capture_output=True, text=True)
+            self.assertEqual(chk.returncode, 0, f"{script}: {chk.stderr}")
+
+        sbatch_text = (ROOT / "scripts/evo2/gemm_nano_gate_438.sbatch").read_text(encoding="utf-8")
+        self.assertIn("#SBATCH -p perf", sbatch_text)
+        self.assertIn("#SBATCH --exclusive", sbatch_text)
+        self.assertIn("#SBATCH -c 16", sbatch_text)
+        self.assertIn("#SBATCH -t 00:30:00", sbatch_text)
+        self.assertIn("CARGO_BUILD_JOBS=4", sbatch_text)
+        self.assertIn("OMP_NUM_THREADS=4", sbatch_text)
+        self.assertIn('evo2_check_power_state "$host_root" "before"', sbatch_text)
+        self.assertIn('evo2_check_power_state "$host_root" "after"', sbatch_text)
+
+    def test_governor_boost_and_idle_freq_guards_fail_closed(self):
+        good_power = {"governor": "performance", "boost": "0", "scaling_max_freq_khz": "3000000"}
+        good_freq = {"freq_verdict": "PASS", "mhz_min": 2970.0, "active_samples": 15}
+        ok, reasons = gemm_nano_gate_438.evaluate_power_and_freq_guard(good_power, good_power, good_freq)
+        self.assertTrue(ok, reasons)
+
+        bad_boost = {**good_power, "boost": "1"}
+        ok, reasons = gemm_nano_gate_438.evaluate_power_and_freq_guard(bad_boost, good_power, good_freq)
+        self.assertFalse(ok)
+        self.assertTrue(any("boost_before" in r for r in reasons))
+
+        idle_freq = {"freq_verdict": "FAIL", "mhz_min": 2000.0, "active_samples": 10}
+        ok, reasons = gemm_nano_gate_438.evaluate_power_and_freq_guard(good_power, good_power, idle_freq)
+        self.assertFalse(ok)
+        self.assertTrue(any("idle minimum" in r or "freq_verdict" in r for r in reasons))
+
+        empty_freq = {"freq_verdict": "UNMEASURED", "mhz_min": None, "active_samples": 0}
+        ok, reasons = gemm_nano_gate_438.evaluate_power_and_freq_guard(good_power, good_power, empty_freq)
+        self.assertFalse(ok)
+
+    def test_submit_helper_dry_run_with_fake_sbatch_and_slot_refusal(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            fake_sbatch = td_p / "sbatch"
+            log_file = td_p / "sbatch.calls"
+            fake_sbatch.write_text(
+                f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {log_file}\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_sbatch.chmod(0o755)
+            work = td_p / "work"
+            proc = subprocess.run(
+                [
+                    "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
+                    "--work-dir", str(work),
+                    "--dry-run",
+                ],
+                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 11)  # 1 build-verify + 10 cells
+            self.assertTrue(all("--test-only" in c for c in calls))
+
+            bad = subprocess.run(
+                [
+                    "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
+                    "--work-dir", "/home/shinaoka/projects/workers/evo-w1/out",
+                    "--dry-run",
+                ],
+                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bad.returncode, 2)
+
+    def test_probe_s1_cells_file_format_and_summarize(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            grid = gemm_nano_gate_438.build_cell_grid()
+            cf = td_p / "cells.tsv"
+            gemm_nano_gate_438.write_probe_s1_cells_file(grid[:2], cf)
+            rows = [ln.split("\t") for ln in cf.read_text(encoding="utf-8").splitlines() if not ln.startswith("#")]
+            self.assertEqual(len(rows), 2)
+            # primitive, dtype, m, n, k, order, group, width
+            self.assertEqual(rows[0], ["gemm", "f64", "256", "2", "2", "f", "gemm-nano-gate-a", "1"])
+
+            cells_dir = td_p / "cells"
+            cells_dir.mkdir()
+            row_base = {
+                "colmat_sha": gemm_nano_gate_438.TARGET_COLMAT_SHA,
+                "suite": "gemm-nano-gate-438", "family_group": "A", "cell_id": "A-f64-256x2x2-1t",
+                "slurm_job_id": "1234", "host": "EVO-X2", "profile": "evo2-zen5-16c-smt-off",
+                "nproc": "16", "governor": "performance", "boost": "0",
+                "scaling_max_freq_khz": "3000000", "cpus_measured": "8", "cpus_observer": "0-7",
+                "cpus_affinity": "8", "placement": "declared",
+                "upstream_faer_sha": "0" * 40, "harness_sha": "1" * 40, "colmat_next_sha": "2" * 40,
+                "family": "gemm", "dtype": "f64", "order": "f",
+                "m": "256", "k": "2", "n": "2", "volume": "1024",
+                "expected_gate": "nano_gemm", "probe_s1_route": "nano_gemm",
+                "probe_s1_routes_json": '{"nano_gemm":1}', "threads": "1",
+                "aa_repeat": "1", "prime_ms": "250", "reps": "25", "statistic": "best",
+                "mhz_min": "2975.0", "mhz_median": "2985.0", "mhz_max": "2995.0",
+                "freq_source": "scaling_cur_freq", "active_samples": "20", "idle_samples": "0",
+                "freq_verdict": "PASS", "status": "ok", "note": "",
+            }
+            with (cells_dir / "A-f64-256x2x2-1t.tsv").open("w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=gemm_nano_gate_438.TSV_COLUMNS, delimiter="\t")
+                w.writeheader()
+                w.writerow({**row_base, "backend": "colmat", "time_ms": "0.000256", "ns_per_call": "256.000", "ns_per_row": "1.000000"})
+                w.writerow({**row_base, "backend": "faer", "time_ms": "0.000256", "ns_per_call": "256.000", "ns_per_row": "1.000000"})
+            res = gemm_nano_gate_438.summarize_cells(cells_dir, ROOT)
+            self.assertEqual(res["recorded"], 1)
+            self.assertEqual(res["guard_fails"], [])
+            self.assertEqual(res["rows"][0]["colmat_sha"], gemm_nano_gate_438.TARGET_COLMAT_SHA)
+            self.assertEqual(res["rows"][0]["probe_s1_route"], "nano_gemm")
+
+
+if __name__ == "__main__":
+    unittest.main()

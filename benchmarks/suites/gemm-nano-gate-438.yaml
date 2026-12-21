@@ -1,0 +1,89 @@
+schema_version: 1
+id: gemm-nano-gate-438
+description: >-
+  Focused column-major f64 1T GEMM grid for colmat-rs#438 (nano_gemm gate `m*n*k <= 16^3`),
+  measured at colmat-rs commit eaa613cc0d7001742d7e2ae053f2e42dcc994712 without moving
+  `pins/colmat.rev`. Family A (`k=2, n=2`) covers `m = 256, 1024, 1025, 4096` (gate boundary
+  at 1024 vs 1025) and Family B (`k=2, n=3`) covers `m = 256, 682, 683, 1024, 1025, 4096`
+  (gate boundary at 682 vs 683). Paired with `next-probes` `probe_s1` route counts on the
+  identical shapes. Declared as a standalone suite so `colmat-kernels` keeps its measured
+  grid and cost.
+# Only paths in the *measured* fork whose change can alter a measured result. The
+# harness and the timing protocol live in this repository, not in the fork, so
+# they cannot appear here; see docs/results.md for how a harness change is
+# recorded. Deliberately not `docs/**` or `tests/**`: an edit there does not make
+# a measurement stale.
+invalidated_by:
+  - faer/src/**
+  - faer-traits/src/**
+  - faer-macros/src/**
+  - Cargo.toml
+  - Cargo.lock
+stale_after: 20
+required_profiles: []
+optional_profiles:
+  - evo2-zen5-16c-smt-off
+
+family_groups:
+  gemm:
+    - gemm
+
+workloads:
+  name: colmat f64 tall-thin GEMM nano_gemm gate grid (colmat-rs#438), with upstream faer
+  description: >-
+    Direct `linalg::matmul::matmul` (`Accum::Replace`, `alpha = 1.0`, `Par::Seq`) calls into
+    one `colmat-rs` revision and its upstream `faer` baseline, `f64`, column-major (`f`) order,
+    one thread (`width 1`), across Family A (`k=n=2`, `m = 256, 1024, 1025, 4096`) and Family B
+    (`k=2, n=3`, `m = 256, 682, 683, 1024, 1025, 4096`) spanning both sides of `m*n*k <= 16^3`
+    (`4096`). Each shape is paired with a `next-probes/src/bin/probe_s1.rs` counting run that
+    records the observed `GemmPath` route.
+  source: >-
+    The fork's own public API (`faer/src/linalg/matmul/mod.rs`, `linalg::matmul::matmul`) on
+    prepared buffers (`Accum::Replace`, `alpha = 1.0`, `Par::Seq`). Inputs are seeded from the
+    case, so `verify` and `run` measure the same matrices.
+  known_blind_spots:
+    - "Measures `colmat` and upstream `faer` inside `fbench` (`--vendor none`) on `f64` column-major 1T (`Par::Seq`) only; `f32`/`c32`/`c64`, row-major, and multi-thread shapes are outside this focused grid."
+    - "`next-probes/src/bin/probe_s1.rs` counts `GemmPath` routes via `trace-plans` on `colmat-next-rs` (rev pinned in `next-probes/Cargo.toml`); it counts and does not time. Timings come exclusively from `fbench` linked against `colmat-rs`."
+    - "Not part of the per-PR gate: a candidate pair is gated on `colmat-kernels` only (docs/timing-policy.md)."
+
+engines_doc:
+  colmat:
+    provider: colmat
+    summary: >-
+      The measured library: the tensor4all fork (`colmat`, `[lib] name = "colmat"`)
+      at the checkout the harness linked by path.
+    identity: >-
+      the fork revision in this run's manifest (`library.commit`), measured at
+      `eaa613cc0d7001742d7e2ae053f2e42dcc994712` for colmat-rs#438 without moving
+      `pins/colmat.rev`
+    caveat: >-
+      The fork crate is `colmat` (`[lib] name = "colmat"`); the upstream baseline is
+      `faer` (`faer_upstream = { package = "faer" }`).
+  faer:
+    provider: faer
+    summary: >-
+      Upstream `faer` at the tag the fork is based on, in the same binary as the
+      fork row. The baseline that says whether a fork change moved the number.
+    identity: >-
+      the upstream revision in this run's manifest (`upstream.commit`), pinned by
+      `pins/upstream-faer.rev`
+    caveat: >-
+      Same crate-name and feature-unification caveat as `colmat`.
+
+runs:
+  - threads: [1]
+    cpu_sets: {evo2-zen5-16c-smt-off: ["8"]}
+    dtypes: [f64]
+    order: [f]
+    engines: [colmat, faer]
+    populations:
+      # Family A: k=n=2, gate m*n*k <= 4096 falls between m=1024 (4096) and m=1025 (4100).
+      - regime: gemm-nano-gate-a
+        groups: [gemm]
+        n: ["256x2x2", "1024x2x2", "1025x2x2", "4096x2x2"]
+        batch: [1]
+      # Family B: k=2, n=3, gate m*n*k <= 4096 falls between m=682 (4092) and m=683 (4098).
+      - regime: gemm-nano-gate-b
+        groups: [gemm]
+        n: ["256x2x3", "682x2x3", "683x2x3", "1024x2x3", "1025x2x3", "4096x2x3"]
+        batch: [1]
