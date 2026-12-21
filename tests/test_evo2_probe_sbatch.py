@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,8 @@ def make_fake_probe_checkout(checkout: Path, state_dir: Path) -> Path:
 
     shutil.copy2(COMMON_SH, evo2_dst / "common.sh")
     shutil.copy2(PROBE_SBATCH, evo2_dst / "probe.sbatch")
+    for name in ("profiles.yaml", "campaign.yaml"):
+        shutil.copy2(ROOT / "benchmarks" / name, checkout / "benchmarks" / name)
     (scripts / "probe_grid.py").write_text(
         "import json, os, pathlib, sys\n"
         "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
@@ -199,6 +202,7 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(self.tmp),
+            "PYTHONUSERBASE": site.getuserbase(),
             "SLURM_JOB_ID": "42420",
             "SLURM_JOB_PARTITION": "perf",
             "SLURM_TIMELIMIT": "00:30:00",

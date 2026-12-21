@@ -45,7 +45,7 @@ evo2_check_power_state "$host_root" "before"
 
 profile=$(evo2_detect_profile "$host_root")
 allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
-export PINNED_PLACEMENT=declared
+evo2_resolve_placement "$PWD" "$profile" "$python_bin"
 export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$PWD/failed-evidence/$SLURM_JOB_ID}"
 mkdir -p "$PINNED_EVIDENCE_DIR"
 

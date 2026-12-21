@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import site
 import stat
 import subprocess
 import sys
@@ -664,6 +665,8 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": str(root),
+                # Isolate HOME without hiding user-installed Python dependencies (e.g. campaign_toolkit).
+                "PYTHONUSERBASE": site.getuserbase(),
                 "SLURM_JOB_ID": "9999",
                 "SLURM_JOB_PARTITION": "perf",
                 "SLURM_TIMELIMIT": "00:30:00",
