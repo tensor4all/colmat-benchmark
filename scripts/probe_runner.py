@@ -55,8 +55,15 @@ SCHEMA_PROBE_MANIFEST = "colmat-probe-run/1"
 # Binaries built from the standalone workspaces against the new upstreams:
 # `next-probes/` (colmat-next-rs main with #100/#101) and `b1-probe/` (t4a-private-gemm-x86 main
 # with #41/#58).
-NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2")
-NEXT_PROBE_FEATURES = {"probe_f1": ["probe-counters"], "probe_f2": [], "probe_s1": ["trace-plans", "probe-counters"], "probe_s2": ["tuning"]}
+NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2", "probe_k2", "probe_f3")
+NEXT_PROBE_FEATURES = {
+    "probe_f1": ["probe-counters"],
+    "probe_f2": [],
+    "probe_s1": ["trace-plans", "probe-counters"],
+    "probe_s2": ["tuning"],
+    "probe_k2": ["tuning"],
+    "probe_f3": [],
+}
 B1_PROBE_BINS = ("probe_b1",)
 
 
@@ -1121,6 +1128,8 @@ def build_timing_records(
         }
         if first.get("scratch_bytes") is not None:
             rec["scratch_bytes"] = int(first["scratch_bytes"])
+        if first.get("counters") is not None:
+            rec["counters"] = dict(first["counters"])
         if first.get("group") is not None:
             rec["shape_group"] = first["group"]
         records.append(rec)
@@ -1844,6 +1853,83 @@ def _write_timing_cells_and_args(
             str(affinity_file),
         ]
 
+    if cls == "K2":
+        lines = [
+            f"{c['primitive']}\t{c['dtype']}\t{c['m']}\t{c['n']}\t{'null' if c['k'] is None else c['k']}\t{c['order']}\t{c['group']}"
+            for c in width_cells
+        ]
+        cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cand_arg = ",".join(f"{c['name']}:{c['knob_value']}" for c in ordered_cands)
+        return [
+            bin_path,
+            "--cells-file",
+            str(cells_file),
+            "--candidates",
+            cand_arg,
+            "--width-requested",
+            str(width),
+            "--rep",
+            str(rep),
+            "--prime-ms",
+            str(rep_cfg["prime_ms"]),
+            "--samples",
+            str(rep_cfg["samples"]),
+            "--min-sample-ms",
+            str(rep_cfg["min_sample_ms"]),
+            "--max-samples",
+            str(rep_cfg["max_samples"]),
+            "--tol",
+            repr(tol if tol is not None else 1.0e-10),
+            "--out",
+            str(attempt_jsonl),
+            "--affinity-out",
+            str(affinity_file),
+        ]
+
+    if cls == "F3":
+        lines = [
+            "\t".join(
+                [
+                    "driver" if c.get("driver") else "primitive",
+                    str(c.get("driver") or c.get("primitive")),
+                    str(c["dtype"]),
+                    str(c["m"]),
+                    str(c["n"]),
+                    str(c["k"]),
+                    str(c["order"]),
+                    str(c["group"]),
+                ]
+            )
+            for c in width_cells
+        ]
+        cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cand_arg = ",".join(f"{c['name']}:{c['knob_value']}" for c in ordered_cands)
+        return [
+            bin_path,
+            "--cells-file",
+            str(cells_file),
+            "--candidates",
+            cand_arg,
+            "--width-requested",
+            str(width),
+            "--rep",
+            str(rep),
+            "--prime-ms",
+            str(rep_cfg["prime_ms"]),
+            "--samples",
+            str(rep_cfg["samples"]),
+            "--min-sample-ms",
+            str(rep_cfg["min_sample_ms"]),
+            "--max-samples",
+            str(rep_cfg["max_samples"]),
+            "--tol",
+            repr(tol if tol is not None else 1.0e-10),
+            "--out",
+            str(attempt_jsonl),
+            "--affinity-out",
+            str(affinity_file),
+        ]
+
     if cls == "M":
         lines = [f"{c['primitive']}\t{width}" for c in width_cells]
         cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2043,7 +2129,7 @@ def run_timing_probe(
     *,
     root: pathlib.Path = ROOT,
 ) -> int:
-    """Shared timing producer execution path for `M`, `B2`, `F2`, `S2`, `B1`, `T1`, `T1c`, `T4p`, and `D`."""
+    """Shared timing producer execution path for `M`, `B2`, `F2`, `F3`, `K2`, `S2`, `B1`, `T1`, `T1c`, `T4p`, and `D`."""
     default_grid = root / "benchmarks" / "probes" / default_grid_name
     ap = _make_base_parser(default_grid, f"Run {expected_class} timing probe ({bin_name})", counting=False)
     args = ap.parse_args(argv)

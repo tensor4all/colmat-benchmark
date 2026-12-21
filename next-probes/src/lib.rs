@@ -1,5 +1,6 @@
 //! Shared helpers for the colmat-next-rs probe binaries (F1, F2, S2).
 
+use dyn_stack::{MemBuffer, MemStack, StackReq};
 use std::fs::File;
 use std::hint::black_box;
 use std::io::Write;
@@ -67,6 +68,39 @@ pub fn write_affinity_file(path: &Path) -> Result<(), String> {
     writeln!(fh, "placement: {placement}")
         .and_then(|_| writeln!(fh, "Cpus_allowed_list: {cpus}"))
         .map_err(|e| format!("failed to write affinity file {}: {e}", path.display()))
+}
+
+/// Measure `(scratch_bytes, scratch_high_water_bytes)` for a `MemStack`-consuming call using
+/// complementary sentinel fills (`0xA5` and `0x5A`) so even zero-written bytes are detected
+/// (the same method as `fbench`'s `probe_common::measure_scratch_high_water`).
+pub fn measure_scratch_high_water(
+    req: StackReq,
+    mut run: impl FnMut(&mut MemStack),
+) -> (usize, usize) {
+    let size = req.size_bytes();
+    if size == 0 {
+        let mut empty: [core::mem::MaybeUninit<u8>; 0] = [];
+        let stack = MemStack::new(&mut empty);
+        run(stack);
+        return (0, 0);
+    }
+    let mut buf = MemBuffer::new(req);
+    let mut high_water = 0usize;
+    for sentinel in [0xA5u8, 0x5Au8] {
+        for b in buf.iter_mut() {
+            b.write(sentinel);
+        }
+        run(MemStack::new(&mut buf));
+        // SAFETY: every byte in `buf` was initialized to `sentinel` immediately before `run`.
+        for idx in (0..buf.len()).rev() {
+            let val = unsafe { buf[idx].assume_init() };
+            if val != sentinel {
+                high_water = high_water.max(idx + 1);
+                break;
+            }
+        }
+    }
+    (size, high_water.min(size))
 }
 
 /// The instruction sets this host offers, as the record's `isa`.
@@ -308,6 +342,19 @@ pub fn write_row(path: Option<&str>, line: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_water_scan_detects_written_bytes() {
+        let req = StackReq::new::<u8>(64);
+        let (size, high_water) = measure_scratch_high_water(req, |stack| {
+            let (buf, _) = stack.make_uninit::<u8>(10);
+            for b in buf.iter_mut() {
+                b.write(1);
+            }
+        });
+        assert_eq!(high_water, 10);
+        assert_eq!(size, req.size_bytes());
+    }
 
     #[test]
     fn non_finite_difference_is_not_a_zero_residual() {

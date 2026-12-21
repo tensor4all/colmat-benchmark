@@ -67,12 +67,13 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 The repository declares **23 grids** under `benchmarks/probes/` (the 21 probe classes plus the
-two extra B2 stride grids under `b2-stride/`): **17 wired**, **6 pending**. Issue #281 opened with
-19 producer-pending grids when only `T3` and `V` were wired; 13 of those have since been wired
-(including `F1`, `F2`, `S1`, `S2` and `B1` in this change), leaving the same 6 pending grids.
+two extra B2 stride grids under `b2-stride/`): **19 wired**, **4 pending**. Issue #281 opened with
+19 producer-pending grids when only `T3` and `V` were wired; 15 of those have since been wired
+(including `F1`, `F2`, `S1`, `S2` and `B1` in #323 and `K2`/`F3` in this change), leaving 4
+pending grids.
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **17 grids** are wired:
+  records for this grid end-to-end today. Currently **19 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
@@ -91,15 +92,15 @@ two extra B2 stride grids under `b2-stride/`): **17 wired**, **6 pending**. Issu
   - `S2-kernel-ab.yaml` (`probe: gemm-force-kernel`, entrypoint `scripts/probe_s2.py`, binary `probe_s2` in `next-probes/`)
   - `S1-kernel-route.yaml` (`probe: gemm-kernel-route`, entrypoint `scripts/probe_s1.py`, binary `probe_s1` in `next-probes/`, counting/CI-safe)
   - `B1-cache-blocking.yaml` (`probe: gemm-pack-rhs`, entrypoint `scripts/probe_b1.py`, binary `probe_b1` in `b1-probe/`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **6 grids**
-  (`K2-leaf-kernels`, `K3-copy-packing`, `F3-scratch-bounds`, `T2-team-decomposition`,
-  `T4-placement`, `O-overlap-stages`) remain pending because the upstream kernel/driver hooks in
-  `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing. `T4-placement` tracks
-  `tensor4all/colmat-next-rs#79` (the 0.1.33 pin already contains merged t4a-private-gemm-x86#40, i.e.
-  `PackDomain` and shape-dependent `gemm_stack_bytes`; only the multi-node criterion of
-  `tensor4all/t4a-private-gemm-x86#37` stays open), and `K2-leaf-kernels` tracks `tensor4all/colmat-next-rs#78` for its `swap_rows`/`lu_leaf`
-  primitives; the other four (`K3`, `F3`, `T2`, `O`) have no matching upstream issue and keep the
-  follow-up #290 (split from #281), umbrella #273.
+  - `K2-leaf-kernels.yaml` (`probe: leaf-kernels`, entrypoint `scripts/probe_k2.py`, binary `probe_k2` in `next-probes/`, `tuning` feature)
+  - `F3-scratch-bounds.yaml` (`probe: scratch-bounds`, entrypoint `scripts/probe_f3.py`, binary `probe_f3` in `next-probes/`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **4 grids**
+  (`K3-copy-packing`, `T2-team-decomposition`, `T4-placement`, `O-overlap-stages`) remain pending
+  because the upstream kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or
+  `colmat-next-rs` are missing. `T4-placement` tracks `tensor4all/colmat-next-rs#79` (the 0.1.33 pin
+  already contains merged t4a-private-gemm-x86#40, i.e. `PackDomain` and shape-dependent
+  `gemm_stack_bytes`; only the multi-node criterion of `tensor4all/t4a-private-gemm-x86#37` stays
+  open); `K3`, `T2` and `O` keep the follow-up #290 (split from #281) and umbrella #273.
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
@@ -135,7 +136,8 @@ two extra B2 stride grids under `b2-stride/`): **17 wired**, **6 pending**. Issu
 - `probe_d` sweeps one constant per driver: `LltParams::block_size` for `llt`, and for `lu`
   `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
 - `--binary` needs `--colmat-rev` (or `--colmat-checkout`); it is refused outright for the
-  standalone-workspace producers (`probe_f1`, `probe_f2`, `probe_s1`, `probe_s2`, `probe_b1`),
+  standalone-workspace producers (`probe_f1`, `probe_f2`, `probe_s1`, `probe_s2`, `probe_b1`,
+  `probe_k2`, `probe_f3`),
   whose revision identity comes from `pins/colmat.rev` and the workspace `Cargo.lock` rather than
   from the supplied executable. `--colmat-rev` and `--colmat-checkout` are likewise refused for
   those producers, with or without `--binary`. `--allow-dirty` waives only the dirty-revision
@@ -150,6 +152,21 @@ two extra B2 stride grids under `b2-stride/`): **17 wired**, **6 pending**. Issu
   record assembly and validation all run on any host and in CI. Every timing producer requires a
   valid `SLURM_JOB_ID` for a full run; its record assembly and validation are exercised without
   Slurm only by the fixed-input unit tests in `tests/test_probe_producers.py`.
+
+## K2 and F3 producers (`scripts/probe_k2.py`, `scripts/probe_f3.py`)
+
+`probe_k2` runs one call of each leaf primitive (`potrf_leaf`, `lu_leaf`, `swap_rows`, and the
+small-order triangular solve labelled `trsm_small` because colmat-next-rs exposes no separate
+small-trsm leaf entry) at the declared leaf sizes on one thread. Its two declared arms are the
+native default leaf selection and a candidate forcing the scalar leaves and the in-place trsm
+strategy through `COLMAT_FORCE_KERNEL` (`tuning` feature). The plan and its scratch are built
+once per cell, and the recorded `kernel` is the leaf kernel the plan selected.
+
+`probe_f3` times the scratch-bound query (`matmul_scratch`, `trsm_scratch`,
+`llt_in_place_scratch`, `lu_in_place_scratch`) for the declared primitives and drivers at widths
+1 and 8, reports `scratch_bytes` (`ScratchReq::caller_backed`) against the
+`scratch_high_water_bytes` measured by the dual-sentinel `MemStack` scan, and checks the
+numerical result once outside the timed query.
 
 ## K1 producer (`scripts/probe_k1.py`)
 

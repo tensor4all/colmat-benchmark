@@ -39,6 +39,8 @@ WIRED_PRODUCERS = (
     ("F2-fixed-cost.yaml", "probe_f2.py", "probe_f2", "timing"),
     ("S2-kernel-ab.yaml", "probe_s2.py", "probe_s2", "timing"),
     ("B1-cache-blocking.yaml", "probe_b1.py", "probe_b1", "timing"),
+    ("K2-leaf-kernels.yaml", "probe_k2.py", "probe_k2", "timing"),
+    ("F3-scratch-bounds.yaml", "probe_f3.py", "probe_f3", "timing"),
 )
 
 NEW_PRODUCERS = (
@@ -46,6 +48,8 @@ NEW_PRODUCERS = (
     ("probe_f2.py", "next-probes"),
     ("probe_s1.py", "next-probes"),
     ("probe_s2.py", "next-probes"),
+    ("probe_k2.py", "next-probes"),
+    ("probe_f3.py", "next-probes"),
     ("probe_b1.py", "b1-probe"),
 )
 
@@ -67,6 +71,8 @@ PRODUCER_SCRIPTS = (
     "probe_f2.py",
     "probe_s1.py",
     "probe_s2.py",
+    "probe_k2.py",
+    "probe_f3.py",
     "probe_b1.py",
 )
 
@@ -267,8 +273,14 @@ class TestWiredProbeProducers(unittest.TestCase):
     def test_b1_missing_pin_or_checkout_fails_loudly(self):
         self._assert_missing_pin_or_checkout_fails_loudly("probe_b1.py", "b1-probe")
 
+    def test_k2_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_k2.py", "next-probes")
+
+    def test_f3_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_f3.py", "next-probes")
+
     def test_timing_producers_refuse_missing_slurm_job_id(self):
-        for script in ("probe_f2.py", "probe_s2.py", "probe_b1.py"):
+        for script in ("probe_f2.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
             with self.subTest(script=script), tempfile.TemporaryDirectory(prefix="probe-noslurm-") as td:
                 proc = subprocess.run(
                     [sys.executable, str(self.checkout / "scripts" / script), "--out", str(pathlib.Path(td) / "out")],
@@ -409,7 +421,7 @@ class TestWiredProbeProducers(unittest.TestCase):
             self.assertEqual(manifest["binary"]["sha256"], probe_runner.tune_sweep.sha256_file(actual))
 
     def test_new_producers_refuse_colmat_flags_without_binary(self):
-        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
                 for dry_run in (False, True):
                     with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
@@ -441,7 +453,7 @@ class TestWiredProbeProducers(unittest.TestCase):
                         self.assertFalse(out.exists())
 
     def test_new_producers_refuse_empty_binary_for_external_workspaces(self):
-        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
                 for dry_run in (False, True):
                     with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
@@ -473,7 +485,7 @@ class TestWiredProbeProducers(unittest.TestCase):
                         self.assertFalse(out.exists())
 
     def test_new_producers_refuse_binary_for_external_workspaces(self):
-        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
                 for dry_run in (False, True):
                     with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
@@ -915,6 +927,101 @@ class TestWiredProbeProducers(unittest.TestCase):
             host_class=FIXED_HOST_CLASS,
         )
         self.assertEqual(probe_runner.validate_records_strict(s1_records, s1_grid), [])
+
+    def test_k2_and_f3_record_builders_validate_against_wired_grids(self):
+        freq_ok = {"freq_active_peak_min_khz": 3_000_000, "freq_active_core_ok": True}
+        revs = {"base": "2" * 40, "candidate": "3" * 40}
+
+        k2_grid = probe_grid.load_probe_grid(self._grids_dir() / "K2-leaf-kernels.yaml")
+        k2_row = {
+            "primitive": "potrf_leaf",
+            "dtype": "f64",
+            "m": 16,
+            "n": 16,
+            "k": None,
+            "order": "f",
+            "group": "leaf-sizes",
+            "candidate": "default",
+            "knob_value": "default",
+            "kernel": "simd",
+            "width_requested": 1,
+            "width_effective": 1,
+            "layout_class": "col-major",
+            "strides": {"a": [1, 16]},
+            "row_stride": 1,
+            "col_stride": 16,
+            "isa": "x86_64+avx2+fma",
+            "rep": 0,
+            "residual": 1.0e-15,
+            "passed": True,
+            "samples_ns": [100 + i for i in range(11)],
+        }
+        k2_rows = []
+        for r in (0, 1):
+            rr = dict(k2_row)
+            rr["rep"] = r
+            k2_rows.append(rr)
+        k2_records = probe_runner.build_timing_records(
+            k2_grid,
+            k2_rows,
+            harness_rev=FIXED_HARNESS_REV,
+            revisions=revs,
+            toolchain=FIXED_TOOLCHAIN,
+            binary_sha256=FIXED_BIN_SHA,
+            host_class=FIXED_HOST_CLASS,
+            placement_mode="declared",
+            observed_affinity={"1": {"placement": "declared", "Cpus_allowed_list": "0"}},
+            resolved_cpu_sets={"1": {"measured": "0"}},
+            freq_by_width={"1": freq_ok},
+            slurm_job_id="4242",
+        )
+        self.assertEqual(probe_runner.validate_records_strict(k2_records, k2_grid), [])
+
+        f3_grid = probe_grid.load_probe_grid(self._grids_dir() / "F3-scratch-bounds.yaml")
+        f3_row = {
+            "primitive": "gemm",
+            "dtype": "f64",
+            "m": 64,
+            "n": 64,
+            "k": 64,
+            "order": "f",
+            "group": "scratch-sizes",
+            "candidate": "default",
+            "knob_value": "default",
+            "width_requested": 1,
+            "width_effective": 1,
+            "layout_class": "col-major",
+            "strides": {"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+            "row_stride": 1,
+            "col_stride": 64,
+            "isa": "x86_64+avx2+fma",
+            "rep": 0,
+            "scratch_bytes": 65536,
+            "counters": {"scratch_bytes": 65536, "scratch_high_water_bytes": 32768},
+            "residual": 1.0e-15,
+            "passed": True,
+            "samples_ns": [100 + i for i in range(11)],
+        }
+        f3_rows = []
+        for r in (0, 1):
+            rr = dict(f3_row)
+            rr["rep"] = r
+            f3_rows.append(rr)
+        f3_records = probe_runner.build_timing_records(
+            f3_grid,
+            f3_rows,
+            harness_rev=FIXED_HARNESS_REV,
+            revisions=revs,
+            toolchain=FIXED_TOOLCHAIN,
+            binary_sha256=FIXED_BIN_SHA,
+            host_class=FIXED_HOST_CLASS,
+            placement_mode="declared",
+            observed_affinity={"1": {"placement": "declared", "Cpus_allowed_list": "0"}},
+            resolved_cpu_sets={"1": {"measured": "0"}},
+            freq_by_width={"1": freq_ok},
+            slurm_job_id="4242",
+        )
+        self.assertEqual(probe_runner.validate_records_strict(f3_records, f3_grid), [])
 
 
 if __name__ == "__main__":

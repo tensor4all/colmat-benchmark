@@ -1713,7 +1713,6 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 pending_ids.add(g["id"])
                 expected_tracking = {
                     "T4-placement": "tensor4all/colmat-next-rs#79",
-                    "K2-leaf-kernels": "tensor4all/colmat-next-rs#78",
                 }.get(g["id"], "tensor4all/colmat-benchmark#290")
                 self.assertEqual(g["producer"]["tracking_issue"], expected_tracking)
         self.assertEqual(
@@ -1734,9 +1733,11 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 "F2-fixed-cost",
                 "S2-kernel-ab",
                 "S1-kernel-route",
+                "K2-leaf-kernels",
+                "F3-scratch-bounds",
             },
         )
-        self.assertEqual(len(pending_ids), 6)
+        self.assertEqual(len(pending_ids), 4)
         k1 = probe_grid.load_probe_grid(PROBES_DIR / "K1-register-tile.yaml")
         self.assertNotIn(k1["id"], pending_ids)
         self.assertEqual(k1["producer"]["status"], "wired")
@@ -1744,13 +1745,13 @@ class TestDeclaredProbeGrids(unittest.TestCase):
         self.assertEqual(k1["producer"]["entrypoint"], "scripts/probe_k1.py")
 
         # check_record_against_grid must refuse records for any producer-pending grid.
-        k2_grid = probe_grid.load_probe_grid(PROBES_DIR / "K2-leaf-kernels.yaml")
-        errs_k2 = probe_grid.check_record_against_grid(_base_timing_record(), k2_grid)
-        self.assertTrue(any("producer-pending" in e for e in errs_k2), errs_k2)
+        k3_grid = probe_grid.load_probe_grid(PROBES_DIR / "K3-copy-packing.yaml")
+        errs_k3 = probe_grid.check_record_against_grid(_base_timing_record(), k3_grid)
+        self.assertTrue(any("producer-pending" in e for e in errs_k3), errs_k3)
 
-        f3_grid = probe_grid.load_probe_grid(PROBES_DIR / "F3-scratch-bounds.yaml")
-        errs_f3 = probe_grid.check_record_against_grid(_base_counting_record("F1"), f3_grid)
-        self.assertTrue(any("producer-pending" in e for e in errs_f3), errs_f3)
+        o_grid = probe_grid.load_probe_grid(PROBES_DIR / "O-overlap-stages.yaml")
+        errs_o = probe_grid.check_record_against_grid(_base_counting_record("F1"), o_grid)
+        self.assertTrue(any("producer-pending" in e for e in errs_o), errs_o)
 
     def test_nothing_timed_that_is_not_declared(self):
         t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
