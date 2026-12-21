@@ -1,0 +1,60 @@
+candidates:
+- description: colmat::linalg::matmul::matmul with Par::Seq (effective width 1)
+  forced_width: 1
+  kind: forced_width
+  name: team-1
+- description: colmat::linalg::matmul::matmul with a held 2-thread team
+  forced_width: 2
+  kind: forced_width
+  name: team-2
+- description: colmat::linalg::matmul::matmul with a held 4-thread team
+  forced_width: 4
+  kind: forced_width
+  name: team-4
+- description: colmat::linalg::matmul::matmul with a held 8-thread team
+  forced_width: 8
+  kind: forced_width
+  name: team-8
+correctness:
+  on_failure: drop_candidate_from_cell
+  reference: naive_f64_gemm
+  tol: 1.0e-10
+  tolerance_formula: tol * max(m, n, k) * max(frob(c_ref), 1.0)
+cpu_sets: {}
+default_profile: evo2-zen5-16c
+description: Stage 1 per-primitive candidate sweep for colmat-rs f64 GEMM at the current
+  pin (pins/colmat.rev). Measures forced team widths (1, 2, 4, 8) through public colmat::linalg::matmul::matmul
+  with a held threadteam team across small square shapes (32..=192), the cache-aliasing
+  cliff neighborhood (448..=576), and skinny shapes (m or n <= 16 with the other dimensions
+  >= 512), in both F (column-major) and C (row-major) layouts. A candidate build with
+  colmat-rs's tile-split ceiling disabled requires a colmat-rs change and is tracked
+  as a follow-up.
+dtype: f64
+id: gemm-f64
+noise_rule:
+  min_ratio_margin: 0.0
+  min_sets: 2
+  require_non_overlapping_ranges: true
+  rule: pair_feature_arms_v1
+  set_statistic: median
+  spread: range_over_median
+orders:
+- ld_pad: 0
+  name: c
+  order: c
+primitive: gemm
+repetitions:
+  interleave: rotate
+  max_samples: 201
+  min_sample_ms: 50
+  prime_ms: 250
+  samples: 11
+  sets: 5
+schema_version: 1
+shapes:
+- group: square-small
+  k: 160
+  m: 160
+  n: 160
+team_widths:
+- 8
