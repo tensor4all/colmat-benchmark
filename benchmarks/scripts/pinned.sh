@@ -55,7 +55,8 @@
 # PINNED_PLACEMENT=allocated does not pin: this script launches the measured command itself as
 # `srun --ntasks=1 --cpus-per-task=<number of CPUs in CPUS> --exact` (the site's own placement, with
 # Slurm's default --cpu-bind, which is what a user of the host gets; #176) and refuses to run, with
-# status 2, outside a Slurm job or without srun. CPUS is only the set the idle guard watches and the set the recorder compares the recorded
+# status 2, outside a Slurm job or without srun. The one exception to "does not pin" is
+# PINNED_BIND_SINGLE_CPU=1 for a 1-CPU row (see `allocated_pin` below). Otherwise CPUS is only the set the idle guard watches and the set the recorder compares the recorded
 # allocation with. Either way the value is exported as FBENCH_PLACEMENT, the harness writes it into
 # its `<csv>.affinity` sidecar beside the `Cpus_allowed_list` it read from /proc/self/status, and the
 # recorder judges that list against CPUS. The idle window and the retry budget are the same in both.
@@ -80,9 +81,37 @@ while [[ ${1:-} == --* && ${1:-} != -- ]]; do
 done
 cpus=${1:?pinned.sh: CPUS required}; shift
 [[ ${1:-} == -- ]] && shift
+count_cpus() {  # "0-3,8" -> 5
+    local n=0 part
+    for part in ${1//,/ }; do
+        if [[ $part == *-* ]]; then n=$((n + ${part#*-} - ${part%-*} + 1)); else n=$((n + 1)); fi
+    done
+    echo "$n"
+}
+# The launch of an `allocated` row, into `pin`. By default it asks for the thread count and leaves the
+# binding to Slurm, which hands out the lowest free CPUs of the job. PINNED_BIND_SINGLE_CPU=1 (set by
+# scripts/evo2/common.sh) is for a site whose 1-CPU row is declared on another CPU than that (evo2
+# declares CPU 8): the step then takes every CPU of the job's node, because a 1-CPU step is confined to
+# the CPU Slurm chose, and `taskset` binds the command to the declared CPU inside it. It fails if the
+# job does not hold that CPU. Rows of two or more CPUs are launched as before.
+allocated_pin() {
+    local n
+    n=$(count_cpus "$cpus")
+    if [[ ${PINNED_BIND_SINGLE_CPU:-0} == 1 && $n == 1 ]]; then
+        [[ ${SLURM_CPUS_ON_NODE:-} =~ ^[1-9][0-9]*$ ]] || { echo "pinned.sh: PINNED_BIND_SINGLE_CPU=1 needs SLURM_CPUS_ON_NODE; nothing ran" >&2; exit 2; }
+        pin=(srun --ntasks=1 --cpus-per-task="$SLURM_CPUS_ON_NODE" --exact taskset -c "$cpus")
+    else
+        pin=(srun --ntasks=1 --cpus-per-task="$n" --exact)
+    fi
+}
 if (( dry )); then
     python3 "$here/idle_cpus.py" check "$cpus" --dry-run
-    echo "taskset:         taskset -c $cpus ${*:-COMMAND}"
+    if [[ ${PINNED_PLACEMENT:-declared} == allocated ]]; then
+        allocated_pin
+        echo "launch:          ${pin[*]} ${*:-COMMAND}"
+    else
+        echo "taskset:         taskset -c $cpus ${*:-COMMAND}"
+    fi
     exit 0
 fi
 seconds=${PINNED_IDLE_SECONDS:-3}
@@ -114,13 +143,6 @@ boundary() {
     fi
 }
 placement=${PINNED_PLACEMENT:-declared}
-count_cpus() {  # "0-3,8" -> 5
-    local n=0 part
-    for part in ${1//,/ }; do
-        if [[ $part == *-* ]]; then n=$((n + ${part#*-} - ${part%-*} + 1)); else n=$((n + 1)); fi
-    done
-    echo "$n"
-}
 case $placement in
     declared) pin=(taskset -c "$cpus") ;;
     # allocated (#176): the site places the process. The command is launched as a Slurm step that asks
@@ -131,7 +153,7 @@ case $placement in
         [[ -n ${SLURM_JOB_ID:-} ]] || { echo "pinned.sh: PINNED_PLACEMENT=allocated needs a Slurm job (SLURM_JOB_ID unset); nothing ran" >&2; exit 2; }
         command -v srun >/dev/null || { echo "pinned.sh: PINNED_PLACEMENT=allocated needs srun on PATH; nothing ran" >&2; exit 2; }
         [[ -z ${BENCH_CONTAINER:-} ]] || { echo "pinned.sh: PINNED_PLACEMENT=allocated cannot be combined with BENCH_CONTAINER; nothing ran" >&2; exit 2; }
-        pin=(srun --ntasks=1 --cpus-per-task="$(count_cpus "$cpus")" --exact) ;;
+        allocated_pin ;;
     *) echo "pinned.sh: PINNED_PLACEMENT=$placement is neither 'declared' nor 'allocated'" >&2; exit 2 ;;
 esac
 runner=(${pin[@]+"${pin[@]}"})
@@ -148,7 +170,11 @@ if [[ $(uname -s) != Linux ]] || [[ ! -r /proc/stat ]] || ! command -v taskset >
     exec "$@"
 fi
 echo "pinned.sh: cpus=$cpus placement=$placement idle_window=${seconds}s max_busy=$max_busy retries=$retries" >&2
-[[ $placement == declared ]] || echo "pinned.sh: placement=allocated: not pinning; launched as ${pin[*]} (Slurm's default binding); the scheduler's set is measured and the recorder compares it with cpus=$cpus" >&2
+if [[ $placement == allocated && ${pin[*]} == *" taskset "* ]]; then
+    echo "pinned.sh: placement=allocated: bound to the declared CPU inside a whole-node step (PINNED_BIND_SINGLE_CPU=1); launched as ${pin[*]}; the recorder compares the process's set with cpus=$cpus" >&2
+elif [[ $placement == allocated ]]; then
+    echo "pinned.sh: placement=allocated: not pinning; launched as ${pin[*]} (Slurm's default binding); the scheduler's set is measured and the recorder compares it with cpus=$cpus" >&2
+fi
 export FBENCH_PLACEMENT=$placement
 evidence=${PINNED_EVIDENCE_DIR:-}
 if [[ -z $evidence && -n ${SLURM_JOB_ID:-} ]]; then

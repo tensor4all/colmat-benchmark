@@ -549,6 +549,11 @@ evo2_resolve_placement() {
     fi
     export PINNED_PLACEMENT="$declared"
     echo "evo2 placement: profile=$profile placement=$PINNED_PLACEMENT (from benchmarks/profiles.yaml)"
+    # The 1T row is declared on CPU 8, but a 1-CPU Slurm step gets CPU 0: benchmarks/scripts/pinned.sh
+    # binds it to the declared CPU inside a whole-node step instead (docs/evo2-slurm.md). Set here, not
+    # inherited, so every evo2 job places it the same way.
+    export PINNED_BIND_SINGLE_CPU=1
+    echo "evo2 placement: PINNED_BIND_SINGLE_CPU=$PINNED_BIND_SINGLE_CPU (1-CPU rows: whole-node srun step + taskset to the declared CPU)"
 }
 
 evo2_resolve_checkout() {

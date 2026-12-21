@@ -96,7 +96,9 @@ match the profile's `placement:`, or the run fails and `publish_report` refuses 
 --cpus-per-task=<threads> --exact` with Slurm's default `--cpu-bind`: the wrapper no longer pins (no `taskset`),
 Slurm's binding replaces it, the row's list is only what the idle guard watches and what the recorded set is
 compared with, and the observer reservation is unchanged (the recorder stays off the measured CPUs). It refuses to
-run outside a Slurm job or without `srun` rather than fall back. `ohtaka-cpu` is `allocated`; `ohtaka-fat` and
+run outside a Slurm job or without `srun` rather than fall back. One exception: evo2 jobs set
+`PINNED_BIND_SINGLE_CPU=1`, which binds a 1-CPU row to its declared CPU with `taskset` inside a whole-node step
+(`docs/evo2-slurm.md`). `ohtaka-cpu` is `allocated`; `ohtaka-fat` and
 `zen2-64-smt-off` are `declared` on purpose (the #171 interleaved node-0-2 rows cannot be asked of `srun -c`
 without naming CPUs, which is a declaration again) and their pages say "declared set". The page of every dataset
 carries one line saying which: "(a) allocated" or "(b) declared set".

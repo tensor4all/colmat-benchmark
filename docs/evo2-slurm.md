@@ -105,6 +105,17 @@ post-measurement power drift occurs, which exits `2`):
   profile declares is then what the rows get (`declared`: `taskset` to the row's list; `allocated`:
   `srun --ntasks=1 --cpus-per-task=<N> --exact` via `benchmarks/scripts/pinned.sh`), and it is
   printed as `evo2 placement: profile=... placement=...` in the job log.
+- **1T binding (`PINNED_BIND_SINGLE_CPU=1`, every evo2 job)**: the profile declares the 1T row on
+  CPU 8, but a `srun --cpus-per-task=1 --exact` step gets the lowest free CPU of the job, CPU 0, and the
+  recorder then fails the run (`1T: declared 8 but the measured process was allowed 0`, jobs 1012-1014).
+  A 1-CPU step is confined to that CPU, so `taskset` or `--cpu-bind` cannot move it from inside.
+  `common.sh` therefore exports `PINNED_BIND_SINGLE_CPU=1`, and `pinned.sh` launches a 1-CPU row as
+  `srun --ntasks=1 --cpus-per-task=$SLURM_CPUS_ON_NODE --exact taskset -c <declared CPU> ...` (verify and
+  timing alike). The job must hold that CPU (`--exclusive`); otherwise the cell fails. Rows of 4 CPUs
+  and more are launched as before. The 1T row is still labelled `allocated`, but its CPU is named by the
+  wrapper, not chosen by Slurm. The recorder's affinity check is unchanged. Do not add an outer
+  `taskset` around the job or the recorder. To see the launch line without running anything:
+  `PINNED_PLACEMENT=allocated PINNED_BIND_SINGLE_CPU=1 SLURM_CPUS_ON_NODE=16 benchmarks/scripts/pinned.sh --dry-run 8 -- fbench`.
 - **Idle gate on allocated CPUs**: `benchmarks/scripts/idle_cpus.py check` runs against
   `Cpus_allowed_list` from `/proc/self/status`; a busy host exits `75`, unexpected `idle_cpus.py`
   errors (exit status other than `0`/`1`) fail closed with exit `2`, and

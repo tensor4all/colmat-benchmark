@@ -52,7 +52,7 @@ if name == 'taskset':
 if name == 'srun':
     (root / 'srun').write_text(' '.join(a for a in sys.argv[1:] if a.startswith('--')))
     rest = [a for a in sys.argv[1:] if not a.startswith('--')]
-    os.execv(rest[0], rest)
+    os.execvp(rest[0], rest)
 if name == 'mktemp':
     if '-d' in sys.argv and os.environ.get('FAIL_ARCHIVE') == 'mkdir':
         sys.exit(1)
@@ -262,6 +262,33 @@ class PinnedTest(unittest.TestCase):
         self.assertEqual((root/'placement').read_text(), 'allocated')
         self.assertEqual((root/'checks').read_text(), '2', 'the idle guard still runs before and after')
         self.assertIn('placement=allocated: not pinning', result.stderr)
+
+    def test_a_one_cpu_row_is_bound_to_its_declared_cpu_in_a_whole_node_step_when_asked(self):
+        # evo2 declares 1T on CPU 8, a 1-CPU step gets CPU 0: the step takes the node, taskset binds in it.
+        root, local, result = self._run_evidence(0, PINNED_PLACEMENT='allocated', SLURM_JOB_ID='7',
+                                                 SLURM_CPUS_ON_NODE='16', PINNED_BIND_SINGLE_CPU='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((root/'srun').read_text(), '--ntasks=1 --cpus-per-task=16 --exact')
+        self.assertEqual((root/'taskset').read_text(), '-c 4')
+        self.assertEqual((root/'placement').read_text(), 'allocated')
+        self.assertIn('bound to the declared CPU', result.stderr)
+
+    def test_the_single_cpu_binding_leaves_wider_rows_to_slurm(self):
+        root, local, cmd, env = prepare_evidence_env(
+            self.addCleanup, 0, PINNED_PLACEMENT='allocated', SLURM_JOB_ID='7',
+            SLURM_CPUS_ON_NODE='16', PINNED_BIND_SINGLE_CPU='1')
+        cmd[2] = '0-3'
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True, cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((root/'srun').read_text(), '--ntasks=1 --cpus-per-task=4 --exact')
+        self.assertFalse((root/'taskset').exists())
+
+    def test_the_single_cpu_binding_without_the_node_cpu_count_is_refused(self):
+        root, local, result = self._run_evidence(0, PINNED_PLACEMENT='allocated', SLURM_JOB_ID='7',
+                                                 PINNED_BIND_SINGLE_CPU='1')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((root/'commands').exists())
+        self.assertIn('needs SLURM_CPUS_ON_NODE', result.stderr)
 
     def test_allocated_without_a_slurm_job_or_srun_is_refused_not_silently_unpinned(self):
         root, local, result = self._run_evidence(0, PINNED_PLACEMENT='allocated')
