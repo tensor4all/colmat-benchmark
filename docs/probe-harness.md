@@ -66,7 +66,7 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **12 grids** are wired:
+  records for this grid end-to-end today. Currently **17 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
@@ -80,15 +80,18 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
   - `D-driver-constants.yaml` (`probe: driver-block-sweep`, entrypoint `scripts/probe_d.py`, binary `probe_d`)
   - `K1-register-tile.yaml` (`probe: microkernel-register-tile`, entrypoint `scripts/probe_k1.py`, binary `probe_k1`; declares `producer.requires: [slurm_job_id]`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **11 classes**
-  (`K2`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending because the upstream
-  kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing at the
-  pinned revision. `B1-cache-blocking` tracks `tensor4all/t4a-private-gemm-x86#41` (implemented by
-  merged t4a-private-gemm-x86#58 but not present in the pinned 0.1.33 crate), `T4-placement` tracks
+  - `F1-call-counts.yaml` (`probe: driver-call-counts`, entrypoint `scripts/probe_f1.py`, binary `probe_f1` in `next-probes/`, counting/CI-safe)
+  - `F2-fixed-cost.yaml` (`probe: primitive-fixed-cost`, entrypoint `scripts/probe_f2.py`, binary `probe_f2` in `next-probes/`)
+  - `S2-kernel-ab.yaml` (`probe: gemm-force-kernel`, entrypoint `scripts/probe_s2.py`, binary `probe_s2` in `next-probes/`)
+  - `S1-kernel-route.yaml` (`probe: gemm-kernel-route`, entrypoint `scripts/probe_s1.py`, binary `probe_s1` in `next-probes/`, counting/CI-safe)
+  - `B1-cache-blocking.yaml` (`probe: gemm-pack-rhs`, entrypoint `scripts/probe_b1.py`, binary `probe_b1` in `b1-probe/`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **6 classes**
+  (`K2`–`K3`, `F3`, `T2`, `T4`, `O`) remain pending because the upstream kernel/driver hooks in
+  `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing. `T4-placement` tracks
   `tensor4all/colmat-next-rs#79` (the 0.1.33 pin already contains merged t4a-private-gemm-x86#40, i.e.
   `PackDomain` and shape-dependent `gemm_stack_bytes`; only the multi-node criterion of
   `tensor4all/t4a-private-gemm-x86#37` stays open), and `K2-leaf-kernels` tracks `tensor4all/colmat-next-rs#78` for its `swap_rows`/`lu_leaf`
-  primitives; the remaining eight have no matching upstream issue and keep the follow-up #290
+  primitives; the remaining four have no matching upstream issue and keep the follow-up #290
   (split from #281), umbrella #273.
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.

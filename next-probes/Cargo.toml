@@ -1,0 +1,80 @@
+[package]
+name = "next-probes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone workspace for probes against colmat-next-rs (F1, F2, S2), like driver-bench's
+# colmat-next crate: colmat-next-rs patches t4a-gemm to a git revision, repeated here because a
+# workspace's [patch] does not reach a dependent.
+[dependencies]
+colmat-core = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false }
+colmat-base = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false }
+colmat-primitives = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false }
+colmat-lapack = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false }
+colmat-traits = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false }
+dyn-stack = { version = "0.13.2", default-features = false, features = ["std", "alloc"] }
+
+[patch.crates-io]
+t4a-gemm = { git = "https://github.com/tensor4all/t4a-gemm", rev = "39c8a8e7b32981baf820dd5ba50d24aa4448bf45" }
+t4a-gemm-common = { git = "https://github.com/tensor4all/t4a-gemm", rev = "39c8a8e7b32981baf820dd5ba50d24aa4448bf45" }
+
+[features]
+default = ["std", "threadteam"]
+std = [
+    "colmat-core/std",
+    "colmat-base/std",
+    "colmat-primitives/std",
+    "colmat-lapack/std",
+    "colmat-traits/std",
+]
+threadteam = [
+    "std",
+    "colmat-core/threadteam",
+    "colmat-base/threadteam",
+    "colmat-primitives/threadteam",
+    "colmat-lapack/threadteam",
+]
+probe-counters = [
+    "std",
+    "colmat-core/probe-counters",
+    "colmat-base/probe-counters",
+    "colmat-primitives/probe-counters",
+    "colmat-lapack/probe-counters",
+]
+tuning = [
+    "std",
+    "colmat-core/tuning",
+    "colmat-primitives/tuning",
+    "colmat-lapack/tuning",
+]
+trace-plans = [
+    "std",
+    "colmat-core/trace-plans",
+    "colmat-primitives/trace-plans",
+    "colmat-lapack/trace-plans",
+]
+
+[[bin]]
+name = "probe_f1"
+path = "src/bin/probe_f1.rs"
+required-features = ["probe-counters"]
+
+[[bin]]
+name = "probe_f2"
+path = "src/bin/probe_f2.rs"
+
+[[bin]]
+name = "probe_s2"
+path = "src/bin/probe_s2.rs"
+required-features = ["tuning"]
+
+[[bin]]
+name = "probe_s1"
+path = "src/bin/probe_s1.rs"
+required-features = ["trace-plans", "probe-counters"]
+
+[profile.release]
+debug = false
+
+[workspace]

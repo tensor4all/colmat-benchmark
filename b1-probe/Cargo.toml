@@ -1,0 +1,15 @@
+[package]
+name = "b1-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# t4a-private-gemm-x86#41 (pack A/B and blocking overrides) is merged on main but not in a
+# crates.io release yet (0.1.34 predates #58); pin the revision that contains it.
+[dependencies]
+t4a-private-gemm-x86 = { git = "https://github.com/tensor4all/t4a-private-gemm-x86", rev = "13bb8a37824e28347d40e826bce24b8f451f689d", default-features = false, features = ["std"] }
+
+[profile.release]
+debug = false
+
+[workspace]

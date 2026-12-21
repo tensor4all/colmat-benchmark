@@ -28,6 +28,11 @@ WIRED_PRODUCERS = (
     ("T1c-team-contention.yaml", "probe_t1c.py", "probe_t1c", "timing"),
     ("T4p-placement-policy.yaml", "probe_t4p.py", "probe_t4p", "timing"),
     ("D-driver-constants.yaml", "probe_d.py", "probe_d", "timing"),
+    ("F1-call-counts.yaml", "probe_f1.py", "probe_f1", "counting"),
+    ("S1-kernel-route.yaml", "probe_s1.py", "probe_s1", "counting"),
+    ("F2-fixed-cost.yaml", "probe_f2.py", "probe_f2", "timing"),
+    ("S2-kernel-ab.yaml", "probe_s2.py", "probe_s2", "timing"),
+    ("B1-cache-blocking.yaml", "probe_b1.py", "probe_b1", "timing"),
 )
 
 FIXED_HARNESS_REV = "1" * 40
@@ -515,6 +520,125 @@ class TestWiredProbeProducers(unittest.TestCase):
                     )
                     self.assertGreater(len(records), 0)
                     self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
+
+    def test_new_producer_record_builders_validate_against_wired_grids(self):
+        freq_ok = {"freq_active_peak_min_khz": 3_000_000, "freq_active_core_ok": True}
+        revs = {"base": "2" * 40, "candidate": "3" * 40}
+        timing_cases = [
+            (
+                "F2-fixed-cost.yaml",
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 1, "n": 1, "k": 1,
+                    "order": "f", "group": "tiny", "candidate": "plan-only",
+                    "knob_value": "plan", "layout_class": "col-major",
+                    "strides": {"a": [1, 1], "b": [1, 1], "c": [1, 1]},
+                    "row_stride": 1, "col_stride": 1, "width_requested": 1,
+                    "width_effective": 1, "isa": "x86_64+avx2+fma", "rep": 0,
+                    "passed": True, "residual": 0.0,
+                    "samples_ns": [100 + i for i in range(11)],
+                },
+            ),
+            (
+                "S2-kernel-ab.yaml",
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 16, "n": 16, "k": 16,
+                    "order": "f", "group": "size-buckets", "candidate": "avx2",
+                    "knob_value": "gemm:x86_avx2", "kernel": "avx2",
+                    "layout_class": "col-major",
+                    "strides": {"a": [1, 16], "b": [1, 16], "c": [1, 16]},
+                    "row_stride": 1, "col_stride": 16, "width_requested": 1,
+                    "width_effective": 1, "isa": "x86_64+avx2+fma", "rep": 0,
+                    "passed": True, "residual": 1.0e-16,
+                    "samples_ns": [1000 + i for i in range(11)],
+                },
+            ),
+            (
+                "B1-cache-blocking.yaml",
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 512, "n": 512, "k": 512,
+                    "order": "f", "group": "cliff-neighborhood", "candidate": "pack-auto",
+                    "knob_value": "auto", "kernel": "x86_avx2",
+                    "layout_class": "col-major",
+                    "strides": {"a": [1, 512], "b": [1, 512], "c": [1, 512]},
+                    "row_stride": 1, "col_stride": 512, "width_requested": 1,
+                    "width_effective": 1, "isa": "x86_64+avx2+fma", "rep": 0,
+                    "passed": True, "residual": 1.0e-16,
+                    "samples_ns": [5000 + i for i in range(11)],
+                },
+            ),
+        ]
+        for grid_file, row in timing_cases:
+            with self.subTest(grid=grid_file):
+                grid = probe_grid.load_probe_grid(PROBES_DIR / grid_file)
+                n_samples = max(21, grid["repetitions"]["samples"])
+                rows = []
+                for r in (0, 1):
+                    rr = dict(row)
+                    rr["rep"] = r
+                    rr["samples_ns"] = [100 + i for i in range(n_samples)]
+                    rows.append(rr)
+                records = probe_runner.build_timing_records(
+                    grid,
+                    rows,
+                    harness_rev=FIXED_HARNESS_REV,
+                    revisions=revs,
+                    toolchain=FIXED_TOOLCHAIN,
+                    binary_sha256=FIXED_BIN_SHA,
+                    host_class=FIXED_HOST_CLASS,
+                    placement_mode="declared",
+                    observed_affinity={"1": {"placement": "declared", "Cpus_allowed_list": "0"}},
+                    resolved_cpu_sets={"1": {"measured": "0"}},
+                    freq_by_width={"1": freq_ok},
+                    slurm_job_id="4242",
+                )
+                self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
+
+        f1_grid = probe_grid.load_probe_grid(PROBES_DIR / "F1-call-counts.yaml")
+        f1_records = probe_runner.build_f1_records(
+            f1_grid,
+            [
+                {
+                    "driver": "llt", "dtype": "f64", "m": 16, "n": 16, "k": None,
+                    "width_requested": 1, "width_effective": 1, "order": "f",
+                    "isa": "x86_64+avx2+fma", "strides": {"a": [1, 16]},
+                    "row_stride": 1, "col_stride": 16, "layout_class": "col-major",
+                    "counters": {
+                        "calls": 5, "plan_builds": 5, "scratch_queries": 5,
+                        "validations": 5, "dispatches": 0,
+                    },
+                    "residual": 1.0, "passed": True,
+                }
+            ],
+            harness_rev=FIXED_HARNESS_REV,
+            revisions=revs,
+            toolchain=FIXED_TOOLCHAIN,
+            binary_sha256=FIXED_BIN_SHA,
+            host_class=FIXED_HOST_CLASS,
+        )
+        self.assertEqual(probe_runner.validate_records_strict(f1_records, f1_grid), [])
+
+        s1_grid = probe_grid.load_probe_grid(PROBES_DIR / "S1-kernel-route.yaml")
+        s1_records = probe_runner.build_s1_records(
+            s1_grid,
+            [
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 64, "n": 64, "k": 64,
+                    "order": "f", "width_requested": 1, "width_effective": 1,
+                    "layout_class": "col-major",
+                    "strides": {"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+                    "row_stride": 1, "col_stride": 64, "isa": "x86_64+avx2+fma",
+                    "kernel": "x86_avx2",
+                    "counters": {"calls": 1, "dispatches": 0, "routes": {"x86_avx2": 1}},
+                    "passed": True,
+                }
+            ],
+            harness_rev=FIXED_HARNESS_REV,
+            revisions=revs,
+            toolchain=FIXED_TOOLCHAIN,
+            binary_sha256=FIXED_BIN_SHA,
+            host_class=FIXED_HOST_CLASS,
+        )
+        self.assertEqual(probe_runner.validate_records_strict(s1_records, s1_grid), [])
 
 
 if __name__ == "__main__":
