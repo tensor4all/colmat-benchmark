@@ -355,31 +355,37 @@ class TestWiredProbeProducers(unittest.TestCase):
     def test_new_producers_refuse_binary_for_external_workspaces(self):
         for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
-                with self.subTest(script=script, flag=flag), tempfile.TemporaryDirectory(prefix="probe-binary-") as td:
-                    tmp = pathlib.Path(td)
-                    stub = tmp / "fake_bin"
-                    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-                    stub.chmod(0o755)
-                    identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
-                    out = tmp / "out"
-                    proc = subprocess.run(
-                        [
+                for dry_run in (False, True):
+                    with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
+                        prefix="probe-binary-"
+                    ) as td:
+                        tmp = pathlib.Path(td)
+                        stub = tmp / "fake_bin"
+                        stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                        identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                        out = tmp / "out"
+                        argv = [
                             sys.executable,
                             str(self.checkout / "scripts" / script),
                             "--binary", str(stub),
                             flag, identity,
                             "--out", str(out),
-                        ],
-                        cwd=str(self.checkout),
-                        env=_clean_env(),
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertNotIn("Traceback", proc.stderr)
-                    self.assertIn("ERROR:", proc.stderr)
-                    self.assertIn("--binary is refused", proc.stderr)
-                    self.assertFalse(out.exists())
+                        ]
+                        if dry_run:
+                            argv.append("--dry-run")
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(self.checkout),
+                            env=_clean_env(),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("ERROR:", proc.stderr)
+                        self.assertIn("--binary is refused", proc.stderr)
+                        self.assertFalse(out.exists())
 
     def test_f1_fake_binary_assembles_and_validates_records(self):
         rc, manifest, records = self._run_counting_producer(

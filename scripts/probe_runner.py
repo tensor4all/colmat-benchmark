@@ -1432,6 +1432,7 @@ def run_counting_probe_f1(argv: list[str] | None = None, *, root: pathlib.Path =
     if grid["class"] != "F1":
         raise ProbeRunnerError(f"probe_f1 expects class 'F1', got {grid['class']!r}")
     filters = _parse_filters(args)
+    _reject_external_probe_binary("probe_f1", args.binary)
     if not args.dry_run:
         _check_external_probe_inputs("probe_f1", root)
         _require_binary_identity(args, "probe_f1")
@@ -1620,6 +1621,7 @@ def run_counting_probe_s1(argv: list[str] | None = None, *, root: pathlib.Path =
     if grid["class"] != "S1":
         raise ProbeRunnerError(f"probe_s1 expects class 'S1', got {grid['class']!r}")
     filters = _parse_filters(args)
+    _reject_external_probe_binary("probe_s1", args.binary)
     if not args.dry_run:
         _check_external_probe_inputs("probe_s1", root)
         _require_binary_identity(args, "probe_s1")
@@ -1990,6 +1992,7 @@ def run_timing_probe(
         raise ProbeRunnerError(f"{bin_name} expects class {expected_class!r}, got {grid['class']!r}")
 
     filters = _parse_filters(args)
+    _reject_external_probe_binary(bin_name, args.binary)
     if not args.dry_run:
         _check_external_probe_inputs(bin_name, root)
         _require_binary_identity(args, bin_name)
