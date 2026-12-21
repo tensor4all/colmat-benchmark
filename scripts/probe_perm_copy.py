@@ -44,6 +44,11 @@ CPU_SYSFS = pathlib.Path("sys/devices/system/cpu")
 RUST_SOURCE = ROOT / "fbench" / "src" / "bin" / "probe_perm_copy.rs"
 SCHEMA = "strided-perm-copy-probe/1"
 PATTERNS = ("contiguous", "one-element-run", "transpose")
+RECORD_MODE_GUARDED = "guarded"
+RECORD_MODE_UNRECORDED_CPUFREQ = "unrecorded-cpufreq"
+RECORD_MODES = (RECORD_MODE_GUARDED, RECORD_MODE_UNRECORDED_CPUFREQ)
+RECORD_MODE_ENV = "PROBE_PERM_COPY_RECORD_MODE"
+UNRECORDED_CPUFREQ_TEXT = "unrecorded (boost state unknown)"
 DEFAULT_SIZES = (65536, 262144, 524288, 2097152, 8388608, 33554432)
 DRY_RUN_SIZES = (4096,)
 ELEMENT_BYTES = 8
@@ -199,6 +204,56 @@ def check_guard(
         "boost": boost,
         "scaling_cur_freq_khz": cur_freqs,
         "online_cpus": online,
+    }
+
+
+def has_cpufreq_sysfs(host_root: pathlib.Path | str = "/") -> bool:
+    """True when the host exposes actual cpufreq sysfs controls under ``host_root``.
+
+    An empty whole-host ``cpufreq/`` directory (as on the ohtaka CPU nodes) has no controls
+    and is not treated as cpufreq sysfs.
+    """
+    base = pathlib.Path(host_root) / CPU_SYSFS
+    whole = base / "cpufreq"
+    if whole.is_dir() and any(whole.iterdir()):
+        return True
+    if (base / "intel_pstate" / "no_turbo").exists():
+        return True
+    return any(path.is_dir() and any(path.iterdir()) for path in base.glob("cpu*/cpufreq"))
+
+
+def resolve_record_mode(explicit: str | None = None) -> str:
+    """The recording mode from the flag, else ``RECORD_MODE_ENV``, else the guarded default."""
+    raw = explicit if explicit is not None else os.environ.get(RECORD_MODE_ENV)
+    mode = (raw or RECORD_MODE_GUARDED).strip()
+    if mode not in RECORD_MODES:
+        raise ProbeError(
+            f"unknown record mode {mode!r}; expected one of {', '.join(RECORD_MODES)}"
+        )
+    return mode
+
+
+def cpuinfo_mhz(host_root: pathlib.Path | str = "/") -> dict[str, Any] | None:
+    """Sample every ``cpu MHz`` line from ``/proc/cpuinfo`` below ``host_root``."""
+    try:
+        text = (pathlib.Path(host_root) / "proc" / "cpuinfo").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    values: list[float] = []
+    for line in text.splitlines():
+        if line.lower().startswith("cpu mhz"):
+            try:
+                values.append(float(line.split(":", 1)[1].strip()))
+            except (IndexError, ValueError):
+                continue
+    if not values:
+        return None
+    return {
+        "count": len(values),
+        "min": min(values),
+        "median": round(statistics.median(values), 3),
+        "max": max(values),
+        "values": values,
     }
 
 
@@ -544,13 +599,20 @@ def run_self_test(args: argparse.Namespace) -> int:
 
 def run_probe(args: argparse.Namespace) -> int:
     _check_no_native(args.target_cpu)
+    record_mode = resolve_record_mode(getattr(args, "record_mode", None))
     host_root = pathlib.Path(args.host_root).resolve()
+    unrecorded = record_mode == RECORD_MODE_UNRECORDED_CPUFREQ
+    if unrecorded and has_cpufreq_sysfs(host_root):
+        raise ProbeError(
+            "record mode 'unrecorded-cpufreq' requires a host with no cpufreq sysfs; "
+            f"this host exposes cpufreq sysfs under {host_root / CPU_SYSFS}"
+        )
     out_arg = args.out or str(default_out_dir(args.dry_run))
     out_dir = validate_out_dir(out_arg)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     guard = check_guard(host_root)
-    if not args.dry_run and not guard["ok"]:
+    if not args.dry_run and not guard["ok"] and not unrecorded:
         raise ProbeError("quiet-host guard refused recording: " + "; ".join(guard["reasons"]))
     if args.dry_run:
         print(
@@ -582,6 +644,11 @@ def run_probe(args: argparse.Namespace) -> int:
 
     hk, model, _flags = host_kind()
     hsha, hdirty = harness_revision()
+    if unrecorded and not re.fullmatch(r"[0-9a-f]{40}", hsha):
+        raise ProbeError(
+            f"record mode 'unrecorded-cpufreq' needs a full 40-hex git sha, got {hsha!r}"
+        )
+    partition = os.environ.get("SLURM_JOB_PARTITION")
     npm = nproc_all()
     try:
         affinity_cpus = sorted(os.sched_getaffinity(0))
@@ -605,6 +672,7 @@ def run_probe(args: argparse.Namespace) -> int:
             raw_path.unlink(missing_ok=True)
             affinity_path.unlink(missing_ok=True)
 
+            mhz_start = cpuinfo_mhz(host_root) if unrecorded else None
             before = _freq_read(freq_cpus, host_root)
             sampler = FreqSampler(freq_cpus, host_root)
             sampler.start()
@@ -628,6 +696,7 @@ def run_probe(args: argparse.Namespace) -> int:
             finally:
                 sampler.stop()
             after = _freq_read(freq_cpus, host_root)
+            mhz_end = cpuinfo_mhz(host_root) if unrecorded else None
             err_path.write_text(proc.stderr, encoding="utf-8")
             if proc.returncode != 0:
                 raise ProbeError(f"{stem}: probe binary exited {proc.returncode}: {proc.stderr}")
@@ -683,6 +752,15 @@ def run_probe(args: argparse.Namespace) -> int:
                 "binary_sha256": build["sha256"],
                 "checksum": raw.get("checksum"),
             }
+            if unrecorded:
+                rec.update({
+                    "record_mode": record_mode,
+                    "cpufreq": UNRECORDED_CPUFREQ_TEXT,
+                    "partition": partition,
+                    "nproc": npm,
+                    "mhz_start": mhz_start,
+                    "mhz_end": mhz_end,
+                })
             records.append(rec)
             with records_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -712,8 +790,15 @@ def run_probe(args: argparse.Namespace) -> int:
         "host_root": str(host_root),
         "host_model": model,
         "host_kind": hk,
+        "record_mode": record_mode,
     }
-    if not args.dry_run and not post_guard["ok"]:
+    if unrecorded:
+        manifest.update({
+            "cpufreq": UNRECORDED_CPUFREQ_TEXT,
+            "partition": partition,
+            "nproc": npm,
+        })
+    if not args.dry_run and not post_guard["ok"] and not unrecorded:
         records_path.unlink(missing_ok=True)
         manifest["measurement"] = False
         manifest["withdrawn"] = True
@@ -763,6 +848,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--host-root",
         default="/",
         help="sysfs root for quiet-host guard (test-only; refused unless --dry-run or --self-test)",
+    )
+    ap.add_argument(
+        "--record-mode",
+        choices=RECORD_MODES,
+        default=None,
+        help=(
+            "recording mode; 'unrecorded-cpufreq' is only for a host with no cpufreq sysfs "
+            f"(default: {RECORD_MODE_GUARDED}; env {RECORD_MODE_ENV})"
+        ),
     )
     return ap
 

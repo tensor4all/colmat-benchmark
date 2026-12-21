@@ -29,6 +29,13 @@ measurements. `--host-root` is for fixture tests only: a non-dry, non-self-test 
 `~/work/strided-perm-costs-<date>/` on the measuring host (worker slots and the checkout are
 refused).
 
+`--record-mode unrecorded-cpufreq` (or `PROBE_PERM_COPY_RECORD_MODE=unrecorded-cpufreq`) is an
+explicit opt-in for a host with no cpufreq sysfs, such as an ohtaka CPU node. It is refused with
+exit code 2 on any host that exposes cpufreq sysfs, and the default `guarded` mode is unchanged.
+Rows written in this mode carry the literal field `cpufreq: unrecorded (boost state unknown)`,
+`host`, `partition`, `nproc` and the full 40-hex `harness_sha`, plus `/proc/cpuinfo` `cpu MHz`
+samples taken at the start and end of each cell (`mhz_start`, `mhz_end`).
+
 A full `--self-test` needs Python 3, `rustc` (unless supplying `--binary`), and an
 `objdump` or `llvm-objdump` that can disassemble the binary's format (GNU objdump
 on Linux, or a Mach-O-capable objdump on macOS). Without usable disassembly it
