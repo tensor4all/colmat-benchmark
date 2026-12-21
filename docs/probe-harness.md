@@ -18,6 +18,7 @@ Every probe class shares **one flat record schema** (`colmat-probe/1`, a superse
 | `scripts/probe_grid.py` | `colmat-probe-grid/1` parser/validator, execution planner (reusing `tune_sweep` and `campaign_toolkit`), and `check_record_against_grid` verifier |
 | `benchmarks/probes/**/*.yaml` | Declared YAML grids covering all 21 probe classes (`M`, `K1`–`K3`, `S1`–`S2`, `B1`–`B2`, `F1`–`F3`, `T1`, `T1c`, `T2`, `T3`, `T4`, `T4p`, `D`, `O`, `C`, `V`) |
 | `tests/test_probe_harness.py` | Fixed-input tests for schema validation, legacy readers, counting-probe CI discipline, and grid membership enforcement |
+| `tests/test_probe_producers.py` | Hermetic fake-checkout tests for the wired producers: `--dry-run` plans, counting-producer record assembly/validation, and pin/checkout-missing refusals |
 
 ## Record schema: `colmat-probe/1`
 
@@ -65,8 +66,13 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
+The repository declares **23 grids** under `benchmarks/probes/` (the 21 probe classes plus the
+two extra B2 stride grids under `b2-stride/`): **17 wired**, **6 pending**. Issue #281 opened with
+19 producer-pending grids when only `T3` and `V` were wired; 13 of those have since been wired
+(including `F1`, `F2`, `S1`, `S2` and `B1` in this change), leaving the same 6 pending grids.
+
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **12 grids** are wired:
+  records for this grid end-to-end today. Currently **17 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
@@ -80,16 +86,20 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   - `T4p-placement-policy.yaml` (`probe: team-placement-policy`, entrypoint `scripts/probe_t4p.py`, binary `probe_t4p`)
   - `D-driver-constants.yaml` (`probe: driver-block-sweep`, entrypoint `scripts/probe_d.py`, binary `probe_d`)
   - `K1-register-tile.yaml` (`probe: microkernel-register-tile`, entrypoint `scripts/probe_k1.py`, binary `probe_k1`; declares `producer.requires: [slurm_job_id]`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **11 classes**
-  (`K2`–`K3`, `S1`–`S2`, `B1`, `F1`–`F3`, `T2`, `T4`, `O`) remain pending because the upstream
-  kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing at the
-  pinned revision. `B1-cache-blocking` tracks `tensor4all/t4a-private-gemm-x86#41` (implemented by
-  merged t4a-private-gemm-x86#58 but not present in the pinned 0.1.33 crate), `T4-placement` tracks
+  - `F1-call-counts.yaml` (`probe: driver-call-counts`, entrypoint `scripts/probe_f1.py`, binary `probe_f1` in `next-probes/`, counting/CI-safe)
+  - `F2-fixed-cost.yaml` (`probe: primitive-fixed-cost`, entrypoint `scripts/probe_f2.py`, binary `probe_f2` in `next-probes/`)
+  - `S2-kernel-ab.yaml` (`probe: gemm-force-kernel`, entrypoint `scripts/probe_s2.py`, binary `probe_s2` in `next-probes/`)
+  - `S1-kernel-route.yaml` (`probe: gemm-kernel-route`, entrypoint `scripts/probe_s1.py`, binary `probe_s1` in `next-probes/`, counting/CI-safe)
+  - `B1-cache-blocking.yaml` (`probe: gemm-pack-rhs`, entrypoint `scripts/probe_b1.py`, binary `probe_b1` in `b1-probe/`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **6 grids**
+  (`K2-leaf-kernels`, `K3-copy-packing`, `F3-scratch-bounds`, `T2-team-decomposition`,
+  `T4-placement`, `O-overlap-stages`) remain pending because the upstream kernel/driver hooks in
+  `t4a-private-gemm-x86`, `colmat-rs`, or `colmat-next-rs` are missing. `T4-placement` tracks
   `tensor4all/colmat-next-rs#79` (the 0.1.33 pin already contains merged t4a-private-gemm-x86#40, i.e.
   `PackDomain` and shape-dependent `gemm_stack_bytes`; only the multi-node criterion of
   `tensor4all/t4a-private-gemm-x86#37` stays open), and `K2-leaf-kernels` tracks `tensor4all/colmat-next-rs#78` for its `swap_rows`/`lu_leaf`
-  primitives; the remaining eight have no matching upstream issue and keep the follow-up #290
-  (split from #281), umbrella #273.
+  primitives; the other four (`K3`, `F3`, `T2`, `O`) have no matching upstream issue and keep the
+  follow-up #290 (split from #281), umbrella #273.
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
@@ -124,8 +134,22 @@ Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mappi
   member), `first-call` only on `first_call_gemm`. The cell key includes `order`.
 - `probe_d` sweeps one constant per driver: `LltParams::block_size` for `llt`, and for `lu`
   `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
-- `--binary` needs `--colmat-rev` (or `--colmat-checkout`); `--allow-dirty` waives only the
-  dirty-revision refusal of the validator, not the rest of it.
+- `--binary` needs `--colmat-rev` (or `--colmat-checkout`); it is refused outright for the
+  standalone-workspace producers (`probe_f1`, `probe_f2`, `probe_s1`, `probe_s2`, `probe_b1`),
+  whose revision identity comes from `pins/colmat.rev` and the workspace `Cargo.lock` rather than
+  from the supplied executable. `--colmat-rev` and `--colmat-checkout` are likewise refused for
+  those producers, with or without `--binary`. `--allow-dirty` waives only the dirty-revision
+  refusal of the validator, not the rest of it.
+- **Slurm-free paths.** `--dry-run` on any producer validates the declared grid and prints the
+  expanded plan (`probe_grid.plan_probe_run` / `expand_probe_cells`) without building, measuring,
+  or requiring Slurm; `python3 scripts/probe_grid.py validate` validates all declared grids.
+  `--dry-run` does not assemble or validate records. The **counting producers**
+  (`S1-kernel-route` via `scripts/probe_s1.py`, `F1-call-counts` via `scripts/probe_f1.py`, and
+  `C-contract` via `scripts/probe_c.py`) are the only Slurm-free full-run route: they skip the
+  Slurm job-id requirement, idle gate and frequency floor, so grid expansion, binary execution,
+  record assembly and validation all run on any host and in CI. Every timing producer requires a
+  valid `SLURM_JOB_ID` for a full run; its record assembly and validation are exercised without
+  Slurm only by the fixed-input unit tests in `tests/test_probe_producers.py`.
 
 ## K1 producer (`scripts/probe_k1.py`)
 

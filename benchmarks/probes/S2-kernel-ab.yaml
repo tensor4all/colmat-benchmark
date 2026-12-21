@@ -5,9 +5,8 @@ id: S2-kernel-ab
 class: S2
 probe: gemm-force-kernel
 producer:
-  status: pending
-  tracking_issue: tensor4all/colmat-benchmark#290
-  needed: "Blocked at pinned colmat 0.35.0 / t4a-private-gemm-x86 0.1.33: nothing reads COLMAT_FORCE_KERNEL; needs a forced-kernel A/B runner across size buckets emitting colmat-probe/1"
+  status: wired
+  entrypoint: scripts/probe_s2.py
 description: >-
   Forced kernel A/B comparison via COLMAT_FORCE_KERNEL across kernel-selection.md §6 size
   buckets to derive per-host-class selection table rows.
@@ -38,14 +37,14 @@ shapes:
     - {m: 512, n: 512, k: 512}
 candidates:
   - name: avx2
-    knob_value: gemm:avx2
+    knob_value: gemm:x86_avx2
     kernel: avx2
-    override_env: "COLMAT_FORCE_KERNEL=gemm:avx2"
+    override_env: "COLMAT_FORCE_KERNEL=gemm:x86_avx2"
     description: "Force AVX2+FMA GEMM kernel"
   - name: avx512
-    knob_value: gemm:avx512
+    knob_value: gemm:x86_avx512
     kernel: avx512
-    override_env: "COLMAT_FORCE_KERNEL=gemm:avx512"
+    override_env: "COLMAT_FORCE_KERNEL=gemm:x86_avx512"
     description: "Force AVX-512 GEMM kernel"
 repetitions:
   sets: 5

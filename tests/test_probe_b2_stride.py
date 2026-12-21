@@ -49,12 +49,11 @@ def _make_fake_evo2_root(root: pathlib.Path, *, cpus: int = 16) -> pathlib.Path:
 
 
 class TestB1PendingAndB2Grids(unittest.TestCase):
-    def test_b1_is_recorded_pending_with_t4a_gemm_41_reason(self):
+    def test_b1_is_wired_against_t4a_gemm_41(self):
         grid = probe_grid.load_probe_grid(B1_YAML)
         self.assertEqual(grid["class"], "B1")
-        self.assertEqual(grid["producer"]["status"], "pending")
-        self.assertEqual(grid["producer"]["tracking_issue"], "tensor4all/t4a-private-gemm-x86#41")
-        self.assertIn("t4a-private-gemm-x86#41", grid["producer"]["needed"])
+        self.assertEqual(grid["producer"]["status"], "wired")
+        self.assertEqual(grid["producer"]["entrypoint"], "scripts/probe_b1.py")
         self.assertNotIn("Closes #270", B1_YAML.read_text(encoding="utf-8"))
 
     def test_b2_270_grid_validates_and_expands_all_primitives_and_orders(self):

@@ -1,13 +1,19 @@
-"""Deterministic unit and binary-smoke tests for the wired probe producers (#281)."""
+"""Hermetic fake-checkout tests for the wired probe producers (#281).
+
+Every producer invocation runs from a throwaway checkout populated from the repository's
+scripts and declared grids, never from the real checkout, with no network and no Slurm host.
+"""
 from __future__ import annotations
 
 import fcntl
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -28,6 +34,40 @@ WIRED_PRODUCERS = (
     ("T1c-team-contention.yaml", "probe_t1c.py", "probe_t1c", "timing"),
     ("T4p-placement-policy.yaml", "probe_t4p.py", "probe_t4p", "timing"),
     ("D-driver-constants.yaml", "probe_d.py", "probe_d", "timing"),
+    ("F1-call-counts.yaml", "probe_f1.py", "probe_f1", "counting"),
+    ("S1-kernel-route.yaml", "probe_s1.py", "probe_s1", "counting"),
+    ("F2-fixed-cost.yaml", "probe_f2.py", "probe_f2", "timing"),
+    ("S2-kernel-ab.yaml", "probe_s2.py", "probe_s2", "timing"),
+    ("B1-cache-blocking.yaml", "probe_b1.py", "probe_b1", "timing"),
+)
+
+NEW_PRODUCERS = (
+    ("probe_f1.py", "next-probes"),
+    ("probe_f2.py", "next-probes"),
+    ("probe_s1.py", "next-probes"),
+    ("probe_s2.py", "next-probes"),
+    ("probe_b1.py", "b1-probe"),
+)
+
+PRODUCER_SCRIPTS = (
+    "probe_runner.py",
+    "probe_grid.py",
+    "probe_record.py",
+    "tune_sweep.py",
+    "cpu_sets.py",
+    "probe_c.py",
+    "probe_m.py",
+    "probe_b2.py",
+    "probe_b2_stride.py",
+    "probe_t1.py",
+    "probe_t1c.py",
+    "probe_t4p.py",
+    "probe_d.py",
+    "probe_f1.py",
+    "probe_f2.py",
+    "probe_s1.py",
+    "probe_s2.py",
+    "probe_b1.py",
 )
 
 FIXED_HARNESS_REV = "1" * 40
@@ -37,22 +77,146 @@ FIXED_TOOLCHAIN = {"rustc": "rustc 1.100.0 (test)", "target_cpu": "default"}
 FIXED_HOST_CLASS = "x86_64-avx2-test-host"
 
 
-def _find_built_bin(bin_name: str) -> pathlib.Path | None:
-    target_dir = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or (ROOT / "target"))
-    for profile in ("release", "debug"):
-        cand = target_dir / profile / bin_name
-        if cand.is_file():
-            return cand
-    return None
+def _clean_env(**extra: str) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_"))
+    }
+    env.pop("RUSTFLAGS", None)
+    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    env.pop("CARGO_TARGET_DIR", None)
+    env.pop("CARGO_BUILD_TARGET", None)
+    env.update(extra)
+    return env
+
+
+def make_fake_checkout(checkout: pathlib.Path, *, with_git: bool = False) -> pathlib.Path:
+    """Create a minimal checkout with the real producer scripts/grids and stub pins/workspaces."""
+    scripts = checkout / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in PRODUCER_SCRIPTS:
+        shutil.copy2(SCRIPTS_DIR / name, scripts / name)
+
+    shutil.copytree(PROBES_DIR, checkout / "benchmarks" / "probes")
+    shutil.copy2(ROOT / "benchmarks" / "profiles.yaml", checkout / "benchmarks" / "profiles.yaml")
+    shutil.copy2(ROOT / "benchmarks" / "campaign.yaml", checkout / "benchmarks" / "campaign.yaml")
+
+    (checkout / "pins").mkdir(parents=True, exist_ok=True)
+    (checkout / "pins" / "colmat.rev").write_text("4" * 40 + "\n", encoding="utf-8")
+
+    next_probes = checkout / "next-probes"
+    next_probes.mkdir(parents=True, exist_ok=True)
+    (next_probes / "Cargo.lock").write_text(
+        '[[package]]\nname = "colmat-core"\nversion = "0.0.0"\n'
+        'source = "git+https://example.invalid/colmat-next-rs?rev=' + "5" * 40 + '#"\n',
+        encoding="utf-8",
+    )
+    b1_probe = checkout / "b1-probe"
+    b1_probe.mkdir(parents=True, exist_ok=True)
+    (b1_probe / "Cargo.lock").write_text(
+        '[[package]]\nname = "t4a-private-gemm-x86"\nversion = "0.0.0"\n'
+        'source = "git+https://example.invalid/t4a-private-gemm-x86?rev=' + "6" * 40 + '#"\n',
+        encoding="utf-8",
+    )
+
+    if with_git:
+        env = {
+            **os.environ,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True, env=env)
+        subprocess.run(["git", "-C", str(checkout), "add", "-A"], check=True, env=env)
+        subprocess.run(
+            ["git", "-C", str(checkout), "-c", "commit.gpgsign=false", "commit", "-qm", "fake checkout"],
+            check=True,
+            env=env,
+        )
+    return checkout
+
+
+FAKE_PROBE_F1 = textwrap.dedent(
+    """\
+    import json, sys
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    rows = []
+    with open(args["--cells-file"], encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            driver, dtype, m, n, width = line.rstrip("\\n").split("\\t")
+            m, n, width = int(m), int(n), int(width)
+            rows.append({
+                "driver": driver, "dtype": dtype, "m": m, "n": n,
+                "width_requested": width, "width_effective": width,
+                "order": "f", "isa": "x86_64+avx2+fma",
+                "strides": {"a": [1, n]}, "row_stride": 1, "col_stride": n,
+                "layout_class": "col-major",
+                "counters": {"calls": 3, "plan_builds": 3, "scratch_queries": 3,
+                             "validations": 3, "dispatches": 0},
+                "residual": 1.0e-12, "passed": True,
+            })
+    with open(args["--out"], "w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row) + "\\n")
+    """
+)
+
+FAKE_PROBE_S1 = textwrap.dedent(
+    """\
+    import json, sys
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    rows = []
+    with open(args["--cells-file"], encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            primitive, dtype, m, n, k, order, group, width = line.rstrip("\\n").split("\\t")
+            m, n, k, width = int(m), int(n), int(k), int(width)
+            strides = [1, n] if order == "f" else [n, 1]
+            rows.append({
+                "primitive": primitive, "dtype": dtype, "m": m, "n": n, "k": k,
+                "order": order, "group": group,
+                "width_requested": width, "width_effective": width,
+                "layout_class": "col-major" if order == "f" else "row-major",
+                "strides": {"a": strides, "b": strides, "c": strides},
+                "row_stride": strides[0], "col_stride": strides[1],
+                "isa": "x86_64+avx2+fma",
+                "kernel": "x86_avx2",
+                "counters": {"calls": 1, "dispatches": 0, "routes": {"x86_avx2": 1}},
+                "passed": True,
+            })
+    with open(args["--out"], "w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row) + "\\n")
+    """
+)
 
 
 class TestWiredProbeProducers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(prefix="probe-producers-test-")
+        cls.checkout = make_fake_checkout(pathlib.Path(cls._tmp.name) / "checkout")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def _grids_dir(self) -> pathlib.Path:
+        return self.checkout / "benchmarks" / "probes"
+
     def test_all_new_producers_dry_run_cleanly(self):
         for grid_file, script_name, _bin_name, expected_mode in WIRED_PRODUCERS:
             with self.subTest(script=script_name):
                 proc = subprocess.run(
-                    [sys.executable, str(SCRIPTS_DIR / script_name), "--dry-run"],
-                    cwd=str(ROOT),
+                    [sys.executable, str(self.checkout / "scripts" / script_name), "--dry-run"],
+                    cwd=str(self.checkout),
+                    env=_clean_env(),
                     capture_output=True,
                     text=True,
                 )
@@ -60,23 +224,67 @@ class TestWiredProbeProducers(unittest.TestCase):
                 self.assertIn(f"mode={expected_mode}", proc.stdout)
                 self.assertIn(grid_file.replace(".yaml", ""), proc.stdout)
 
-    def test_timing_producers_refuse_missing_slurm_job_id(self):
-        env = dict(os.environ)
-        env.pop("SLURM_JOB_ID", None)
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPTS_DIR / "probe_t1.py"), "--widths", "1"],
-            cwd=str(ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
+    def _assert_missing_pin_or_checkout_fails_loudly(self, script: str, workspace: str) -> None:
+        cases = (
+            ("pin", lambda checkout: (checkout / "pins" / "colmat.rev").unlink(),
+             ("missing pin file", "pins/colmat.rev")),
+            ("checkout", lambda checkout: shutil.rmtree(checkout / workspace),
+             ("missing probe checkout", workspace)),
+            ("lock", lambda checkout: (checkout / workspace / "Cargo.lock").unlink(),
+             ("has no Cargo.lock", workspace)),
         )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("SLURM_JOB_ID", proc.stderr)
+        for label, break_checkout, needles in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="probe-missing-") as td:
+                checkout = make_fake_checkout(pathlib.Path(td) / "checkout")
+                break_checkout(checkout)
+                out = pathlib.Path(td) / "out"
+                proc = subprocess.run(
+                    [sys.executable, str(checkout / "scripts" / script), "--out", str(out)],
+                    cwd=str(checkout),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertIn("ERROR:", proc.stderr)
+                for needle in needles:
+                    self.assertIn(needle, proc.stderr)
+                self.assertFalse(out.exists())
+
+    def test_f1_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_f1.py", "next-probes")
+
+    def test_f2_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_f2.py", "next-probes")
+
+    def test_s1_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_s1.py", "next-probes")
+
+    def test_s2_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_s2.py", "next-probes")
+
+    def test_b1_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_b1.py", "b1-probe")
+
+    def test_timing_producers_refuse_missing_slurm_job_id(self):
+        for script in ("probe_f2.py", "probe_s2.py", "probe_b1.py"):
+            with self.subTest(script=script), tempfile.TemporaryDirectory(prefix="probe-noslurm-") as td:
+                proc = subprocess.run(
+                    [sys.executable, str(self.checkout / "scripts" / script), "--out", str(pathlib.Path(td) / "out")],
+                    cwd=str(self.checkout),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("SLURM_JOB_ID", proc.stderr)
 
     def test_producers_refuse_native_target_cpu(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS_DIR / "probe_c.py"), "--dry-run", "--target-cpu", "native"],
-            cwd=str(ROOT),
+            [sys.executable, str(self.checkout / "scripts" / "probe_c.py"), "--dry-run", "--target-cpu", "native"],
+            cwd=str(self.checkout),
+            env=_clean_env(),
             capture_output=True,
             text=True,
         )
@@ -97,8 +305,234 @@ class TestWiredProbeProducers(unittest.TestCase):
                 finally:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
+    def _write_fake_cargo(self, cargo_bin: pathlib.Path, stub: pathlib.Path) -> None:
+        cargo_bin.mkdir()
+        fake_cargo = cargo_bin / "cargo"
+        fake_cargo.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, os, pathlib, shutil, sys\n"
+            "args = sys.argv[1:]\n"
+            "manifest = pathlib.Path(args[args.index('--manifest-path') + 1])\n"
+            "bin_name = args[args.index('--bin') + 1]\n"
+            "profile = 'release' if '--release' in args else 'debug'\n"
+            "target_root = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or (manifest.parent / 'target'))\n"
+            "triple = os.environ.get('CARGO_BUILD_TARGET')\n"
+            "dest_dir = (target_root / triple / profile) if triple else (target_root / profile)\n"
+            "dest_dir.mkdir(parents=True, exist_ok=True)\n"
+            "dest = dest_dir / bin_name\n"
+            f"shutil.copy2({str(stub)!r}, dest)\n"
+            "dest.chmod(0o755)\n"
+            "print(json.dumps({'reason': 'compiler-artifact',\n"
+            "                  'target': {'name': bin_name, 'kind': ['bin']},\n"
+            "                  'executable': str(dest)}))\n",
+            encoding="utf-8",
+        )
+        fake_cargo.chmod(0o755)
+
+    def _run_counting_producer(self, script: str, stub_source: str, extra_args: list[str]) -> tuple[int, dict, list[dict]]:
+        with tempfile.TemporaryDirectory(prefix="probe-counting-") as td:
+            root = pathlib.Path(td)
+            checkout = make_fake_checkout(root / "checkout", with_git=True)
+            stub = root / f"fake_{script.replace('.py', '')}"
+            stub.write_text("#!" + sys.executable + "\n" + stub_source, encoding="utf-8")
+            stub.chmod(0o755)
+            # Standalone-workspace producers refuse --binary, so drive the normal cargo build path
+            # with a fake cargo that installs the stub under the fixture-owned target dir and
+            # reports that executable as a compiler-artifact message.
+            cargo_bin = root / "bin"
+            self._write_fake_cargo(cargo_bin, stub)
+            out = root / "out"
+            target_dir = root / "cargo-target"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / script),
+                    "--out", str(out),
+                    *extra_args,
+                ],
+                cwd=str(checkout),
+                env=_clean_env(
+                    PATH=str(cargo_bin) + os.pathsep + os.environ.get("PATH", ""),
+                    CARGO_TARGET_DIR=str(target_dir),
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            records = [
+                json.loads(line)
+                for line in (out / "records.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            return proc.returncode, manifest, records
+
+    def test_cargo_executable_path_comes_from_cargo_report_not_guessed_profile_dir(self):
+        # With CARGO_BUILD_TARGET set, Cargo writes under target/<triple>/<profile>/; a stale
+        # binary parked at the guessed target/<profile>/ path must not be picked up.
+        with tempfile.TemporaryDirectory(prefix="probe-cargo-target-") as td:
+            root = pathlib.Path(td)
+            checkout = make_fake_checkout(root / "checkout", with_git=True)
+            stub = root / "fake_probe_f1"
+            stub.write_text("#!" + sys.executable + "\n" + FAKE_PROBE_F1, encoding="utf-8")
+            stub.chmod(0o755)
+            cargo_bin = root / "bin"
+            self._write_fake_cargo(cargo_bin, stub)
+            target_dir = root / "cargo-target"
+            guessed = target_dir / "release" / "probe_f1"
+            guessed.parent.mkdir(parents=True, exist_ok=True)
+            guessed.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            guessed.chmod(0o755)
+            out = root / "out"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "probe_f1.py"),
+                    "--out", str(out),
+                    "--dtypes", "f64",
+                    "--shapes", "16x16",
+                ],
+                cwd=str(checkout),
+                env=_clean_env(
+                    PATH=str(cargo_bin) + os.pathsep + os.environ.get("PATH", ""),
+                    CARGO_TARGET_DIR=str(target_dir),
+                    CARGO_BUILD_TARGET="x86_64-unknown-linux-gnu",
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            actual = (target_dir / "x86_64-unknown-linux-gnu" / "release" / "probe_f1").resolve()
+            self.assertEqual(pathlib.Path(manifest["binary"]["path"]), actual)
+            self.assertNotEqual(pathlib.Path(manifest["binary"]["path"]), guessed.resolve())
+            self.assertEqual(manifest["binary"]["sha256"], probe_runner.tune_sweep.sha256_file(actual))
+
+    def test_new_producers_refuse_colmat_flags_without_binary(self):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+            for flag in ("--colmat-rev", "--colmat-checkout"):
+                for dry_run in (False, True):
+                    with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
+                        prefix="probe-colmat-flag-"
+                    ) as td:
+                        tmp = pathlib.Path(td)
+                        identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                        out = tmp / "out"
+                        argv = [
+                            sys.executable,
+                            str(self.checkout / "scripts" / script),
+                            flag, identity,
+                            "--out", str(out),
+                        ]
+                        if dry_run:
+                            argv.append("--dry-run")
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(self.checkout),
+                            env=_clean_env(),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("ERROR:", proc.stderr)
+                        self.assertIn("--colmat-rev", proc.stderr)
+                        self.assertIn("--colmat-checkout", proc.stderr)
+                        self.assertFalse(out.exists())
+
+    def test_new_producers_refuse_empty_binary_for_external_workspaces(self):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+            for flag in ("--colmat-rev", "--colmat-checkout"):
+                for dry_run in (False, True):
+                    with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
+                        prefix="probe-empty-binary-"
+                    ) as td:
+                        tmp = pathlib.Path(td)
+                        identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                        out = tmp / "out"
+                        argv = [
+                            sys.executable,
+                            str(self.checkout / "scripts" / script),
+                            "--binary", "",
+                            flag, identity,
+                            "--out", str(out),
+                        ]
+                        if dry_run:
+                            argv.append("--dry-run")
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(self.checkout),
+                            env=_clean_env(),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("ERROR:", proc.stderr)
+                        self.assertIn("--binary is refused", proc.stderr)
+                        self.assertFalse(out.exists())
+
+    def test_new_producers_refuse_binary_for_external_workspaces(self):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+            for flag in ("--colmat-rev", "--colmat-checkout"):
+                for dry_run in (False, True):
+                    with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
+                        prefix="probe-binary-"
+                    ) as td:
+                        tmp = pathlib.Path(td)
+                        stub = tmp / "fake_bin"
+                        stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                        identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                        out = tmp / "out"
+                        argv = [
+                            sys.executable,
+                            str(self.checkout / "scripts" / script),
+                            "--binary", str(stub),
+                            flag, identity,
+                            "--out", str(out),
+                        ]
+                        if dry_run:
+                            argv.append("--dry-run")
+                        proc = subprocess.run(
+                            argv,
+                            cwd=str(self.checkout),
+                            env=_clean_env(),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("ERROR:", proc.stderr)
+                        self.assertIn("--binary is refused", proc.stderr)
+                        self.assertFalse(out.exists())
+
+    def test_f1_fake_binary_assembles_and_validates_records(self):
+        rc, manifest, records = self._run_counting_producer(
+            "probe_f1.py",
+            FAKE_PROBE_F1,
+            ["--dtypes", "f64", "--shapes", "16x16"],
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["status"], "ok")
+        self.assertEqual(manifest["records_count"], 2)
+        grid = probe_grid.load_probe_grid(self._grids_dir() / "F1-call-counts.yaml")
+        self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
+
+    def test_s1_fake_binary_assembles_and_validates_records(self):
+        rc, manifest, records = self._run_counting_producer(
+            "probe_s1.py",
+            FAKE_PROBE_S1,
+            ["--dtypes", "f64", "--shapes", "64x64x64", "--widths", "1"],
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["status"], "ok")
+        self.assertEqual(manifest["records_count"], 2)
+        grid = probe_grid.load_probe_grid(self._grids_dir() / "S1-kernel-route.yaml")
+        self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
+
     def test_build_c_records_validates_against_wired_grid(self):
-        grid = probe_grid.load_probe_grid(PROBES_DIR / "C-contract.yaml")
+        grid = probe_grid.load_probe_grid(self._grids_dir() / "C-contract.yaml")
         raw_rows = [
             {
                 "kind": "primitive",
@@ -343,7 +777,7 @@ class TestWiredProbeProducers(unittest.TestCase):
 
         for grid_file, raw_rows, cpu_sets_map, freq_map in cases:
             with self.subTest(grid=grid_file):
-                grid = probe_grid.load_probe_grid(PROBES_DIR / grid_file)
+                grid = probe_grid.load_probe_grid(self._grids_dir() / grid_file)
                 records = probe_runner.build_timing_records(
                     grid,
                     raw_rows,
@@ -363,158 +797,124 @@ class TestWiredProbeProducers(unittest.TestCase):
                 )
                 self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
 
-    def test_compiled_probe_c_binary_produces_valid_records_if_built(self):
-        bin_path = _find_built_bin("probe_c")
-        if bin_path is None:
-            self.skipTest("probe_c binary not built in target/")
-        grid = probe_grid.load_probe_grid(PROBES_DIR / "C-contract.yaml")
-        with tempfile.TemporaryDirectory() as tmp:
-            cells_tsv = pathlib.Path(tmp) / "cells.tsv"
-            raw_jsonl = pathlib.Path(tmp) / "raw.jsonl"
-            cells_tsv.write_text(
-                "primitive\tgemm\tf64\t16\t16\t16\t1\t1e-10\n"
-                "primitive\ttrsm\tf64\t16\t16\t16\t1\t1e-10\n"
-                "driver\tllt\tf64\t16\t16\t16\t1\t1e-10\n"
-                "driver\tlu\tc64\t16\t16\t16\t4\t1e-10\n",
-                encoding="utf-8",
-            )
-            proc = subprocess.run(
-                [str(bin_path), "--cells-file", str(cells_tsv), "--out", str(raw_jsonl)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            raw_rows = [
-                json.loads(line)
-                for line in raw_jsonl.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            self.assertEqual(len(raw_rows), 4)
-            records = probe_runner.build_c_records(
-                grid,
-                raw_rows,
-                harness_rev=FIXED_HARNESS_REV,
-                colmat_rev=FIXED_COLMAT_REV,
-                toolchain=FIXED_TOOLCHAIN,
-                binary_sha256=FIXED_BIN_SHA,
-                host_class=FIXED_HOST_CLASS,
-            )
-            self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
-
-    def test_compiled_timing_binaries_produce_valid_records_if_built(self):
+    def test_new_producer_record_builders_validate_against_wired_grids(self):
         freq_ok = {"freq_active_peak_min_khz": 3_000_000, "freq_active_core_ok": True}
-        specs = [
+        revs = {"base": "2" * 40, "candidate": "3" * 40}
+        timing_cases = [
             (
-                "M-machine-state.yaml",
-                "probe_m",
-                "1",
-                "scalar_after_gemm\t1\nfirst_call_gemm\t1\n",
-                ["--candidates", "baseline-clean:clean,after-leader-gemm:after_leader_gemm,first-call:first_call"],
-                11,
+                "F2-fixed-cost.yaml",
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 1, "n": 1, "k": 1,
+                    "order": "f", "group": "tiny", "candidate": "plan-only",
+                    "knob_value": "plan", "layout_class": "col-major",
+                    "strides": {"a": [1, 1], "b": [1, 1], "c": [1, 1]},
+                    "row_stride": 1, "col_stride": 1, "width_requested": 1,
+                    "width_effective": 1, "isa": "x86_64+avx2+fma", "rep": 0,
+                    "passed": True, "residual": 0.0,
+                    "samples_ns": [100 + i for i in range(11)],
+                },
             ),
             (
-                "B2-stride-sensitivity.yaml",
-                "probe_b2",
-                "1",
-                "trsm\t512\t16\t512\tf\taliasing-cliffs\n",
-                ["--candidates", "pad-0:0:col-major-pow2,pad-8:8:col-major-padded", "--tol", "1e-10"],
-                11,
+                "S2-kernel-ab.yaml",
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 16, "n": 16, "k": 16,
+                    "order": "f", "group": "size-buckets", "candidate": "avx2",
+                    "knob_value": "gemm:x86_avx2", "kernel": "avx2",
+                    "layout_class": "col-major",
+                    "strides": {"a": [1, 16], "b": [1, 16], "c": [1, 16]},
+                    "row_stride": 1, "col_stride": 16, "width_requested": 1,
+                    "width_effective": 1, "isa": "x86_64+avx2+fma", "rep": 0,
+                    "passed": True, "residual": 1.0e-16,
+                    "samples_ns": [1000 + i for i in range(11)],
+                },
             ),
             (
-                "T1-team-sync.yaml",
-                "probe_t1",
-                "2",
-                None,
-                ["--width-requested", "2", "--candidates", "empty-dispatch:empty_dispatch,barrier:barrier"],
-                21,
-            ),
-            (
-                "T1c-team-contention.yaml",
-                "probe_t1c",
-                "2",
-                None,
-                ["--width-requested", "2", "--candidates", "shared-1x:shared_1x,oversub-2x:oversub_2x"],
-                11,
-            ),
-            (
-                "T4p-placement-policy.yaml",
-                "probe_t4p",
-                "2",
-                "128\t128\t128\tf\tworking-sets\n",
-                ["--width-requested", "2", "--candidates", "close:close,spread:spread,auto:auto", "--tol", "1e-10"],
-                11,
-            ),
-            (
-                "D-driver-constants.yaml",
-                "probe_d",
-                "1",
-                "llt\t64\t64\tdriver-sizes\nlu\t64\t64\tdriver-sizes\n",
-                ["--candidates", "block-16:16,block-32:32", "--tol", "100.0"],
-                11,
+                "B1-cache-blocking.yaml",
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 512, "n": 512, "k": 512,
+                    "order": "f", "group": "cliff-neighborhood", "candidate": "pack-auto",
+                    "knob_value": "auto", "kernel": "x86_avx2",
+                    "layout_class": "col-major",
+                    "strides": {"a": [1, 512], "b": [1, 512], "c": [1, 512]},
+                    "row_stride": 1, "col_stride": 512, "width_requested": 1,
+                    "width_effective": 1, "isa": "x86_64+avx2+fma", "rep": 0,
+                    "passed": True, "residual": 1.0e-16,
+                    "samples_ns": [5000 + i for i in range(11)],
+                },
             ),
         ]
-        for grid_file, bin_name, width_str, tsv_content, extra_args, min_samples in specs:
-            bin_path = _find_built_bin(bin_name)
-            if bin_path is None:
-                self.skipTest(f"{bin_name} binary not built in target/")
-            with self.subTest(binary=bin_name):
-                grid = probe_grid.load_probe_grid(PROBES_DIR / grid_file)
-                with tempfile.TemporaryDirectory() as tmp:
-                    tmp_dir = pathlib.Path(tmp)
-                    raw_rows = []
-                    for rep in range(2):
-                        raw_jsonl = tmp_dir / f"rep{rep}.jsonl"
-                        aff_file = tmp_dir / f"aff{rep}.txt"
-                        cmd = [str(bin_path)]
-                        if tsv_content is not None:
-                            cells_tsv = tmp_dir / "cells.tsv"
-                            cells_tsv.write_text(tsv_content, encoding="utf-8")
-                            cmd += ["--cells-file", str(cells_tsv)]
-                        cmd += [
-                            *extra_args,
-                            "--rep",
-                            str(rep),
-                            "--prime-ms",
-                            "0",
-                            "--samples",
-                            str(min_samples),
-                            "--min-sample-ms",
-                            "0",
-                            "--max-samples",
-                            str(min_samples + 2),
-                            "--out",
-                            str(raw_jsonl),
-                            "--affinity-out",
-                            str(aff_file),
-                        ]
-                        proc = subprocess.run(cmd, capture_output=True, text=True)
-                        self.assertEqual(proc.returncode, 0, proc.stderr)
-                        self.assertTrue(aff_file.is_file())
-                        raw_rows.extend(
-                            json.loads(line)
-                            for line in raw_jsonl.read_text(encoding="utf-8").splitlines()
-                            if line.strip()
-                        )
-                    self.assertGreater(len(raw_rows), 0)
-                    cpus_str = "0" if width_str == "1" else f"0-{int(width_str) - 1}"
-                    records = probe_runner.build_timing_records(
-                        grid,
-                        raw_rows,
-                        harness_rev=FIXED_HARNESS_REV,
-                        colmat_rev=FIXED_COLMAT_REV,
-                        toolchain=FIXED_TOOLCHAIN,
-                        binary_sha256=FIXED_BIN_SHA,
-                        host_class=FIXED_HOST_CLASS,
-                        placement_mode="declared",
-                        observed_affinity={
-                            width_str: {"placement": "declared", "Cpus_allowed_list": cpus_str}
-                        },
-                        resolved_cpu_sets={width_str: {"measured": cpus_str}},
-                        freq_by_width={width_str: freq_ok},
-                        slurm_job_id="4242",
-                    )
-                    self.assertGreater(len(records), 0)
-                    self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
+        for grid_file, row in timing_cases:
+            with self.subTest(grid=grid_file):
+                grid = probe_grid.load_probe_grid(self._grids_dir() / grid_file)
+                n_samples = max(21, grid["repetitions"]["samples"])
+                rows = []
+                for r in (0, 1):
+                    rr = dict(row)
+                    rr["rep"] = r
+                    rr["samples_ns"] = [100 + i for i in range(n_samples)]
+                    rows.append(rr)
+                records = probe_runner.build_timing_records(
+                    grid,
+                    rows,
+                    harness_rev=FIXED_HARNESS_REV,
+                    revisions=revs,
+                    toolchain=FIXED_TOOLCHAIN,
+                    binary_sha256=FIXED_BIN_SHA,
+                    host_class=FIXED_HOST_CLASS,
+                    placement_mode="declared",
+                    observed_affinity={"1": {"placement": "declared", "Cpus_allowed_list": "0"}},
+                    resolved_cpu_sets={"1": {"measured": "0"}},
+                    freq_by_width={"1": freq_ok},
+                    slurm_job_id="4242",
+                )
+                self.assertEqual(probe_runner.validate_records_strict(records, grid), [])
+
+        f1_grid = probe_grid.load_probe_grid(self._grids_dir() / "F1-call-counts.yaml")
+        f1_records = probe_runner.build_f1_records(
+            f1_grid,
+            [
+                {
+                    "driver": "llt", "dtype": "f64", "m": 16, "n": 16, "k": None,
+                    "width_requested": 1, "width_effective": 1, "order": "f",
+                    "isa": "x86_64+avx2+fma", "strides": {"a": [1, 16]},
+                    "row_stride": 1, "col_stride": 16, "layout_class": "col-major",
+                    "counters": {
+                        "calls": 5, "plan_builds": 5, "scratch_queries": 5,
+                        "validations": 5, "dispatches": 0,
+                    },
+                    "residual": 1.0, "passed": True,
+                }
+            ],
+            harness_rev=FIXED_HARNESS_REV,
+            revisions=revs,
+            toolchain=FIXED_TOOLCHAIN,
+            binary_sha256=FIXED_BIN_SHA,
+            host_class=FIXED_HOST_CLASS,
+        )
+        self.assertEqual(probe_runner.validate_records_strict(f1_records, f1_grid), [])
+
+        s1_grid = probe_grid.load_probe_grid(self._grids_dir() / "S1-kernel-route.yaml")
+        s1_records = probe_runner.build_s1_records(
+            s1_grid,
+            [
+                {
+                    "primitive": "gemm", "dtype": "f64", "m": 64, "n": 64, "k": 64,
+                    "order": "f", "width_requested": 1, "width_effective": 1,
+                    "layout_class": "col-major",
+                    "strides": {"a": [1, 64], "b": [1, 64], "c": [1, 64]},
+                    "row_stride": 1, "col_stride": 64, "isa": "x86_64+avx2+fma",
+                    "kernel": "x86_avx2",
+                    "counters": {"calls": 1, "dispatches": 0, "routes": {"x86_avx2": 1}},
+                    "passed": True,
+                }
+            ],
+            harness_rev=FIXED_HARNESS_REV,
+            revisions=revs,
+            toolchain=FIXED_TOOLCHAIN,
+            binary_sha256=FIXED_BIN_SHA,
+            host_class=FIXED_HOST_CLASS,
+        )
+        self.assertEqual(probe_runner.validate_records_strict(s1_records, s1_grid), [])
 
 
 if __name__ == "__main__":

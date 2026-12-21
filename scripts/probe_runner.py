@@ -52,6 +52,13 @@ import tune_sweep  # noqa: E402
 
 SCHEMA_PROBE_MANIFEST = "colmat-probe-run/1"
 
+# Binaries built from the standalone workspaces against the new upstreams:
+# `next-probes/` (colmat-next-rs main with #100/#101) and `b1-probe/` (t4a-private-gemm-x86 main
+# with #41/#58).
+NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2")
+NEXT_PROBE_FEATURES = {"probe_f1": ["probe-counters"], "probe_f2": [], "probe_s1": ["trace-plans", "probe-counters"], "probe_s2": ["tuning"]}
+B1_PROBE_BINS = ("probe_b1",)
+
 
 class ProbeRunnerError(RuntimeError):
     """Raised on fail-closed preflight, build, execution, or validation errors."""
@@ -398,6 +405,161 @@ def t4p_policy_cpu_sets(width: int, default_measured: list[int], domains: list[l
     return out
 
 
+def _lock_git_rev(lock_path: pathlib.Path, package: str) -> str:
+    """Return the 40-hex git revision a package is locked to in `Cargo.lock`."""
+    if not lock_path.is_file():
+        raise ProbeRunnerError(f"Cargo.lock not found at {lock_path}")
+    for block in lock_path.read_text(encoding="utf-8").split("\n\n"):
+        if f'name = "{package}"' not in block:
+            continue
+        for line in block.splitlines():
+            if line.startswith("source = "):
+                m = re.search(r"rev=([0-9a-f]{40})", line)
+                if m:
+                    return m.group(1)
+    raise ProbeRunnerError(f"{lock_path}: no git revision for {package!r}")
+
+
+EXTERNAL_PROBE_WORKSPACES = {
+    **{name: ("next-probes", "colmat-core") for name in NEXT_PROBE_BINS},
+    **{name: ("b1-probe", "t4a-private-gemm-x86") for name in B1_PROBE_BINS},
+}
+
+
+def _check_external_probe_inputs(bin_name: str, root: pathlib.Path) -> str:
+    """Fail loudly and early when an external probe workspace or its pin is missing."""
+    spec = EXTERNAL_PROBE_WORKSPACES.get(bin_name)
+    if spec is None:
+        return ""
+    workspace_dir, package = spec
+    pin_path = root / "pins" / "colmat.rev"
+    if not pin_path.is_file():
+        raise ProbeRunnerError(
+            f"{bin_name}: missing pin file {pin_path}; external probe workspace "
+            f"{workspace_dir!r} needs pins/colmat.rev"
+        )
+    try:
+        pin_rev = tune_sweep.read_pin_rev(pin_path)
+    except (OSError, tune_sweep.GridError) as exc:
+        raise ProbeRunnerError(f"{bin_name}: cannot read pin file {pin_path}: {exc}") from exc
+    ws = root / workspace_dir
+    if not ws.is_dir():
+        raise ProbeRunnerError(
+            f"{bin_name}: missing probe checkout {ws}; external probe workspace {workspace_dir!r} is required"
+        )
+    lock = ws / "Cargo.lock"
+    if not lock.is_file():
+        raise ProbeRunnerError(f"{bin_name}: probe checkout {ws} has no Cargo.lock")
+    _lock_git_rev(lock, package)
+    return pin_rev
+
+
+def _cargo_build_binary(cmd: list[str], env: dict[str, str], bin_name: str) -> pathlib.Path:
+    """Run `cargo build` and return the executable path Cargo reports for `bin_name`.
+
+    The compiler-artifact message carries the executable of this build, so the path honors
+    CARGO_TARGET_DIR and CARGO_BUILD_TARGET instead of guessing `target/<profile>/`.
+    """
+    cmd = [*cmd, "--message-format=json-render-diagnostics"]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ProbeRunnerError(
+            f"cargo build for {bin_name} failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
+        )
+    if proc.stderr.strip():
+        sys.stderr.write(proc.stderr)
+    executable: pathlib.Path | None = None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        target = msg.get("target") or {}
+        if target.get("name") != bin_name or "bin" not in (target.get("kind") or []):
+            continue
+        exe = msg.get("executable")
+        if exe:
+            executable = pathlib.Path(exe).resolve()
+    if executable is None:
+        raise ProbeRunnerError(
+            f"cargo build for {bin_name} succeeded but reported no executable artifact"
+        )
+    if not executable.is_file():
+        raise ProbeRunnerError(f"cargo build reported {executable}, which does not exist")
+    return executable
+
+
+def _build_external_probe(
+    bin_name: str,
+    workspace_dir: str,
+    features: list[str],
+    *,
+    binary_override: str | None,
+    target_cpu: str | None,
+    build_profile: str,
+    root: pathlib.Path,
+    revisions_for,
+) -> dict[str, Any]:
+    """Resolve or build a binary of an external standalone probe workspace."""
+    _check_no_native_env(target_cpu)
+    pin_rev = _check_external_probe_inputs(bin_name, root)
+    ws = root / workspace_dir
+    lock = ws / "Cargo.lock"
+    revisions = revisions_for(lock, pin_rev)
+    if binary_override is not None:
+        bin_path = pathlib.Path(binary_override).resolve()
+        if not bin_path.is_file():
+            raise ProbeRunnerError(f"--binary {bin_path} does not exist or is not a file")
+        return {
+            "path": str(bin_path),
+            "sha256": tune_sweep.sha256_file(bin_path),
+            "colmat_commit": pin_rev,
+            "colmat_dirty": False,
+            "target_cpu": target_cpu or "default",
+            "source": "cli:--binary",
+            "revisions": revisions,
+        }
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        cargo_home = pathlib.Path.home() / ".cargo" / "bin" / "cargo"
+        if cargo_home.is_file():
+            cargo = str(cargo_home)
+    if cargo is None:
+        raise ProbeRunnerError("cargo not found in PATH or ~/.cargo/bin")
+    cmd = [
+        cargo,
+        "build",
+        "--manifest-path",
+        str(ws / "Cargo.toml"),
+        "--locked",
+        "--bin",
+        bin_name,
+    ]
+    if features:
+        cmd += ["--features", ",".join(features)]
+    if build_profile == "release":
+        cmd.append("--release")
+    env = dict(os.environ)
+    if target_cpu:
+        existing = env.get("RUSTFLAGS", "").strip()
+        env["RUSTFLAGS"] = f"{existing} -C target-cpu={target_cpu}".strip()
+    bin_path = _cargo_build_binary(cmd, env, bin_name)
+    return {
+        "path": str(bin_path),
+        "sha256": tune_sweep.sha256_file(bin_path),
+        "colmat_commit": pin_rev,
+        "colmat_dirty": False,
+        "target_cpu": target_cpu or "default",
+        "source": f"cargo-locked:{workspace_dir}",
+        "revisions": revisions,
+    }
+
+
 def build_probe_binary(
     bin_name: str,
     *,
@@ -410,11 +572,46 @@ def build_probe_binary(
     build_profile: str = "release",
     root: pathlib.Path = ROOT,
 ) -> dict[str, Any]:
-    """Resolve or build `fbench` binary `bin_name` and return its provenance metadata."""
+    """Resolve or build `fbench` binary `bin_name` (or an external probe workspace) and return
+    its provenance metadata."""
     _check_no_native_env(target_cpu)
+    _reject_external_probe_binary(
+        bin_name,
+        binary_override,
+        colmat_checkout=colmat_checkout,
+        colmat_rev=colmat_rev_override,
+    )
+    if bin_name in NEXT_PROBE_BINS:
+        return _build_external_probe(
+            bin_name,
+            "next-probes",
+            NEXT_PROBE_FEATURES[bin_name],
+            binary_override=binary_override,
+            target_cpu=target_cpu,
+            build_profile=build_profile,
+            root=root,
+            revisions_for=lambda lock, pin: {
+                "base": pin,
+                "candidate": _lock_git_rev(lock, "colmat-core"),
+            },
+        )
+    if bin_name in B1_PROBE_BINS:
+        return _build_external_probe(
+            bin_name,
+            "b1-probe",
+            [],
+            binary_override=binary_override,
+            target_cpu=target_cpu,
+            build_profile=build_profile,
+            root=root,
+            revisions_for=lambda lock, pin: {
+                "colmat": pin,
+                "t4a_private_gemm_x86": _lock_git_rev(lock, "t4a-private-gemm-x86"),
+            },
+        )
     pin_rev = tune_sweep.read_pin_rev(root / "pins" / "colmat.rev")
 
-    if binary_override:
+    if binary_override is not None:
         bin_path = pathlib.Path(binary_override).resolve()
         if not bin_path.is_file():
             raise ProbeRunnerError(f"--binary {bin_path} does not exist or is not a file")
@@ -501,12 +698,7 @@ def build_probe_binary(
     if target_cpu:
         existing = env.get("RUSTFLAGS", "").strip()
         env["RUSTFLAGS"] = f"{existing} -C target-cpu={target_cpu}".strip()
-    subprocess.run(cmd, check=True, env=env)
-    sub_dir = "release" if build_profile == "release" else "debug"
-    target_root = pathlib.Path(env.get("CARGO_TARGET_DIR") or (root / "target"))
-    bin_path = (target_root / sub_dir / bin_name).resolve()
-    if not bin_path.is_file():
-        raise ProbeRunnerError(f"cargo build succeeded but {bin_path} does not exist")
+    bin_path = _cargo_build_binary(cmd, env, bin_name)
     return {
         "path": str(bin_path),
         "sha256": tune_sweep.sha256_file(bin_path),
@@ -763,7 +955,8 @@ def build_timing_records(
     raw_rows: list[dict[str, Any]],
     *,
     harness_rev: str,
-    colmat_rev: str,
+    colmat_rev: str | None = None,
+    revisions: dict[str, str] | None = None,
     harness_dirty: bool = False,
     colmat_dirty: bool = False,
     toolchain: dict[str, Any],
@@ -842,7 +1035,10 @@ def build_timing_records(
         if cls == "T4p":
             placement_obj["policy"] = first["placement_policy"]
 
-        revs: dict[str, Any] = {"harness": harness_rev, "colmat": colmat_rev}
+        revs: dict[str, Any] = {
+            "harness": harness_rev,
+            **dict(revisions if revisions is not None else {"colmat": colmat_rev}),
+        }
         if harness_dirty:
             revs["harness_dirty"] = True
         if colmat_dirty:
@@ -908,7 +1104,7 @@ def build_timing_records(
             "placement": placement_obj,
             "host_class": host_class,
             "isa": first["isa"],
-            "kernel": None,
+            "kernel": first.get("kernel"),
             "revisions": revs,
             "toolchain": dict(toolchain),
             "binary_sha256": binary_sha256,
@@ -1021,8 +1217,39 @@ def _write_manifest(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _require_binary_identity(args: argparse.Namespace) -> None:
-    if args.binary and not args.colmat_rev and not args.colmat_checkout:
+def _reject_external_probe_binary(
+    bin_name: str | None,
+    binary: str | None,
+    *,
+    colmat_checkout: str | None = None,
+    colmat_rev: str | None = None,
+) -> None:
+    if bin_name not in EXTERNAL_PROBE_WORKSPACES:
+        return
+    workspace_dir, _package = EXTERNAL_PROBE_WORKSPACES[bin_name]
+    if binary is not None:
+        raise ProbeRunnerError(
+            f"{bin_name}: --binary is refused for the standalone probe workspace {workspace_dir!r}: its "
+            "colmat revision is read from pins/colmat.rev and the workspace Cargo.lock, not from the "
+            "supplied executable, so records would be attributed to a commit the binary was not built "
+            "from. Build from the workspace instead (omit --binary)."
+        )
+    if colmat_checkout is not None or colmat_rev is not None:
+        raise ProbeRunnerError(
+            f"{bin_name}: --colmat-rev and --colmat-checkout are refused for the standalone probe "
+            f"workspace {workspace_dir!r}: its colmat revision is read from pins/colmat.rev and the "
+            "workspace Cargo.lock, not from a flag. Build from the workspace instead (omit both)."
+        )
+
+
+def _require_binary_identity(args: argparse.Namespace, bin_name: str | None = None) -> None:
+    _reject_external_probe_binary(
+        bin_name,
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
+    if args.binary is not None and not args.colmat_rev and not args.colmat_checkout:
         raise ProbeRunnerError(
             "--binary needs --colmat-rev <40-hex> (or --colmat-checkout): the colmat revision a prebuilt "
             "binary was linked against is not assumed from pins/colmat.rev"
@@ -1046,7 +1273,7 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
         _print_dry_run(plan, grid_path)
         return 0
 
-    _require_binary_identity(args)
+    _require_binary_identity(args, "probe_c")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
     harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
@@ -1186,6 +1413,390 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
     return 0
 
 
+def build_f1_records(
+    grid: dict[str, Any],
+    raw_rows: list[dict[str, Any]],
+    *,
+    harness_rev: str,
+    revisions: dict[str, str],
+    harness_dirty: bool = False,
+    toolchain: dict[str, Any],
+    binary_sha256: str,
+    host_class: str,
+) -> list[dict[str, Any]]:
+    """Convert raw `probe_f1` JSONL rows into `colmat-probe/1` counting records."""
+    cand = grid["candidates"][0]
+    records: list[dict[str, Any]] = []
+    for row in raw_rows:
+        m = int(row["m"])
+        n = int(row["n"])
+        strides = row["strides"]
+        ref = strides.get("a") or next(iter(strides.values()))
+        revs: dict[str, Any] = {"harness": harness_rev, **dict(revisions)}
+        if harness_dirty:
+            revs["harness_dirty"] = True
+        counters = {k: int(v) for k, v in row["counters"].items()}
+        rec: dict[str, Any] = {
+            "schema": probe_record.SCHEMA_PROBE,
+            "class": grid["class"],
+            "probe": grid["probe"],
+            "knob": grid["knob"],
+            "knob_value": cand["knob_value"],
+            "candidate": cand["name"],
+            "held_fixed": dict(grid["held_fixed"]),
+            "primitive": None,
+            "driver": row["driver"],
+            "dtype": row["dtype"],
+            "m": m,
+            "n": n,
+            "k": None,
+            "strides": strides,
+            "row_stride": int(ref[0]),
+            "col_stride": int(ref[1]),
+            "layout_class": row.get("layout_class", "col-major"),
+            "flags": {"order": row.get("order", "f"), "ld_pad": 0},
+            "width_requested": int(row["width_requested"]),
+            "width_effective": int(row["width_effective"]),
+            "placement": {"mode": "unpinned", "cpus": None, "l3_domain": None, "node": None},
+            "host_class": host_class,
+            "isa": row["isa"],
+            "kernel": None,
+            "revisions": revs,
+            "toolchain": dict(toolchain),
+            "binary_sha256": binary_sha256,
+            "timing": None,
+            "counters": counters,
+            "residual": float(row["residual"]) if row.get("residual") is not None else None,
+            "status": "ok" if row.get("passed") else "failed",
+        }
+        records.append(rec)
+    return records
+
+
+def run_counting_probe_f1(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
+    """Entrypoint for `F1-call-counts` (`scripts/probe_f1.py`)."""
+    default_grid = root / "benchmarks" / "probes" / "F1-call-counts.yaml"
+    ap = _make_base_parser(default_grid, "Run F1-call-counts counting probe (#281)", counting=True)
+    args = ap.parse_args(argv)
+
+    _check_no_native_env(args.target_cpu)
+    grid_path = pathlib.Path(args.grid).resolve()
+    grid = probe_grid.load_probe_grid(grid_path)
+    if grid["class"] != "F1":
+        raise ProbeRunnerError(f"probe_f1 expects class 'F1', got {grid['class']!r}")
+    filters = _parse_filters(args)
+    _reject_external_probe_binary(
+        "probe_f1",
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
+    if not args.dry_run:
+        _check_external_probe_inputs("probe_f1", root)
+        _require_binary_identity(args, "probe_f1")
+    plan = probe_grid.plan_probe_run(grid, target_cpu=args.target_cpu, root=root, **filters)
+    if args.dry_run:
+        _print_dry_run(plan, grid_path)
+        return 0
+
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
+    harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
+    if harness_dirty and not args.allow_dirty:
+        raise ProbeRunnerError(
+            "harness worktree is dirty; commit changes first or pass --allow-dirty for local smoke"
+        )
+
+    build_info = build_probe_binary(
+        "probe_f1",
+        binary_override=args.binary,
+        colmat_checkout=args.colmat_checkout,
+        upstream_checkout=args.upstream_checkout,
+        colmat_rev_override=args.colmat_rev,
+        target_cpu=args.target_cpu,
+        build_profile=args.build_profile,
+        root=root,
+    )
+
+    cells = probe_grid.expand_probe_cells(grid, **filters)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cells_tsv = out_dir / "cells.tsv"
+    raw_jsonl = out_dir / "raw.jsonl"
+    raw_jsonl.unlink(missing_ok=True)
+    lines = [
+        f"{c['driver']}\t{c['dtype']}\t{c['m']}\t{c['n']}\t{c['width_requested']}"
+        for c in cells
+    ]
+    cells_tsv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        [build_info["path"], "--cells-file", str(cells_tsv), "--out", str(raw_jsonl)],
+        capture_output=True,
+        text=True,
+    )
+    (out_dir / "probe_f1.stderr").write_text(proc.stderr, encoding="utf-8")
+    raw_rows = (
+        [json.loads(line) for line in raw_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if raw_jsonl.exists()
+        else []
+    )
+    toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
+    manifest: dict[str, Any] = {
+        "schema": SCHEMA_PROBE_MANIFEST,
+        "grid_id": grid["id"],
+        "class": grid["class"],
+        "probe": grid["probe"],
+        "mode": "counting",
+        "created_utc": stamp,
+        "toolchain": toolchain,
+        "binary": build_info,
+        "binary_exit": proc.returncode,
+        "allow_dirty": bool(args.allow_dirty),
+        "on_failure": grid["correctness"].get("on_failure"),
+    }
+    expected = {cell_key(c) for c in cells}
+    got = {cell_key(r) for r in raw_rows}
+    failures = []
+    for key in expected - got:
+        failures.append(f"no row emitted for cell {cell_id(key)}")
+    for key in got - expected:
+        failures.append(f"row for unrequested cell {cell_id(key)}")
+    for row in raw_rows:
+        if not row.get("passed"):
+            failures.append(f"correctness failed for {cell_id(cell_key(row))} (residual={row.get('residual')!r})")
+    if proc.returncode != 0 and not failures:
+        failures.append(f"probe_f1 exited {proc.returncode}")
+    if failures or not raw_rows:
+        manifest.update({"status": "failed", "records_count": 0,
+                         "failed_cells": [{"cell_id": "*", "reason": "; ".join(failures) or "0 rows",
+                                           "action": "run_failed"}]})
+        _write_manifest(out_dir, manifest)
+        raise ProbeRunnerError("; ".join(failures) or "probe_f1 emitted 0 rows")
+
+    isa = raw_rows[0]["isa"]
+    host_rec, host_class = _collect_host_class(isa, None)
+    manifest.update({"host": host_rec, "host_class": host_class, "status": "ok"})
+    records = build_f1_records(
+        grid,
+        raw_rows,
+        harness_rev=harness_rev,
+        revisions=build_info.get("revisions") or {"colmat": build_info["colmat_commit"]},
+        harness_dirty=harness_dirty,
+        toolchain=toolchain,
+        binary_sha256=build_info["sha256"],
+        host_class=host_class,
+    )
+    val_errs = _validate_for_promotion(records, grid, allow_dirty=args.allow_dirty)
+    if val_errs:
+        manifest["status"] = "failed"
+        manifest["validation_errors"] = val_errs
+        _write_manifest(out_dir, manifest)
+        raise ProbeRunnerError("promotion refused (validation failed):\n  " + "\n  ".join(val_errs))
+
+    records_path = out_dir / "records.jsonl"
+    records_path.write_text(
+        "\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n", encoding="utf-8"
+    )
+    manifest["records_count"] = len(records)
+    _write_manifest(out_dir, manifest)
+    print(f"OK: {len(records)} F1-call-counts record(s) promoted to {records_path}")
+    return 0
+
+
+def build_s1_records(
+    grid: dict[str, Any],
+    raw_rows: list[dict[str, Any]],
+    *,
+    harness_rev: str,
+    revisions: dict[str, str],
+    harness_dirty: bool = False,
+    toolchain: dict[str, Any],
+    binary_sha256: str,
+    host_class: str,
+) -> list[dict[str, Any]]:
+    """Convert raw `probe_s1` JSONL rows into `colmat-probe/1` counting records."""
+    cand = grid["candidates"][0]
+    records: list[dict[str, Any]] = []
+    for row in raw_rows:
+        m = int(row["m"])
+        n = int(row["n"])
+        k = int(row["k"])
+        strides = row["strides"]
+        ref = strides.get("c") or next(iter(strides.values()))
+        revs: dict[str, Any] = {"harness": harness_rev, **dict(revisions)}
+        if harness_dirty:
+            revs["harness_dirty"] = True
+        counters = dict(row["counters"])
+        counters["calls"] = int(counters["calls"])
+        counters["dispatches"] = int(counters["dispatches"])
+        counters["routes"] = {str(kk): int(vv) for kk, vv in counters["routes"].items()}
+        rec: dict[str, Any] = {
+            "schema": probe_record.SCHEMA_PROBE,
+            "class": grid["class"],
+            "probe": grid["probe"],
+            "knob": grid["knob"],
+            "knob_value": cand["knob_value"],
+            "candidate": cand["name"],
+            "held_fixed": dict(grid["held_fixed"]),
+            "primitive": row["primitive"],
+            "driver": None,
+            "dtype": row["dtype"],
+            "m": m,
+            "n": n,
+            "k": k,
+            "strides": strides,
+            "row_stride": int(ref[0]),
+            "col_stride": int(ref[1]),
+            "layout_class": row["layout_class"],
+            "flags": {"order": row["order"], "ld_pad": 0},
+            "width_requested": int(row["width_requested"]),
+            "width_effective": int(row["width_effective"]),
+            "placement": {"mode": "unpinned", "cpus": None, "l3_domain": None, "node": None},
+            "host_class": host_class,
+            "isa": row["isa"],
+            "kernel": row["kernel"],
+            "revisions": revs,
+            "toolchain": dict(toolchain),
+            "binary_sha256": binary_sha256,
+            "timing": None,
+            "counters": counters,
+            "residual": None,
+            "status": "ok" if row.get("passed") else "failed",
+        }
+        records.append(rec)
+    return records
+
+
+def run_counting_probe_s1(argv: list[str] | None = None, *, root: pathlib.Path = ROOT) -> int:
+    """Entrypoint for `S1-kernel-route` (`scripts/probe_s1.py`)."""
+    default_grid = root / "benchmarks" / "probes" / "S1-kernel-route.yaml"
+    ap = _make_base_parser(default_grid, "Run S1-kernel-route counting probe (#281)", counting=True)
+    args = ap.parse_args(argv)
+
+    _check_no_native_env(args.target_cpu)
+    grid_path = pathlib.Path(args.grid).resolve()
+    grid = probe_grid.load_probe_grid(grid_path)
+    if grid["class"] != "S1":
+        raise ProbeRunnerError(f"probe_s1 expects class 'S1', got {grid['class']!r}")
+    filters = _parse_filters(args)
+    _reject_external_probe_binary(
+        "probe_s1",
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
+    if not args.dry_run:
+        _check_external_probe_inputs("probe_s1", root)
+        _require_binary_identity(args, "probe_s1")
+    plan = probe_grid.plan_probe_run(grid, target_cpu=args.target_cpu, root=root, **filters)
+    if args.dry_run:
+        _print_dry_run(plan, grid_path)
+        return 0
+
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
+    harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
+    if harness_dirty and not args.allow_dirty:
+        raise ProbeRunnerError(
+            "harness worktree is dirty; commit changes first or pass --allow-dirty for local smoke"
+        )
+
+    build_info = build_probe_binary(
+        "probe_s1",
+        binary_override=args.binary,
+        colmat_checkout=args.colmat_checkout,
+        upstream_checkout=args.upstream_checkout,
+        colmat_rev_override=args.colmat_rev,
+        target_cpu=args.target_cpu,
+        build_profile=args.build_profile,
+        root=root,
+    )
+
+    cells = probe_grid.expand_probe_cells(grid, **filters)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cells_tsv = out_dir / "cells.tsv"
+    raw_jsonl = out_dir / "raw.jsonl"
+    raw_jsonl.unlink(missing_ok=True)
+    lines = [
+        f"{c['primitive']}\t{c['dtype']}\t{c['m']}\t{c['n']}\t{c['k']}\t{c['order']}\t{c['group']}\t{c['width_requested']}"
+        for c in cells
+    ]
+    cells_tsv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        [build_info["path"], "--cells-file", str(cells_tsv), "--out", str(raw_jsonl)],
+        capture_output=True,
+        text=True,
+    )
+    (out_dir / "probe_s1.stderr").write_text(proc.stderr, encoding="utf-8")
+    raw_rows = (
+        [json.loads(line) for line in raw_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if raw_jsonl.exists()
+        else []
+    )
+    toolchain = {"rustc": _rustc_version(), "target_cpu": build_info["target_cpu"]}
+    manifest: dict[str, Any] = {
+        "schema": SCHEMA_PROBE_MANIFEST,
+        "grid_id": grid["id"],
+        "class": grid["class"],
+        "probe": grid["probe"],
+        "mode": "counting",
+        "created_utc": stamp,
+        "toolchain": toolchain,
+        "binary": build_info,
+        "binary_exit": proc.returncode,
+        "allow_dirty": bool(args.allow_dirty),
+        "on_failure": grid["correctness"].get("on_failure"),
+    }
+    expected = {cell_key(c) for c in cells}
+    got = {cell_key(r) for r in raw_rows}
+    failures = []
+    for key in expected - got:
+        failures.append(f"no row emitted for cell {cell_id(key)}")
+    for key in got - expected:
+        failures.append(f"row for unrequested cell {cell_id(key)}")
+    for row in raw_rows:
+        if not row.get("passed"):
+            failures.append(f"trace_plan_reachability failed for {cell_id(cell_key(row))}")
+    if proc.returncode != 0 and not failures:
+        failures.append(f"probe_s1 exited {proc.returncode}")
+    if failures or not raw_rows:
+        manifest.update({"status": "failed", "records_count": 0,
+                         "failed_cells": [{"cell_id": "*", "reason": "; ".join(failures) or "0 rows",
+                                           "action": "run_failed"}]})
+        _write_manifest(out_dir, manifest)
+        raise ProbeRunnerError("; ".join(failures) or "probe_s1 emitted 0 rows")
+
+    isa = raw_rows[0]["isa"]
+    host_rec, host_class = _collect_host_class(isa, None)
+    manifest.update({"host": host_rec, "host_class": host_class, "status": "ok"})
+    records = build_s1_records(
+        grid,
+        raw_rows,
+        harness_rev=harness_rev,
+        revisions=build_info.get("revisions") or {"colmat": build_info["colmat_commit"]},
+        harness_dirty=harness_dirty,
+        toolchain=toolchain,
+        binary_sha256=build_info["sha256"],
+        host_class=host_class,
+    )
+    val_errs = _validate_for_promotion(records, grid, allow_dirty=args.allow_dirty)
+    if val_errs:
+        manifest["status"] = "failed"
+        manifest["validation_errors"] = val_errs
+        _write_manifest(out_dir, manifest)
+        raise ProbeRunnerError("promotion refused (validation failed):\n  " + "\n  ".join(val_errs))
+
+    records_path = out_dir / "records.jsonl"
+    records_path.write_text(
+        "\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n", encoding="utf-8"
+    )
+    manifest["records_count"] = len(records)
+    _write_manifest(out_dir, manifest)
+    print(f"OK: {len(records)} S1-kernel-route record(s) promoted to {records_path}")
+    return 0
+
+
 def _write_timing_cells_and_args(
     cls: str,
     bin_path: str,
@@ -1200,6 +1811,39 @@ def _write_timing_cells_and_args(
     affinity_file: pathlib.Path,
 ) -> list[str]:
     """Prepare the per-(width, rep) CLI invocation for a timing probe binary."""
+    if cls in ("F2", "S2", "B1"):
+        lines = [
+            f"{c['primitive']}\t{c['m']}\t{c['n']}\t{c['k']}\t{c['order']}\t{c['group']}"
+            for c in width_cells
+        ]
+        cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cand_arg = ",".join(f"{c['name']}:{c['knob_value']}" for c in ordered_cands)
+        return [
+            bin_path,
+            "--cells-file",
+            str(cells_file),
+            "--candidates",
+            cand_arg,
+            "--width-requested",
+            str(width),
+            "--rep",
+            str(rep),
+            "--prime-ms",
+            str(rep_cfg["prime_ms"]),
+            "--samples",
+            str(rep_cfg["samples"]),
+            "--min-sample-ms",
+            str(rep_cfg["min_sample_ms"]),
+            "--max-samples",
+            str(rep_cfg["max_samples"]),
+            "--tol",
+            repr(tol if tol is not None else 1.0e-10),
+            "--out",
+            str(attempt_jsonl),
+            "--affinity-out",
+            str(affinity_file),
+        ]
+
     if cls == "M":
         lines = [f"{c['primitive']}\t{width}" for c in width_cells]
         cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1399,7 +2043,7 @@ def run_timing_probe(
     *,
     root: pathlib.Path = ROOT,
 ) -> int:
-    """Shared timing producer execution path for `M`, `B2`, `T1`, `T1c`, `T4p`, and `D`."""
+    """Shared timing producer execution path for `M`, `B2`, `F2`, `S2`, `B1`, `T1`, `T1c`, `T4p`, and `D`."""
     default_grid = root / "benchmarks" / "probes" / default_grid_name
     ap = _make_base_parser(default_grid, f"Run {expected_class} timing probe ({bin_name})", counting=False)
     args = ap.parse_args(argv)
@@ -1411,6 +2055,15 @@ def run_timing_probe(
         raise ProbeRunnerError(f"{bin_name} expects class {expected_class!r}, got {grid['class']!r}")
 
     filters = _parse_filters(args)
+    _reject_external_probe_binary(
+        bin_name,
+        args.binary,
+        colmat_checkout=args.colmat_checkout,
+        colmat_rev=args.colmat_rev,
+    )
+    if not args.dry_run:
+        _check_external_probe_inputs(bin_name, root)
+        _require_binary_identity(args, bin_name)
     plan = probe_grid.plan_probe_run(
         grid,
         profile_name=args.profile,
@@ -1423,7 +2076,6 @@ def run_timing_probe(
         return 0
 
     slurm_job_id = _preflight_slurm_job_id(args.slurm_job_id)
-    _require_binary_identity(args)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
 
@@ -1701,7 +2353,8 @@ def run_timing_probe(
             grid,
             kept_rows,
             harness_rev=harness_rev,
-            colmat_rev=build_info["colmat_commit"],
+            colmat_rev=build_info.get("colmat_commit"),
+            revisions=build_info.get("revisions"),
             harness_dirty=harness_dirty,
             colmat_dirty=build_info["colmat_dirty"],
             toolchain=toolchain,
