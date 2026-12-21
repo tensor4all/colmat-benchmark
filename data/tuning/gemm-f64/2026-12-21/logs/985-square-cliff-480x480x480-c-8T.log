@@ -1,0 +1,117 @@
+evo2 tune init: common_sh=/home/shinaoka/work/colmat-benchmark/p173.2/harness/scripts/evo2/common.sh EVO2_HOST_ROOT=/ EVO2_PYTHON=/home/shinaoka/venv-bench2/bin/python EVO2_OUTPUT_ROOT=/home/shinaoka/work/colmat-benchmark/p173.2/raw grid=/home/shinaoka/work/colmat-benchmark/p173.2/cells/square-cliff-480x480x480-c-8T.yaml
+evo2 walltime: SLURM_TIMELIMIT=00:30:00 (from scontrol job 985)
+evo2 power check (pre): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+cpu0 busy=0.000
+cpu1 busy=0.000
+cpu2 busy=0.000
+cpu3 busy=0.000
+cpu4 busy=0.000
+cpu5 busy=0.003 own=0.003
+cpu6 busy=0.000
+cpu7 busy=0.000
+cpu8 busy=0.000
+cpu9 busy=0.000
+cpu10 busy=0.000
+cpu11 busy=0.000
+cpu12 busy=0.000
+cpu13 busy=0.000
+cpu14 busy=0.020
+cpu15 busy=0.017
+idle_cpus: excluded this run's own tree from the verdict (#231): 0.003 of a core on cpus [5]
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+job=985 mode=tune partition=perf profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 placement=allocated checkout=/home/shinaoka/work/colmat-benchmark/p173.2/harness out=/home/shinaoka/work/colmat-benchmark/p173.2/raw/985/tuning/gemm-f64 CARGO_BUILD_JOBS=4
+evo2 power check (pre-record): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+      Adding colmat v0.35.0 (/home/shinaoka/work/colmat-benchmark/p173.2/extern/colmat/faer)
+    Removing colmat v0.35.0
+      Adding colmat-traits v0.26.0 (/home/shinaoka/work/colmat-benchmark/p173.2/extern/colmat/faer-traits)
+    Removing colmat-traits v0.26.0
+      Adding faer v0.24.4 (/home/shinaoka/work/colmat-benchmark/p173.2/extern/upstream-faer/faer)
+    Removing faer v0.24.4
+      Adding faer-traits v0.24.0 (/home/shinaoka/work/colmat-benchmark/p173.2/extern/upstream-faer/faer-traits)
+    Removing faer-traits v0.24.0
+note: pass `--verbose` to see 65 unchanged dependencies behind latest
+Patch preflight: colmat resolves to /home/shinaoka/work/colmat-benchmark/p173.2/extern/colmat/faer/Cargo.toml
+Patch preflight: faer resolves to /home/shinaoka/work/colmat-benchmark/p173.2/extern/upstream-faer/faer/Cargo.toml
+warning: unused field `description` in `workspace.package`
+  --> Cargo.toml:21:1
+   |
+21 | description = "Dense and sparse linear algebra for HPC applications with caller owned thread teams."
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.description`
+warning: unused field `keywords` in `workspace.package`
+  --> Cargo.toml:22:1
+   |
+22 | keywords = ["linear-algebra", "matrix", "hpc", "multithreading", "tensor"]
+   | ^^^^^^^^
+   |
+help: consider removing the field `workspace.package.keywords`
+warning: unused field `categories` in `workspace.package`
+  --> Cargo.toml:23:1
+   |
+23 | categories = ["mathematics", "science", "concurrency"]
+   | ^^^^^^^^^^
+   |
+help: consider removing the field `workspace.package.categories`
+warning: unused field `documentation` in `workspace.package`
+  --> Cargo.toml:24:1
+   |
+24 | documentation = "https://docs.rs/colmat"
+   | ^^^^^^^^^^^^^
+   |
+help: consider removing the field `workspace.package.documentation`
+warning: workspace (manifest) generated 4 warnings
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/work/colmat-benchmark/p173.2/extern/upstream-faer/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/work/colmat-benchmark/p173.2/extern/upstream-faer/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/work/colmat-benchmark/p173.2/extern/colmat/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/work/colmat-benchmark/p173.2/extern/colmat/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `faer` (lib) generated 2 warnings (run `cargo fix --lib -p faer` to apply 1 suggestion)
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.06s
+built tune_gemm for fork 7b9ad9af145a9ee61eff22def10fdc9453562398 and upstream 0539947ffb757a739d7e703a7d2fa0c792a909c1 (dirty=false/false) in /home/shinaoka/work/colmat-benchmark/p173.2/harness/target/faer-rev/7b9ad9af145a-none/release
+compiler target: target-cpu=default target-features=default (from profile:evo2-zen5-16c-smt-off; 'default' is the compiler's own x86-64 baseline and adds no -C flag)
+WARNING: measured CPUs fell below recorded min_freq_khz (recorded in manifest, not failing job): 8T(status=below_min_freq, min=2000000 kHz, median=2000000.0 kHz, floor=2850000 kHz, below_reps=[0, 1, 2, 3, 4], below_samples=402)
+wrote 1492 sample(s) across 1 cell(s) x 5 set(s) (dropped=0) -> /home/shinaoka/work/colmat-benchmark/p173.2/raw/985/tuning/gemm-f64
+tune_sweep: rc=0 wall=38s out=/home/shinaoka/work/colmat-benchmark/p173.2/raw/985/tuning/gemm-f64
+evo2 power check (post): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+tune_analyze: wrote /home/shinaoka/work/colmat-benchmark/p173.2/raw/985/tuning/gemm-f64/analysis.txt and /home/shinaoka/work/colmat-benchmark/p173.2/raw/985/tuning/gemm-f64/analysis.json
