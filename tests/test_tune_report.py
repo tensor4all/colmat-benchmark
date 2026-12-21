@@ -29,7 +29,7 @@ class TestTuneReport(unittest.TestCase):
             tune_report.select_flat(cell, [2850000])
 
     def test_committed_tuning_page_matches_its_evidence(self):
-        for date in ("2026-12-16", "2026-12-18", "2026-12-19"):
+        for date in ("2026-12-16", "2026-12-18", "2026-12-19", "2026-12-21"):
             page_dir = ROOT / "data/tuning/gemm-f64" / date
             with self.subTest(date=date), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(tune_report.main([str(page_dir), "--check"]), 0)
@@ -109,12 +109,17 @@ class TestTuneReport(unittest.TestCase):
             self.assertRegex(line, r"\A\| `[0-9a-fA-F]{40}` \| `154` \|")
 
     def test_active_floor_verdict_labels_host_logical_cpus_not_nproc(self):
-        page = ROOT / "data/tuning/gemm-f64/2026-12-19"
-        cells, passes, jobs = tune_report.collect(page)
-        verdict = tune_report._active_floor_verdict(cells, passes, jobs)
-        self.assertIn("Host logical CPUs (CSV field `host_logical_cpus`", verdict)
-        self.assertNotIn("`host_logical_cpus` (from", verdict)
-        self.assertNotIn("nproc", verdict)
+        for date in ("2026-12-19", "2026-12-21"):
+            page = ROOT / "data/tuning/gemm-f64" / date
+            with self.subTest(date=date):
+                cells, passes, jobs = tune_report.collect(page)
+                verdict = tune_report._active_floor_verdict(cells, passes, jobs)
+                self.assertIn("Host logical CPUs (CSV field `host_logical_cpus`", verdict)
+                self.assertNotIn("`host_logical_cpus` (from", verdict)
+                self.assertNotIn("nproc", verdict)
+                if date == "2026-12-21":
+                    self.assertIn("one cell per job", verdict)
+                    self.assertNotIn("shared pass readings", verdict)
 
     def run_main(self, page, *args):
         out = io.StringIO()
