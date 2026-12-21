@@ -134,8 +134,11 @@ two extra B2 stride grids under `b2-stride/`): **17 wired**, **6 pending**. Issu
   member), `first-call` only on `first_call_gemm`. The cell key includes `order`.
 - `probe_d` sweeps one constant per driver: `LltParams::block_size` for `llt`, and for `lu`
   `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
-- `--binary` needs `--colmat-rev` (or `--colmat-checkout`); `--allow-dirty` waives only the
-  dirty-revision refusal of the validator, not the rest of it.
+- `--binary` needs `--colmat-rev` (or `--colmat-checkout`); it is refused outright for the
+  standalone-workspace producers (`probe_f1`, `probe_f2`, `probe_s1`, `probe_s2`, `probe_b1`),
+  whose revision identity comes from `pins/colmat.rev` and the workspace `Cargo.lock` rather than
+  from the supplied executable. `--allow-dirty` waives only the dirty-revision refusal of the
+  validator, not the rest of it.
 - **Slurm-free paths.** `--dry-run` on any producer validates the declared grid and prints the
   expanded plan (`probe_grid.plan_probe_run` / `expand_probe_cells`) without building, measuring,
   or requiring Slurm; `python3 scripts/probe_grid.py validate` validates all declared grids.

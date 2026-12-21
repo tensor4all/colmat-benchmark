@@ -540,6 +540,7 @@ def build_probe_binary(
     """Resolve or build `fbench` binary `bin_name` (or an external probe workspace) and return
     its provenance metadata."""
     _check_no_native_env(target_cpu)
+    _reject_external_probe_binary(bin_name, binary_override)
     if bin_name in NEXT_PROBE_BINS:
         return _build_external_probe(
             bin_name,
@@ -1181,7 +1182,20 @@ def _write_manifest(out_dir: pathlib.Path, manifest: dict[str, Any]) -> None:
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _require_binary_identity(args: argparse.Namespace) -> None:
+def _reject_external_probe_binary(bin_name: str | None, binary: str | None) -> None:
+    if not binary or bin_name not in EXTERNAL_PROBE_WORKSPACES:
+        return
+    workspace_dir, _package = EXTERNAL_PROBE_WORKSPACES[bin_name]
+    raise ProbeRunnerError(
+        f"{bin_name}: --binary is refused for the standalone probe workspace {workspace_dir!r}: its "
+        "colmat revision is read from pins/colmat.rev and the workspace Cargo.lock, not from the "
+        "supplied executable, so records would be attributed to a commit the binary was not built "
+        "from. Build from the workspace instead (omit --binary)."
+    )
+
+
+def _require_binary_identity(args: argparse.Namespace, bin_name: str | None = None) -> None:
+    _reject_external_probe_binary(bin_name, args.binary)
     if args.binary and not args.colmat_rev and not args.colmat_checkout:
         raise ProbeRunnerError(
             "--binary needs --colmat-rev <40-hex> (or --colmat-checkout): the colmat revision a prebuilt "
@@ -1206,7 +1220,7 @@ def run_counting_probe_c(argv: list[str] | None = None, *, root: pathlib.Path = 
         _print_dry_run(plan, grid_path)
         return 0
 
-    _require_binary_identity(args)
+    _require_binary_identity(args, "probe_c")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
     harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
@@ -1420,12 +1434,12 @@ def run_counting_probe_f1(argv: list[str] | None = None, *, root: pathlib.Path =
     filters = _parse_filters(args)
     if not args.dry_run:
         _check_external_probe_inputs("probe_f1", root)
+        _require_binary_identity(args, "probe_f1")
     plan = probe_grid.plan_probe_run(grid, target_cpu=args.target_cpu, root=root, **filters)
     if args.dry_run:
         _print_dry_run(plan, grid_path)
         return 0
 
-    _require_binary_identity(args)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
     harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
@@ -1608,12 +1622,12 @@ def run_counting_probe_s1(argv: list[str] | None = None, *, root: pathlib.Path =
     filters = _parse_filters(args)
     if not args.dry_run:
         _check_external_probe_inputs("probe_s1", root)
+        _require_binary_identity(args, "probe_s1")
     plan = probe_grid.plan_probe_run(grid, target_cpu=args.target_cpu, root=root, **filters)
     if args.dry_run:
         _print_dry_run(plan, grid_path)
         return 0
 
-    _require_binary_identity(args)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
     harness_rev, harness_dirty = tune_sweep._git_rev_and_dirty(root)
@@ -1978,6 +1992,7 @@ def run_timing_probe(
     filters = _parse_filters(args)
     if not args.dry_run:
         _check_external_probe_inputs(bin_name, root)
+        _require_binary_identity(args, bin_name)
     plan = probe_grid.plan_probe_run(
         grid,
         profile_name=args.profile,
@@ -1990,7 +2005,6 @@ def run_timing_probe(
         return 0
 
     slurm_job_id = _preflight_slurm_job_id(args.slurm_job_id)
-    _require_binary_identity(args)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = resolve_out_dir(args.out, grid["id"], stamp, root=root)
 

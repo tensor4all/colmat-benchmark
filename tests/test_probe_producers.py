@@ -310,18 +310,36 @@ class TestWiredProbeProducers(unittest.TestCase):
             stub = root / f"fake_{script.replace('.py', '')}"
             stub.write_text("#!" + sys.executable + "\n" + stub_source, encoding="utf-8")
             stub.chmod(0o755)
+            # Standalone-workspace producers refuse --binary, so drive the normal cargo build path
+            # with a fake cargo that installs the stub at the workspace target binary path.
+            cargo_bin = root / "bin"
+            cargo_bin.mkdir()
+            fake_cargo = cargo_bin / "cargo"
+            fake_cargo.write_text(
+                "#!" + sys.executable + "\n"
+                "import pathlib, shutil, sys\n"
+                "args = sys.argv[1:]\n"
+                "manifest = pathlib.Path(args[args.index('--manifest-path') + 1])\n"
+                "bin_name = args[args.index('--bin') + 1]\n"
+                "profile = 'release' if '--release' in args else 'debug'\n"
+                "dest_dir = manifest.parent / 'target' / profile\n"
+                "dest_dir.mkdir(parents=True, exist_ok=True)\n"
+                "dest = dest_dir / bin_name\n"
+                f"shutil.copy2({str(stub)!r}, dest)\n"
+                "dest.chmod(0o755)\n",
+                encoding="utf-8",
+            )
+            fake_cargo.chmod(0o755)
             out = root / "out"
             proc = subprocess.run(
                 [
                     sys.executable,
                     str(checkout / "scripts" / script),
-                    "--binary", str(stub),
-                    "--colmat-rev", FIXED_COLMAT_REV,
                     "--out", str(out),
                     *extra_args,
                 ],
                 cwd=str(checkout),
-                env=_clean_env(),
+                env=_clean_env(PATH=str(cargo_bin) + os.pathsep + os.environ.get("PATH", "")),
                 capture_output=True,
                 text=True,
             )
@@ -333,6 +351,35 @@ class TestWiredProbeProducers(unittest.TestCase):
                 if line.strip()
             ]
             return proc.returncode, manifest, records
+
+    def test_new_producers_refuse_binary_for_external_workspaces(self):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_b1.py"):
+            for flag in ("--colmat-rev", "--colmat-checkout"):
+                with self.subTest(script=script, flag=flag), tempfile.TemporaryDirectory(prefix="probe-binary-") as td:
+                    tmp = pathlib.Path(td)
+                    stub = tmp / "fake_bin"
+                    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    stub.chmod(0o755)
+                    identity = FIXED_COLMAT_REV if flag == "--colmat-rev" else str(tmp / "checkout")
+                    out = tmp / "out"
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            str(self.checkout / "scripts" / script),
+                            "--binary", str(stub),
+                            flag, identity,
+                            "--out", str(out),
+                        ],
+                        cwd=str(self.checkout),
+                        env=_clean_env(),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertNotIn("Traceback", proc.stderr)
+                    self.assertIn("ERROR:", proc.stderr)
+                    self.assertIn("--binary is refused", proc.stderr)
+                    self.assertFalse(out.exists())
 
     def test_f1_fake_binary_assembles_and_validates_records(self):
         rc, manifest, records = self._run_counting_producer(
