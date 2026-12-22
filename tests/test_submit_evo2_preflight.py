@@ -54,7 +54,7 @@ class Fixture:
                  walltime=None, validator_rc=0, sacct_state="COMPLETED", sacct_exit="0:0"):
         self.tmp = tempfile.TemporaryDirectory(prefix="evo2-preflight-test-")
         testcase.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.state = self.root / "state"
         self.state.mkdir()
         self.bin = self.root / "bin"

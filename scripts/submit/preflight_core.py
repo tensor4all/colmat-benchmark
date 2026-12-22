@@ -582,6 +582,10 @@ def build_sbatch_argv(profile: dict, named: dict,
     argv = list(program)
     for item in sb.get("base_args") or []:
         argv.append(expand_env(str(item)))
+    # One exclusive job per cell (#337): the measurement needs the whole node, so a profile
+    # that lost the flag is refused here instead of submitting a shared-node job.
+    if "--exclusive" not in argv:
+        fail(EXIT_USAGE, "host profile sbatch.base_args must contain --exclusive")
     checkout = str(named["checkout"])
     argv.append(f"--chdir={checkout}")
     argv.append(f"--job-name={named['job_name']}")
@@ -603,8 +607,14 @@ def submit_sbatch(profile: dict, named: dict,
     argv, cwd = build_sbatch_argv(profile, named, extra_script_args)
     if not pathlib.Path(cwd).is_dir():
         fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
-    env = {**os.environ, **(env_overrides or {}),
-           "EVO2_WALLTIME_ESTIMATE": str(named["walltime"])}
+    env = dict(os.environ)
+    # The recorder pin is this job's thread row's observer set, or none: an exported value in
+    # the submitter's shell would otherwise reach a job whose row declares no observer.
+    observer_env = (profile.get("smoke") or {}).get("observer_env")
+    if observer_env:
+        env.pop(str(observer_env), None)
+    env.update(env_overrides or {})
+    env["EVO2_WALLTIME_ESTIMATE"] = str(named["walltime"])
     try:
         result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
     except OSError as exc:

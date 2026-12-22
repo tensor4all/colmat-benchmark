@@ -10,7 +10,10 @@ Two numbers per (threads, regime):
   averaged over the repeats present and scaled to `aa`.
 * `observed`: wall seconds between successive CSV mtimes, averaged the same way. It includes
   what the model leaves out, and means something only where the mtimes are the job's own
-  (read in place or copied with `cp -a`).
+  (read in place or copied with `cp -a`), and only for one job's directory: the gap is taken
+  between successive CSVs of the whole directory.
+
+The per-thread total rows carry no job limit: each size is submitted as its own job.
 
 A (threads, regime) pair with no CSV at all does not appear, so a thread total is a lower
 bound unless every regime of the job is listed.
@@ -97,7 +100,7 @@ def table(rows: list[dict], profile: dict) -> str:
         observed = (sum(r["observed"] for r in mine)
                     if all(r["observed"] is not None for r in mine) else None)
         lines.append(f"| {threads} | **total of listed** | {sum(r['csvs'] for r in mine)} "
-                     f"| {sum(r['bad'] for r in mine)} | {plain(model)} | {required(model)} "
+                     f"| {sum(r['bad'] for r in mine)} | {plain(model)} | n/a "
                      f"| {plain(observed)} |")
     return "\n".join(lines)
 

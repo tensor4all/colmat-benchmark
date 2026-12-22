@@ -53,13 +53,38 @@ of dry-run job lines: for the large suite with `linalg-large,gemm-large,linalg-b
 The `--time` of each job is still the preflight's estimate from committed records (below), not a
 measurement of this granularity.
 
+The nine jobs of the `mkl` arm (`--suite colmat-kernels-large --regimes
+linalg-large,gemm-large,linalg-boundary`), in chain order:
+
+| job | threads | size tier | job limit |
+| --- | --- | --- | --- |
+| 1 | 4 | linalg-boundary | 01:20:00 |
+| 2 | 4 | linalg-large | 01:35:00 |
+| 3 | 4 | gemm-large | 01:05:00 |
+| 4 | 8 | linalg-boundary | 01:20:00 |
+| 5 | 8 | linalg-large | 01:30:00 |
+| 6 | 8 | gemm-large | 01:05:00 |
+| 7 | 16 | linalg-boundary | 01:20:00 |
+| 8 | 16 | linalg-large | 01:30:00 |
+| 9 | 16 | gemm-large | 01:05:00 |
+
+The smoke job ahead of the chain is `linalg-boundary/lu/255/f64/c/4T`, 01:00:00.
+
+**These limits are derived from the 2026-12-11 record (`20261211T134151Z-7b9ad9af-large-mkl`, one
+`run0` CSV per row, x3 repeats), as 3600 s + 2 x model rounded up to 300 s. They are NOT
+measurements of these jobs.** A job that hits its limit yields no measured walltime and leaves the
+rest of the `afterok` chain pending. The other vendor arms have their own estimates; the dry run
+prints them.
+
 Every split job records with `--no-publish`: its run covers part of the declaration, and published
 by itself it would take the page path of the run before it. **Nothing in this repository yet joins
 the per-job runs into the single run a page is generated from**, so these jobs record evidence but
 do not produce a page.
 
 `scripts/evo2/estimate_leftover.py <directory of run*.csv>` prints a per-thread-count, per-size
-estimate from the CSVs a timed-out job left behind. It only reads.
+estimate from the CSVs a timed-out job left behind. It only reads. Give it one job's own run
+directory: the `observed` column is the gap between successive CSV mtimes in the whole directory,
+so files from several jobs make it include the time between them.
 
 Every row runs in this order. Any failure exits non-zero immediately and no later `sbatch` runs.
 
@@ -182,8 +207,8 @@ Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 
 ## Local verification commands
 
-- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (23 offline tests)
-- `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite, 36 tests pass)
+- `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (offline)
+- `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite)
 - `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (focused regression suite)
 - `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`
 - `bash -n scripts/evo2/run.sbatch scripts/evo2/common.sh`
