@@ -249,9 +249,9 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   `problems`). `scripts/validate_run.py` checks that every named `<csv>.freq.csv` sidecar exists and
   agrees with `threads.frequency`.
 - **Observer placement:** `campaign_toolkit.record_run.frequency_observer` pins the sampling thread
-  to the row's declared `observer` CPUs in `benchmarks/profiles.yaml` (`0-7` for `1T` measured on
-  CPU 8, `8-15` for `4T`/`8T` on `evo2-zen5-16c-smt-off`, off the measured cores `8`, `0-3`,
-  `0-7`; 1T is kept off the housekeeping CPU 0). Samples are taken by the
+  to the row's declared `observer` CPUs in `benchmarks/profiles.yaml` (`8-15` for `1T`/`4T`/`8T` on
+  `evo2-zen5-16c-smt-off`, off the measured cores `0`, `0-3`, `0-7`, matching Slurm `allocated`
+  lowest-free-CPU placement). Samples are taken by the
   observing side off the measured CPUs — evidence about the host run, not per-thread frequency. On
   rows whose declared `observer` is empty (`16T` = `0-15` on `evo2`, `128T` on `ohtaka-cpu`, `112T`
   on `ohtaka-fat`), there is no free CPU on the host, so the sampler records `unobserved: true` and

@@ -470,6 +470,192 @@ evo2_read_allocated_cpus() {
     printf '%s\n' "$cpus"
 }
 
+# Canonical comma-separated sorted list of CPU IDs ("0-3,8" -> "0,1,2,3,8").
+evo2_cpu_set_key() {
+    local expanded
+    expanded=$(evo2_expand_cpu_list "${1:-}") || return 1
+    printf '%s' "$expanded" | paste -sd ',' -
+}
+
+# Count unique CPUs in a Linux CPU list spec ("0-3,8" -> 5).
+evo2_cpu_list_count() {
+    local expanded
+    expanded=$(evo2_expand_cpu_list "${1:-}") || return 1
+    printf '%s\n' "$expanded" | wc -l | tr -d '[:space:]'
+}
+
+# Verify that /proc/self/status Cpus_allowed_list agrees with SLURM_CPUS_PER_TASK when set.
+# Fail-closed: never silently passes on unreadable or mismatched affinity.
+evo2_check_allocation_cpus() {
+    local root=${1%/}
+    local phase=$2
+    local actual_cpus actual_count expected
+    actual_cpus=$(evo2_read_allocated_cpus "$root")
+    actual_count=$(evo2_cpu_list_count "$actual_cpus") || evo2_die "CPU affinity check ($phase): cannot count Cpus_allowed_list '$actual_cpus'"
+    if [[ -n "${SLURM_CPUS_PER_TASK:-}" ]]; then
+        expected=$(evo2_trim "$SLURM_CPUS_PER_TASK")
+        [[ "$expected" =~ ^[1-9][0-9]*$ ]] || evo2_die "CPU affinity check ($phase): invalid SLURM_CPUS_PER_TASK='$SLURM_CPUS_PER_TASK'"
+        if (( actual_count != expected )); then
+            evo2_die "CPU affinity mismatch ($phase): SLURM_CPUS_PER_TASK=$expected but /proc/self/status Cpus_allowed_list is '$actual_cpus' ($actual_count CPUs)"
+        fi
+    fi
+    printf '%s\n' "$actual_cpus"
+}
+
+# Resolve the declared `<threads> <cpu_set>` rows for (profile, suite), honoring any `--threads`
+# filter passed in EVO2_EXTRA_ARGS. Fails closed if the suite/profile rows cannot be resolved.
+evo2_resolve_suite_cpu_sets() {
+    local checkout=$1
+    local profile=$2
+    local suite=$3
+    local python_bin=$4
+    shift 4
+    local threads_filter="" tok prev_threads=0
+    for tok in "$@"; do
+        if [[ $prev_threads -eq 1 ]]; then
+            threads_filter=$tok
+            prev_threads=0
+            continue
+        fi
+        case "$tok" in
+            --threads) prev_threads=1 ;;
+            --threads=*) threads_filter=${tok#--threads=} ;;
+        esac
+    done
+    [[ $prev_threads -eq 0 ]] || evo2_die "pre-measure CPU check: --threads requires a value"
+
+    local rows
+    rows=$("$python_bin" - "$checkout" "$profile" "$suite" "$threads_filter" <<'PY'
+import sys
+
+from campaign_toolkit import campaign, descriptor
+
+checkout, profile_name, suite_id, threads_filter = sys.argv[1:5]
+d = descriptor.set_root(checkout)
+profiles = d.profiles()
+profile = next((p for p in profiles if p.get("name") == profile_name), None)
+if profile is None:
+    raise SystemExit(f"profile {profile_name!r} is not declared under {checkout}")
+suite = campaign.load(d.suite_path(suite_id))
+all_threads = list(campaign.threads_for(suite, profile_name))
+if threads_filter:
+    wanted = []
+    for part in threads_filter.split(","):
+        part = part.strip()
+        if not part or not part.isdigit():
+            raise SystemExit(f"invalid --threads filter {threads_filter!r}")
+        t = int(part)
+        if t not in all_threads:
+            raise SystemExit(f"requested --threads {t} is not in suite {suite_id!r} for {profile_name!r} ({all_threads})")
+        if t not in wanted:
+            wanted.append(t)
+    threads = wanted
+else:
+    threads = all_threads
+if not threads:
+    raise SystemExit(f"suite {suite_id!r} declares no thread rows for {profile_name!r}")
+
+spec = campaign.run_spec(suite)
+suite_sets = spec.get("cpu_sets")
+if isinstance(suite_sets, dict):
+    suite_sets = suite_sets.get(profile_name)
+by_threads = {}
+if suite_sets:
+    if len(suite_sets) != len(all_threads):
+        raise SystemExit(f"suite {suite_id!r} cpu_sets length ({len(suite_sets)}) != threads length ({len(all_threads)})")
+    by_threads = dict(zip(all_threads, suite_sets))
+else:
+    for row in profile.get("thread_rows") or []:
+        by_threads[int(row["threads"])] = str(row["measured"])
+for t in threads:
+    cpus = by_threads.get(t)
+    if not cpus:
+        raise SystemExit(f"no declared CPU set for {t}T in {profile_name!r}/{suite_id!r}")
+    print(f"{t} {cpus}")
+PY
+) || evo2_die "pre-measure CPU check: cannot resolve declared CPU sets for profile='$profile' suite='$suite' under $checkout"
+    rows=$(evo2_trim "$rows")
+    [[ -n "$rows" ]] || evo2_die "pre-measure CPU check: resolved zero declared CPU sets for profile='$profile' suite='$suite'"
+    printf '%s\n' "$rows"
+}
+
+# Verify right before measuring that each declared thread row's actual bound Cpus_allowed_list
+# equals the declared CPU set (never silently passes on mismatch or probe failure).
+evo2_check_row_cpu_binding() {
+    local root=${1%/}
+    local phase=$2
+    local checkout=$3
+    local profile=$4
+    local suite=$5
+    local python_bin=$6
+    shift 6
+
+    local batch_cpus
+    batch_cpus=$(evo2_check_allocation_cpus "$root" "$phase")
+
+    local rows_text
+    rows_text=$(evo2_resolve_suite_cpu_sets "$checkout" "$profile" "$suite" "$python_bin" "$@")
+
+    local placement=${PINNED_PLACEMENT:-}
+    case "$placement" in
+        allocated)
+            command -v srun >/dev/null 2>&1 || evo2_die "pre-measure CPU check ($phase): placement=allocated requires srun on PATH"
+            ;;
+        declared)
+            ;;
+        *)
+            evo2_die "pre-measure CPU check ($phase): invalid PINNED_PLACEMENT='${placement:-<unset>}'"
+            ;;
+    esac
+
+    local -A allowed_map=()
+    local c
+    while IFS= read -r c; do
+        [[ -n "$c" ]] && allowed_map["$c"]=1
+    done < <(evo2_expand_cpu_list "$batch_cpus")
+
+    local status_path="$root/proc/self/status"
+    local threads declared_cpus decl_key decl_count actual_line actual_cpus actual_key actual_count
+    local -a verified=()
+    local -a missing=()
+
+    while IFS=' ' read -r threads declared_cpus; do
+        [[ -n "$threads" ]] || continue
+        [[ "$threads" =~ ^[1-9][0-9]*$ ]] || evo2_die "pre-measure CPU check ($phase): invalid thread count '$threads'"
+        decl_key=$(evo2_cpu_set_key "$declared_cpus") || evo2_die "pre-measure CPU check ($phase): invalid declared CPU set '$declared_cpus' for ${threads}T"
+        decl_count=$(evo2_cpu_list_count "$declared_cpus") || evo2_die "pre-measure CPU check ($phase): cannot count declared CPU set '$declared_cpus' for ${threads}T"
+        if (( decl_count != threads )); then
+            evo2_die "pre-measure CPU affinity mismatch ($phase, ${threads}T): declared '$declared_cpus' has $decl_count CPUs, expected $threads"
+        fi
+
+        if [[ "$placement" == "allocated" ]]; then
+            actual_line=$(srun --ntasks=1 --cpus-per-task="$threads" --exact \
+                bash -c 'grep -m1 "^Cpus_allowed_list:" "$1"' _ "$status_path") \
+                || evo2_die "pre-measure CPU check ($phase, ${threads}T): srun --ntasks=1 --cpus-per-task=$threads --exact failed to read Cpus_allowed_list from $status_path"
+            [[ -n "$actual_line" ]] || evo2_die "pre-measure CPU check ($phase, ${threads}T): Cpus_allowed_list missing from $status_path inside srun step"
+            actual_cpus=$(evo2_trim "${actual_line#Cpus_allowed_list:}")
+            actual_key=$(evo2_cpu_set_key "$actual_cpus") || evo2_die "pre-measure CPU check ($phase, ${threads}T): invalid Cpus_allowed_list '$actual_cpus' inside srun step"
+            actual_count=$(evo2_cpu_list_count "$actual_cpus") || evo2_die "pre-measure CPU check ($phase, ${threads}T): cannot count Cpus_allowed_list '$actual_cpus'"
+            if [[ "$actual_key" != "$decl_key" ]]; then
+                evo2_die "pre-measure CPU affinity mismatch ($phase, ${threads}T, placement=allocated): declared '$declared_cpus' ($decl_count CPUs) but bound Cpus_allowed_list is '$actual_cpus' ($actual_count CPUs)"
+            fi
+            verified+=("${threads}T:${actual_cpus}")
+        else
+            missing=()
+            while IFS= read -r c; do
+                [[ -n "$c" && -z "${allowed_map[$c]:-}" ]] && missing+=("$c")
+            done < <(evo2_expand_cpu_list "$declared_cpus")
+            if [[ ${#missing[@]} -gt 0 ]]; then
+                evo2_die "pre-measure CPU affinity mismatch ($phase, ${threads}T, placement=declared): declared '$declared_cpus' ($decl_count CPUs) requires CPU(s) (${missing[*]}) outside Cpus_allowed_list '$batch_cpus'"
+            fi
+            verified+=("${threads}T:${declared_cpus}")
+        fi
+    done <<< "$rows_text"
+
+    [[ ${#verified[@]} -gt 0 ]] || evo2_die "pre-measure CPU check ($phase): verified zero thread rows"
+    echo "evo2 cpu binding check ($phase): ok placement=$placement batch=$batch_cpus rows=${verified[*]}"
+}
+
 evo2_detect_profile() {
     local root=${1%/}
     local cpu_dir="$root/sys/devices/system/cpu"
@@ -657,7 +843,7 @@ evo2_run_job() {
     profile=$(evo2_detect_profile "$host_root")
 
     local allocated_cpus
-    allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
+    allocated_cpus=$(evo2_check_allocation_cpus "$host_root" "pre")
 
     # Per-cell checkout isolation (campaign.lock is exclusive per checkout).
     local checkout
@@ -689,6 +875,9 @@ evo2_run_job() {
 
     # 2. Idle gate against allocated CPUs (busy -> exit 75 before wasting build time).
     evo2_idle_gate "$checkout" "$allocated_cpus" "$python_bin"
+
+    # Fail fast before building if any declared row's bound CPU set does not match its declaration.
+    evo2_check_row_cpu_binding "$host_root" "pre-build" "$checkout" "$profile" "$EVO2_SUITE" "$python_bin" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"}
 
     # 3. Per-job evidence directory (#192 allocated-chain evidence).
     local default_evidence_root="${EVO2_EVIDENCE_ROOT:-$checkout/failed-evidence}"
@@ -759,9 +948,10 @@ evo2_run_job() {
     echo "build: rc=$brc wall=$(( $(date +%s) - tb ))s CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
     [[ $brc -eq 0 ]] || { echo "ERROR: in-job build failed or timed out (rc=$brc)" >&2; exit "$brc"; }
 
-    # Re-verify power state immediately before record_run.py so drift during the build stops
-    # before any run directory or CSV is written.
+    # Re-verify power state and bound CPU sets immediately before record_run.py so drift during
+    # the build or any affinity mismatch stops before any run directory or CSV is written.
     evo2_check_power_state "$host_root" "pre-record"
+    evo2_check_row_cpu_binding "$host_root" "pre-record" "$checkout" "$profile" "$EVO2_SUITE" "$python_bin" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"}
 
     # 7. Run recorder directly inside Slurm allocation (no outer taskset).
     local -a record_args=(
@@ -852,7 +1042,7 @@ evo2_run_tune_job() {
     local profile
     profile=$(evo2_detect_profile "$host_root")
     local allocated_cpus
-    allocated_cpus=$(evo2_read_allocated_cpus "$host_root")
+    allocated_cpus=$(evo2_check_allocation_cpus "$host_root" "pre")
 
     local checkout=${EVO2_CHECKOUT:-$PWD}
     [[ -f "$checkout/scripts/tune_sweep.py" ]] || evo2_die "checkout $checkout is missing scripts/tune_sweep.py"
