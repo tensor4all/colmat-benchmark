@@ -437,6 +437,13 @@ fn self_check_json(
     })
 }
 
+/// A grid member is JSON that the importer reads as YAML 1.1, where a float needs a `.` in its
+/// mantissa: `serde_json` writes `1e-10`, which YAML reads as a string.
+fn grid_text(grid: &Value) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(grid).map_err(|e| e.to_string())?;
+    Ok(text.replace("\"tol\": 1e-10", "\"tol\": 1.0e-10"))
+}
+
 fn write_bundle(
     host: &HostInfo,
     args: &Args,
@@ -453,8 +460,7 @@ fn write_bundle(
     }
     let mut grids_text: BTreeMap<String, String> = BTreeMap::new();
     for (id, grid) in &out.grids {
-        let text = serde_json::to_string_pretty(grid).map_err(|e| e.to_string())?;
-        grids_text.insert(format!("grids/{id}.yaml"), text);
+        grids_text.insert(format!("grids/{id}.yaml"), grid_text(grid)?);
     }
     let skipped: Vec<Value> = out
         .skipped
@@ -716,6 +722,12 @@ fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_tolerance_stays_a_yaml_float() {
+        let text = grid_text(&json!({"correctness": {"tol": 1.0e-10}})).unwrap();
+        assert!(text.contains("\"tol\": 1.0e-10"), "{text}");
+    }
 
     #[test]
     fn self_check_zero_comparisons_is_not_quiet() {

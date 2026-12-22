@@ -266,6 +266,24 @@ class TestCollectBundleWorkflow(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(needle, proc.stderr)
 
+    def test_producer_record_must_carry_its_producers_digest(self):
+        files = _read_files(FIXTURES / "returned-bundle.tar.zst")
+        bundle = json.loads(files["bundle.json"])
+        lines = files["records.jsonl"].decode().splitlines()
+        rec = json.loads(lines[0])
+        rec["collect"]["producer"] = "probe_f2"
+        rec["binary_sha256"] = "a" * 64
+        lines[0] = json.dumps(rec)
+        files["records.jsonl"] = ("\n".join(lines) + "\n").encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "b.tar.zst"
+            for producers, ok in (({"probe_f2": "a" * 64}, True), ({"probe_f2": "b" * 64}, False), ({}, False)):
+                bundle["producer_binaries"] = producers
+                _set_bundle_json(files, bundle)
+                _write_bundle(path, files)
+                proc = _run_cli("validate", str(path))
+                self.assertEqual(proc.returncode == 0, ok, proc.stderr)
+
     def test_privacy_scans_every_member_and_rejects_credentials(self):
         files = _read_files(RETURNED)
         grid_name = next(n for n in files if n.startswith("grids/"))

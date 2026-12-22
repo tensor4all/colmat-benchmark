@@ -47,7 +47,13 @@ impl Producers {
         }
         let mut bins = BTreeMap::new();
         let mut sha = BTreeMap::new();
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        // `cargo run` sets CARGO; a direct run of the binary may have cargo only in ~/.cargo/bin.
+        let cargo = std::env::var_os("CARGO")
+            .or_else(|| {
+                let home = PathBuf::from(std::env::var_os("HOME")?).join(".cargo/bin/cargo");
+                home.is_file().then(|| home.into_os_string())
+            })
+            .unwrap_or_else(|| "cargo".into());
         for (workspace, features, names) in plan {
             let mut cmd = Command::new(&cargo);
             cmd.args(["build", "--release", "--locked", "--message-format=json-render-diagnostics"])
