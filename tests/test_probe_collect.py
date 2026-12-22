@@ -6,8 +6,10 @@ invalid-data rejection, interrupted-set resume, holdout and the candidate-table 
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -46,6 +48,65 @@ def _write_bundle(path: pathlib.Path, files: dict[str, bytes]) -> None:
             tf.addfile(ti, io.BytesIO(data))
     proc = subprocess.run(["zstd", "-q", "-3", "-c"], input=buf.getvalue(), capture_output=True, check=True)
     path.write_bytes(proc.stdout)
+
+
+def _built_collector() -> pathlib.Path | None:
+    for profile in ("release", "debug"):
+        exe = ROOT / "target" / profile / "colmat-probe"
+        if exe.is_file():
+            return exe
+    return None
+
+
+# Stand-ins for `cargo build` and the producers it builds, for the collect wiring test. The fake
+# cargo reports one copy of the fake producer per requested `--bin`; the producer answers in the
+# row formats of `next-probes/` with values no measurement would give.
+_FAKE_CARGO = """
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+for i, arg in enumerate(sys.argv):
+    if arg == "--bin":
+        name = sys.argv[i + 1]
+        exe = os.path.join(here, name)
+        print(json.dumps({"reason": "compiler-artifact", "target": {"name": name}, "executable": exe}))
+"""
+
+_FAKE_PRODUCER = """
+import json, sys
+opts = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+rows = []
+for line in open(opts["--cells-file"]):
+    cell = line.rstrip("\\n").split("\\t")
+    if "--candidates" not in opts:  # F1: driver, dtype, m, n, width
+        driver, dtype, m, n, _width = cell
+        rows.append({
+            "driver": driver, "dtype": dtype, "m": int(m), "n": int(n), "k": None,
+            "strides": {"a": [1, int(n)]}, "row_stride": 1, "col_stride": int(n),
+            "layout_class": "col-major", "residual": 0.5, "passed": True,
+            "counters": {"calls": 7001, "plan_builds": 1, "scratch_queries": 1,
+                         "validations": 1, "dispatches": 1},
+        })
+        continue
+    # F2: primitive, m, n, k, order, group. K2: primitive, dtype, m, n, "null", order, group.
+    primitive = cell[0]
+    dtype = cell[1] if len(cell) == 7 else "f64"
+    m, n, k = (None if v == "null" else int(v) for v in cell[-5:-2])
+    for candidate in opts["--candidates"].split(","):
+        rows.append({
+            "candidate": candidate.split(":")[0], "passed": True, "samples_ns": [424242] * int(opts["--samples"]),
+            "primitive": primitive, "dtype": dtype, "m": m, "n": n, "k": k,
+            "strides": {"a": [1, m]}, "row_stride": 1, "col_stride": m,
+            "layout_class": "col-major", "order": "f", "group": cell[-1],
+            "kernel": "fake", "residual": 0.0,
+        })
+with open(opts["--out"], "w") as out:
+    out.writelines(json.dumps(row) + "\\n" for row in rows)
+"""
+
+
+def _write_executable(path: pathlib.Path, body: str) -> None:
+    path.write_text(f"#!{sys.executable} -I\n{body}", encoding="utf-8")
+    path.chmod(0o755)
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -375,12 +436,43 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         self.assertEqual(table3["decision"], "no-change")
         self.assertTrue(any("self-check" in r for r in table3["blocked_reasons"]))
 
+    def test_collect_turns_producer_rows_into_bundle_records(self):
+        """`collect` runs the producers it built and their rows reach the bundle. The colmat-rs
+        cells of the `core` set are really measured (their values are not looked at)."""
+        exe = _built_collector()
+        if exe is None:
+            self.skipTest("colmat-probe binary not built; run cargo build --release -p colmat-probe first")
+        with tempfile.TemporaryDirectory() as td:
+            fake = pathlib.Path(td)
+            _write_executable(fake / "cargo", _FAKE_CARGO)
+            for name in ("probe_f1", "probe_f2", "probe_k2", "probe_s2", "probe_v", "probe_b1"):
+                _write_executable(fake / name, _FAKE_PRODUCER)
+            bundle_path = fake / "bundle.tar.zst"
+            proc = subprocess.run(
+                [str(exe), "collect", "--sets", "core", "--out", str(fake / "out"), "--bundle", str(bundle_path)],
+                capture_output=True, text=True, cwd=str(ROOT), env={**os.environ, "CARGO": str(fake / "cargo")},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            bundle, records, grids, _raw = probe_import.validate_bundle(bundle_path)
+            digest = hashlib.sha256((fake / "probe_f2").read_bytes()).hexdigest()
+        by_producer: dict[str, list[dict]] = {}
+        for record in records:
+            by_producer.setdefault(record["collect"].get("producer"), []).append(record)
+        # One record per cell of F1, per cell and candidate of F2 and K2.
+        for producer, count in (("probe_f1", 16), ("probe_f2", 45), ("probe_k2", 64)):
+            self.assertEqual(len(by_producer.get(producer, [])), count, producer)
+            self.assertEqual(bundle["producer_binaries"][producer], digest)
+            self.assertEqual({r["binary_sha256"] for r in by_producer[producer]}, {digest})
+        pin = (ROOT / "pins" / "colmat-next.rev").read_text().strip()
+        self.assertEqual({r["revisions"]["candidate"] for r in by_producer["probe_f2"]}, {pin})
+        self.assertEqual({r["counters"]["calls"] for r in by_producer["probe_f1"]}, {7001})
+        for producer, samples in (("probe_f2", 21), ("probe_k2", 11)):
+            for record in by_producer[producer]:
+                self.assertEqual(record["raw_samples_ns"], [[424242] * samples] * 5)
+        self.assertLessEqual({"F1-call-counts", "F2-fixed-cost-next", "K2-leaf-kernels"}, {g["id"] for g in grids.values()})
+
     def test_interrupted_set_resume_skips_completed_set(self):
-        exe = None
-        for cand in (ROOT / "target" / "release" / "colmat-probe", ROOT / "target" / "debug" / "colmat-probe"):
-            if cand.is_file():
-                exe = cand
-                break
+        exe = _built_collector()
         if exe is None:
             self.skipTest("colmat-probe binary not built; run cargo build -p colmat-probe first")
         files = _read_files(RETURNED)
