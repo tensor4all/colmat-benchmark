@@ -579,8 +579,11 @@ PY
     printf '%s\n' "$rows"
 }
 
-# Verify right before measuring that each declared thread row's actual bound Cpus_allowed_list
-# equals the declared CPU set (never silently passes on mismatch or probe failure).
+# Fail-fast pre-build / pre-record probe verifying that each declared thread row's bound
+# Cpus_allowed_list equals the declared CPU set before spending time on builds or setup.
+# Because this probes a separate Slurm step, benchmarks/scripts/pinned.sh also verifies
+# /proc/self/status Cpus_allowed_list inside each actual measurement step right before exec
+# and fails closed (exit 74) if the measurement step's own binding ever disagrees.
 evo2_check_row_cpu_binding() {
     local root=${1%/}
     local phase=$2

@@ -18,7 +18,8 @@
 #
 # Exits 75 when no valid run was obtained, and 76 when the command itself failed (#163).
 # With PINNED_BOUNDARY_FD, b1 start/stop/accept/discard markers require an ok ACK;
-# protocol failure (or unavailable pinning) exits 74. No unpinned fallback in b1.
+# protocol failure, unavailable pinning, or an in-step CPU affinity mismatch/unreadable
+# /proc/self/status exits 74 (before COMMAND executes). No unpinned fallback in b1.
 #
 # A failed command (#163) is a *failed cell*, not a reason to lose the run: its stdout, its stderr
 # (kept apart, and still echoed on this script's stderr), its exit status, a signal reading of that
@@ -114,12 +115,36 @@ boundary() {
     fi
 }
 placement=${PINNED_PLACEMENT:-declared}
-count_cpus() {  # "0-3,8" -> 5
-    local n=0 part
-    for part in ${1//,/ }; do
-        if [[ $part == *-* ]]; then n=$((n + ${part#*-} - ${part%-*} + 1)); else n=$((n + 1)); fi
-    done
-    echo "$n"
+canonical_cpu_list() {  # "0-3,8" -> "0,1,2,3,8" (sorted unique); returns 1 on malformed input
+    local expanded
+    expanded=$(awk -v spec="${1:-}" '
+BEGIN {
+    n = split(spec, parts, ",")
+    if (n == 0) exit 1
+    for (i = 1; i <= n; i++) {
+        p = parts[i]
+        gsub(/^[ \t]+|[ \t]+$/, "", p)
+        if (p ~ /^[0-9]+-[0-9]+$/) {
+            split(p, r, "-")
+            lo = r[1] + 0; hi = r[2] + 0
+            if (lo > hi) exit 1
+            for (c = lo; c <= hi; c++) print c
+        } else if (p ~ /^[0-9]+$/) {
+            print p + 0
+        } else {
+            exit 1
+        }
+    }
+}') || return 1
+    [[ -n $expanded ]] || return 1
+    printf '%s\n' "$expanded" | sort -n -u | paste -sd ',' -
+}
+expected_cpus_key=$(canonical_cpu_list "$cpus") || {
+    echo "pinned.sh: invalid CPUS specification '$cpus'; nothing ran" >&2
+    exit 2
+}
+count_cpus() {  # "0,1,2,3,8" -> 5
+    awk -F',' '{print NF}' <<< "$1"
 }
 case $placement in
     declared) pin=(taskset -c "$cpus") ;;
@@ -131,10 +156,63 @@ case $placement in
         [[ -n ${SLURM_JOB_ID:-} ]] || { echo "pinned.sh: PINNED_PLACEMENT=allocated needs a Slurm job (SLURM_JOB_ID unset); nothing ran" >&2; exit 2; }
         command -v srun >/dev/null || { echo "pinned.sh: PINNED_PLACEMENT=allocated needs srun on PATH; nothing ran" >&2; exit 2; }
         [[ -z ${BENCH_CONTAINER:-} ]] || { echo "pinned.sh: PINNED_PLACEMENT=allocated cannot be combined with BENCH_CONTAINER; nothing ran" >&2; exit 2; }
-        pin=(srun --ntasks=1 --cpus-per-task="$(count_cpus "$cpus")" --exact) ;;
+        pin=(srun --ntasks=1 --cpus-per-task="$(count_cpus "$expected_cpus_key")" --exact) ;;
     *) echo "pinned.sh: PINNED_PLACEMENT=$placement is neither 'declared' nor 'allocated'" >&2; exit 2 ;;
 esac
 runner=(${pin[@]+"${pin[@]}"})
+# In-step affinity guard: runs INSIDE the actual launched step (`srun` or `taskset`) immediately
+# before `exec "$@"`, verifying that the step's own `/proc/self/status` Cpus_allowed_list matches
+# the declared CPU set (never trusting a separate probe step). Fails closed with exit 74 without
+# executing COMMAND on any mismatch or unreadable/missing status file.
+# Test hook: PINNED_PROC_STATUS (default: /proc/self/status).
+IFS= read -r -d '' step_affinity_guard <<'EOF' || true
+set -eu
+declared=$1 expected_key=$2 placement=$3
+shift 3
+status_file=${PINNED_PROC_STATUS:-/proc/self/status}
+if [ ! -r "$status_file" ]; then
+    printf "ERROR: pinned.sh: measurement step CPU affinity check (%s): cannot read %s\n" "$placement" "$status_file" >&2
+    exit 74
+fi
+line=$(grep -m1 '^Cpus_allowed_list:' "$status_file" 2>/dev/null || true)
+if [ -z "$line" ]; then
+    printf "ERROR: pinned.sh: measurement step CPU affinity check (%s): Cpus_allowed_list not found in %s\n" "$placement" "$status_file" >&2
+    exit 74
+fi
+actual=$(printf '%s' "${line#Cpus_allowed_list:}" | tr -d '[:space:]')
+expanded=$(awk -v spec="$actual" '
+BEGIN {
+    n = split(spec, parts, ",")
+    if (n == 0) exit 1
+    for (i = 1; i <= n; i++) {
+        p = parts[i]
+        gsub(/^[ \t]+|[ \t]+$/, "", p)
+        if (p ~ /^[0-9]+-[0-9]+$/) {
+            split(p, r, "-")
+            lo = r[1] + 0; hi = r[2] + 0
+            if (lo > hi) exit 1
+            for (c = lo; c <= hi; c++) print c
+        } else if (p ~ /^[0-9]+$/) {
+            print p + 0
+        } else {
+            exit 1
+        }
+    }
+}') || {
+    printf "ERROR: pinned.sh: measurement step CPU affinity check (%s): invalid Cpus_allowed_list '%s' in %s\n" "$placement" "$actual" "$status_file" >&2
+    exit 74
+}
+if [ -z "$expanded" ]; then
+    printf "ERROR: pinned.sh: measurement step CPU affinity check (%s): empty Cpus_allowed_list in %s\n" "$placement" "$status_file" >&2
+    exit 74
+fi
+actual_key=$(printf '%s\n' "$expanded" | sort -n -u | paste -sd ',' -)
+if [ "$actual_key" != "$expected_key" ]; then
+    printf "ERROR: pinned.sh: measurement step CPU affinity mismatch (%s): declared '%s' (%s) but %s Cpus_allowed_list is '%s' (%s)\n" "$placement" "$declared" "$expected_key" "$status_file" "$actual" "$actual_key" >&2
+    exit 74
+fi
+exec "$@"
+EOF
 if [[ -n ${BENCH_CONTAINER:-} ]]; then
     runner=(docker exec "$BENCH_CONTAINER" ${pin[@]+"${pin[@]}"})
     echo "pinned.sh: measured in container $BENCH_CONTAINER: $(docker inspect -f 'image={{.Config.Image}} image_id={{.Image}} cpuset={{.HostConfig.CpusetCpus}}' "$BENCH_CONTAINER")" >&2
@@ -283,7 +361,7 @@ for attempt in $(seq 1 "$retries"); do
             exec {PINNED_BOUNDARY_FD}>&-
             unset PINNED_BOUNDARY_FD
         fi
-        exec ${runner[@]+"${runner[@]}"} "$@"
+        exec ${runner[@]+"${runner[@]}"} /bin/sh -c "$step_affinity_guard" _ "$cpus" "$expected_cpus_key" "$placement" "$@"
     ) > "$tmp" 2> "$errf" &
     child_pid=$!
     status=0
@@ -293,6 +371,10 @@ for attempt in $(seq 1 "$retries"); do
     cat "$errf" >&2
     if (( status != 0 )); then
         boundary discard
+        if (( status == 74 )) && grep -q '^ERROR: pinned\.sh: measurement step CPU affinity' "$errf"; then
+            keep=0
+            exit 74
+        fi
         # Failed cell (#163): archive both streams, the status and the pre-run guard snapshot, then
         # report it with a distinct status. No post-check (the load is not ours to judge after a
         # crash) and no retry.
