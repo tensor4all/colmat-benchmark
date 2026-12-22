@@ -3,7 +3,7 @@
 # Sourced by scripts/evo2/run.sbatch and scripts/evo2/perf.sbatch.
 #
 # Design contract:
-#   - One cell (small|large, mkl|openblas|aocl) per job; multi-cell requests fail closed (exit 2).
+#   - One cell (small|large|ql-polar, mkl|openblas|aocl) per job; multi-cell requests fail closed (exit 2).
 #   - Requires SLURM_JOB_ID; refuses runs outside Slurm (exit 2).
 #   - Enforces the 30-minute walltime ceiling for partition `perf` (exit 2).
 #   - Verifies host CPU (Ryzen AI MAX+ 395, matched case-insensitively because the live host prints
@@ -173,7 +173,7 @@ evo2_parse_args() {
                 [[ -n "$EVO2_CLI_TIME" ]] || evo2_die "--time requires a non-empty Slurm duration value"
                 ;;
             -*)
-                evo2_die "unknown option '$tok'; usage: <run|perf>.sbatch [--time SPEC] <small|large> <mkl|openblas|aocl> [-- <record_run flags>]"
+                evo2_die "unknown option '$tok'; usage: <run|perf>.sbatch [--time SPEC] <small|large|ql-polar> <mkl|openblas|aocl> [-- <record_run flags>]"
                 ;;
             *)
                 pos+=("$tok")
@@ -182,7 +182,7 @@ evo2_parse_args() {
     done
 
     if [[ ${#pos[@]} -lt 2 ]]; then
-        evo2_die "expected exactly 2 positional arguments: <small|large> <mkl|openblas|aocl> (got ${#pos[@]})"
+        evo2_die "expected exactly 2 positional arguments: <small|large|ql-polar> <mkl|openblas|aocl> (got ${#pos[@]})"
     fi
     if [[ ${#pos[@]} -gt 2 ]]; then
         evo2_die "one cell per job: refusing ${#pos[@]} positional arguments (${pos[*]}); submit one Slurm job per (cell, vendor)"
@@ -194,7 +194,8 @@ evo2_parse_args() {
     case "$EVO2_CELL" in
         small) EVO2_SUITE="colmat-kernels" ;;
         large) EVO2_SUITE="colmat-kernels-large" ;;
-        *) evo2_die "invalid cell '$EVO2_CELL': must be exactly one of 'small' or 'large' (multi-cell specifications are refused)" ;;
+        ql-polar) EVO2_SUITE="colmat-kernels-ql-polar" ;;
+        *) evo2_die "invalid cell '$EVO2_CELL': must be exactly one of 'small', 'large' or 'ql-polar' (multi-cell specifications are refused)" ;;
     esac
 
     case "$EVO2_VENDOR" in
@@ -213,7 +214,7 @@ evo2_parse_args() {
                 --checkout|--checkout=*|--upstream|--upstream=*)
                     evo2_die "cannot pass $tok after '--': checkout paths are managed per cell by the wrapper (campaign.lock isolation)"
                     ;;
-                colmat-kernels|colmat-kernels-large|faer-kernels*)
+                colmat-kernels|colmat-kernels-large|colmat-kernels-ql-polar|faer-kernels*)
                     evo2_die "cannot pass suite token '$tok' after '--': suite is fixed to '$EVO2_SUITE' (one cell per job)"
                     ;;
                 --no-publish|--allow-sub-frozen|--allow-dirty|--dry-run|--skip-verify)

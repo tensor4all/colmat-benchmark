@@ -17,6 +17,14 @@ definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>`
 `production_job_id=<id>` per production job; progress goes to stderr. A walltime shortage prints
 `split_plan ...` lines to stdout and stops before any `sbatch`.
 
+## A suite with no recorded run
+
+`submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite use
+`scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl --work-root <dir>
+--walltime 12:00:00 --dry-run-receipt <file> --dry-run`, then the same line without `--dry-run`.
+It runs `sbatch --test-only`, one smoke job per vendor judged with `scontrol show job` and the
+validator, and only then one exclusive production job per vendor.
+
 ## Order of the automatic checks
 
 Start with `--dry-run` using the intended suite and vendor selection. It runs the static
