@@ -490,7 +490,7 @@ evo2_check_allocation_cpus() {
     local root=${1%/}
     local phase=$2
     local actual_cpus actual_count expected
-    actual_cpus=$(evo2_read_allocated_cpus "$root")
+    actual_cpus=$(evo2_read_allocated_cpus "$root") || return $?
     actual_count=$(evo2_cpu_list_count "$actual_cpus") || evo2_die "CPU affinity check ($phase): cannot count Cpus_allowed_list '$actual_cpus'"
     if [[ -n "${SLURM_CPUS_PER_TASK:-}" ]]; then
         expected=$(evo2_trim "$SLURM_CPUS_PER_TASK")
@@ -591,10 +591,10 @@ evo2_check_row_cpu_binding() {
     shift 6
 
     local batch_cpus
-    batch_cpus=$(evo2_check_allocation_cpus "$root" "$phase")
+    batch_cpus=$(evo2_check_allocation_cpus "$root" "$phase") || return $?
 
     local rows_text
-    rows_text=$(evo2_resolve_suite_cpu_sets "$checkout" "$profile" "$suite" "$python_bin" "$@")
+    rows_text=$(evo2_resolve_suite_cpu_sets "$checkout" "$profile" "$suite" "$python_bin" "$@") || return $?
 
     local placement=${PINNED_PLACEMENT:-}
     case "$placement" in
@@ -843,7 +843,7 @@ evo2_run_job() {
     profile=$(evo2_detect_profile "$host_root")
 
     local allocated_cpus
-    allocated_cpus=$(evo2_check_allocation_cpus "$host_root" "pre")
+    allocated_cpus=$(evo2_check_allocation_cpus "$host_root" "pre") || return $?
 
     # Per-cell checkout isolation (campaign.lock is exclusive per checkout).
     local checkout
@@ -1042,7 +1042,7 @@ evo2_run_tune_job() {
     local profile
     profile=$(evo2_detect_profile "$host_root")
     local allocated_cpus
-    allocated_cpus=$(evo2_check_allocation_cpus "$host_root" "pre")
+    allocated_cpus=$(evo2_check_allocation_cpus "$host_root" "pre") || return $?
 
     local checkout=${EVO2_CHECKOUT:-$PWD}
     [[ -f "$checkout/scripts/tune_sweep.py" ]] || evo2_die "checkout $checkout is missing scripts/tune_sweep.py"

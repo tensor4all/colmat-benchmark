@@ -1524,6 +1524,48 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         )
         self.assertTrue((state / "record.json").exists())
 
+    def test_missing_or_unreadable_cpus_allowed_list_emits_single_error_and_skips_build_and_record(self):
+        cases = [
+            ("missing-status-file", "missing", "cannot read {status} to determine allocated CPUs (Cpus_allowed_list)"),
+            ("absent-field", "absent", "Cpus_allowed_list not found in {status}"),
+        ]
+        if os.geteuid() != 0:
+            cases.append(
+                ("unreadable-status-file", "unreadable", "cannot read {status} to determine allocated CPUs (Cpus_allowed_list)")
+            )
+
+        for label, mode, expected_tmpl in cases:
+            with self.subTest(case=label):
+                tmp = tempfile.TemporaryDirectory(prefix=f"evo2-cpus-{label}-")
+                self.addCleanup(tmp.cleanup)
+                host_root = make_synthetic_host(Path(tmp.name) / "host", allowed_cpus=None)
+                status_file = host_root / "proc" / "self" / "status"
+                if mode == "absent":
+                    status_file.write_text("Name:\tbash\nPid:\t1234\n")
+                elif mode == "unreadable":
+                    status_file.write_text("Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t0-15\n")
+                    status_file.chmod(0o000)
+                    self.addCleanup(lambda p=status_file: p.chmod(0o600) if p.exists() else None)
+
+                res, state, _ = self._run_sbatch(
+                    RUN_SBATCH,
+                    ["small", "openblas"],
+                    cell_key="small-openblas",
+                    env_overrides={
+                        "EVO2_HOST_ROOT": str(host_root),
+                        "SLURM_CPUS_PER_TASK": "16",
+                    },
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                error_lines = [line for line in res.stderr.splitlines() if line.startswith("ERROR")]
+                self.assertEqual(
+                    error_lines,
+                    [f"ERROR: {expected_tmpl.format(status=status_file)}"],
+                    f"{label}: stderr={res.stderr!r}",
+                )
+                self.assertFalse((state / "build.json").exists())
+                self.assertFalse((state / "record.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
