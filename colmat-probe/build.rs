@@ -34,6 +34,13 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.parent().unwrap_or(&manifest).to_path_buf();
     println!("cargo:rerun-if-changed=../pins/colmat.rev");
+    // The harness revision follows HEAD: its reflog changes on every commit, checkout and pull.
+    if let Ok(out) = Command::new("git").arg("-C").arg(&root).args(["rev-parse", "--git-path", "logs/HEAD"]).output() {
+        let log = root.join(String::from_utf8_lossy(&out.stdout).trim());
+        if log.is_file() {
+            println!("cargo:rerun-if-changed={}", log.display());
+        }
+    }
     let harness = git_rev(&root).unwrap_or_else(|| "0".repeat(40));
     let colmat = std::fs::read_to_string(root.join("pins/colmat.rev"))
         .ok()
