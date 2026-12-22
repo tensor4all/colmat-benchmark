@@ -26,6 +26,14 @@ F2_ORDERS = (1, 4, 8, 32)
 PRIMITIVES = ("potrf_leaf", "lu_leaf", "swap_rows", "trsm", "gemm", "gemmt")
 MIN_SETS = 2
 
+# The combination rule. PROVISIONAL until the core lead answers (#272): both halves are here only.
+# (a) only the outermost call is counted, never the calls a `trsm` / `gemmt` makes inside its run;
+COUNTED_ROLE = "top"
+# (b) the per-call cost is these F2 parts: the order-1 `run` is left out (the kernel time holds it).
+PER_CALL_PARTS = ("plan",)
+# once per factorization, not per call
+PER_FACTORIZATION_PART = "check"
+
 
 def parse_calls(text):
     """`calls.tsv` -> {(driver, n): [(role, call)]}; a call is the key of the kernel records."""
@@ -58,26 +66,61 @@ def parse_f2(text):
     out = {}
     for line in text.splitlines():
         r = json.loads(line)
-        if r["library"] == "colmat-next-rs" and r["dtype"] == "f64" and r["part"] in ("plan", "check"):
+        if r["library"] == "colmat-next-rs" and r["dtype"] == "f64":
             out[(r["primitive"], r["n"], r["part"])] = r["median_ns"]
     return out
 
 
+def per_call_cost(call, f2):
+    name = call.split()[0]
+    return sum(f2[(name, f2_order(call), part)] for part in PER_CALL_PARTS)
+
+
 def predict_set(calls, kernels, f2):
-    """One cell and one set: (kernel ns, fixed ns, {primitive: kernel ns})."""
-    kernel, fixed = 0.0, f2[("gemm", F2_ORDERS[0], "check")]
+    """One cell and one set: (kernel ns, fixed ns, {primitive: kernel ns}).
+
+    The combination rule is `COUNTED_ROLE`, `PER_CALL_PARTS` and `PER_FACTORIZATION_PART`."""
+    kernel, fixed = 0.0, f2[("gemm", F2_ORDERS[0], PER_FACTORIZATION_PART)]
     by_primitive = defaultdict(float)
     for role, call in calls:
-        name = call.split()[0]
+        if role not in ("driver_plan", "top", "nested"):
+            raise ValueError(f"unknown role {role!r}")
         if role == "driver_plan":
             fixed += kernels[call]
-        elif role == "top":
+        elif role == COUNTED_ROLE:
+            name = call.split()[0]
             kernel += kernels[call]
             by_primitive[name] += kernels[call]
-            fixed += f2[(name, f2_order(call), "plan")]
-        elif role != "nested":
-            raise ValueError(f"unknown role {role!r}")
+            fixed += per_call_cost(call, f2)
     return kernel, fixed, by_primitive
+
+
+def count_table(calls):
+    """Calls per primitive: outermost, and in brackets those nested in a `trsm` / `gemmt`."""
+    lines = ["| driver | n | " + " | ".join(PRIMITIVES) + " |", "|---|---:|" + "---:|" * len(PRIMITIVES)]
+    for (driver, n), cell in sorted(calls.items()):
+        cols = []
+        for p in PRIMITIVES:
+            top, nested = (
+                sum(1 for role, c in cell if role == want and c.split()[0] == p) for want in ("top", "nested")
+            )
+            cols.append(f"{top} (+{nested})" if nested else str(top))
+        lines.append(f"| {driver} | {n} | " + " | ".join(cols) + " |")
+    return lines
+
+
+def f2_table(f2s):
+    """F2 parts per primitive and order, the median over sets."""
+    parts = ("plan", "scratch", "check", "run")
+    lines = ["| primitive | order | " + " | ".join(parts) + " |", "|---|---:|" + "---:|" * len(parts)]
+    for p in PRIMITIVES:
+        for o in F2_ORDERS:
+            cols = []
+            for part in parts:
+                xs = [f2[(p, o, part)] for f2 in f2s if (p, o, part) in f2]
+                cols.append(f"{statistics.median(xs):.1f}" if xs else "not obtained")
+            lines.append(f"| {p} | {o} | " + " | ".join(cols) + " |")
+    return lines
 
 
 def judge(measured, predicted):
@@ -91,8 +134,10 @@ def judge(measured, predicted):
 def load(run):
     calls = parse_calls((run / "components" / "calls.tsv").read_text())
     samples = defaultdict(list)
+    revisions = {}
     for line in (run / "samples.jsonl").read_text().splitlines():
         r = json.loads(line)
+        revisions.update(r["revisions"])
         if r["dtype"] == "f64":
             samples[(r["primitive"], r["n"], r["candidate"], r["rep"])].append(r["ns"])
     sets = {}
@@ -104,11 +149,11 @@ def load(run):
             kernels[r["driver"]][r["call"]] = r["ns"]
         f2 = parse_f2((run / "components" / f"set{rep}.f2.jsonl").read_text())
         sets[rep] = (kernels, f2)
-    return calls, samples, sets
+    return calls, samples, sets, revisions
 
 
 def table(run):
-    calls, samples, sets = load(Path(run))
+    calls, samples, sets, revisions = load(Path(run))
     med = statistics.median
     main = [
         "| driver | n | measured ns | kernel ns | fixed ns | predicted ns | residual ns | residual / measured "
@@ -144,8 +189,15 @@ def table(run):
             f"| {r / m:+.0%} | {judge(measured, predicted)} | {rs} | {gap} |"
         )
         parts.append(f"| {driver} | {n} | " + " | ".join(f"{med(split[q]):.0f}" for q in PRIMITIVES) + " |")
-    head = f"Probe prediction, f64, one thread, {len(sets)} set(s). Medians over sets."
-    return "\n".join([head, "", *main, "", "Kernel time by primitive, ns:", "", *parts])
+    head = [f"{name} revision: {rev}" for name, rev in sorted(revisions.items(), key=lambda kv: kv[0] != "colmat-next")]
+    head += ["", f"Probe prediction, f64, one thread, {len(sets)} set(s). Medians over sets."]
+    return "\n".join(
+        [*head, "", *main, "", "Kernel time by primitive, ns:", "", *parts]
+        + ["", "Calls per factorization, outermost (+nested); shapes are in `components/calls.tsv`:", ""]
+        + count_table(calls)
+        + ["", "F2 per-call parts, ns:", ""]
+        + f2_table([f2 for _, f2 in sets.values()])
+    )
 
 
 if __name__ == "__main__":

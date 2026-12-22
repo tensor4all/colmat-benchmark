@@ -11,6 +11,8 @@
 # the prediction (F2 parts, the run time of every call the drivers make); see README.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# macOS keeps `sysctl` (the host model, and the records' SME flag) off some shells' PATH
+PATH=$PATH:/usr/sbin
 out=${1:-$here/target/runs/$(date -u +%Y%m%dT%H%M%SZ)}
 mkdir -p "$out"
 
@@ -75,7 +77,7 @@ json.dump({
     "binaries": {"colmat-next": e["DB_NEXT"], "colmat-rs": e["DB_RS"]},
     "environment": {k: v for k, v in e.items() if k.startswith("BENCH_")},
     "placement": e.get("BENCH_CPU", "unpinned"),
-    "load_average_at_start": e["DB_LOAD"],
+    "load_average_at_start": e.get("DB_LOAD"),
     "provenance": {
         "width_requested": 1,
         "width_effective": 1,
