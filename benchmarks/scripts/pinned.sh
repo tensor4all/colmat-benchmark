@@ -164,12 +164,13 @@ runner=(${pin[@]+"${pin[@]}"})
 # before `exec "$@"`, verifying that the step's own `/proc/self/status` Cpus_allowed_list matches
 # the declared CPU set (never trusting a separate probe step). Fails closed with exit 74 without
 # executing COMMAND on any mismatch or unreadable/missing status file.
-# Test hook: PINNED_PROC_STATUS (default: /proc/self/status).
+# The status path is fixed: no environment variable may redirect it, or a leftover value inherited
+# by the job could pass a misbound measurement. Tests substitute it from their fake srun/taskset.
 IFS= read -r -d '' step_affinity_guard <<'EOF' || true
 set -eu
 declared=$1 expected_key=$2 placement=$3
 shift 3
-status_file=${PINNED_PROC_STATUS:-/proc/self/status}
+status_file=/proc/self/status
 if [ ! -r "$status_file" ]; then
     printf "ERROR: pinned.sh: measurement step CPU affinity check (%s): cannot read %s\n" "$placement" "$status_file" >&2
     exit 74

@@ -1639,12 +1639,12 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         )
 
         # Fake bin with an srun shim that returns valid bindings for pre-build/pre-record probes
-        # and sets PINNED_PROC_STATUS inside real pinned.sh measurement steps (`1T` -> `0`,
-        # `4T` -> `step2_bound`).
+        # and substitutes a synthetic status path into the guard of real pinned.sh measurement steps
+        # (`1T` -> `0`, `4T` -> `step2_bound`).
         bindir = make_fake_bin(root / "bin")
         (bindir / "srun").write_text(
             f"#!{sys.executable}\n"
-            "import os, subprocess, sys, tempfile\n"
+            "import os, shlex, subprocess, sys, tempfile\n"
             "argv = sys.argv[1:]\n"
             "cpus = None\n"
             "i = 0\n"
@@ -1671,8 +1671,10 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "    tf.write(f'Name:\\tbash\\nCpus_allowed_list:\\t{step_bound}\\n')\n"
             "    step_status = tf.name\n"
             "try:\n"
-            "    env = dict(os.environ, PINNED_PROC_STATUS=step_status)\n"
-            "    sys.exit(subprocess.call(cmd, env=env))\n"
+            "    line = 'status_file=/proc/self/status\\n'\n"
+            "    assert sum(a.count(line) for a in cmd) == 1, 'guard status_file line not found'\n"
+            "    cmd = [a.replace(line, f'status_file={shlex.quote(step_status)}\\n') for a in cmd]\n"
+            "    sys.exit(subprocess.call(cmd))\n"
             "finally:\n"
             "    os.unlink(step_status)\n"
         )
