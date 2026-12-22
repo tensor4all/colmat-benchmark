@@ -58,6 +58,8 @@ measurement of this granularity.
 The nine jobs of the `mkl` arm (`--suite colmat-kernels-large --regimes
 linalg-large,gemm-large,linalg-boundary`), in chain order:
 
+source: 12-11 campaign record, applied via estimate_leftover.py; not re-derived from job 1015 CSVs
+
 | job | threads | size tier | job limit |
 | --- | --- | --- | --- |
 | 1 | 4 | linalg-boundary | 01:20:00 |
