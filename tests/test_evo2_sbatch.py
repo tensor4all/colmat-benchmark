@@ -1837,10 +1837,13 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertFalse(stage_root.exists(), f"staging dir {stage_root} was not cleaned up")
 
     def test_staged_run_promoted_per_job_only_on_recorder_and_post_power_success(self):
-        # 1. Both steps pass and post-power check passes -> both CSVs promoted per job.
+        # 1. Both steps pass and post-power check passes -> both CSVs promoted per job, and
+        # publish_report.py runs when --no-publish is omitted (confirming the negative assertion
+        # in the failed-cell test is non-vacuous).
         res, state, checkout, output_root = self._run_two_step_pinned_sbatch(
             step2_bound="0-3",
             with_output_root=True,
+            pass_no_publish=False,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         info = json.loads((state / "steps.json").read_text())
@@ -1856,6 +1859,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 sorted(p.name for p in target_dir.glob("*.csv")),
                 ["run0-gemm-1t.csv", "run0-gemm-4t.csv"],
             )
+        pub_info = json.loads((state / "publish_report.json").read_text())
+        self.assertEqual(pub_info["argv"], [str(checkout_run)])
         self.assertFalse(Path(info["stage_root"]).exists())
 
         # 2. Both steps pass, but post-measurement power drifts -> exit 2 and zero CSVs promoted.

@@ -1071,9 +1071,11 @@ evo2_run_job() {
             else
                 echo "evo2 output promoted (kept on record_run rc=$rc; not published): $promoted_dir"
             fi
-            if [[ -f "$promoted_dir/run.yaml" && ! -f "$promoted_dir/report.md" ]]; then
-                CAMPAIGN_ROOT="$checkout" "$python_bin" -m campaign_toolkit.report_run --run-dir "$promoted_dir" \
-                    || { rm -rf "$stage_root"; evo2_die "report_run failed on promoted run $promoted_dir"; }
+            if [[ -f "$promoted_dir/run.yaml" ]]; then
+                if [[ ! -f "$promoted_dir/report.md" ]]; then
+                    CAMPAIGN_ROOT="$checkout" "$python_bin" -m campaign_toolkit.report_run --run-dir "$promoted_dir" \
+                        || { rm -rf "$stage_root"; evo2_die "report_run failed on promoted run $promoted_dir"; }
+                fi
                 if [[ $rc -eq 0 ]] \
                         && ! evo2_extra_has_flag "--no-publish" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
                         && ! evo2_extra_has_flag "--allow-local-commits" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
