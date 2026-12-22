@@ -7,6 +7,7 @@
 
 mod host;
 mod measure;
+mod next;
 mod probes;
 
 use host::HostInfo;
@@ -129,7 +130,13 @@ fn execution_identity(ctx: &Context) -> Value {
         "colmat_rev": ctx.colmat_rev,
         "binary_sha256": ctx.binary_sha256,
         "host_class": ctx.host.host_class,
+        "colmat_next_rev": next::NEXT_REV,
+        "producer_binaries": producer_binaries(ctx),
     })
+}
+
+fn producer_binaries(ctx: &Context) -> Value {
+    json!(ctx.producers.as_ref().map(|p| p.sha256.clone()).unwrap_or_default())
 }
 
 fn load_set_file(path: &Path, expected_identity: &Value) -> Result<SetOutput, String> {
@@ -244,7 +251,10 @@ fn estimate_plan(host: &HostInfo, sets: &[String], completed: &[String], gemm_ms
                 cells = 1 + 3 + 1 + 2 * 3 + 2; // S1, F2, K1, T1(2 widths x 3), M(2)
                 let t1_cells = 2 * 3;
                 let core_other = 1 + 3 + 1 + 2;
+                // F2 (45 cells), K2 (64 cells) at 5 x 0.3 s; F1 counts.
+                cells += 16 + 45 + 64;
                 let est = (core_other as f64) * 0.4
+                    + 109.0 * 5.0 * 0.3 + 5.0
                     + t1_cells as f64 * (5.0 * (50.0f64).max(21.0 * t1_ms)).max(50.0) / 1000.0
                     + (2.0 * 5.0 * 20.0) / 1000.0;
                 est
@@ -252,12 +262,15 @@ fn estimate_plan(host: &HostInfo, sets: &[String], completed: &[String], gemm_ms
             "tables" => {
                 cells = 1 + 2 * 2 + 1 + 3;
                 let g = gemm_ms.max(0.05);
-                let est = (cells as f64) * 5.0 * (11.0 * g).max(50.0) / 1000.0;
+                // Forced kernels (24 cells) and the packing override (12 cells, large shapes).
+                let est = (cells as f64) * 5.0 * (11.0 * g).max(50.0) / 1000.0 + 24.0 * 5.0 * 0.3 + 150.0;
+                cells += 24 + 12;
                 est
             }
             "drivers" => {
-                cells = 5 * 3 + 2 * 4 + 1 * 4;
-                let est = 15.0 * 2.0 * 100.0 / 1000.0 + 12.0 * 3.0 * 20.0 / 1000.0 + 12.0 * gemm_ms * 3.0 / 1000.0;
+                cells = 2 * 6 * 2 + 3 * 3 + 2 * 4 + 1 * 4;
+                // LLT/LU: both libraries, 2 repetitions of 1 s priming and 0.4 s samples.
+                let est = 24.0 * 2.0 * 1.5 + 9.0 * 2.0 * 100.0 / 1000.0 + 12.0 * 3.0 * 20.0 / 1000.0 + 12.0 * gemm_ms * 3.0 / 1000.0;
                 est
             }
             "placement" => {
@@ -470,7 +483,11 @@ fn write_bundle(
         "grids": out.grids.keys().cloned().collect::<Vec<_>>(),
         "skipped_cells": skipped,
         "self_check": self_check,
-        "revisions": {"harness": ctx.harness_rev, "colmat": ctx.colmat_rev, "colmat_probe": ctx.harness_rev},
+        "revisions": {
+            "harness": ctx.harness_rev, "colmat": ctx.colmat_rev, "colmat_probe": ctx.harness_rev,
+            "colmat_next": next::NEXT_REV, "t4a_private_gemm_x86": next::B1_REV,
+        },
+        "producer_binaries": producer_binaries(ctx),
         "toolchain": {"rustc": host.rustc, "target_cpu": host.target_cpu},
         "binary_sha256": ctx.binary_sha256,
         "generated_by": {"name": "colmat-probe", "version": VERSION},
@@ -604,7 +621,15 @@ fn run() -> Result<(), String> {
     let out_dir = args.out.clone().unwrap_or_else(|| PathBuf::from("probe-run"));
     // Actual collection context (also needed to verify resume identity before any work).
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    // `driver-bench/common.rs` reads these; a value left in the environment would change the
+    // timing protocol of one side of the driver rows.
+    for key in ["BENCH_SIZES", "BENCH_PRIME_MS", "BENCH_MS", "BENCH_MIN_SAMPLES", "BENCH_MAX_SAMPLES", "BENCH_REP"] {
+        std::env::remove_var(key);
+    }
+    // Built before anything is measured, so no build runs beside a measurement.
+    let producers = next::Producers::build(&out_dir.join("work"), sha256_file)?;
     let ctx = Context {
+        producers: Some(producers),
         host: host.clone(),
         binary_sha256: sha256_file(&exe),
         harness_rev: env!("COLMAT_PROBE_HARNESS_REV").to_owned(),
