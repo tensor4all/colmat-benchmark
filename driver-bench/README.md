@@ -58,6 +58,42 @@ BENCH_SIZES=16,32,64 BENCH_PRIMITIVES=lu BENCH_DTYPES=f64 driver-bench/run.sh /p
 python3 driver-bench/summarize.py /path/to/out    # again, from the saved data
 ```
 
+## Probe prediction and residual (#272, class V)
+
+```bash
+BENCH_PREDICT=1 driver-bench/run.sh /path/to/out   # f64, n = 16..256, 3 sets
+python3 driver-bench/predict.py /path/to/out       # the prediction tables again, from saved data
+```
+
+Each set times the two drivers and then every input of the prediction, at the colmat-next revision
+of `colmat-next/Cargo.toml` (`next-probes/` must be pinned to the same one):
+
+| Input | Source |
+|---|---|
+| calls and shapes | `next-probes` `probe_v_calls` (`trace-plans`): one `llt_in_place` / `lu_in_place` per order |
+| kernel time | `probe_v_time` (no features): the run of a built plan at each distinct top-level shape and the driver's strides |
+| F2 plan and stack check | colmat-next-rs `examples/f2_per_call.rs`, cloned into `target/` at that revision |
+| driver plan | `probe_v_time`: `LltPlan::new` / `LuPlan::new` |
+
+`predicted = Σ kernel + Σ (F2 plan) + one stack check + driver plan`, `residual = measured −
+predicted`, and a cell is flagged when the ranges over the sets of measured and predicted do not
+overlap (the noise rule of `benchmarks/probes/V-driver-validation.yaml`).
+
+What the terms do and do not mean:
+
+- A `trsm` or `gemmt` runs products of its own. `probe_v_calls` traces each alone on the same
+  shape, requires the driver's trace to repeat it, and leaves those nested calls out of the sum.
+- The run time includes the plan check and the dispatch; the plan build is not in it, so the F2
+  `plan` part adds it once. F2's `run` at order 1 is not used.
+- The F2 plan time is taken at the largest of orders 1, 4, 8, 32 that no dimension of the call is
+  below, on a square shape.
+- Kernels are timed alone and repeatedly, on hashed operands and, for `swap_rows`, hashed pivot
+  offsets: the cache state and the pivots are not the driver's. That error stays in the residual,
+  together with the driver's own work between calls. A negative residual means the isolated times
+  exceed what the calls cost inside the driver.
+- Operands a call overwrites are restored before each repetition, and the time of the restore
+  alone is subtracted.
+
 A run directory holds:
 
 - `manifest.json`: the host (model, OS, architecture, CPU count; no hostname), the harness commit

@@ -7,16 +7,44 @@
 # Environment: BENCH_SIZES, BENCH_MS, BENCH_PRIME_MS, BENCH_MIN_SAMPLES, BENCH_MAX_SAMPLES
 # (common.rs), BENCH_PRIMITIVES (default "llt lu"), BENCH_DTYPES (default "f64 c64"),
 # BENCH_REPS (default 2: one ABBA pair), BENCH_CPU (Linux: a CPU list for `taskset -c`).
+# BENCH_PREDICT=1 (#272): f64, n = 16..256, 3 sets, each set also timing the probe components of
+# the prediction (F2 parts, the run time of every call the drivers make); see README.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/target/runs/$(date -u +%Y%m%dT%H%M%SZ)}
 mkdir -p "$out"
+
+predict=${BENCH_PREDICT:-0}
+if [ "$predict" = 1 ]; then
+  export BENCH_SIZES=${BENCH_SIZES:-16,24,32,48,64,96,128,192,256}
+  export BENCH_DTYPES=f64 BENCH_REPS=${BENCH_REPS:-3}
+fi
 
 for c in colmat-next colmat-rs; do
   (cd "$here/$c" && cargo build --release --locked --quiet)
 done
 next=$here/colmat-next/target/release/driver-bench-colmat-next
 rs=$here/colmat-rs/target/release/driver-bench-colmat-rs
+
+if [ "$predict" = 1 ]; then
+  probes=$here/../next-probes
+  rev=$(sed -n 's/^colmat-core = .*rev = "\([0-9a-f]*\)".*/\1/p' "$here/colmat-next/Cargo.toml")
+  # the components must be of the revision that is measured
+  grep -q "^colmat-core = .*rev = \"$rev\"" "$probes/Cargo.toml" ||
+    { echo "next-probes is not pinned to driver-bench's colmat-next revision $rev" >&2; exit 1; }
+  upstream=$here/target/colmat-next-rs-${rev:0:8}
+  if [ ! -d "$upstream" ]; then
+    git clone --quiet https://github.com/tensor4all/colmat-next-rs "$upstream"
+    git -C "$upstream" checkout --quiet "$rev"
+  fi
+  [ "$(git -C "$upstream" rev-parse HEAD)" = "$rev" ] || { echo "$upstream is not at $rev" >&2; exit 1; }
+  (cd "$upstream" && cargo build --release --quiet -p colmat-core --example f2_per_call)
+  cargo build --release --locked --quiet --manifest-path "$probes/Cargo.toml" --features trace-plans --bin probe_v_calls
+  mkdir -p "$out/components"
+  "$probes/target/release/probe_v_calls" "$BENCH_SIZES" > "$out/components/calls.tsv"
+  # without features: the timed build carries no trace or counter hooks
+  cargo build --release --locked --quiet --manifest-path "$probes/Cargo.toml" --bin probe_v_time
+fi
 
 # the manifest: what the records do not repeat
 host_model() {
@@ -32,6 +60,7 @@ export DB_DIRTY=$([ -z "$changes" ] && echo 0 || echo 1)
 # the binaries relative to the repository, and no hostname: a run directory can be published as
 # written
 root=$(cd "$here/.." && pwd)
+export DB_LOAD=$(uptime | sed 's/.*load average[s]*: //')
 reps=${BENCH_REPS:-2}
 export DB_MODEL=$(host_model) DB_NEXT=${next#"$root"/} DB_RS=${rs#"$root"/} DB_REPS=$reps
 python3 - "$out/manifest.json" <<'PY'
@@ -46,6 +75,7 @@ json.dump({
     "binaries": {"colmat-next": e["DB_NEXT"], "colmat-rs": e["DB_RS"]},
     "environment": {k: v for k, v in e.items() if k.startswith("BENCH_")},
     "placement": e.get("BENCH_CPU", "unpinned"),
+    "load_average_at_start": e["DB_LOAD"],
     "provenance": {
         "width_requested": 1,
         "width_effective": 1,
@@ -57,22 +87,37 @@ json.dump({
 PY
 
 # the measured process gets no ambient thread budget
+quiet_env() {
+  if [ -n "${BENCH_CPU:-}" ]; then set -- taskset -c "$BENCH_CPU" "$@"; fi
+  env -u RAYON_NUM_THREADS -u OMP_NUM_THREADS -u OPENBLAS_NUM_THREADS -u MKL_NUM_THREADS "$@"
+}
 launch() {
   local rep=$1; shift
-  if [ -n "${BENCH_CPU:-}" ]; then set -- taskset -c "$BENCH_CPU" "$@"; fi
-  env -u RAYON_NUM_THREADS -u OMP_NUM_THREADS -u OPENBLAS_NUM_THREADS -u MKL_NUM_THREADS \
-    BENCH_REP="$rep" "$@" >> "$out/samples.jsonl"
+  BENCH_REP="$rep" quiet_env "$@" >> "$out/samples.jsonl"
+}
+pair() {
+  local r=$1 p=$2 t=$3
+  if ((r % 2 == 0)); then order=("$next" "$rs"); else order=("$rs" "$next"); fi
+  for bin in "${order[@]}"; do
+    echo "rep $r: $(basename "$bin") $p $t" >&2
+    launch "$r" "$bin" "$p" "$t"
+  done
 }
 
-for p in ${BENCH_PRIMITIVES:-llt lu}; do
-  for t in ${BENCH_DTYPES:-f64 c64}; do
-    for ((r = 0; r < reps; r++)); do
-      if ((r % 2 == 0)); then order=("$next" "$rs"); else order=("$rs" "$next"); fi
-      for bin in "${order[@]}"; do
-        echo "rep $r: $(basename "$bin") $p $t" >&2
-        launch "$r" "$bin" "$p" "$t"
-      done
+if [ "$predict" = 1 ]; then
+  # one set holds every input of the prediction, so that a drift reaches all of them
+  for ((r = 0; r < reps; r++)); do
+    for p in ${BENCH_PRIMITIVES:-llt lu}; do pair "$r" "$p" f64; done
+    echo "set $r: probe components" >&2
+    F2_REVISION=$rev quiet_env "$upstream/target/release/examples/f2_per_call" > "$out/components/set$r.f2.jsonl"
+    quiet_env "$probes/target/release/probe_v_time" "$out/components/calls.tsv" > "$out/components/set$r.kernels.jsonl"
+  done
+else
+  for p in ${BENCH_PRIMITIVES:-llt lu}; do
+    for t in ${BENCH_DTYPES:-f64 c64}; do
+      for ((r = 0; r < reps; r++)); do pair "$r" "$p" "$t"; done
     done
   done
-done
+fi
+echo "load average at end: $(uptime | sed 's/.*load average[s]*: //')" >&2
 python3 "$here/summarize.py" "$out" | tee "$out/summary.md"

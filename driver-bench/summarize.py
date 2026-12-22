@@ -55,6 +55,12 @@ def main(run):
             print(f"| {key[0]} | {key[1]} | {key[2]} | {cand} | {meds[cand]:.4g} | "
                   f"{quantile(xs, 0.25):.4g}–{quantile(xs, 0.75):.4g} | {min(xs):.4g} | "
                   f"{per_rep} | {ratio} |")
+    # a `BENCH_PREDICT=1` run also holds the probe components (#272)
+    if (run / "components").is_dir():
+        import predict
+
+        print()
+        print(predict.table(run))
 
 
 if __name__ == "__main__":
