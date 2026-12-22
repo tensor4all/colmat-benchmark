@@ -228,5 +228,143 @@ class PreflightTests(unittest.TestCase):
                          "the retry test's `retrying online` assertion still holds")
 
 
+class BuildWorkspaceNarrowingTests(unittest.TestCase):
+    """`build_for_faer_rev.sh` narrows its temp workspace to `fbench` so unrelated members
+    (such as `colmat-probe` with `colmat = "=0.35.0"`) never break resolution."""
+
+    def _run_build_script_with_stub_cargo(self, root_cargo_toml: str):
+        import shutil
+        import sys
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "proj"
+            (proj / "scripts").mkdir(parents=True)
+            (proj / "fbench").mkdir(parents=True)
+            (proj / "benchmarks").mkdir(parents=True)
+            for name in ("build_for_faer_rev.sh", "faer_patch_preflight.sh",
+                         "check_fork_generation.sh", "build_target.py"):
+                shutil.copy2(REPO / "scripts" / name, proj / "scripts" / name)
+            shutil.copy2(REPO / "benchmarks" / "profiles.yaml", proj / "benchmarks" / "profiles.yaml")
+            (proj / "Cargo.toml").write_text(root_cargo_toml, encoding="utf-8")
+            (proj / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+            (proj / "fbench" / "Cargo.toml").write_text(
+                '[package]\nname = "fbench"\nversion = "0.1.0"\n'
+                '[dependencies]\ncolmat = { version = ">=0.34, <1.0", features = ["std"] }\n'
+                'faer_upstream = { package = "faer", version = "0.24", features = ["std"] }\n',
+                encoding="utf-8",
+            )
+
+            fork = root / "fork"
+            upstream = root / "upstream"
+            for repo_dir, pkg, ver in ((fork, "colmat", "0.37.0"), (upstream, "faer", "0.24.4")):
+                (repo_dir / "faer" / "src" / "utils").mkdir(parents=True)
+                (repo_dir / "faer" / "Cargo.toml").write_text(
+                    f'[package]\nname = "{pkg}"\nversion = "{ver}"\n',
+                    encoding="utf-8",
+                )
+                if pkg == "colmat":
+                    (repo_dir / "faer" / "src" / "lib.rs").write_text(
+                        "pub enum ParShape {}\n",
+                        encoding="utf-8",
+                    )
+                    (repo_dir / "faer" / "src" / "utils" / "team.rs").write_text(
+                        "pub fn with_team() {}\n",
+                        encoding="utf-8",
+                    )
+                subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+                subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True)
+                subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "test"], check=True)
+                subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True)
+                subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", "init"], check=True)
+
+            captured_manifest = root / "captured_manifest.toml"
+            metadata_json = root / "metadata.json"
+            metadata_json.write_text(json.dumps({"packages": [
+                {"name": "colmat", "manifest_path": str((fork / "faer" / "Cargo.toml").resolve())},
+                {"name": "faer", "manifest_path": str((upstream / "faer" / "Cargo.toml").resolve())},
+            ]}), encoding="utf-8")
+
+            stub_bin = root / "bin"
+            stub_bin.mkdir()
+            stub_cargo = stub_bin / "cargo"
+            stub_cargo.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'sub="$1"; shift\n'
+                'manifest=""\n'
+                'prev=""\n'
+                'for arg in "$@"; do\n'
+                '  if [[ "$prev" == "--manifest-path" ]]; then manifest="$arg"; fi\n'
+                '  prev="$arg"\n'
+                'done\n'
+                'if [[ -n "$manifest" && ! -f "$STUB_CAPTURED" ]]; then\n'
+                '  cp "$manifest" "$STUB_CAPTURED"\n'
+                'fi\n'
+                'case "$sub" in\n'
+                '  update) exit 0 ;;\n'
+                '  metadata) cat "$STUB_METADATA"; exit 0 ;;\n'
+                '  build) mkdir -p "$CARGO_TARGET_DIR/release"; exit 0 ;;\n'
+                '  *) exit 1 ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            stub_cargo.chmod(stub_cargo.stat().st_mode | stat.S_IEXEC)
+
+            out_env = root / "out.env"
+            env = dict(os.environ)
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            env["FBENCH_PYTHON"] = os.environ.get("FBENCH_PYTHON", sys.executable)
+            env["STUB_CAPTURED"] = str(captured_manifest)
+            env["STUB_METADATA"] = str(metadata_json)
+            res = subprocess.run(
+                [
+                    "bash", str(proj / "scripts" / "build_for_faer_rev.sh"),
+                    "--checkout", str(fork),
+                    "--upstream", str(upstream),
+                    "--vendor", "none",
+                    "--target-cpu", "default",
+                    "--out", str(out_env),
+                ],
+                capture_output=True, text=True, env=env,
+            )
+            parsed = tomllib.loads(captured_manifest.read_text(encoding="utf-8")) if captured_manifest.exists() else None
+            orig_after = (proj / "Cargo.toml").read_text(encoding="utf-8")
+            return res, parsed, orig_after
+
+    def test_multi_member_workspace_is_narrowed_to_fbench_only(self):
+        repo_toml = (REPO / "Cargo.toml").read_text(encoding="utf-8")
+        res, parsed, orig_after = self._run_build_script_with_stub_cargo(repo_toml)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["workspace"]["members"], ["fbench"])
+        self.assertIn("description", parsed["workspace"]["package"])
+        self.assertEqual(orig_after, repo_toml)
+
+    def test_multiline_members_array_is_narrowed_to_fbench_only(self):
+        multiline_toml = (
+            '[workspace]\n'
+            'members = [\n'
+            '    "fbench",\n'
+            '    "colmat-probe",\n'
+            ']\n'
+            'resolver = "2"\n\n'
+            '[workspace.package]\n'
+            'description = "test"\n'
+        )
+        res, parsed, _ = self._run_build_script_with_stub_cargo(multiline_toml)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(parsed["workspace"]["members"], ["fbench"])
+        self.assertEqual(parsed["workspace"]["package"]["description"], "test")
+
+    def test_workspace_without_fbench_fails_closed(self):
+        bad_toml = '[workspace]\nmembers = ["colmat-probe"]\nresolver = "2"\n'
+        res, parsed, _ = self._run_build_script_with_stub_cargo(bad_toml)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIsNone(parsed)
+        self.assertIn("does not list 'fbench'", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
