@@ -422,12 +422,75 @@ PATCH_ARGS=(
 # cargo warns and links the registry crate instead, so the build would record a revision it did not
 # use. Resolve the graph first and refuse unless both measured crates come from the named checkouts.
 # Give Cargo a separate workspace root so it can resolve and build without ever writing the
-# harness's tracked lock. The workspace has one member; reuse its source and build script in place.
+# harness's tracked lock. Keep only `fbench` in `[workspace].members`: other workspace crates
+# (such as `colmat-probe`, which pins an exact `colmat` version) are not built here and would
+# otherwise fail resolution when building `fbench` against a newer fork checkout.
 build_workspace="$(mktemp -d)"
 trap 'rm -rf -- "$build_workspace"' EXIT
-cp "$PROJECT_DIR/Cargo.toml" "$PROJECT_DIR/Cargo.lock" "$build_workspace/"
+cp "$PROJECT_DIR/Cargo.lock" "$build_workspace/"
 ln -s "$PROJECT_DIR/fbench" "$build_workspace/fbench"
 build_manifest="$build_workspace/Cargo.toml"
+"$PYTHON_PATH" - "$PROJECT_DIR/Cargo.toml" "$build_manifest" <<'PYEOF'
+import pathlib, re, sys, tomllib
+
+src_path, dst_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+src = src_path.read_text(encoding="utf-8")
+parsed = tomllib.loads(src)
+ws = parsed.get("workspace")
+if not isinstance(ws, dict) or "fbench" not in ws.get("members", []):
+    raise SystemExit(f"ERROR: {src_path} [workspace].members does not list 'fbench'")
+
+lines = src.splitlines(keepends=True)
+out = []
+in_workspace = False
+replaced = False
+i = 0
+while i < len(lines):
+    line = lines[i]
+    stripped = line.strip()
+    if stripped.startswith("[") and not stripped.startswith("[["):
+        header = stripped.split("#", 1)[0].strip()
+        in_workspace = (header == "[workspace]")
+        out.append(line)
+        i += 1
+        continue
+    if in_workspace and not replaced and re.match(r"^\s*members\s*=", line):
+        # Consume until the closing ']' of the members array (single- or multi-line).
+        depth = 0
+        j = i
+        found_open = False
+        while j < len(lines):
+            code = lines[j].split("#", 1)[0]
+            for ch in code:
+                if ch == "[":
+                    depth += 1
+                    found_open = True
+                elif ch == "]":
+                    depth -= 1
+            j += 1
+            if found_open and depth == 0:
+                break
+        if not (found_open and depth == 0):
+            raise SystemExit(f"ERROR: unterminated [workspace].members array in {src_path}")
+        indent = re.match(r"^(\s*)", line).group(1)
+        out.append(f'{indent}members = ["fbench"]\n')
+        replaced = True
+        i = j
+        continue
+    out.append(line)
+    i += 1
+
+if not replaced:
+    raise SystemExit(f"ERROR: could not find [workspace].members in {src_path}")
+
+result = "".join(out)
+checked = tomllib.loads(result)
+if checked.get("workspace", {}).get("members") != ["fbench"]:
+    raise SystemExit("ERROR: narrowed build workspace manifest did not resolve members to ['fbench']")
+if checked.get("workspace", {}).get("package") != ws.get("package"):
+    raise SystemExit("ERROR: narrowed build workspace manifest altered [workspace.package]")
+dst_path.write_text(result, encoding="utf-8")
+PYEOF
 
 update_args=(--manifest-path "$build_manifest" -p colmat --precise "$fork_version" "${PATCH_ARGS[@]}")
 if ! cargo update --offline "${update_args[@]}" >&2; then
