@@ -17,6 +17,8 @@
 #     through the toolkit descriptor exactly as scripts/record_run.py resolves it) and exports that
 #     value as PINNED_PLACEMENT: the wrapper holds no copy of its own. An ambient PINNED_PLACEMENT
 #     that contradicts the profile is refused (exit 2) before the build.
+#   - Under `placement: allocated`, launches one trivial `srun` step per thread row and refuses (exit 2,
+#     before the build) when Slurm's CPU set differs from the row's declaration.
 #   - Exports SLURM_TIMELIMIT from the scheduler's own job record (scontrol) when Slurm did not put it
 #     in the batch environment, so the perf 30-minute ceiling is judged on the allocation's stated
 #     limit and not only on the squeue fallback.
@@ -551,6 +553,71 @@ evo2_resolve_placement() {
     echo "evo2 placement: profile=$profile placement=$PINNED_PLACEMENT (from benchmarks/profiles.yaml)"
 }
 
+# Under `placement: allocated`, ask Slurm which CPUs each thread row will get and compare the answer
+# with the row's declaration, before anything is built or timed. pinned.sh passes Slurm only the
+# *count* of the declared list (`srun --ntasks=1 --cpus-per-task=<count> --exact`), so a declaration
+# Slurm does not grant (e.g. 1T declared on CPU 8, granted CPU 0) is otherwise found by the recorder's
+# allocation judge only after every cell has run. The declaration is read through the same
+# campaign_toolkit function the recorder uses, so there is no second copy of the CPU lists here.
+# Arguments: <checkout> <profile> <suite> <python> [-- <record_run flags>]; `--threads` narrows the rows.
+evo2_check_allocated_cpu_sets() {
+    local checkout=$1 profile=$2 suite=$3 python_bin=$4
+    shift 4
+    [[ "$PINNED_PLACEMENT" == "allocated" ]] || return 0
+
+    local threads_override="" prev="" tok
+    for tok in "$@"; do
+        [[ "$prev" == "--threads" ]] && threads_override=$tok
+        [[ "$tok" == --threads=* ]] && threads_override=${tok#--threads=}
+        prev=$tok
+    done
+
+    local rows
+    rows=$("$python_bin" - "$checkout" "$profile" "$suite" "$threads_override" <<'PY'
+import sys
+
+import yaml
+
+from campaign_toolkit import campaign, descriptor
+
+root, profile_name, suite_id, override = sys.argv[1:5]
+descriptor.set_root(root)
+d = descriptor.current()
+suite = yaml.safe_load(d.suite_path(d.canonical_suite(suite_id)).read_text())
+profile = next(p for p in d.profiles() if p["name"] == profile_name)
+threads = ([int(t) for t in override.split(",")] if override
+           else campaign.threads_for(suite, profile_name))
+for count, cpus in campaign.cpu_sets_for(suite, profile, threads)[0].items():
+    print(count, cpus)
+PY
+) || evo2_die "cannot read the declared CPU sets of suite '$suite' on profile '$profile' from $checkout"
+    [[ -n "$rows" ]] || evo2_die "suite '$suite' declares no thread row on profile '$profile'"
+
+    command -v srun >/dev/null 2>&1 || evo2_die "placement=allocated needs srun on PATH to read back the CPU sets before measuring"
+
+    local threads declared observed want got
+    local -a mismatches=()
+    while read -r threads declared; do
+        want=$(evo2_expand_cpu_list "$declared") || evo2_die "invalid declared CPU list '$declared' for ${threads}T"
+        # The same step shape as benchmarks/scripts/pinned.sh, so Slurm answers as it will for the cells.
+        observed=$(srun --ntasks=1 --cpus-per-task="$(wc -l <<< "$want")" --exact \
+            sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status </dev/null) \
+            || evo2_die "srun failed while reading back the CPU set of the ${threads}T row"
+        got=$(evo2_expand_cpu_list "$observed") || evo2_die "unreadable Cpus_allowed_list '$observed' for the ${threads}T row"
+        if [[ "$got" == "$want" ]]; then
+            echo "evo2 cpu set: ${threads}T declared=$declared allocated=$observed ok"
+        else
+            mismatches+=("${threads}T: declared '$declared' but Slurm allocates '$observed'")
+        fi
+    done <<< "$rows"
+
+    if [[ ${#mismatches[@]} -gt 0 ]]; then
+        local joined
+        joined=$(printf '%s; ' "${mismatches[@]}")
+        evo2_die "declared CPU sets do not match what Slurm allocates, nothing was built or measured: ${joined%; }"
+    fi
+}
+
 evo2_resolve_checkout() {
     local cell=$1
     local vendor=$2
@@ -667,6 +734,8 @@ evo2_run_job() {
     # Placement: read from the profile this job records under, so the wrapper never holds a second
     # copy of it (an ambient contradiction is refused here, before the build).
     evo2_resolve_placement "$checkout" "$profile" "$python_bin"
+    evo2_check_allocated_cpu_sets "$checkout" "$profile" "$EVO2_SUITE" "$python_bin" \
+        ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"}
 
     local fork_checkout=${EVO2_FORK_CHECKOUT:-$checkout/extern/colmat}
     local upstream_checkout=${EVO2_UPSTREAM_CHECKOUT:-$checkout/extern/upstream-faer}

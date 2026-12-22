@@ -128,6 +128,8 @@ def make_fake_checkout(
     # descriptor files.
     for name in ("profiles.yaml", "campaign.yaml"):
         shutil.copy2(ROOT / "benchmarks" / name, checkout / "benchmarks" / name)
+    # The CPU-set check reads the suite's declared rows before the build.
+    shutil.copytree(ROOT / "benchmarks" / "suites", checkout / "benchmarks" / "suites")
     if placement is not None:
         # Rewrite the inline `evo2-zen5-16c-smt-off` declaration (the first `placement:` in the file)
         # to a different value, or drop it so the descriptor-default (`allocated`) applies.
@@ -250,6 +252,21 @@ def make_fake_bin(
         "exit 99\n"
     )
     taskset.chmod(0o755)
+
+    # `srun` stub for the pre-build CPU-set read-back: answers with TEST_SRUN_SETS[count]. The default
+    # stands for an allocation that grants every declared set (1T on CPU 8), so the other tests pass it.
+    srun = bindir / "srun"
+    srun.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "args = sys.argv[1:]\n"
+        "assert args[0] == '--ntasks=1' and args[2] == '--exact', args\n"
+        "count = args[1].removeprefix('--cpus-per-task=')\n"
+        "sets = json.loads(os.environ.get('TEST_SRUN_SETS',\n"
+        "                  '{\"1\": \"8\", \"4\": \"0-3\", \"8\": \"0-7\", \"16\": \"0-15\"}'))\n"
+        "print(sets[count])\n"
+    )
+    srun.chmod(0o755)
 
     if scontrol_timelimit is not None or scontrol_rc:
         # `scontrol show job -o <jobid>` prints one line of Key=Value pairs; only TimeLimit is read.
@@ -414,6 +431,30 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 "#SBATCH -t 00:30:00",
             ],
         )
+
+    # ---- Declared CPU sets vs what Slurm allocates ----
+
+    # Slurm gives a step the lowest free CPUs of the job.
+    LOWEST_FREE = json.dumps({"1": "0", "4": "0-3", "8": "0-7", "16": "0-15"})
+
+    def test_allocated_cpu_set_mismatch_fails_before_build(self):
+        result, state, _ = self._run_sbatch(
+            RUN_SBATCH, ["small", "mkl"], env_overrides={"TEST_SRUN_SETS": self.LOWEST_FREE}
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("1T: declared '8' but Slurm allocates '0'", result.stderr)
+        self.assertNotIn("4T: declared", result.stderr)
+        self.assertFalse((state / "build.json").exists())
+        self.assertFalse((state / "record.json").exists())
+
+    def test_allocated_cpu_set_check_follows_threads_override(self):
+        result, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "mkl", "--", "--threads", "4,8"],
+            env_overrides={"TEST_SRUN_SETS": self.LOWEST_FREE},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((state / "record.json").exists())
 
     # ---- Outside Slurm -> exit 2 ----
 
