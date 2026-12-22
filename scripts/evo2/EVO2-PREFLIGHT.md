@@ -46,10 +46,9 @@ is the next week's estimate for that pair. Each job gets the observer CPUs of it
 `EVO2_RECORDER_TASKSET`, because the recorder refuses to share the measured CPUs.
 
 The jobs form one `afterok` chain across every selected suite and vendor, ordered by suite, vendor,
-thread count and then size tier (the tier with the smallest cell first). Its length is the number of dry-run job lines: for
-the large suite with `linalg-large,gemm-large,linalg-boundary`, 9 for `mkl` or `aocl` and, since
-the `openblas` arm measures no family outside its own list, one job per (tier it has cells in,
-thread count) for `openblas`. A job that fails leaves every later job in the chain pending.
+thread count and then size tier (the tier with the smallest cell first). Its length is the number
+of dry-run job lines: for the large suite with `linalg-large,gemm-large,linalg-boundary`
+(3 tiers x 4/8/16T), 9 per vendor arm and 27 for all three arms in one invocation. A job that fails leaves every later job in the chain pending.
 
 The `--time` of each job is still the preflight's estimate from committed records (below), not a
 measurement of this granularity.
