@@ -91,7 +91,9 @@ post-measurement power drift occurs, which exits `2`):
   the staged output is automatically discarded without promotion and the job exits `2`. Genuine run
   refusals or aborts without a validated `run.yaml` are likewise discarded without promotion; a
   completed run with `failed_cells` (#163) is promoted and kept (with `report.md` generated, not
-  published, and exit `1` preserved).
+  published, and exit `1` preserved). Because the wrapper stages the output itself,
+  `--bench-ram`, `CAMPAIGN_BENCH_RAM` and `CAMPAIGN_QUIET_CELL` are refused (exit `2`) before the
+  build, and `scripts/submit/submit-evo2` refuses the two variables in its dry run.
 - **Walltime (`perf` 30-minute ceiling)**: `SLURM_TIMELIMIT` is not exported to the batch
   environment, so the wrapper calls `evo2_export_timelimit` from `evo2_check_slurm_and_partition`
   (after `SLURM_JOB_ID` is validated, so line 1 of the job log stays the `evo2 job init:` line),

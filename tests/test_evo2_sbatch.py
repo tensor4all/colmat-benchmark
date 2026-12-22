@@ -1807,6 +1807,23 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertFalse((state / "recorder_argv.json").exists())
                 self.assertFalse((state / "publish_report.json").exists())
 
+    def test_quiet_cell_staging_modes_are_refused_before_build(self):
+        cases = (
+            (["--", "--bench-ram"], {}, "--bench-ram is refused"),
+            (["--", "--bench"], {}, "--bench-ram is refused"),
+            ([], {"CAMPAIGN_BENCH_RAM": "1"}, "CAMPAIGN_BENCH_RAM=1 is refused"),
+            ([], {"CAMPAIGN_QUIET_CELL": " True "}, "CAMPAIGN_QUIET_CELL=True is refused"),
+        )
+        for extra, env, message in cases:
+            with self.subTest(extra=extra, env=env):
+                res, state, _ = self._run_sbatch(
+                    RUN_SBATCH, ["small", "mkl", *extra], env_overrides=env
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn(message, res.stderr)
+                self.assertNotIn("build: rc=", res.stdout)
+                self.assertFalse((state / "recorder_argv.json").exists())
+
     def test_wrapper_option_table_matches_pinned_recorder_parser(self):
         spec = importlib.util.find_spec("campaign_toolkit")
         if spec is None:

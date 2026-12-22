@@ -833,6 +833,13 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         if os.environ.get(str(name)):
             fail(EXIT_USAGE, f"refusing ambient {name}={os.environ.get(str(name))!r}: "
                              f"it would redirect the job away from the checked checkout")
+    # Modes the job would refuse: sbatch exports the submitter environment, so refuse them
+    # before the dry run can write a receipt. The truthy values are the recorder's own.
+    for name in profile.get("sbatch", {}).get("refuse_env_flags") or []:
+        value = os.environ.get(str(name), "")
+        if value.strip().lower() in ("1", "true", "yes", "on"):
+            fail(EXIT_USAGE, f"refusing ambient {name}={value!r}: the job stages recorder "
+                             f"outputs itself and would refuse it after building; unset it")
 
     # 1. Every campaign pin must be reachable from its repository's default branch.
     pins = check_pins(profile, repo_root)

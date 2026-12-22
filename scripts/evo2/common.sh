@@ -860,6 +860,26 @@ evo2_extra_has_flag() {
     return 1
 }
 
+# evo2_run_job always stages recorder outputs (EVO2_STAGE_DATA_DIR), which scripts/record_run.py
+# cannot combine with the recorder's quiet-cell tmpfs staging. Refuse those modes here, before the
+# build, instead of after it. Run after evo2_parse_args, which expands `--bench` to `--bench-ram`.
+# The truthy values are those of campaign_toolkit.quiet_cell.env_flag. scripts/submit/hosts/evo2.json
+# (`sbatch.refuse_env_flags`) refuses the same variables before submission.
+evo2_check_staging_modes() {
+    local name value
+    if evo2_extra_has_flag "--bench-ram" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"}; then
+        evo2_die "--bench-ram is refused on evo2 Slurm jobs: the wrapper stages recorder outputs itself (for a tmpfs output root set EVO2_OUTPUT_ROOT=/bench-ram)"
+    fi
+    for name in CAMPAIGN_BENCH_RAM CAMPAIGN_QUIET_CELL; do
+        value=$(evo2_trim "${!name:-}")
+        case "${value,,}" in
+            1|true|yes|on)
+                evo2_die "$name=$value is refused on evo2 Slurm jobs: the wrapper stages recorder outputs itself (unset it; for a tmpfs output root set EVO2_OUTPUT_ROOT=/bench-ram)"
+                ;;
+        esac
+    done
+}
+
 evo2_run_job() {
     local mode=$1
     shift
@@ -880,6 +900,7 @@ evo2_run_job() {
 
     # 1. Fail-closed preflight checks before touching build or recorder.
     evo2_parse_args "$mode" "$@"
+    evo2_check_staging_modes
     evo2_check_slurm_and_partition "$mode" "$EVO2_CLI_TIME"
     evo2_check_forbidden_overrides
     evo2_check_host_cpu "$host_root"
