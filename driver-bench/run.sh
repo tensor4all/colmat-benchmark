@@ -12,7 +12,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # macOS keeps `sysctl` (the host model, and the records' SME flag) off some shells' PATH
-PATH=$PATH:/usr/sbin
+export PATH="$PATH:/usr/sbin:/sbin"
 out=${1:-$here/target/runs/$(date -u +%Y%m%dT%H%M%SZ)}
 mkdir -p "$out"
 
@@ -50,10 +50,24 @@ fi
 
 # the manifest: what the records do not repeat
 host_model() {
+  local m=""
   case "$(uname -s)" in
-    Darwin) sysctl -n machdep.cpu.brand_string ;;
-    *) lscpu | sed -n 's/^Model name: *//p' | head -1 ;;
+    Darwin)
+      m=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+      if [ -z "$m" ]; then
+        m=$(sysctl -n hw.model 2>/dev/null || true)
+      fi
+      ;;
+    *)
+      if command -v lscpu >/dev/null 2>&1; then
+        m=$(LC_ALL=C lscpu | awk -F': *' '!found && /^Model name:/ {print $2; found=1}')
+      fi
+      if [ -z "$m" ] && [ -r /proc/cpuinfo ]; then
+        m=$(awk -F': *' '!found && /^model name[ \t]*:/ {print $2; found=1}' /proc/cpuinfo)
+      fi
+      ;;
   esac
+  printf '%s\n' "$m"
 }
 export DB_HARNESS=$(git -C "$here" rev-parse HEAD)
 # published runs under results/ do not make the harness dirty
@@ -64,7 +78,9 @@ export DB_DIRTY=$([ -z "$changes" ] && echo 0 || echo 1)
 root=$(cd "$here/.." && pwd)
 export DB_LOAD=$(uptime | sed 's/.*load average[s]*: //')
 reps=${BENCH_REPS:-2}
-export DB_MODEL=$(host_model) DB_NEXT=${next#"$root"/} DB_RS=${rs#"$root"/} DB_REPS=$reps
+DB_MODEL=$(host_model)
+[ -n "$DB_MODEL" ] || { echo "driver-bench/run.sh: could not determine host model" >&2; exit 1; }
+export DB_MODEL DB_NEXT="${next#"$root"/}" DB_RS="${rs#"$root"/}" DB_REPS="$reps"
 python3 - "$out/manifest.json" <<'PY'
 import json, os, platform, sys
 e = os.environ
