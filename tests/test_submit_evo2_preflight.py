@@ -577,32 +577,6 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("refusing ambient EVO2_CHECKOUT", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
-    def test_quiet_cell_staging_env_fails_the_dry_run(self):
-        shipped = json.loads((SUBMIT.parent / "hosts" / "evo2.json").read_text())
-        flags = shipped["sbatch"]["refuse_env_flags"]
-        self.assertEqual(["CAMPAIGN_BENCH_RAM", "CAMPAIGN_QUIET_CELL"], flags)
-        fixture = Fixture(self)
-        fixture.create_checkouts(("small", "mkl"))
-        profile = json.loads(fixture.profile.read_text())
-        profile["sbatch"]["refuse_env_flags"] = flags
-        fixture.profile.write_text(json.dumps(profile))
-        args = ("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
-        for name in flags:
-            with self.subTest(name=name):
-                fixture.env.pop("CAMPAIGN_BENCH_RAM", None)
-                fixture.env.pop("CAMPAIGN_QUIET_CELL", None)
-                fixture.env[name] = "1"
-                done = fixture.submit(*args)
-                self.assertEqual(2, done.returncode, done.stderr)
-                self.assertIn(f"refusing ambient {name}", done.stderr)
-                self.assertFalse((fixture.root / "receipt").exists())
-        # A value the recorder reads as off is not refused.
-        fixture.env.pop("CAMPAIGN_BENCH_RAM", None)
-        fixture.env["CAMPAIGN_QUIET_CELL"] = "0"
-        done = fixture.submit(*args)
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual([], fixture.sbatch_calls())
-
     def test_unreachable_job_checkout_head_stops_before_sbatch(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))

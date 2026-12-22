@@ -48,6 +48,22 @@ jid=$(ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdi
 ssh evo2 "sacct -j $jid --format=JobID,Partition,State,Elapsed,ExitCode -P"
 ```
 
+To resubmit job 1014 (`colmat-w-small-openblas`), first confirm the old job has ended and
+`$HOME/work/colmat-evo2/small-openblas` is clean and checked out at the harness revision containing
+the #335 affinity fix. From the submitting host, run:
+
+```sh
+jid=$(ssh evo2 'cd "$HOME/work/colmat-evo2/small-openblas" && sbatch --parsable --job-name=colmat-w-small-openblas --chdir="$PWD" scripts/evo2/run.sbatch small openblas')
+printf 'Replacement job: %s\n' "$jid"
+```
+
+Before the build and again before recording, the job log should show the 1T row bound to CPU 0.
+The expected pre-record line is:
+
+```text
+evo2 cpu binding check (pre-record): ok placement=allocated batch=0-15 rows=1T:0 4T:0-3 8T:0-7 16T:0-15
+```
+
 Short performance iteration on `perf` (max 30 min):
 
 ```sh
@@ -84,16 +100,10 @@ post-measurement power drift occurs, which exits `2`):
   `evo2-zen5-16c-smt-off` 3.0 GHz cap recorded in `benchmarks/profiles.yaml:64-78`) and
   `scaling_governor=performance` on every online CPU are verified at job start (`pre`), again
   immediately before `record_run.py` (`pre-record`, catching drift during the build before anything
-  is written), and again after `record_run.py` finishes (`post`). **Staged outputs and automatic
-  discard on post-run drift or refusal**: `common.sh` stages `record_run.py` outputs outside
-  `data/results/` (`EVO2_STAGE_DATA_DIR`) and runs `post` before promoting anything into
-  `data/results/` (or `$EVO2_OUTPUT_ROOT/<job id>/data/results/`). If `post` detects power drift,
-  the staged output is automatically discarded without promotion and the job exits `2`. Genuine run
-  refusals or aborts without a validated `run.yaml` are likewise discarded without promotion; a
-  completed run with `failed_cells` (#163) is promoted and kept (with `report.md` generated, not
-  published, and exit `1` preserved). Because the wrapper stages the output itself,
-  `--bench-ram`, `CAMPAIGN_BENCH_RAM` and `CAMPAIGN_QUIET_CELL` are refused (exit `2`) before the
-  build, and `scripts/submit/submit-evo2` refuses the two variables in its dry run.
+  is written), and again after `record_run.py` finishes (`post`). **Manual discard on post-run
+  drift**: because `post` runs after `record_run.py` has already written CSVs and `run.yaml` under
+  `data/results/`, a `post` failure exits `2` and prints a warning; any run directory written by
+  that job is tainted and **must be discarded manually** (never committed or published).
 - **Walltime (`perf` 30-minute ceiling)**: `SLURM_TIMELIMIT` is not exported to the batch
   environment, so the wrapper calls `evo2_export_timelimit` from `evo2_check_slurm_and_partition`
   (after `SLURM_JOB_ID` is validated, so line 1 of the job log stays the `evo2 job init:` line),
