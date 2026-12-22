@@ -3,15 +3,18 @@
 
 `submit-evo2` estimates walltime from an earlier run and judges its smoke job with `sacct`. A new
 suite has no run, and evo2 has Slurm accounting disabled. This entry point keeps the same pin,
-toolkit and validator checks and replaces those two steps:
+toolkit, host-profile allowlist and validator checks and replaces those two steps:
 
 1. `--dry-run`: the checks, then `sbatch --test-only` of every smoke and production command line.
-   A pass writes a receipt. Nothing is submitted.
+   A pass writes a receipt (independent of `--vendor` order). Nothing is submitted.
 2. Without it: refuses unless the receipt matches, submits one short smoke job per vendor, waits
-   for each with `scontrol show job`, validates each smoke run, and only then submits one
-   exclusive production job per vendor. The walltime is stated by the caller, not estimated.
+   for each with `scontrol show job` (if Slurm already purged a finished smoke past `MinJobAge`,
+   judges it from the newly written `run.yaml` and validator instead of aborting), validates each
+   smoke run, and only then submits one exclusive production job per vendor. The walltime is stated
+   by the caller, not estimated.
 
-Checkouts are `<work-root>/<cell>-<vendor>`.
+Checkouts default to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and must stay
+inside a campaign directory under `$HOME/work/`.
 """
 import argparse
 import hashlib
@@ -20,26 +23,74 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import preflight_core as core  # noqa: E402
 
-CELLS = {"ql-polar": "colmat-kernels-ql-polar"}
 SMOKE_WALLTIME = "00:30:00"
 # Every family and every thread row (so every declared CPU set is checked), on the smallest shape.
-SMOKE_FILTERS = ["--no-publish", "--regimes", "ql-polar-square", "--shapes", "64",
-                 "--dtypes", "f64", "--layout", "f"]
+SMOKE_FILTERS_BY_SUITE = {
+    "colmat-kernels-ql-polar": [
+        "--no-publish", "--regimes", "ql-polar-square", "--shapes", "64",
+        "--dtypes", "f64", "--layout", "f",
+    ],
+}
 WAITING = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "REQUEUED",
            "RESIZING", "REQUEUE_HOLD", "POWER_UP_NODE"}
+PURGED = "PURGED"
+
+
+def resolve_cell_suite(profile, cell):
+    allowed_cells = (profile.get("sbatch") or {}).get("allowed_cells") or []
+    if not allowed_cells or cell not in allowed_cells:
+        core.fail(core.EXIT_USAGE, f"invalid cell {cell!r}; allowed: {allowed_cells}")
+    grid_cfg = profile.get("grid") or {}
+    suites_cfg = grid_cfg.get("suites") or {}
+    ordered = list(grid_cfg.get("suites_order") or suites_cfg.keys())
+    matches = [
+        suite_id for suite_id in ordered
+        if isinstance(suites_cfg.get(suite_id), dict)
+        and suites_cfg[suite_id].get("cell") == cell
+    ]
+    if len(matches) != 1:
+        core.fail(core.EXIT_USAGE,
+                  f"host profile grid.suites must map cell {cell!r} to one suite "
+                  f"(found {matches})")
+    suite = matches[0]
+    if suite not in SMOKE_FILTERS_BY_SUITE:
+        core.fail(core.EXIT_USAGE,
+                  f"no new-suite smoke filter configured for suite {suite!r} (cell {cell!r})")
+    return suite, list(SMOKE_FILTERS_BY_SUITE[suite])
+
+
+def resolve_work_root(profile, work_root_arg):
+    home_raw = os.environ.get("HOME", "").strip()
+    if not home_raw:
+        core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
+    allowed_root = (pathlib.Path(home_raw).expanduser() / "work").resolve()
+    raw = str(work_root_arg) if work_root_arg is not None else (profile.get("sbatch") or {}).get("work_root", "")
+    expanded = core.expand_env(raw).strip()
+    if not expanded:
+        core.fail(core.EXIT_USAGE, "work-root is empty (pass --work-root or set sbatch.work_root)")
+    work_root = pathlib.Path(expanded).resolve()
+    if work_root == allowed_root or not work_root.is_relative_to(allowed_root):
+        core.fail(core.EXIT_USAGE,
+                  f"work-root {work_root} must be a campaign directory under {allowed_root}/ "
+                  f"(e.g. $HOME/work/colmat-evo2)")
+    return work_root
 
 
 def test_only(profile, named, extra=None):
     argv, cwd = core.build_sbatch_argv(profile, named, extra)
     argv = [a for a in argv if a != "--parsable"]
     argv.insert(1, "--test-only")
-    result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+    try:
+        result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+    except OSError as exc:
+        core.fail(core.EXIT_SUBMIT, f"cannot run sbatch --test-only: {exc}")
     if result.returncode != 0:
         core.fail(core.EXIT_SUBMIT, f"sbatch --test-only failed (rc={result.returncode}): "
                                     f"{' '.join(argv)}\n{result.stderr.strip()}")
@@ -47,10 +98,17 @@ def test_only(profile, named, extra=None):
 
 
 def job_state(job_id):
-    result = subprocess.run(["scontrol", "show", "job", "-o", job_id], text=True,
-                            capture_output=True)
+    try:
+        result = subprocess.run(["scontrol", "show", "job", "-o", job_id], text=True,
+                                capture_output=True)
+    except OSError as exc:
+        core.fail(core.EXIT_SMOKE, f"cannot run scontrol show job {job_id}: {exc}")
     if result.returncode != 0:
-        core.fail(core.EXIT_SMOKE, f"scontrol show job {job_id} failed: {result.stderr.strip()}")
+        combined = f"{result.stderr}\n{result.stdout}".strip()
+        if "invalid job id specified" in combined.lower():
+            return PURGED, ""
+        core.fail(core.EXIT_SMOKE, f"scontrol show job {job_id} failed (rc={result.returncode}): "
+                                   f"{combined}")
     fields = dict(t.split("=", 1) for t in result.stdout.split() if "=" in t)
     return fields.get("JobState", ""), fields.get("ExitCode", "")
 
@@ -63,49 +121,105 @@ def wait_for_smoke(job_id, interval, timeout):
             break
         if time.monotonic() - started >= timeout:
             core.fail(core.EXIT_SMOKE, f"smoke job {job_id} still {state} after {timeout:.0f}s")
-        time.sleep(interval)
+        if interval > 0:
+            time.sleep(interval)
+    if state == PURGED:
+        return PURGED
     if state != "COMPLETED" or exitcode != "0:0":
         core.fail(core.EXIT_SMOKE, f"smoke job {job_id} ended {state!r} (exit {exitcode!r})")
+    return "COMPLETED"
 
 
-def run(args):
-    profile_path = HERE / "hosts" / "evo2.json"
-    profile = json.loads(profile_path.read_text())
+def check_smoke_manifest_clean(job_id, run_yaml):
+    manifest = core.load_yaml(run_yaml, f"smoke manifest {run_yaml}")
+    if manifest.get("failed_cells"):
+        core.fail(core.EXIT_VALIDATOR,
+                  f"smoke job {job_id} recorded failed_cells in {run_yaml}")
+    alloc = (manifest.get("threads") or {}).get("allocation")
+    if isinstance(alloc, dict) and alloc.get("ok") is False:
+        core.fail(core.EXIT_VALIDATOR,
+                  f"smoke job {job_id} recorded threads.allocation.ok=false in {run_yaml}")
+
+
+def run(args, profile_path=None):
+    if profile_path is None:
+        profile_path = pathlib.Path(
+            os.environ.get("EVO2_SUBMIT_PROFILE", HERE / "hosts" / "evo2.json"))
+    profile_path = pathlib.Path(profile_path).resolve()
+    try:
+        profile = json.loads(profile_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        core.fail(core.EXIT_USAGE, f"cannot read host profile {profile_path}: {exc}")
     repo_root = core.resolve_path(profile.get("repo_root", "."), profile_path.parent)
     target = profile["target_profile"]
-    suite = CELLS[args.cell]
-    profile["sbatch"]["allowed_cells"] = [args.cell]
-    for name in profile["sbatch"]["refuse_env"]:
+    suite, smoke_filters = resolve_cell_suite(profile, args.cell)
+    for name in (profile.get("sbatch") or {}).get("refuse_env") or []:
         if os.environ.get(name):
             core.fail(core.EXIT_USAGE, f"refusing ambient {name}={os.environ[name]!r}")
     vendors = core.normalize_selection(args.vendor, profile["grid"]["vendors"], "vendor")
+    work_root = resolve_work_root(profile, args.work_root)
 
-    pins = core.check_pins(profile, repo_root)
+    base_pins = core.check_pins(profile, repo_root)
     interpreter, placement = core.check_toolkit_import(profile, repo_root)
     env = {"EVO2_PYTHON": interpreter}
+    sb = profile["sbatch"]
+    prefix = sb.get("job_name_prefix", "colmat-evo2")
+    checkout_tpl = sb.get("checkout_template", "{work_root}/{cell}-{vendor}")
 
     jobs = []
     for vendor in vendors:
-        checkout = str(args.work_root.resolve() / f"{args.cell}-{vendor}")
-        if not pathlib.Path(checkout).is_dir():
-            core.fail(core.EXIT_USAGE, f"job checkout directory does not exist: {checkout}")
+        checkout_path = pathlib.Path(
+            core.expand_env(checkout_tpl).format(
+                work_root=str(work_root), cell=args.cell, vendor=vendor)
+        ).resolve()
+        if not checkout_path.is_relative_to(work_root):
+            core.fail(core.EXIT_USAGE,
+                      f"job checkout {checkout_path} escapes work-root {work_root}")
+        if not checkout_path.is_dir():
+            core.fail(core.EXIT_USAGE, f"job checkout directory does not exist: {checkout_path}")
+        checkout = str(checkout_path)
         where = {"repo_root": str(repo_root), "checkout": checkout, "cell": args.cell,
                  "vendor": vendor, "suite": suite}
-        for check in profile["library"]["job_pin_checks"]:
-            pins.append(core.check_one_pin(check, repo_root, where))
+        vendor_pins = [
+            core.check_one_pin(check, repo_root, where)
+            for check in (profile.get("library") or {}).get("job_pin_checks") or []
+        ]
         named = {"cell": args.cell, "vendor": vendor, "suite": suite, "checkout": checkout,
-                 "script": profile["sbatch"]["script"], "walltime": args.walltime,
-                 "job_name": f"colmat-evo2-{args.cell}-{vendor}"}
+                 "script": sb["script"], "walltime": args.walltime,
+                 "job_name": f"{prefix}-{args.cell}-{vendor}"}
         smoke = {**named, "walltime": SMOKE_WALLTIME,
-                 "job_name": f"colmat-evo2-smoke-{args.cell}-{vendor}"}
-        jobs.append({"vendor": vendor, "checkout": checkout, "named": named, "smoke": smoke})
+                 "job_name": f"{prefix}-smoke-{args.cell}-{vendor}"}
+        jobs.append({"vendor": vendor, "checkout": checkout, "pins": vendor_pins,
+                     "named": named, "smoke": smoke})
 
-    plan = [pins, placement, env, SMOKE_FILTERS,
-            [(test_only(profile, j["smoke"], SMOKE_FILTERS), test_only(profile, j["named"]))
-             for j in jobs]]
+    plan = {
+        "base_pins": base_pins,
+        "placement": placement,
+        "env": env,
+        "smoke_filters": smoke_filters,
+        "vendors": {
+            j["vendor"]: {
+                "pins": j["pins"],
+                "smoke": test_only(profile, j["smoke"], smoke_filters),
+                "production": test_only(profile, j["named"]),
+            }
+            for j in jobs
+        },
+    }
     fingerprint = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() + "\n"
     if args.dry_run:
-        args.dry_run_receipt.write_text(fingerprint)
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=args.dry_run_receipt.parent,
+                                             delete=False) as handle:
+                temp = pathlib.Path(handle.name)
+                handle.write(fingerprint)
+            temp.replace(args.dry_run_receipt)
+        except OSError as exc:
+            core.fail(core.EXIT_USAGE, f"cannot write dry-run receipt {args.dry_run_receipt}: {exc}")
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
         for job in jobs:
             print(f"dry_run suite={suite} vendor={job['vendor']} walltime={args.walltime}")
         return core.EXIT_OK
@@ -117,19 +231,29 @@ def run(args):
         job["records"] = pathlib.Path(profile["record_dir"]["job_template"].format(
             checkout=job["checkout"], target_profile=target, suite=suite))
         job["before"] = core.list_run_yamls(job["records"])
-        job["smoke_id"] = core.submit_sbatch(profile, job["smoke"], SMOKE_FILTERS,
+        job["smoke_id"] = core.submit_sbatch(profile, job["smoke"], smoke_filters,
                                              env_overrides=env)
         print(f"smoke_job_id={job['smoke_id']} vendor={job['vendor']}", flush=True)
     for job in jobs:
-        wait_for_smoke(job["smoke_id"], args.poll_seconds, args.smoke_timeout_seconds)
-        new = sorted(core.list_run_yamls(job["records"]) - job["before"])
+        outcome = wait_for_smoke(job["smoke_id"], args.poll_seconds, args.smoke_timeout_seconds)
+        new = sorted((pathlib.Path(p) for p in (core.list_run_yamls(job["records"]) - job["before"])),
+                     key=lambda p: (p.stat().st_mtime, str(p)))
         if not new:
-            core.fail(core.EXIT_VALIDATOR, f"smoke job {job['smoke_id']} wrote no run.yaml")
-        errors = core.validate_record(profile, repo_root, profile_path.parent,
-                                      pathlib.Path(new[-1]))
+            if outcome == PURGED:
+                core.fail(core.EXIT_SMOKE,
+                          f"smoke job {job['smoke_id']} was purged from scontrol and wrote no "
+                          f"run.yaml under {job['records']}")
+            core.fail(core.EXIT_VALIDATOR,
+                      f"smoke job {job['smoke_id']} wrote no run.yaml under {job['records']}")
+        smoke_run = new[-1]
+        if outcome == PURGED:
+            print(f"smoke job {job['smoke_id']} was purged from scontrol; "
+                  f"judging from {smoke_run} and validator", file=sys.stderr)
+        errors = core.validate_record(profile, repo_root, profile_path.parent, smoke_run)
         if errors:
             core.fail(core.EXIT_VALIDATOR, f"smoke job {job['smoke_id']} failed the validator: "
                                            f"{errors[0]}")
+        check_smoke_manifest_clean(job["smoke_id"], smoke_run)
     # Production only after every smoke passed; each job is --exclusive, so no dependency chain.
     for job in jobs:
         job_id = core.submit_sbatch(profile, job["named"], env_overrides=env)
@@ -137,11 +261,13 @@ def run(args):
     return core.EXIT_OK
 
 
-def main(argv=None):
+def main(argv=None, profile_path=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--cell", choices=sorted(CELLS), required=True)
+    parser.add_argument("--cell", required=True)
     parser.add_argument("--vendor", action="append", required=True)
-    parser.add_argument("--work-root", type=pathlib.Path, required=True)
+    parser.add_argument("--work-root", default=None,
+                        help="parent directory of per-cell checkouts "
+                             "(default: profile sbatch.work_root; must be under $HOME/work/)")
     parser.add_argument("--walltime", required=True, help="production job time limit")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True)
@@ -149,7 +275,7 @@ def main(argv=None):
     parser.add_argument("--smoke-timeout-seconds", type=float, default=86400)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        return run(args)
+        return run(args, profile_path=profile_path)
     except core.PreflightError as exc:
         print(f"ERROR: {exc.message}", file=sys.stderr)
         return exc.code

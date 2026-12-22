@@ -28,11 +28,15 @@ definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>`
 
 ## A suite with no recorded run
 
-`submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite use
-`scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl --work-root <dir>
---walltime 12:00:00 --dry-run-receipt <file> --dry-run`, then the same line without `--dry-run`.
-It runs `sbatch --test-only`, one smoke job per vendor judged with `scontrol show job` and the
-validator, and only then one exclusive production job per vendor.
+`submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite
+declared in `scripts/submit/hosts/evo2.json` (such as `colmat-kernels-ql-polar` / cell `ql-polar`)
+use `scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl --walltime
+12:00:00 --dry-run-receipt <file> --dry-run`, then the same line without `--dry-run`. `--work-root`
+is optional: it defaults to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and refuses
+any path outside a campaign directory under `$HOME/work/`. The dry-run receipt is independent of
+`--vendor` order. It runs `sbatch --test-only`, one smoke job per vendor judged with `scontrol show
+job` (or, if Slurm already purged the completed job past `MinJobAge`, the newly written `run.yaml`
+and validator) and the shared validator, and only then one exclusive production job per vendor.
 
 ## Order of the automatic checks
 

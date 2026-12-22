@@ -1,15 +1,30 @@
 """Offline tests for the `ql-polar` cell and `submit-evo2-new-suite` (colmat-benchmark#84)."""
 import contextlib
+import csv
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import json
+import os
 import pathlib
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
+import yaml
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+PROFILE_PATH = ROOT / "scripts" / "submit" / "hosts" / "evo2.json"
+SUITE_PATH = ROOT / "benchmarks" / "suites" / "colmat-kernels-ql-polar.yaml"
+CSV_HEADER = [
+    "regime", "family", "dtype", "order", "m", "n", "k", "batch", "row",
+    "threads", "total_ms", "per_item_us", "status", "note", "samples_ms",
+    "rayon_threads", "vendor_threads", "profile",
+]
 
 
 def load():
@@ -21,6 +36,205 @@ def load():
 
 
 M = load()
+
+
+def write_ql_polar_smoke_run(run_dir: pathlib.Path, git_repo: pathlib.Path, commit: str,
+                             *, vendor: str = "mkl", bad_row: bool = False):
+    """Write a complete v2 smoke run for `colmat-kernels-ql-polar` under `run_dir`."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    profile = "evo2-zen5-16c-smt-off"
+    regime = "ql-polar-square"
+    families = ["qr", "ql", "lq", "rq", "qp3", "polar_svd", "polar_qdwh"]
+    threads_list = [1, 4, 8, 16]
+    cpu_sets = {"1": "0", "4": "0-3", "8": "0-7", "16": "0-15"}
+    engines = ["colmat", "faer", f"lapack-{vendor}"]
+    repeats = len(engines)  # 3 complete rotation sets
+    reps = 5
+    verify_files = []
+    result_files = []
+    guard_logs = []
+
+    for threads in threads_list:
+        vname = f"verify-{regime}-{threads}t.csv"
+        verify_files.append(vname)
+        guard_logs.append(f"verify-{regime}-{threads}t.guard")
+        with (run_dir / vname).open("w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(CSV_HEADER)
+            for family in families:
+                for engine in engines:
+                    status = "skipped" if (family == "polar_qdwh" and engine != "colmat") else "ok"
+                    writer.writerow([
+                        regime, family, "f64", "f", "64", "64", "", "1", engine,
+                        str(threads), "", "", status, "", "", str(threads), str(threads), profile,
+                    ])
+        for repeat in range(repeats):
+            rname = f"run{repeat}-{regime}-{threads}t.csv"
+            result_files.append(rname)
+            guard_logs.append(f"run{repeat}-{regime}-{threads}t.guard")
+            rotation = repeat % len(engines)
+            ordered_engines = engines[rotation:] + engines[:rotation]
+            with (run_dir / rname).open("w", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(CSV_HEADER)
+                for family in families:
+                    for engine in ordered_engines:
+                        if bad_row and repeat == 0 and threads == 1 and family == "ql" and engine == "colmat":
+                            writer.writerow([
+                                regime, family, "f64", "f", "64", "64", "", "1", engine,
+                                str(threads), "", "", "failed", "synthetic failure", "",
+                                str(threads), str(threads), profile,
+                            ])
+                            continue
+                        if family == "polar_qdwh" and engine != "colmat":
+                            writer.writerow([
+                                regime, family, "f64", "f", "64", "64", "", "1", engine,
+                                str(threads), "", "", "skipped", "", "",
+                                str(threads), str(threads), profile,
+                            ])
+                        else:
+                            samples = [0.25] * reps
+                            writer.writerow([
+                                regime, family, "f64", "f", "64", "64", "", "1", engine,
+                                str(threads), "0.250000", "250.000000", "ok", "",
+                                json.dumps(samples), str(threads), str(threads), profile,
+                            ])
+
+    suite_sha = hashlib.sha256(SUITE_PATH.read_bytes()).hexdigest()
+    manifest = {
+        "schema_version": 1,
+        "target_profile": profile,
+        "suite_id": "colmat-kernels-ql-polar",
+        "suite_file": "benchmarks/suites/colmat-kernels-ql-polar.yaml",
+        "suite_sha256": suite_sha,
+        "timestamp": "2026-12-23T00:00:00Z",
+        "command": f"scripts/record_run.py {profile} colmat-kernels-ql-polar --vendor {vendor} --no-publish",
+        "library": {
+            "url": "https://github.com/tensor4all/colmat-rs",
+            "commit": commit,
+            "dirty": False,
+            "features": ["std", "rayon"],
+            "measured_path": str(git_repo),
+            "version": "0.35.0",
+        },
+        "upstream": {
+            "url": "https://codeberg.org/sarah-quinones/faer",
+            "commit": commit,
+            "version": "0.24.4",
+            "ref": "faer-v0.24.4",
+            "dirty": False,
+            "measured_path": str(git_repo),
+        },
+        "vendor": {
+            "name": vendor,
+            "linkage": "shared",
+            "version": "2026.2",
+            "config": None,
+            "corename": None,
+            "parallel": None,
+            "procs": None,
+            "build_env": "MKLROOT=/opt/intel/oneapi/mkl/2026.2",
+        },
+        "harness": {
+            "commit": commit,
+            "dirty": False,
+            "outputs_dirty": False,
+            "excluded_outputs": ["data/results", "result"],
+            "excluded_sibling_outputs": [],
+        },
+        "toolkit": {
+            "commit": commit,
+            "dirty": False,
+            "measured_path": str(git_repo),
+        },
+        "verification_files": verify_files,
+        "binary": {
+            "path": "/tmp/fbench",
+            "sha256": "0" * 64,
+        },
+        "host": {
+            "power": {
+                "cpufreq_boost": "0",
+                "governor": "performance",
+                "scaling_max_freq_khz": "3000000",
+                "boost_disabled": True,
+            },
+            "numa": {"nodes": 1, "cpulists": {"0": "0-15"}, "balancing": "0"},
+            "role": "measurement",
+            "hostname": "EVO-X2",
+            "cpu": "AMD Ryzen AI MAX+ 395",
+            "os": "Linux 7.0.0",
+            "arch": "x86_64",
+            "logical_cpus": 16,
+            "l3": "64 MiB (2 instances)",
+            "l3_domains": "0-7: 32 MiB shared; 8-15: 32 MiB shared",
+        },
+        "build": {
+            "toolchain": {"rustc": "rustc 1.100.0", "rustc_release": "1.100.0"},
+        },
+        "threads": {
+            "counts": threads_list,
+            "cpu_sets": cpu_sets,
+            "pinned": True,
+            "allocation": {
+                "source": "Cpus_allowed_list of /proc/self/status",
+                "required_placement": "allocated",
+                "ok": True,
+                "rows": {
+                    str(t): {
+                        "placement": "allocated",
+                        "declared": cpu_sets[str(t)],
+                        "recorded": cpu_sets[str(t)],
+                        "recorded_count": t,
+                        "nodes": str(t),
+                        "cells": 4,
+                        "matches_declaration": True,
+                        "symmetric": True,
+                        "problems": [],
+                    }
+                    for t in threads_list
+                },
+            },
+            "env": {"OMP_NUM_THREADS": None},
+        },
+        "timing_policy": {
+            "version": 2,
+            "minimum_untimed_priming_ms": 250,
+            "statistic": "median",
+            "row_rotation_step": 1,
+            "repetitions": reps,
+        },
+        "guards": {
+            "idle_window_seconds": 3,
+            "max_busy_percent": 5.0,
+            "attempts": 8,
+            "sibling_aware": True,
+            "logs": guard_logs,
+        },
+        "providers": [
+            {"name": "colmat", "version": None, "commit": None, "path": None},
+            {"name": "faer", "version": None, "commit": None, "path": None},
+            {"name": vendor, "version": "2026.2", "commit": None, "path": None},
+        ],
+        "invalidated_by": ["faer/src/**"],
+        "result_files": result_files,
+        "run_spec": {
+            "populations": [{
+                "regime": regime,
+                "families": families,
+                "n": ["64"],
+                "batch": [1],
+            }],
+            "dtypes": ["f64"],
+            "order": ["f"],
+            "engines": engines,
+            "aa": repeats,
+            "covers_declared_suite": False,
+        },
+    }
+    run_yaml = run_dir / "run.yaml"
+    run_yaml.write_text(yaml.safe_dump(manifest, sort_keys=False))
+    return run_yaml
 
 
 class CellTest(unittest.TestCase):
@@ -39,31 +253,63 @@ class CellTest(unittest.TestCase):
         res = self.parse("small", "--", "--no-publish", "colmat-kernels-ql-polar")
         self.assertEqual(res.returncode, 2)
 
+    def test_evo2_profile_declares_ql_polar_suite_and_allowed_cell(self):
+        profile = json.loads(PROFILE_PATH.read_text())
+        self.assertIn("colmat-kernels-ql-polar", profile["grid"]["suites_order"])
+        meta = profile["grid"]["suites"].get("colmat-kernels-ql-polar")
+        self.assertIsInstance(meta, dict)
+        self.assertEqual(meta["cell"], "ql-polar")
+        self.assertEqual(meta["file"], "benchmarks/suites/colmat-kernels-ql-polar.yaml")
+        self.assertIn("ql-polar", profile["sbatch"]["allowed_cells"])
+        for vendor in profile["grid"]["vendors"]:
+            grid = M.core.suite_grid(
+                ROOT, {**meta, "suite": "colmat-kernels-ql-polar"},
+                profile["target_profile"], vendor,
+            )
+            self.assertTrue(grid["candidates"])
+            self.assertIn(f"lapack-{vendor}", grid["engines"])
+
 
 class SubmitTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = pathlib.Path(tmp.name)
-        (self.tmp / "ql-polar-mkl").mkdir()
+        self.tmp = pathlib.Path(tmp.name).resolve()
+        self.work_root = self.tmp / "work" / "colmat-evo2"
+        (self.work_root / "ql-polar-mkl").mkdir(parents=True)
+        (self.work_root / "ql-polar-openblas").mkdir(parents=True)
         self.receipt = self.tmp / "receipt"
         self.submitted = []
         self.state = ("COMPLETED", "0:0")
+        self.smoke_yaml = "x: 1\n"
+        self.write_smoke_yaml = True
 
-    def submit(self, *extra, errors=()):
+    def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", errors=(),
+               profile_path=None):
         def sbatch(profile, named, args=None, env_overrides=None):
             self.submitted.append(named["job_name"])
-            if "smoke" in named["job_name"]:
-                run = self.tmp / "ql-polar-mkl/data/results/evo2-zen5-16c-smt-off"
-                run = run / "colmat-kernels-ql-polar" / "smoke"
-                run.mkdir(parents=True)
-                (run / "run.yaml").write_text("x: 1\n")
+            if "smoke" in named["job_name"] and self.write_smoke_yaml:
+                run_dir = (
+                    pathlib.Path(named["checkout"])
+                    / "data/results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/smoke"
+                )
+                run_dir.mkdir(parents=True, exist_ok=True)
+                (run_dir / "run.yaml").write_text(self.smoke_yaml)
             return str(len(self.submitted))
 
-        argv = ["--cell", "ql-polar", "--vendor", "mkl", "--work-root", str(self.tmp),
-                "--walltime", "12:00:00", "--dry-run-receipt", str(self.receipt), *extra]
+        argv = ["--cell", "ql-polar"]
+        for vendor in vendors:
+            argv.extend(["--vendor", vendor])
+        if work_root != "DEFAULT":
+            argv.extend(["--work-root", str(work_root)])
+        argv.extend(["--walltime", "12:00:00", "--dry-run-receipt", str(self.receipt),
+                     "--poll-seconds", "0", *extra])
         ok = subprocess.CompletedProcess([], 0, "", "")
-        with mock.patch.object(M.core, "check_pins", return_value=["a" * 40]), \
+        env_patch = {"HOME": str(self.tmp)}
+        stderr_buf = io.StringIO()
+        stdout_buf = io.StringIO()
+        with mock.patch.dict(os.environ, env_patch, clear=False), \
+                mock.patch.object(M.core, "check_pins", return_value=["a" * 40]), \
                 mock.patch.object(M.core, "check_one_pin", return_value="a" * 40), \
                 mock.patch.object(M.core, "check_toolkit_import",
                                   return_value=("/usr/bin/python3", "allocated")), \
@@ -71,14 +317,54 @@ class SubmitTest(unittest.TestCase):
                 mock.patch.object(M.core, "validate_record", return_value=list(errors)), \
                 mock.patch.object(M, "job_state", lambda job_id: self.state), \
                 mock.patch.object(M.subprocess, "run", return_value=ok) as run, \
-                contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            code = M.main(argv)
+                contextlib.redirect_stdout(stdout_buf), \
+                contextlib.redirect_stderr(stderr_buf):
+            code = M.main(argv, profile_path=profile_path)
         self.commands = [call.args[0] for call in run.call_args_list]
+        self.stdout = stdout_buf.getvalue()
+        self.stderr = stderr_buf.getvalue()
         return code
 
+    def test_default_work_root_uses_profile_under_home_work(self):
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(len(self.commands), 2)
+        expected_chdir = f"--chdir={self.work_root / 'ql-polar-mkl'}"
+        for command in self.commands:
+            self.assertIn(expected_chdir, command)
+
+    def test_work_root_outside_home_work_is_refused(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        escaped = self.tmp / "work" / "escape"
+        escaped.symlink_to(outside)
+        bad_roots = [
+            pathlib.Path("/tmp/colmat-evo2-outside"),
+            self.tmp / "other" / "colmat-evo2",
+            self.tmp / "work" / ".." / "other",
+            self.tmp / "work",
+            escaped,
+        ]
+        for bad in bad_roots:
+            with self.subTest(work_root=str(bad)):
+                code = self.submit("--dry-run", work_root=bad)
+                self.assertEqual(code, M.core.EXIT_USAGE)
+                self.assertEqual(self.commands, [])
+                self.assertEqual(self.submitted, [])
+
+    def test_cell_outside_profile_allowed_cells_is_refused(self):
+        profile = json.loads(PROFILE_PATH.read_text())
+        profile["repo_root"] = str(ROOT)
+        profile["sbatch"]["allowed_cells"] = ["small", "large"]
+        custom = self.tmp / "evo2-no-ql-polar.json"
+        custom.write_text(json.dumps(profile))
+        code = self.submit("--dry-run", profile_path=custom)
+        self.assertEqual(code, M.core.EXIT_USAGE)
+        self.assertIn("invalid cell 'ql-polar'", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
     def test_dry_run_only_tests_and_submits_nothing(self):
-        self.assertEqual(self.submit("--dry-run"), 0)
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
         self.assertEqual(self.submitted, [])
         self.assertEqual(len(self.commands), 2)
         for command in self.commands:
@@ -89,22 +375,248 @@ class SubmitTest(unittest.TestCase):
         self.assertNotEqual(self.submit(), 0)
         self.assertEqual(self.submitted, [])
 
+    def test_dry_run_fingerprint_is_independent_of_vendor_order(self):
+        self.assertEqual(self.submit("--dry-run", vendors=("mkl,openblas",)), 0, self.stderr)
+        self.assertEqual(self.submit(vendors=("openblas,mkl",)), 0, self.stderr)
+        self.assertEqual(
+            self.submitted,
+            [
+                "colmat-evo2-smoke-ql-polar-openblas",
+                "colmat-evo2-smoke-ql-polar-mkl",
+                "colmat-evo2-ql-polar-openblas",
+                "colmat-evo2-ql-polar-mkl",
+            ],
+        )
+
     def test_production_follows_a_passing_smoke(self):
-        self.submit("--dry-run")
-        self.assertEqual(self.submit(), 0)
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(self.submit(), 0, self.stderr)
         self.assertEqual(self.submitted,
                          ["colmat-evo2-smoke-ql-polar-mkl", "colmat-evo2-ql-polar-mkl"])
 
     def test_failed_smoke_blocks_production(self):
-        self.submit("--dry-run")
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
         self.state = ("FAILED", "2:0")
-        self.assertNotEqual(self.submit(), 0)
+        self.assertEqual(self.submit(), M.core.EXIT_SMOKE)
         self.assertEqual(len(self.submitted), 1)
 
     def test_invalid_smoke_output_blocks_production(self):
-        self.submit("--dry-run")
-        self.assertNotEqual(self.submit(errors=["bad"]), 0)
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(self.submit(errors=["bad"]), M.core.EXIT_VALIDATOR)
         self.assertEqual(len(self.submitted), 1)
+
+    def test_job_state_parses_scontrol_output_and_purged_vs_error(self):
+        completed = subprocess.CompletedProcess(
+            [], 0,
+            "JobId=42 JobName=colmat-evo2-smoke-ql-polar-mkl JobState=COMPLETED ExitCode=0:0\n",
+            "",
+        )
+        with mock.patch.object(M.subprocess, "run", return_value=completed):
+            self.assertEqual(M.job_state("42"), ("COMPLETED", "0:0"))
+
+        purged = subprocess.CompletedProcess(
+            [], 1, "", "slurm_load_jobs error: Invalid job id specified\n",
+        )
+        with mock.patch.object(M.subprocess, "run", return_value=purged):
+            self.assertEqual(M.job_state("42"), (M.PURGED, ""))
+
+        controller_err = subprocess.CompletedProcess(
+            [], 1, "", "slurm_load_jobs error: Unable to contact slurm controller\n",
+        )
+        with mock.patch.object(M.subprocess, "run", return_value=controller_err):
+            with self.assertRaises(M.core.PreflightError) as ctx:
+                M.job_state("42")
+            self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
+
+    def test_purged_smoke_judges_from_valid_run_yaml_and_rejects_missing_or_failed_cells(self):
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.state = (M.PURGED, "")
+        self.assertEqual(self.submit(), 0, self.stderr)
+        self.assertEqual(self.submitted,
+                         ["colmat-evo2-smoke-ql-polar-mkl", "colmat-evo2-ql-polar-mkl"])
+        self.assertIn("purged from scontrol", self.stderr)
+
+        # Purged smoke that wrote no run.yaml must block production.
+        self.submitted.clear()
+        self.write_smoke_yaml = False
+        shutil_target = (self.work_root / "ql-polar-mkl" / "data")
+        for p in sorted(shutil_target.rglob("*"), reverse=True):
+            if p.is_file():
+                p.unlink()
+            else:
+                p.rmdir()
+        self.assertEqual(self.submit(), M.core.EXIT_SMOKE)
+        self.assertEqual(len(self.submitted), 1)
+
+        # Purged smoke that recorded failed_cells must block production.
+        self.submitted.clear()
+        self.write_smoke_yaml = True
+        self.smoke_yaml = "failed_cells:\n  - cell: run0-ql-polar-square-1t\n"
+        self.assertEqual(self.submit(), M.core.EXIT_VALIDATOR)
+        self.assertEqual(len(self.submitted), 1)
+
+
+class RecordingPathTest(unittest.TestCase):
+    """End-to-end offline tests driving real preflight_core helpers without Slurm."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name).resolve()
+        self.work_root = self.tmp / "work" / "colmat-evo2"
+        self.checkout = self.work_root / "ql-polar-mkl"
+        self.checkout.mkdir(parents=True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.state_dir = self.tmp / "state"
+        self.state_dir.mkdir()
+        self.receipt = self.tmp / "receipt"
+        self.git_repo = self.tmp / "fake-git"
+        self.git_repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.git_repo)], check=True)
+        subprocess.run(["git", "-C", str(self.git_repo), "config", "user.email", "t@example.invalid"],
+                       check=True)
+        subprocess.run(["git", "-C", str(self.git_repo), "config", "user.name", "t"], check=True)
+        (self.git_repo / "README").write_text("ok\n")
+        subprocess.run(["git", "-C", str(self.git_repo), "add", "README"], check=True)
+        subprocess.run(["git", "-C", str(self.git_repo), "commit", "-q", "-m", "init"], check=True)
+        self.commit = subprocess.run(
+            ["git", "-C", str(self.git_repo), "rev-parse", "HEAD"],
+            check=True, text=True, capture_output=True,
+        ).stdout.strip()
+        self._install_fake_slurm()
+
+    def _install_fake_slurm(self):
+        # Fake sbatch parses its own argv (--chdir, cell, vendor, --job-name) and writes a real
+        # v2 run directory for colmat-kernels-ql-polar using the helper in this test module.
+        sbatch = self.bin / "sbatch"
+        sbatch.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            sys.path.insert(0, {str(ROOT / "tests")!r})
+            import test_submit_evo2_new_suite as helpers
+
+            args = sys.argv[1:]
+            state_dir = pathlib.Path(os.environ["TEST_SLURM_STATE"])
+            log = state_dir / "sbatch_calls.jsonl"
+            with log.open("a") as fh:
+                fh.write(json.dumps(args) + "\\n")
+            if "--test-only" in args:
+                sys.exit(0)
+            counter = state_dir / "job_id"
+            job_id = int(counter.read_text()) + 1 if counter.exists() else 100
+            counter.write_text(str(job_id))
+            chdir = next(a.split("=", 1)[1] for a in args if a.startswith("--chdir="))
+            job_name = next(a.split("=", 1)[1] for a in args if a.startswith("--job-name="))
+            script_idx = next(i for i, a in enumerate(args) if a.endswith("run.sbatch"))
+            cell = args[script_idx + 1]
+            vendor = args[script_idx + 2]
+            suite_map = {{"small": "colmat-kernels", "large": "colmat-kernels-large",
+                          "ql-polar": "colmat-kernels-ql-polar"}}
+            if "-smoke-" in job_name:
+                run_dir = (
+                    pathlib.Path(chdir)
+                    / "data" / "results" / "evo2-zen5-16c-smt-off"
+                    / suite_map[cell] / f"20261223T000000Z-smoke-j{{job_id}}"
+                )
+                helpers.write_ql_polar_smoke_run(
+                    run_dir,
+                    pathlib.Path(os.environ["TEST_GIT_REPO"]),
+                    os.environ["TEST_GIT_COMMIT"],
+                    vendor=vendor,
+                    bad_row=os.environ.get("TEST_BAD_SMOKE_ROW") == "1",
+                )
+            print(job_id)
+        """))
+        sbatch.chmod(0o755)
+
+        scontrol = self.bin / "scontrol"
+        scontrol.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import os, sys
+            mode = os.environ.get("TEST_SCONTROL_MODE", "completed")
+            job_id = sys.argv[-1]
+            if mode == "purged":
+                print("slurm_load_jobs error: Invalid job id specified", file=sys.stderr)
+                sys.exit(1)
+            print(f"JobId={{job_id}} JobName=smoke JobState=COMPLETED Reason=None ExitCode=0:0")
+        """))
+        scontrol.chmod(0o755)
+
+    def _run(self, *extra, scontrol_mode="completed", bad_smoke_row=False):
+        env_patch = {
+            "HOME": str(self.tmp),
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "TEST_SLURM_STATE": str(self.state_dir),
+            "TEST_GIT_REPO": str(self.git_repo),
+            "TEST_GIT_COMMIT": self.commit,
+            "TEST_SCONTROL_MODE": scontrol_mode,
+            "TEST_BAD_SMOKE_ROW": "1" if bad_smoke_row else "0",
+        }
+        argv = ["--cell", "ql-polar", "--vendor", "mkl", "--walltime", "12:00:00",
+                "--dry-run-receipt", str(self.receipt), "--poll-seconds", "0", *extra]
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with mock.patch.dict(os.environ, env_patch, clear=False), \
+                mock.patch.object(M.core, "check_pins", return_value=[self.commit]), \
+                mock.patch.object(M.core, "check_one_pin", return_value=self.commit), \
+                mock.patch.object(M.core, "check_toolkit_import",
+                                  return_value=(sys.executable, "allocated")), \
+                contextlib.redirect_stdout(stdout_buf), \
+                contextlib.redirect_stderr(stderr_buf):
+            code = M.main(argv)
+        return code, stdout_buf.getvalue(), stderr_buf.getvalue()
+
+    def _sbatch_calls(self):
+        log = self.state_dir / "sbatch_calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+    def test_real_preflight_core_recording_path_for_new_suite(self):
+        records = (self.checkout / "data" / "results" / "evo2-zen5-16c-smt-off"
+                   / "colmat-kernels-ql-polar")
+        # Suite has no prior record directory at all before smoke runs.
+        self.assertFalse(records.exists())
+        self.assertEqual(M.core.list_run_yamls(records), set())
+
+        code, out, err = self._run("--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("dry_run suite=colmat-kernels-ql-polar vendor=mkl walltime=12:00:00", out)
+        # Only --test-only invocations during dry run.
+        self.assertTrue(all("--test-only" in c for c in self._sbatch_calls()))
+
+        code, out, err = self._run()
+        self.assertEqual(code, 0, err)
+        self.assertIn("smoke_job_id=100 vendor=mkl", out)
+        self.assertIn("production_job_id=101 vendor=mkl", out)
+        # Real list_run_yamls sees the new smoke run written under the computed records dir.
+        yamls = M.core.list_run_yamls(records)
+        self.assertEqual(len(yamls), 1)
+        real_submissions = [c for c in self._sbatch_calls() if "--test-only" not in c]
+        self.assertEqual(len(real_submissions), 2)
+        self.assertIn("--job-name=colmat-evo2-smoke-ql-polar-mkl", real_submissions[0])
+        self.assertIn("--job-name=colmat-evo2-ql-polar-mkl", real_submissions[1])
+
+    def test_real_validator_rejects_bad_smoke_record_and_blocks_production(self):
+        code, _, err = self._run("--dry-run")
+        self.assertEqual(code, 0, err)
+        code, out, err = self._run(bad_smoke_row=True)
+        self.assertEqual(code, M.core.EXIT_VALIDATOR, err)
+        self.assertIn("failed the validator", err)
+        self.assertNotIn("production_job_id=", out)
+        real_submissions = [c for c in self._sbatch_calls() if "--test-only" not in c]
+        self.assertEqual(len(real_submissions), 1)
+        self.assertIn("--job-name=colmat-evo2-smoke-ql-polar-mkl", real_submissions[0])
+
+    def test_real_recording_path_accepts_purged_completed_smoke(self):
+        code, _, err = self._run("--dry-run")
+        self.assertEqual(code, 0, err)
+        code, out, err = self._run(scontrol_mode="purged")
+        self.assertEqual(code, 0, err)
+        self.assertIn("purged from scontrol", err)
+        self.assertIn("smoke_job_id=100 vendor=mkl", out)
+        self.assertIn("production_job_id=101 vendor=mkl", out)
 
 
 if __name__ == "__main__":
