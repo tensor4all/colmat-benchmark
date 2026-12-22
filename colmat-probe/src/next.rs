@@ -21,6 +21,31 @@ pub const NEXT_REV: &str = env!("COLMAT_PROBE_NEXT_REV");
 /// t4a-private-gemm-x86 revision the B1 producer is locked to.
 pub const B1_REV: &str = env!("COLMAT_PROBE_B1_REV");
 
+/// The producer lock files this executable was compiled with: `NEXT_REV` and `B1_REV`, which the
+/// records carry, were read from them.
+const LOCKS: [(&str, &str); 2] = [
+    ("next-probes/Cargo.lock", include_str!("../../next-probes/Cargo.lock")),
+    ("b1-probe/Cargo.lock", include_str!("../../b1-probe/Cargo.lock")),
+];
+
+/// Refuse a checkout whose producer lock files are not the compiled-in ones: `cargo build
+/// --locked` would build the revisions of the checkout and the records would name the old ones.
+fn verify_locks(root: &Path) -> Result<(), String> {
+    for (name, compiled) in LOCKS {
+        let path = root.join(name);
+        let found = std::fs::read_to_string(&path).map_err(|e| format!("read {name}: {e}"))?;
+        if found != compiled {
+            return Err(format!(
+                "{name} differs from the one this colmat-probe was compiled with \
+                 (colmat-next-rs {NEXT_REV}, t4a-private-gemm-x86 {B1_REV}), so the records \
+                 would name the wrong revision; rebuild colmat-probe from this checkout \
+                 (cargo build --release --locked -p colmat-probe)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The built producer executables, and where they read their cell files.
 #[derive(Clone, Debug)]
 pub struct Producers {
@@ -37,6 +62,11 @@ impl Producers {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .ok_or("colmat-probe has no parent directory")?;
+        Producers::build_from(root, work, sha256_file)
+    }
+
+    fn build_from(root: &Path, work: &Path, sha256_file: impl Fn(&Path) -> String) -> Result<Producers, String> {
+        verify_locks(root)?;
         let mut plan: Vec<(&str, &str, Vec<&'static str>)> = vec![
             ("next-probes", "", vec!["probe_f2", "probe_v"]),
             ("next-probes", "tuning", vec!["probe_k2", "probe_s2"]),
@@ -604,4 +634,28 @@ pub fn driver_next_record(
     rec.insert("raw_samples_ns".into(), json!(samples));
     add_frequency(&mut rec, measured, raw, peaks);
     Value::Object(rec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_file_that_left_the_compiled_pins_is_refused_before_any_build() {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        verify_locks(checkout).unwrap();
+        for (changed, revision) in [(LOCKS[0].0, NEXT_REV), (LOCKS[1].0, B1_REV)] {
+            let root = std::env::temp_dir().join(format!("colmat-probe-locks-{}-{revision}", std::process::id()));
+            for (name, compiled) in LOCKS {
+                let path = root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let text = if name == changed { compiled.replace(revision, &"f".repeat(40)) } else { compiled.to_owned() };
+                std::fs::write(path, text).unwrap();
+            }
+            // The copy has no manifest, so reaching cargo would fail with another message.
+            let err = Producers::build_from(&root, &root.join("work"), |_| String::new()).unwrap_err();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(err.contains(changed) && err.contains("rebuild colmat-probe"), "{err}");
+        }
+    }
 }
