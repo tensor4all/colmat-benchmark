@@ -914,11 +914,15 @@ def summarize_cells(
 
     if out_md is not None:
         out_md.parent.mkdir(parents=True, exist_ok=True)
-        profile_cpus, profile_obs = p100_measure.load_profile_thread_rows(DEFAULT_PROFILE, root=harness)
+        recorded_splits = {
+            (int(row["threads"]), row.get("cpus_measured") or "not recorded",
+             row.get("cpus_observer") or "not recorded")
+            for row in all_rows
+        }
         split_desc = "; ".join(
-            f"`{t}T`: measured `{profile_cpus[t]}` / observer `{profile_obs[t]}`"
-            for t in (1, 4, 8)
-        )
+            f"`{t}T`: measured `{measured}` / observer `{observer}`"
+            for t, measured, observer in sorted(recorded_splits)
+        ) or "not recorded"
         lines = [
             f"# `svd-thin-271` Acceptance Measurement (`colmat-rs#372` / `#271`)",
             "",

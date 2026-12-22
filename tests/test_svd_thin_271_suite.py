@@ -128,7 +128,7 @@ class SvdThin271SuiteTest(unittest.TestCase):
                 "suite": "svd-thin-271", "block": "A", "cell_id": "A-f64-n32-1t",
                 "slurm_job_id": "999", "host": "EVO-X2", "profile": "evo2-zen5-16c-smt-off",
                 "nproc": "16", "governor": "performance", "boost": "0",
-                "scaling_max_freq_khz": "3000000", "cpus_measured": "0", "cpus_observer": "8-15",
+                "scaling_max_freq_khz": "3000000", "cpus_measured": "8", "cpus_observer": "0-7",
                 "colmat_sha": svd_thin_271.TARGET_COLMAT_SHA, "upstream_faer_sha": "0" * 40,
                 "harness_sha": "1" * 40, "family": "svd_thin", "dtype": "f64", "order": "f",
                 "m": "32", "n": "32", "threads": "1", "aa_repeat": "1", "prime_ms": "250",
@@ -147,7 +147,7 @@ class SvdThin271SuiteTest(unittest.TestCase):
             self.assertEqual(res["guard_fails"], [])
             self.assertEqual(res["rows"][0]["verdict"], "PASS")
             self.assertIn(
-                "(`1T`: measured `0` / observer `8-15`; `4T`: measured `0-3` / observer `8-15`; `8T`: measured `0-7` / observer `8-15`)",
+                "(`1T`: measured `8` / observer `0-7`)",
                 out_md.read_text(),
             )
 

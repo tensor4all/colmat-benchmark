@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -228,6 +229,13 @@ def make_fake_checkout(
         "    rel, val = mutate.split('=', 1)\n"
         "    target = pathlib.Path(os.environ['EVO2_HOST_ROOT']) / rel\n"
         "    target.write_text(val + '\\n')\n"
+        "stage = pathlib.Path(os.environ['EVO2_STAGE_DATA_DIR'])\n"
+        "run = stage / sys.argv[1] / sys.argv[2] / 'test-run'\n"
+        "run.mkdir(parents=True)\n"
+        "(run / 'run.yaml').touch()\n"
+        "(run / 'report.md').touch()\n"
+        "if not os.environ.get('TEST_UNVALIDATED'):\n"
+        "    (run / '.evo2-validated').touch()\n"
         f"sys.exit({record_rc})\n"
     )
     return checkout
@@ -1656,6 +1664,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "if failed_cells:\n"
             "    manifest['failed_cells'] = failed_cells\n"
             "(run_dir / 'run.yaml').write_text(yaml.safe_dump(manifest, sort_keys=False))\n"
+            "(run_dir / '.evo2-validated').touch()\n"
             "(run_dir / 'report.md').write_text('# stub report\\n')\n"
             "mutate = os.environ.get('TEST_MUTATE_DURING_RECORD', '')\n"
             "if mutate:\n"
@@ -1907,7 +1916,12 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 pass
         self.assertIn("must be outside results tree", str(cm.exception))
 
-        with shim._stage_data_dir(stage_dir, ROOT) as staged_root:
+        def fake_module(module, args, **kwargs):
+            self.assertEqual(module, "validate_run")
+            return mock.Mock(returncode=int(Path(args[0]).parent.name == "unvalidated-run"))
+
+        with mock.patch.object(descriptor, "run_module", side_effect=fake_module), \
+                shim._stage_data_dir(stage_dir, ROOT) as staged_root:
             d = descriptor.set_root(ROOT)
             self.assertEqual(d.data_dir, staged_root)
             self.assertEqual(toolkit_rr.recorder_output_paths(d), ["data/results", "result"])
@@ -1917,6 +1931,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             unvalidated_dir = staged_root / "unvalidated-run"
             unvalidated_dir.mkdir(parents=True)
             (unvalidated_dir / "run.yaml").write_text("schema_version: 1\n")
+            for run_dir in (validated_dir, unvalidated_dir):
+                descriptor.run_module("validate_run", [str(run_dir / "run.yaml")], root=ROOT)
             deferred_report = toolkit_rr.subprocess.run(
                 [sys.executable, "-m", "campaign_toolkit.report_run", "--run-dir", str(validated_dir)],
                 check=True,
@@ -1925,11 +1941,9 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             deferred_pub = descriptor.run_module("publish_report", [str(validated_dir)], root=ROOT)
             self.assertEqual(deferred_pub.returncode, 0)
 
-        self.assertTrue((stage_dir / "validated-run" / "run.yaml").exists())
-        self.assertFalse(
-            (stage_dir / "unvalidated-run" / "run.yaml").exists(),
-            "unvalidated run.yaml (never reaching report_run) must be removed on exit",
-        )
+        self.assertTrue((stage_dir / "validated-run" / ".evo2-validated").exists())
+        self.assertTrue((stage_dir / "unvalidated-run" / "run.yaml").exists())
+        self.assertFalse((stage_dir / "unvalidated-run" / ".evo2-validated").exists())
         self.assertEqual(descriptor.set_root(ROOT).data_dir, (ROOT / "data" / "results").resolve())
 
 

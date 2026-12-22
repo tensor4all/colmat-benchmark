@@ -877,11 +877,11 @@ evo2_run_job() {
         export PINNED_WAIT=${PINNED_WAIT:-30}
     fi
 
+    # Check placement before host load can mask a binding mismatch as an idle refusal.
+    evo2_check_row_cpu_binding "$host_root" "pre-build" "$checkout" "$profile" "$EVO2_SUITE" "$python_bin" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"}
+
     # 2. Idle gate against allocated CPUs (busy -> exit 75 before wasting build time).
     evo2_idle_gate "$checkout" "$allocated_cpus" "$python_bin"
-
-    # Fail fast before building if any declared row's bound CPU set does not match its declaration.
-    evo2_check_row_cpu_binding "$host_root" "pre-build" "$checkout" "$profile" "$EVO2_SUITE" "$python_bin" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"}
 
     # 3. Per-job evidence directory (#192 allocated-chain evidence).
     local default_evidence_root="${EVO2_EVIDENCE_ROOT:-$checkout/failed-evidence}"
@@ -1037,15 +1037,16 @@ evo2_run_job() {
             [[ -n "$rdir" ]] || continue
             rname=$(basename "$rdir")
             [[ "$rname" != .* ]] || continue
-            if [[ -f "$rdir/run.yaml" ]]; then
+            if [[ -f "$rdir/run.yaml" && -f "$rdir/.evo2-validated" ]]; then
                 has_completed_run=1
                 break
             fi
         done < <(find "$stage_suite_dir" -mindepth 1 -maxdepth 1 -type d | sort)
     fi
 
-    if [[ $rc -ne 0 && ( $rc -ne 1 || $has_completed_run -eq 0 ) ]]; then
+    if [[ $has_completed_run -eq 0 || ( $rc -ne 0 && $rc -ne 1 ) ]]; then
         rm -rf "$stage_root"
+        [[ $rc -ne 0 ]] || evo2_die "recorder exited 0 without a validated staged run; nothing promoted"
         echo "evo2 output staged: discarded on record_run refusal/abort (rc=$rc); nothing promoted to results tree" >&2
         exit "$rc"
     fi
@@ -1057,9 +1058,8 @@ evo2_run_job() {
             [[ -n "$rdir" ]] || continue
             rname=$(basename "$rdir")
             [[ "$rname" != .* ]] || continue
-            if [[ $rc -ne 0 && ! -f "$rdir/run.yaml" ]]; then
-                continue
-            fi
+            [[ -f "$rdir/run.yaml" && -f "$rdir/.evo2-validated" ]] || continue
+            rm "$rdir/.evo2-validated" || evo2_die "cannot remove staging marker from $rdir"
             promoted_dir="$suite_dir/$rname"
             [[ ! -e "$promoted_dir" ]] || { rm -rf "$stage_root"; evo2_die "refusing to overwrite existing results directory $promoted_dir"; }
             tmp_dest="$suite_dir/.promoting-${SLURM_JOB_ID}-${rname}"
