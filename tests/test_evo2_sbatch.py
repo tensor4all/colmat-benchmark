@@ -123,11 +123,12 @@ def make_fake_checkout(
     for src in (COMMON_SH, RUN_SBATCH, PERF_SBATCH):
         shutil.copy2(src, evo2_dst / src.name)
 
-    # The wrapper reads the job's placement from the profile declaration (the toolkit descriptor
-    # resolves bare names against the toolkit package), so the checkout needs the campaign's own
-    # descriptor files.
+    # The wrapper reads the job's placement and declared CPU sets from the profile/suite
+    # declarations (the toolkit descriptor resolves bare names against the toolkit package),
+    # so the checkout needs the campaign's own descriptor and suite files.
     for name in ("profiles.yaml", "campaign.yaml"):
         shutil.copy2(ROOT / "benchmarks" / name, checkout / "benchmarks" / name)
+    shutil.copytree(ROOT / "benchmarks" / "suites", checkout / "benchmarks" / "suites", dirs_exist_ok=True)
     if placement is not None:
         # Rewrite the inline `evo2-zen5-16c-smt-off` declaration (the first `placement:` in the file)
         # to a different value, or drop it so the descriptor-default (`allocated`) applies.
@@ -250,6 +251,54 @@ def make_fake_bin(
         "exit 99\n"
     )
     taskset.chmod(0o755)
+
+    # Stub `srun` simulating Slurm's default lowest-free-CPU binding (`--cpus-per-task=N` -> 0..N-1)
+    # unless TEST_SRUN_ALLOWED overrides it (either a plain list or `N:list;...` per thread count).
+    srun = bindir / "srun"
+    srun.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, subprocess, sys, tempfile\n"
+        "argv = sys.argv[1:]\n"
+        "cpus = None\n"
+        "i = 0\n"
+        "while i < len(argv) and argv[i].startswith('-'):\n"
+        "    tok = argv[i]\n"
+        "    if tok.startswith('--cpus-per-task='):\n"
+        "        cpus = int(tok.split('=', 1)[1])\n"
+        "    elif tok == '--cpus-per-task' and i + 1 < len(argv):\n"
+        "        cpus = int(argv[i + 1])\n"
+        "        i += 1\n"
+        "    i += 1\n"
+        "cmd = argv[i:]\n"
+        "state = os.environ.get('TEST_STATE_DIR')\n"
+        "if state:\n"
+        "    with (pathlib.Path(state) / 'srun_calls.jsonl').open('a') as f:\n"
+        "        f.write(json.dumps({'argv': argv, 'cpus': cpus}) + '\\n')\n"
+        "if os.environ.get('TEST_SRUN_FAIL') == '1':\n"
+        "    print('srun: error: simulated step failure', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "override = os.environ.get('TEST_SRUN_ALLOWED', '')\n"
+        "bound = None\n"
+        "if override:\n"
+        "    if ':' in override:\n"
+        "        mapping = dict(part.split(':', 1) for part in override.split(';') if ':' in part)\n"
+        "        bound = mapping.get(str(cpus))\n"
+        "    else:\n"
+        "        bound = override\n"
+        "if bound is None:\n"
+        "    bound = '0' if cpus == 1 else f'0-{cpus - 1}'\n"
+        "if cmd and cmd[-1].endswith('/proc/self/status'):\n"
+        "    with tempfile.NamedTemporaryFile('w', delete=False) as tf:\n"
+        "        tf.write(f'Name:\\tbash\\nCpus_allowed_list:\\t{bound}\\n')\n"
+        "        status_tmp = tf.name\n"
+        "    try:\n"
+        "        rc = subprocess.call([*cmd[:-1], status_tmp])\n"
+        "    finally:\n"
+        "        os.unlink(status_tmp)\n"
+        "    sys.exit(rc)\n"
+        "sys.exit(subprocess.call(cmd))\n"
+    )
+    srun.chmod(0o755)
 
     if scontrol_timelimit is not None or scontrol_rc:
         # `scontrol show job -o <jobid>` prints one line of Key=Value pairs; only TimeLimit is read.
@@ -1339,6 +1388,183 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                     bool(toolkit_disabled),
                     f"{label}: bash={bash_disabled} toolkit={toolkit_disabled} stderr={res.stderr}",
                 )
+
+    # ---- Pre-measure CPU affinity and binding verification ----
+
+    def test_pre_measure_cpu_binding_aborts_on_1t_declared_8_vs_bound_0(self):
+        # Exact job 1014 regression: 1T declared `8` while Slurm `srun -c 1 --exact` bound `0`.
+        with tempfile.TemporaryDirectory(prefix="evo2-job1014-test-") as tmp:
+            root = Path(tmp)
+            host_root = make_synthetic_host(root / "host")
+            state = root / "state"
+            state.mkdir()
+            checkout = make_fake_checkout(root / "work" / "small-openblas", state)
+            suite = checkout / "benchmarks" / "suites" / "colmat-kernels.yaml"
+            suite.write_text(
+                suite.read_text().replace(
+                    'evo2-zen5-16c-smt-off: ["0", "0-3", "0-7", "0-15"]',
+                    'evo2-zen5-16c-smt-off: ["8", "0-3", "0-7", "0-15"]',
+                    1,
+                )
+            )
+            bindir = make_fake_bin(root / "bin")
+            clean_prefixes = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(clean_prefixes)}
+            env.update(
+                {
+                    "PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "HOME": str(root / "home"),
+                    "PYTHONUSERBASE": site.getuserbase(),
+                    "EVO2_HOST_ROOT": str(host_root),
+                    "EVO2_SCRIPTS_DIR": str(checkout / "scripts" / "evo2"),
+                    "EVO2_WORK_ROOT": str(root / "work"),
+                    "EVO2_PYTHON": sys.executable,
+                    "EVO2_DISABLE_SQUEUE": "1",
+                    "PINNED_IDLE_SECONDS": "0",
+                    "PINNED_RETRIES": "1",
+                    "PINNED_WAIT": "0",
+                    "TEST_STATE_DIR": str(state),
+                    "SLURM_JOB_ID": "1014",
+                    "SLURM_JOB_PARTITION": "bench",
+                    "SLURM_CPUS_PER_TASK": "16",
+                }
+            )
+            res = subprocess.run(
+                ["bash", str(RUN_SBATCH), "small", "openblas"],
+                cwd=checkout,
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertIn("pre-measure CPU affinity mismatch", res.stderr)
+            self.assertIn("declared '8' (1 CPUs) but bound Cpus_allowed_list is '0' (1 CPUs)", res.stderr)
+            self.assertFalse((state / "build.json").exists())
+            self.assertFalse((state / "record.json").exists())
+
+    def test_pre_measure_cpu_binding_aborts_on_8t_bound_to_single_cpu(self):
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "openblas"],
+            cell_key="small-openblas",
+            env_overrides={"TEST_SRUN_ALLOWED": "8:0", "SLURM_CPUS_PER_TASK": "16"},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("pre-measure CPU affinity mismatch", res.stderr)
+        self.assertIn("8T, placement=allocated", res.stderr)
+        self.assertIn("declared '0-7' (8 CPUs) but bound Cpus_allowed_list is '0' (1 CPUs)", res.stderr)
+        self.assertFalse((state / "record.json").exists())
+
+    def test_pre_measure_cpu_binding_catches_drift_right_before_record_run(self):
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "openblas"],
+            cell_key="small-openblas",
+            env_overrides={
+                "SLURM_CPUS_PER_TASK": "16",
+                "TEST_MUTATE_DURING_BUILD": "proc/self/status=Name:\tbash\nCpus_allowed_list:\t0\n",
+            },
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("CPU affinity mismatch (pre-record): SLURM_CPUS_PER_TASK=16", res.stderr)
+        self.assertTrue((state / "build.json").exists())
+        self.assertFalse((state / "record.json").exists())
+
+    def test_pre_measure_cpu_binding_aborts_when_slurm_cpus_per_task_disagrees(self):
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "openblas"],
+            cell_key="small-openblas",
+            host_kw={"allowed_cpus": "0"},
+            env_overrides={"SLURM_CPUS_PER_TASK": "8"},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn(
+            "CPU affinity mismatch (pre): SLURM_CPUS_PER_TASK=8 but /proc/self/status Cpus_allowed_list is '0' (1 CPUs)",
+            res.stderr,
+        )
+        self.assertFalse((state / "build.json").exists())
+        self.assertFalse((state / "record.json").exists())
+
+    def test_pre_measure_cpu_binding_never_silently_passes_on_srun_failure(self):
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "openblas"],
+            cell_key="small-openblas",
+            env_overrides={"TEST_SRUN_FAIL": "1"},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("srun --ntasks=1 --cpus-per-task=1 --exact failed", res.stderr)
+        self.assertFalse((state / "record.json").exists())
+
+    def test_pre_measure_cpu_binding_checks_declared_placement_subset(self):
+        res, state, _ = self._run_sbatch(
+            RUN_SBATCH,
+            ["small", "openblas"],
+            cell_key="small-openblas",
+            placement="declared",
+            host_kw={"allowed_cpus": "0-3"},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("pre-measure CPU affinity mismatch (pre-build, 8T, placement=declared)", res.stderr)
+        self.assertIn("outside Cpus_allowed_list '0-3'", res.stderr)
+        self.assertFalse((state / "record.json").exists())
+
+    def test_pre_measure_cpu_binding_honors_threads_filter_and_logs_verified_rows(self):
+        res, state, _ = self._run_sbatch(
+            PERF_SBATCH,
+            ["small", "openblas", "--", "--no-publish", "--threads", "1,8"],
+            cell_key="small-openblas",
+            env_overrides={"SLURM_CPUS_PER_TASK": "16"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "evo2 cpu binding check (pre-record): ok placement=allocated batch=0-15 rows=1T:0 8T:0-7",
+            res.stdout,
+        )
+        self.assertTrue((state / "record.json").exists())
+
+    def test_missing_or_unreadable_cpus_allowed_list_emits_single_error_and_skips_build_and_record(self):
+        cases = [
+            ("missing-status-file", "missing", "cannot read {status} to determine allocated CPUs (Cpus_allowed_list)"),
+            ("absent-field", "absent", "Cpus_allowed_list not found in {status}"),
+        ]
+        if os.geteuid() != 0:
+            cases.append(
+                ("unreadable-status-file", "unreadable", "cannot read {status} to determine allocated CPUs (Cpus_allowed_list)")
+            )
+
+        for label, mode, expected_tmpl in cases:
+            with self.subTest(case=label):
+                tmp = tempfile.TemporaryDirectory(prefix=f"evo2-cpus-{label}-")
+                self.addCleanup(tmp.cleanup)
+                host_root = make_synthetic_host(Path(tmp.name) / "host", allowed_cpus=None)
+                status_file = host_root / "proc" / "self" / "status"
+                if mode == "absent":
+                    status_file.write_text("Name:\tbash\nPid:\t1234\n")
+                elif mode == "unreadable":
+                    status_file.write_text("Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t0-15\n")
+                    status_file.chmod(0o000)
+                    self.addCleanup(lambda p=status_file: p.chmod(0o600) if p.exists() else None)
+
+                res, state, _ = self._run_sbatch(
+                    RUN_SBATCH,
+                    ["small", "openblas"],
+                    cell_key="small-openblas",
+                    env_overrides={
+                        "EVO2_HOST_ROOT": str(host_root),
+                        "SLURM_CPUS_PER_TASK": "16",
+                    },
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                error_lines = [line for line in res.stderr.splitlines() if line.startswith("ERROR")]
+                self.assertEqual(
+                    error_lines,
+                    [f"ERROR: {expected_tmpl.format(status=status_file)}"],
+                    f"{label}: stderr={res.stderr!r}",
+                )
+                self.assertFalse((state / "build.json").exists())
+                self.assertFalse((state / "record.json").exists())
 
 
 if __name__ == "__main__":

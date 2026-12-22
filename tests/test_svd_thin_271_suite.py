@@ -141,10 +141,15 @@ class SvdThin271SuiteTest(unittest.TestCase):
                 w.writeheader()
                 w.writerow({**row_base, "backend": "colmat", "time_ms": "0.095"})
                 w.writerow({**row_base, "backend": "lapack-openblas", "time_ms": "0.115"})
-            res = svd_thin_271.summarize_cells(cells_dir, ROOT)
+            out_md = pathlib.Path(td) / "README.md"
+            res = svd_thin_271.summarize_cells(cells_dir, ROOT, out_md=out_md)
             self.assertEqual(res["recorded"], 1)
             self.assertEqual(res["guard_fails"], [])
             self.assertEqual(res["rows"][0]["verdict"], "PASS")
+            self.assertIn(
+                "(`1T`: measured `8` / observer `0-7`)",
+                out_md.read_text(),
+            )
 
     def test_committed_svd_thin_271_records_validate_fail_closed(self):
         cells_dir = ROOT / "docs/svd-thin-271/cells"
