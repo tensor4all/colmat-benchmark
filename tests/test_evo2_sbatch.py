@@ -15,6 +15,8 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 EVO2_DIR = ROOT / "scripts" / "evo2"
 RUN_SBATCH = EVO2_DIR / "run.sbatch"
@@ -685,7 +687,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 2, res.stderr)
                 self.assertIn(expected_msg, res.stderr)
-                self.assertIn("discard any run directory", res.stderr)
+                self.assertIn("staged output automatically discarded without promotion", res.stderr)
                 self.assertTrue((state / "record.json").exists(), "post-check runs after record_run.py")
 
     def test_pre_record_power_drift_during_build_stops_before_record_run(self):
@@ -1572,6 +1574,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         step2_bound: str,
         with_output_root: bool,
         mutate_during_record: str = "",
+        step2_status_missing: bool = False,
+        pass_no_publish: bool = True,
     ) -> tuple[subprocess.CompletedProcess, Path, Path, Path | None]:
         """Run RUN_SBATCH end-to-end with real pinned.sh across two measurement steps (1T then 4T)."""
         tmp = tempfile.TemporaryDirectory(prefix="evo2-stage-promote-")
@@ -1584,13 +1588,21 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         checkout = make_fake_checkout(root / "work" / "small-openblas", state_dir)
         shutil.copy2(ROOT / "benchmarks" / "scripts" / "pinned.sh", checkout / "benchmarks" / "scripts" / "pinned.sh")
         (checkout / "benchmarks" / "scripts" / "pinned.sh").chmod(0o755)
+        (checkout / "scripts" / "publish_report.py").write_text(
+            "import json, os, pathlib, sys\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "(state / 'publish_report.json').write_text(json.dumps({'argv': sys.argv[1:]}))\n"
+        )
 
         output_root = (root / "out") if with_output_root else None
         run_name = "20261222T143000Z-step-test"
 
-        # Two-step recorder invoking the real benchmarks/scripts/pinned.sh for 1T ("0") then 4T ("0-3").
+        # Two-step recorder invoking the real benchmarks/scripts/pinned.sh for 1T ("0") then 4T ("0-3"),
+        # mirroring campaign_toolkit.record_run @ ec01be2a + scripts/record_run.py (#163):
+        # rc 74/75 aborts the run without writing run.yaml; other non-zero (rc 76) records a failed cell
+        # and keeps the run (returning 1 after writing run.yaml, without publishing).
         (checkout / "scripts" / "record_run.py").write_text(
-            "import json, os, pathlib, subprocess, sys\n"
+            "import json, os, pathlib, re, subprocess, sys, yaml\n"
             "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
             "checkout = pathlib.Path.cwd().resolve()\n"
             "stage_root = pathlib.Path(os.environ['EVO2_STAGE_DATA_DIR']).resolve()\n"
@@ -1603,6 +1615,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "if out_root_env:\n"
             "    results_roots.append(pathlib.Path(out_root_env) / os.environ['SLURM_JOB_ID'] / 'data' / 'results')\n"
             "steps = []\n"
+            "result_files = []\n"
+            "failed_cells = []\n"
             "for idx, (cpus, fname) in enumerate([('0', 'run0-gemm-1t.csv'), ('0-3', 'run0-gemm-4t.csv')], 1):\n"
             "    csv_path = run_dir / fname\n"
             "    env = dict(os.environ, PINNED_CSV=str(csv_path), PINNED_RETRIES='1', PINNED_WAIT='0', PINNED_IDLE_SECONDS='0')\n"
@@ -1628,19 +1642,34 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "        print(r.stderr, file=sys.stderr, end='')\n"
             "        sys.exit(f'ERROR: run refused (exit {r.returncode}) on step {idx}')\n"
             "    if r.returncode != 0:\n"
-            "        (state / 'steps.json').write_text(json.dumps({'stage_root': str(stage_root), 'steps': steps}))\n"
-            "        sys.exit(r.returncode)\n"
+            "        print(r.stderr, file=sys.stderr, end='')\n"
+            "        m = re.findall(r'cell failed: status=(\\d+) .*?archive=(.+)$', r.stderr or '', re.M)\n"
+            "        status = int(m[-1][0]) if m else r.returncode\n"
+            "        archive = pathlib.Path(m[-1][1].strip()).name if m else f'{fname}.failed'\n"
+            "        failed_cells.append({'cell': fname[:-4], 'status': status, 'kind': 'exit', 'archive': archive})\n"
+            "        continue\n"
+            "    result_files.append(fname)\n"
             "(state / 'steps.json').write_text(json.dumps({'stage_root': str(stage_root), 'steps': steps}))\n"
+            "if failed_cells and not result_files:\n"
+            "    sys.exit('ERROR: all timing cells failed')\n"
+            "manifest = {'result_files': result_files}\n"
+            "if failed_cells:\n"
+            "    manifest['failed_cells'] = failed_cells\n"
+            "(run_dir / 'run.yaml').write_text(yaml.safe_dump(manifest, sort_keys=False))\n"
+            "(run_dir / 'report.md').write_text('# stub report\\n')\n"
             "mutate = os.environ.get('TEST_MUTATE_DURING_RECORD', '')\n"
             "if mutate:\n"
             "    rel, val = mutate.split('=', 1)\n"
             "    (pathlib.Path(os.environ['EVO2_HOST_ROOT']) / rel).write_text(val + '\\n')\n"
+            "if failed_cells:\n"
+            "    print(f'ERROR: {run_dir} recorded {len(failed_cells)} failed timing cell(s); the run is kept and is not published:', file=sys.stderr)\n"
+            "    sys.exit(1)\n"
             "sys.exit(0)\n"
         )
 
         # Fake bin with an srun shim that returns valid bindings for pre-build/pre-record probes
         # and substitutes a synthetic status path into the guard of real pinned.sh measurement steps
-        # (`1T` -> `0`, `4T` -> `step2_bound`).
+        # (`1T` -> `0`, `4T` -> `step2_bound` or a missing path when `step2_status_missing=True`).
         bindir = make_fake_bin(root / "bin")
         (bindir / "srun").write_text(
             f"#!{sys.executable}\n"
@@ -1666,13 +1695,18 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "        sys.exit(subprocess.call([*cmd[:-1], status_tmp]))\n"
             "    finally:\n"
             "        os.unlink(status_tmp)\n"
+            f"step2_missing = {step2_status_missing!r}\n"
+            "line = 'status_file=/proc/self/status\\n'\n"
+            "assert sum(a.count(line) for a in cmd) == 1, 'guard status_file line not found'\n"
+            "if cpus != 1 and step2_missing:\n"
+            "    missing = '/nonexistent/evo2-test-missing-proc-status'\n"
+            "    cmd = [a.replace(line, f'status_file={shlex.quote(missing)}\\n') for a in cmd]\n"
+            "    sys.exit(subprocess.call(cmd))\n"
             f"step_bound = '0' if cpus == 1 else {step2_bound!r}\n"
             "with tempfile.NamedTemporaryFile('w', delete=False) as tf:\n"
             "    tf.write(f'Name:\\tbash\\nCpus_allowed_list:\\t{step_bound}\\n')\n"
             "    step_status = tf.name\n"
             "try:\n"
-            "    line = 'status_file=/proc/self/status\\n'\n"
-            "    assert sum(a.count(line) for a in cmd) == 1, 'guard status_file line not found'\n"
             "    cmd = [a.replace(line, f'status_file={shlex.quote(step_status)}\\n') for a in cmd]\n"
             "    sys.exit(subprocess.call(cmd))\n"
             "finally:\n"
@@ -1700,8 +1734,9 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         if mutate_during_record:
             env["TEST_MUTATE_DURING_RECORD"] = mutate_during_record
 
+        extra = ["--no-publish", "--threads", "1,4"] if pass_no_publish else ["--threads", "1,4"]
         res = subprocess.run(
-            ["bash", str(RUN_SBATCH), "small", "openblas", "--", "--no-publish", "--threads", "1,4"],
+            ["bash", str(RUN_SBATCH), "small", "openblas", "--", *extra],
             env=env,
             cwd=str(checkout),
             text=True,
@@ -1710,19 +1745,30 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         )
         return res, state_dir, checkout, output_root
 
-    def test_partial_run_staged_outside_results_not_promoted_when_later_step_fails_affinity(self):
-        for label, with_output_root in (("with-output-root", True), ("without-output-root", False)):
+    def test_later_step_affinity_mismatch_records_failed_cell_and_keeps_run(self):
+        # Consistent with #163: an affinity mismatch on step 2 archives that cell as failed
+        # (pinned.sh exit 76) rather than aborting the run (exit 74), record_run.py writes run.yaml
+        # with failed_cells and exits 1, and common.sh promotes and keeps the run (without
+        # publishing) so step 1's measured CSV and step 2's failure archive are preserved.
+        for label, with_output_root, pass_no_publish in (
+            ("with-output-root", True, True),
+            ("without-output-root", False, True),
+            ("publish-enabled-skipped-on-failed-cells", True, False),
+        ):
             with self.subTest(case=label):
                 res, state, checkout, output_root = self._run_two_step_pinned_sbatch(
                     step2_bound="0",
                     with_output_root=with_output_root,
+                    pass_no_publish=pass_no_publish,
                 )
                 self.assertEqual(res.returncode, 1, res.stderr)
                 self.assertIn(
                     "ERROR: pinned.sh: measurement step CPU affinity mismatch (allocated): declared '0-3'",
                     res.stderr,
                 )
-                self.assertIn("nothing promoted to results tree", res.stderr)
+                self.assertIn("pinned.sh: cell failed: status=77 kind=exit", res.stderr)
+                self.assertIn("the run is kept and is not published", res.stderr)
+                self.assertIn("evo2 output promoted (kept on record_run rc=1; not published):", res.stdout)
 
                 info = json.loads((state / "steps.json").read_text())
                 stage_root = Path(info["stage_root"])
@@ -1736,18 +1782,57 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertEqual(step1["rc"], 0)
                 self.assertTrue(step1["staged_csv_exists"])
                 self.assertEqual(step1["leaked_results_csvs"], [])
-                self.assertEqual(step2["rc"], 74)
+                self.assertEqual(step2["rc"], 76)
                 self.assertFalse(step2["staged_csv_exists"])
                 self.assertEqual(step2["leaked_results_csvs"], [])
 
-                # Neither checkout/data/results nor EVO2_OUTPUT_ROOT/<job>/data/results may hold any CSV.
+                rel_run = Path("evo2-zen5-16c-smt-off/colmat-kernels/20261222T143000Z-step-test")
+                targets = [checkout_results / rel_run]
+                if output_root is not None:
+                    targets.append(output_root / "4242" / "data" / "results" / rel_run)
+                for target_dir in targets:
+                    self.assertEqual(
+                        sorted(p.name for p in target_dir.glob("*.csv")),
+                        ["run0-gemm-1t.csv"],
+                    )
+                    manifest = yaml.safe_load((target_dir / "run.yaml").read_text())
+                    self.assertEqual(manifest["result_files"], ["run0-gemm-1t.csv"])
+                    self.assertEqual(len(manifest["failed_cells"]), 1)
+                    self.assertEqual(manifest["failed_cells"][0]["cell"], "run0-gemm-4t")
+                    self.assertEqual(manifest["failed_cells"][0]["status"], 77)
+                    archives = list(target_dir.glob("run0-gemm-4t.csv.failed.*"))
+                    self.assertEqual(len(archives), 1)
+                self.assertFalse((state / "publish_report.json").exists(), "failed-cell run must not be published")
+                self.assertFalse(stage_root.exists(), f"staging dir {stage_root} was not cleaned up")
+
+    def test_partial_run_staged_outside_results_discarded_on_genuine_run_refusal(self):
+        # Genuine run refusal / protocol failure (e.g. unreadable /proc/self/status -> pinned.sh
+        # exit 74): record_run.py aborts without writing run.yaml, and common.sh discards the
+        # staged directory so zero CSVs reach either results tree.
+        for label, with_output_root in (("with-output-root", True), ("without-output-root", False)):
+            with self.subTest(case=label):
+                res, state, checkout, output_root = self._run_two_step_pinned_sbatch(
+                    step2_bound="0-3",
+                    with_output_root=with_output_root,
+                    step2_status_missing=True,
+                )
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("cannot read /nonexistent/evo2-test-missing-proc-status", res.stderr)
+                self.assertIn("nothing promoted to results tree", res.stderr)
+
+                info = json.loads((state / "steps.json").read_text())
+                stage_root = Path(info["stage_root"])
+                checkout_results = checkout / "data" / "results"
+                self.assertEqual([s["rc"] for s in info["steps"]], [0, 74])
+                self.assertTrue(info["steps"][0]["staged_csv_exists"])
+                self.assertFalse(info["steps"][1]["staged_csv_exists"])
                 self.assertEqual(
                     list(checkout_results.rglob("*.csv")) if checkout_results.exists() else [],
                     [],
                 )
                 if output_root is not None:
                     out_results = output_root / "4242" / "data" / "results"
-                    self.assertFalse(out_results.exists(), f"partial run reached {out_results}")
+                    self.assertFalse(out_results.exists(), f"refused run reached {out_results}")
                     self.assertEqual(list(output_root.rglob("*.csv")), [])
                 self.assertFalse(stage_root.exists(), f"staging dir {stage_root} was not cleaned up")
 
@@ -1786,6 +1871,19 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertEqual(list(output_drift.rglob("*.csv")), [])
         self.assertFalse(Path(json.loads((state_drift / "steps.json").read_text())["stage_root"]).exists())
 
+        # 3. Failed-cell run with post-measurement power drift -> power drift still discards everything (exit 2).
+        res_fc_drift, state_fc_drift, checkout_fc_drift, output_fc_drift = self._run_two_step_pinned_sbatch(
+            step2_bound="0",
+            with_output_root=True,
+            mutate_during_record="sys/devices/system/cpu/cpu2/cpufreq/boost=1",
+        )
+        self.assertEqual(res_fc_drift.returncode, 2, res_fc_drift.stderr)
+        self.assertIn("power check (post)", res_fc_drift.stderr)
+        fc_drift_results = checkout_fc_drift / "data" / "results"
+        self.assertEqual(list(fc_drift_results.rglob("*.csv")) if fc_drift_results.exists() else [], [])
+        self.assertEqual(list(output_fc_drift.rglob("*.csv")), [])
+        self.assertFalse(Path(json.loads((state_fc_drift / "steps.json").read_text())["stage_root"]).exists())
+
     def test_record_run_shim_stage_data_dir_keeps_outputs_outside_results_tree(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         try:
@@ -1808,14 +1906,25 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             d = descriptor.set_root(ROOT)
             self.assertEqual(d.data_dir, staged_root)
             self.assertEqual(toolkit_rr.recorder_output_paths(d), ["data/results", "result"])
+            validated_dir = staged_root / "validated-run"
+            validated_dir.mkdir(parents=True)
+            (validated_dir / "run.yaml").write_text("schema_version: 1\n")
+            unvalidated_dir = staged_root / "unvalidated-run"
+            unvalidated_dir.mkdir(parents=True)
+            (unvalidated_dir / "run.yaml").write_text("schema_version: 1\n")
             deferred_report = toolkit_rr.subprocess.run(
-                [sys.executable, "-m", "campaign_toolkit.report_run", "--run-dir", str(staged_root)],
+                [sys.executable, "-m", "campaign_toolkit.report_run", "--run-dir", str(validated_dir)],
                 check=True,
             )
             self.assertEqual(deferred_report.returncode, 0)
-            deferred_pub = descriptor.run_module("publish_report", [str(staged_root)], root=ROOT)
+            deferred_pub = descriptor.run_module("publish_report", [str(validated_dir)], root=ROOT)
             self.assertEqual(deferred_pub.returncode, 0)
 
+        self.assertTrue((stage_dir / "validated-run" / "run.yaml").exists())
+        self.assertFalse(
+            (stage_dir / "unvalidated-run" / "run.yaml").exists(),
+            "unvalidated run.yaml (never reaching report_run) must be removed on exit",
+        )
         self.assertEqual(descriptor.set_root(ROOT).data_dir, (ROOT / "data" / "results").resolve())
 
 

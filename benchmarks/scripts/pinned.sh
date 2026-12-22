@@ -16,10 +16,11 @@
 # (cache peers / SMT siblings included) and the observer's CPUs from live topology, and
 # runs nothing: it reads neither /proc/stat nor the load, so it works on any host.
 #
-# Exits 75 when no valid run was obtained, and 76 when the command itself failed (#163).
-# With PINNED_BOUNDARY_FD, b1 start/stop/accept/discard markers require an ok ACK;
-# protocol failure, unavailable pinning, or an in-step CPU affinity mismatch/unreadable
-# /proc/self/status exits 74 (before COMMAND executes). No unpinned fallback in b1.
+# Exits 75 when no valid run was obtained, and 76 when the command itself failed or the in-step
+# CPU affinity guard detected a mismatch (#163, before COMMAND executes: archived as a failed cell
+# so earlier measured cells in the run are kept). With PINNED_BOUNDARY_FD, b1 start/stop/accept/
+# discard markers require an ok ACK; protocol failure, unavailable pinning, or an unreadable/
+# malformed /proc/self/status exits 74 (before COMMAND executes). No unpinned fallback in b1.
 #
 # A failed command (#163) is a *failed cell*, not a reason to lose the run: its stdout, its stderr
 # (kept apart, and still echoed on this script's stderr), its exit status, a signal reading of that
@@ -162,8 +163,10 @@ esac
 runner=(${pin[@]+"${pin[@]}"})
 # In-step affinity guard: runs INSIDE the actual launched step (`srun` or `taskset`) immediately
 # before `exec "$@"`, verifying that the step's own `/proc/self/status` Cpus_allowed_list matches
-# the declared CPU set (never trusting a separate probe step). Fails closed with exit 74 without
-# executing COMMAND on any mismatch or unreadable/missing status file.
+# the declared CPU set (never trusting a separate probe step). Unreadable/missing/malformed
+# `/proc/self/status` fails closed with exit 74 (run refusal); an affinity mismatch exits 77
+# without executing COMMAND so pinned.sh archives the cell as failed (exit 76, #163) and keeps
+# earlier measured cells in the run.
 # The status path is fixed: no environment variable may redirect it, or a leftover value inherited
 # by the job could pass a misbound measurement. Tests substitute it from their fake srun/taskset.
 IFS= read -r -d '' step_affinity_guard <<'EOF' || true
@@ -210,7 +213,7 @@ fi
 actual_key=$(printf '%s\n' "$expanded" | sort -n -u | paste -sd ',' -)
 if [ "$actual_key" != "$expected_key" ]; then
     printf "ERROR: pinned.sh: measurement step CPU affinity mismatch (%s): declared '%s' (%s) but %s Cpus_allowed_list is '%s' (%s)\n" "$placement" "$declared" "$expected_key" "$status_file" "$actual" "$actual_key" >&2
-    exit 74
+    exit 77
 fi
 exec "$@"
 EOF
@@ -372,7 +375,7 @@ for attempt in $(seq 1 "$retries"); do
     cat "$errf" >&2
     if (( status != 0 )); then
         boundary discard
-        if (( status == 74 )) && grep -q '^ERROR: pinned\.sh: measurement step CPU affinity' "$errf"; then
+        if (( status == 74 )) && grep -q '^ERROR: pinned\.sh: measurement step CPU affinity check ' "$errf"; then
             keep=0
             exit 74
         fi

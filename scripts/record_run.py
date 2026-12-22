@@ -594,14 +594,17 @@ def _stage_data_dir(stage_dir, root):
     """Stage recorder outputs outside `data/results` and defer `report_run`/`publish_report`.
 
     When `EVO2_STAGE_DATA_DIR` is exported by `scripts/evo2/common.sh`, every measurement step
-    writes only under `stage_dir` (never under `data/results`). If any step aborts (for example
-    `pinned.sh` exit 74 on an in-step CPU affinity mismatch), `record_run_main` exits non-zero
-    without ever creating a directory or CSV under `data/results`. `validate_run` still runs
-    against the staged `run.yaml`; `report_run` (which embeds `run_dir.relative_to(d.root)` in
-    `report.md`) and `publish_report` (which reads `data/results` and updates `result/INDEX.md`)
-    are deferred so the wrapper runs them only after promoting the validated job output into
-    `data/results`. `recorder_output_paths` keeps the real `data_dir` so `harness.excluded_outputs`
-    and git dirty detection remain identical to an unstaged recording.
+    writes only under `stage_dir` (never under `data/results`). If any step causes a run refusal
+    or abort (for example `pinned.sh` exit 74/75 or a `validate_run` failure), no validated
+    `run.yaml` remains under `stage_dir` and `common.sh` discards the staged output without
+    touching `data/results`. If a cell fails (`pinned.sh` exit 76, including an in-step CPU
+    affinity mismatch) while other cells succeed (#163), `validate_run` succeeds and `run.yaml`
+    stays staged so `common.sh` promotes and keeps the run (unpublished, propagating exit 1).
+    `report_run` (which embeds `run_dir.relative_to(d.root)` in `report.md`) and `publish_report`
+    (which reads `data/results` and updates `result/INDEX.md`) are deferred so the wrapper runs
+    them only after promoting the validated job output into `data/results`. `recorder_output_paths`
+    keeps the real `data_dir` so `harness.excluded_outputs` and git dirty detection remain
+    identical to an unstaged recording.
     """
     stage_path = pathlib.Path(stage_dir).resolve()
     real_desc = descriptor.current()
@@ -634,11 +637,18 @@ def _stage_data_dir(stage_dir, root):
         finally:
             d.data["data_dir"] = saved
 
+    validated_run_dirs = set()
+
     def _patched_subproc_run(cmd, *args, **kwargs):
         if (isinstance(cmd, (list, tuple))
                 and len(cmd) >= 3
                 and cmd[1] == "-m"
                 and cmd[2] == "campaign_toolkit.report_run"):
+            for i, tok in enumerate(cmd):
+                if tok == "--run-dir" and i + 1 < len(cmd):
+                    validated_run_dirs.add(pathlib.Path(cmd[i + 1]).resolve())
+                elif isinstance(tok, str) and tok.startswith("--run-dir="):
+                    validated_run_dirs.add(pathlib.Path(tok.split("=", 1)[1]).resolve())
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return orig_subproc_run(cmd, *args, **kwargs)
 
@@ -655,6 +665,12 @@ def _stage_data_dir(stage_dir, root):
         real_desc.data["data_dir"] = str(stage_path)
         yield stage_path
     finally:
+        for manifest_path in stage_path.rglob("run.yaml"):
+            if manifest_path.parent.resolve() not in validated_run_dirs:
+                try:
+                    manifest_path.unlink()
+                except OSError:
+                    pass
         real_desc.data["data_dir"] = real_data_dir_value
         descriptor.set_root = orig_set_root
         descriptor.run_module = orig_run_module

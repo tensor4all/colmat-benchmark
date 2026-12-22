@@ -583,7 +583,8 @@ PY
 # Cpus_allowed_list equals the declared CPU set before spending time on builds or setup.
 # Because this probes a separate Slurm step, benchmarks/scripts/pinned.sh also verifies
 # /proc/self/status Cpus_allowed_list inside each actual measurement step right before exec
-# and fails closed (exit 74) if the measurement step's own binding ever disagrees.
+# (exiting 74 on an unreadable/malformed status file, or archiving a failed cell with exit 76
+# on an affinity mismatch per #163 so earlier measured cells are kept).
 evo2_check_row_cpu_binding() {
     local root=${1%/}
     local phase=$2
@@ -987,8 +988,9 @@ evo2_run_job() {
     fi
 
     # Stage measurement outputs outside both results trees ($checkout/data/results and
-    # $EVO2_OUTPUT_ROOT/$SLURM_JOB_ID/data/results); promote per job only after record_run.py
-    # exits 0 and post-measurement power verification passes.
+    # $EVO2_OUTPUT_ROOT/$SLURM_JOB_ID/data/results); promote per job only after post-measurement
+    # power verification passes and either record_run.py exited 0 or it exited 1 after writing a
+    # validated `run.yaml` (e.g. a kept run with `failed_cells` per #163).
     if [[ -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
         mkdir -p "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID" || evo2_die "cannot create ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
         stage_root=$(mktemp -d "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/.record-stage.XXXXXX") \
@@ -1013,40 +1015,67 @@ evo2_run_job() {
     echo "record_run: rc=$rc wall=$(( $(date +%s) - t0 ))s"
 
     # 8. Post-measurement verification of boost, scaling_max_freq, and scaling_governor.
-    # Runs BEFORE promoting staged outputs so neither a power-drifted nor a failed/aborted
-    # recording can place partial CSVs into the results tree.
+    # Runs BEFORE promoting staged outputs so neither a power-drifted nor a refused/aborted
+    # recording can place untrusted CSVs into the results tree.
     if ! (evo2_check_power_state "$host_root" "post"); then
         rm -rf "$stage_root"
-        echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); staged output discarded without promotion (discard any run directory written under $checkout/data/results/ before committing or publishing)" >&2
+        echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); staged output automatically discarded without promotion" >&2
         exit 2
     fi
 
-    if [[ $rc -ne 0 ]]; then
+    # Determine whether staged output holds a completed, validated run (`run.yaml`).
+    # `record_run.py` deliberately exits 1 after writing and validating `run.yaml` when one or
+    # more cells failed (#163 `failed_cells`) or another kept-but-unpublished check failed; those
+    # runs must be promoted and kept (with `report.md` generated, not published, and exit 1
+    # preserved). Genuine run refusals, protocol failures, or aborts leave no validated `run.yaml`
+    # and are discarded without promotion.
+    local stage_suite_dir="$stage_root/$profile/$EVO2_SUITE"
+    local has_completed_run=0
+    local rdir rname promoted_dir tmp_dest tmp_copy
+    if [[ -d "$stage_suite_dir" ]]; then
+        while IFS= read -r rdir; do
+            [[ -n "$rdir" ]] || continue
+            rname=$(basename "$rdir")
+            [[ "$rname" != .* ]] || continue
+            if [[ -f "$rdir/run.yaml" ]]; then
+                has_completed_run=1
+                break
+            fi
+        done < <(find "$stage_suite_dir" -mindepth 1 -maxdepth 1 -type d | sort)
+    fi
+
+    if [[ $rc -ne 0 && ( $rc -ne 1 || $has_completed_run -eq 0 ) ]]; then
         rm -rf "$stage_root"
-        echo "evo2 output staged: discarded on record_run failure (rc=$rc); nothing promoted to results tree" >&2
+        echo "evo2 output staged: discarded on record_run refusal/abort (rc=$rc); nothing promoted to results tree" >&2
         exit "$rc"
     fi
 
-    # 9. Promote staged run directories into the results tree(s) only on job-level success.
-    local stage_suite_dir="$stage_root/$profile/$EVO2_SUITE"
-    local rdir rname promoted_dir tmp_dest tmp_copy
+    # 9. Promote staged run directories into the results tree(s).
     if [[ -d "$stage_suite_dir" ]]; then
         mkdir -p "$suite_dir" || { rm -rf "$stage_root"; evo2_die "cannot create results directory $suite_dir"; }
         while IFS= read -r rdir; do
             [[ -n "$rdir" ]] || continue
             rname=$(basename "$rdir")
             [[ "$rname" != .* ]] || continue
+            if [[ $rc -ne 0 && ! -f "$rdir/run.yaml" ]]; then
+                continue
+            fi
             promoted_dir="$suite_dir/$rname"
             [[ ! -e "$promoted_dir" ]] || { rm -rf "$stage_root"; evo2_die "refusing to overwrite existing results directory $promoted_dir"; }
             tmp_dest="$suite_dir/.promoting-${SLURM_JOB_ID}-${rname}"
             rm -rf "$tmp_dest"
             cp -a "$rdir" "$tmp_dest" || { rm -rf "$tmp_dest" "$stage_root"; evo2_die "failed to promote staged run $rdir into $promoted_dir"; }
             mv "$tmp_dest" "$promoted_dir" || { rm -rf "$tmp_dest" "$stage_root"; evo2_die "failed to move promoted run $tmp_dest into $promoted_dir"; }
-            echo "evo2 output promoted: $promoted_dir"
+            if [[ $rc -eq 0 ]]; then
+                echo "evo2 output promoted: $promoted_dir"
+            else
+                echo "evo2 output promoted (kept on record_run rc=$rc; not published): $promoted_dir"
+            fi
             if [[ -f "$promoted_dir/run.yaml" && ! -f "$promoted_dir/report.md" ]]; then
                 CAMPAIGN_ROOT="$checkout" "$python_bin" -m campaign_toolkit.report_run --run-dir "$promoted_dir" \
                     || { rm -rf "$stage_root"; evo2_die "report_run failed on promoted run $promoted_dir"; }
-                if ! evo2_extra_has_flag "--no-publish" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
+                if [[ $rc -eq 0 ]] \
+                        && ! evo2_extra_has_flag "--no-publish" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
                         && ! evo2_extra_has_flag "--allow-local-commits" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
                         && [[ -f "$checkout/scripts/publish_report.py" ]]; then
                     "$python_bin" "$checkout/scripts/publish_report.py" "$promoted_dir" \

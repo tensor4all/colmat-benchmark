@@ -643,10 +643,12 @@ class PinnedTest(unittest.TestCase):
         self.assertEqual(bad.returncode, 64, bad.stderr)
         self.assertIn('unknown option --profile', bad.stderr)
 
-    def test_in_step_srun_affinity_mismatch_fails_closed_before_command_executes(self):
+    def test_in_step_srun_affinity_mismatch_records_failed_cell_before_command_executes(self):
         # The harness default status matches the declaration, while the fake srun gives the launched
         # step a mismatched Cpus_allowed_list. This proves verification runs inside the actual
         # measurement step before exec, never trusting the outer shell or a separate probe step.
+        # Consistent with #163, an affinity mismatch archives the failed cell and exits 76 so
+        # earlier measured cells in the run are kept rather than aborting the whole run.
         for label, cpus, step_bound, expected_key, actual_key in (
             ('job1014-1t-declared-8-bound-0', '8', '0', '8', '0'),
             ('8t-bound-to-single-cpu', '0-7', '0', '0,1,2,3,4,5,6,7', '0'),
@@ -665,10 +667,14 @@ class PinnedTest(unittest.TestCase):
                     PINNED_RETRIES='3',
                     SIM_SRUN_ALLOWED=step_bound,
                 )
-                self.assertEqual(result.returncode, 74, result.stderr)
+                self.assertEqual(result.returncode, 76, result.stderr)
                 self.assertFalse((root / 'commands').exists(), 'benchmark must not execute on affinity mismatch')
-                self.assertEqual((root / 'checks').read_text(), '1', 'affinity refusal must not retry or post-check')
-                self.assertFalse(where.exists(), 'affinity refusal must not leave a failed-cell archive')
+                self.assertEqual((root / 'checks').read_text(), '1', 'affinity mismatch must not retry or post-check')
+                (archive,) = where.glob('pinned.failed.*')
+                failure = json.loads((archive / 'failure.json').read_text())
+                self.assertEqual(failure['status'], 77)
+                self.assertEqual(failure['kind'], 'exit')
+                self.assertIn('pinned.sh: cell failed: status=77 kind=exit', result.stderr)
                 error_lines = [line for line in result.stderr.splitlines() if line.startswith('ERROR:')]
                 self.assertEqual(len(error_lines), 1, result.stderr)
                 self.assertIn(
@@ -677,8 +683,9 @@ class PinnedTest(unittest.TestCase):
                     error_lines[0],
                 )
                 self.assertIn(f"Cpus_allowed_list is '{step_bound}' ({actual_key})", error_lines[0])
+                self.assertIn(error_lines[0], (archive / 'command.stderr').read_text())
 
-    def test_in_step_srun_affinity_mismatch_with_b1_sends_start_stop_discard_and_exits_74(self):
+    def test_in_step_srun_affinity_mismatch_with_b1_sends_start_stop_discard_and_exits_76(self):
         shared = tempfile.TemporaryDirectory(prefix='pinned step b1 ')
         self.addCleanup(shared.cleanup)
         where = Path(shared.name) / 'ev'
@@ -689,9 +696,11 @@ class PinnedTest(unittest.TestCase):
             PINNED_EVIDENCE_DIR=str(where),
             SIM_SRUN_ALLOWED='0',
         )
-        self.assertEqual(result.returncode, 74, result.stderr)
+        self.assertEqual(result.returncode, 76, result.stderr)
         self.assertEqual(markers, ['start', 'stop', 'discard'])
         self.assertFalse((root / 'commands').exists(), 'benchmark must not execute on affinity mismatch')
+        (archive,) = where.glob('pinned.failed.*')
+        self.assertEqual(json.loads((archive / 'failure.json').read_text())['status'], 77)
         self.assertIn("declared '4' (4)", result.stderr)
         self.assertIn("Cpus_allowed_list is '0' (0)", result.stderr)
 
@@ -721,14 +730,16 @@ class PinnedTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 74, result.stderr)
                 self.assertFalse((root / 'commands').exists(), 'benchmark must not execute on unreadable status')
+                self.assertFalse(where.exists(), 'unreadable status refusal must not leave a failed-cell archive')
                 error_lines = [line for line in result.stderr.splitlines() if line.startswith('ERROR:')]
                 self.assertEqual(len(error_lines), 1, result.stderr)
                 self.assertIn('ERROR: pinned.sh: measurement step CPU affinity check (allocated):', error_lines[0])
                 self.assertIn(expected_fragment, error_lines[0])
 
-    def test_in_step_declared_cpuset_clipping_fails_closed_before_command(self):
+    def test_in_step_declared_cpuset_clipping_records_failed_cell_before_command(self):
         shared = tempfile.TemporaryDirectory(prefix='pinned declared clip ')
         self.addCleanup(shared.cleanup)
+        where = Path(shared.name) / 'ev'
         clipped_status = Path(shared.name) / 'clipped_status'
         clipped_status.write_text('Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t0-3\n')
         root, _, result = run_evidence(
@@ -736,10 +747,13 @@ class PinnedTest(unittest.TestCase):
             0,
             cpus='0-7',
             PINNED_PLACEMENT='declared',
+            PINNED_EVIDENCE_DIR=str(where),
             SIM_STEP_STATUS=str(clipped_status),
         )
-        self.assertEqual(result.returncode, 74, result.stderr)
+        self.assertEqual(result.returncode, 76, result.stderr)
         self.assertFalse((root / 'commands').exists(), 'benchmark must not execute when cpuset clips taskset')
+        (archive,) = where.glob('pinned.failed.*')
+        self.assertEqual(json.loads((archive / 'failure.json').read_text())['status'], 77)
         self.assertIn(
             "ERROR: pinned.sh: measurement step CPU affinity mismatch (declared): "
             "declared '0-7' (0,1,2,3,4,5,6,7)",
@@ -778,7 +792,7 @@ class PinnedTest(unittest.TestCase):
         for placement in ('declared', 'allocated'):
             # (declared CPUs, CPUs the env fixtures claim, expected exit)
             for label, cpus, claimed, status in (
-                ('fixture-claims-declared-set', other, other, 74),
+                ('fixture-claims-declared-set', other, other, 76),
                 ('fixture-contradicts-real-binding', real_list, other, 0),
             ):
                 with self.subTest(placement=placement, case=label):
@@ -802,6 +816,7 @@ class PinnedTest(unittest.TestCase):
                     self.assertEqual((root / 'commands').exists(), status == 0)
                     if status:
                         self.assertIn('but /proc/self/status Cpus_allowed_list is', result.stderr)
+                        self.assertEqual(len(list(root.glob('row.csv.failed.*'))), 1)
 
 
 if __name__ == '__main__':
