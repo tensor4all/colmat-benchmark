@@ -206,6 +206,7 @@ def make_fake_checkout(
         "    'argv': sys.argv[1:],\n"
         "    'cwd': os.getcwd(),\n"
         "    'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT'),\n"
+        "    'PINNED_BIND_SINGLE_CPU': os.environ.get('PINNED_BIND_SINGLE_CPU'),\n"
         "    'PINNED_EVIDENCE_DIR': os.environ.get('PINNED_EVIDENCE_DIR'),\n"
         "    'PINNED_RETRIES': os.environ.get('PINNED_RETRIES'),\n"
         "    'PINNED_WAIT': os.environ.get('PINNED_WAIT'),\n"
@@ -1259,6 +1260,8 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
 
         rec = json.loads((state / "record.json").read_text())
         self.assertEqual(rec["PINNED_PLACEMENT"], "allocated")
+        # The recorder's pinned.sh binds the 1T row to the profile's CPU only when it sees this.
+        self.assertEqual(rec["PINNED_BIND_SINGLE_CPU"], "1")
         self.assertEqual(rec["PINNED_RETRIES"], "8")
         self.assertEqual(rec["argv"][:4], ["evo2-zen5-16c-smt-off", "colmat-kernels", "--vendor", "mkl"])
         self.assertIn("--reps", rec["argv"])
