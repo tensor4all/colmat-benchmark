@@ -1765,7 +1765,6 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             ("--no-publis", "--no-publish"),
             ("--n", "--no-publish"),
             ("--allow-local", "--allow-local-commits"),
-            ("--allow-s", "--allow-sub-frozen"),
         ):
             with self.subTest(flag=flag):
                 res, state, _, _ = self._run_two_step_pinned_sbatch(
@@ -1777,6 +1776,17 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 if flag != full:
                     self.assertNotIn(flag, argv)
                 self.assertFalse((state / "publish_report.json").exists(), f"{flag} run was published")
+
+    def test_abbreviated_allow_sub_frozen_is_expanded_and_still_publishes(self):
+        # Not a publication opt-out: a sub-frozen run publishes, marked `sub-frozen` (#151).
+        res, state, _, _ = self._run_two_step_pinned_sbatch(
+            step2_bound="0-3", with_output_root=False, publish_flag="--allow-s"
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        argv = json.loads((state / "recorder_argv.json").read_text())
+        self.assertIn("--allow-sub-frozen", argv)
+        self.assertNotIn("--allow-s", argv)
+        self.assertTrue((state / "publish_report.json").exists(), "sub-frozen run was not published")
 
     def test_ambiguous_or_abbreviated_forbidden_option_is_refused_before_recording(self):
         for flag, message in (
