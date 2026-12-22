@@ -5,7 +5,8 @@ The host profile supplies everything host-specific: the grid declaration,
 library/pin checks, sbatch argv construction, the validator hook, the Slurm
 query commands and the record directory.  The core owns the fail-closed order:
 
-  pin reachability -> required-argument validation -> walltime estimate
+  pin reachability -> required-argument validation -> walltime estimate (one job per
+  thread count)
   -> one smoke cell (auto-selected from the grid) -> smoke accounting verdict
   -> same-validator smoke verdict -> chained production submissions.
 
@@ -552,6 +553,30 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
     return lines
 
 
+def split_by_size(profile: dict, cells: list[dict]) -> list[list[dict]]:
+    """Group one thread count's cells into jobs by size tier (regime).
+
+    One group when the estimate is under ``walltime.split_sec``. Otherwise whole regimes are
+    packed greedily under it. A regime is never divided: the recorder names its CSVs by
+    (repeat, regime, threads), so two jobs sharing a regime could not be put back together.
+    A regime that alone exceeds ``split_sec`` gets its own job; the caller refuses it if it
+    also exceeds ``max_sec``.
+    """
+    wt = profile.get("walltime") or {}
+    limit = int(wt.get("split_sec", wt.get("max_sec", 43200)))
+    regimes: dict[str, list[dict]] = {}
+    for cell in cells:
+        regimes.setdefault(cell["regime"], []).append(cell)
+    groups: list[list[dict]] = []
+    for chunk in regimes.values():
+        merged = (groups[-1] + chunk) if groups else chunk
+        if groups and required_walltime_sec(profile, sum(c["seconds"] for c in merged)) <= limit:
+            groups[-1] = merged
+        else:
+            groups.append(list(chunk))
+    return groups
+
+
 def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> str:
     sb = profile["sbatch"]
     work_root = expand_env(sb.get("work_root", ""))
@@ -813,12 +838,15 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
 
     parser = argparse.ArgumentParser(
         prog="submit-evo2",
-        description="Fail-closed preflight, smoke verdict and chained Slurm submission.",
+        description="Fail-closed preflight, smoke verdict and chained Slurm submission "
+                    "(one exclusive job per thread count).",
     )
     parser.add_argument("--suite", action="append", required=True,
                         help="suite id, comma separated, or 'all'")
     parser.add_argument("--vendor", action="append", required=True,
                         help="vendor arm, comma separated, or 'all'")
+    parser.add_argument("--regimes", default=None,
+                        help="measure only these declared regimes (comma separated)")
     parser.add_argument("--dry-run", action="store_true",
                         help="check pins, placement and walltime; never submit even the smoke")
     parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True,
@@ -849,6 +877,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_USAGE, "host profile sbatch.script is empty")
     allowed_cells = sb.get("allowed_cells")
 
+    regimes = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
     # Build per-suite grids for the requested vendors.
     suite_state: dict[str, dict] = {}
     for suite in suites:
@@ -862,6 +891,13 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         grids = {}
         for vendor in vendors:
             grids[vendor] = suite_grid(repo_root, {**meta, "suite": suite}, target_profile, vendor)
+            if regimes:
+                declared = {c["regime"] for c in grids[vendor]["candidates"]}
+                if set(regimes) - declared:
+                    fail(EXIT_USAGE, f"suite {suite!r} declares no regime(s) "
+                                     f"{sorted(set(regimes) - declared)}")
+                grids[vendor]["candidates"] = [
+                    c for c in grids[vendor]["candidates"] if c["regime"] in regimes]
         suite_state[suite] = {"meta": meta, "grids": grids}
 
     jobs: list[dict] = []
@@ -897,28 +933,61 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             pins.append(check_one_pin(check, repo_root, placeholders))
 
     # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
+    # Each (suite, vendor) is split into one job per thread count, and a thread count whose
+    # estimate passes walltime.split_sec is split again by size tier.
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
     shortage_plans: list[str] = []
+    thread_jobs: list[dict] = []
     for job in jobs:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
         cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
                                                 grid["candidates"], grid.get("engines") or [])
-        job["timing_evidence"] = evidence
-        raw = sum(c["seconds"] for c in cells)
-        need = required_walltime_sec(profile, raw)
-        job["walltime"] = format_duration(need)
-        job["named"]["walltime"] = job["walltime"]
-        if need > max_sec:
-            shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], cells))
+        for threads in sorted({c["threads"] for c in grid["candidates"]}, key=int):
+            groups = split_by_size(profile, [c for c in cells if c["threads"] == threads])
+            for part, group in enumerate(groups, 1):
+                need = required_walltime_sec(profile, sum(c["seconds"] for c in group))
+                suffix = f"-{threads}t" + (f"-s{part}" if len(groups) > 1 else "")
+                group_regimes = list(dict.fromkeys(c["regime"] for c in group))
+                extra = ["--threads", threads]
+                if regimes or len(groups) > 1:
+                    extra += ["--regimes", ",".join(group_regimes)]
+                # A one-thread-count run is partial: published by itself it would take the
+                # page path the previous thread count's run had just written.
+                extra.append("--no-publish")
+                thread_job = {
+                    **job,
+                    "threads": threads,
+                    "regimes": group_regimes,
+                    "extra": extra,
+                    "timing_evidence": evidence,
+                    "walltime": format_duration(need),
+                    "named": {**job["named"], "walltime": format_duration(need),
+                              "job_name": job["named"]["job_name"] + suffix},
+                }
+                thread_jobs.append(thread_job)
+                if need > max_sec:
+                    shortage_plans.extend(
+                        split_plan(profile, job["suite"], job["vendor"], group))
     if shortage_plans:
         for line in shortage_plans:
             print(line)
         fail(EXIT_WALLTIME, f"estimated walltime exceeds the partition maximum "
                             f"{format_duration(max_sec)}; split plan printed to stdout, "
                             f"nothing submitted")
+    jobs = thread_jobs
+
+    # The recorder refuses to share the measured CPUs, so each job carries the observer CPUs
+    # its own thread row declares (none when the row measures every CPU).
+    observer_env = (profile.get("smoke") or {}).get("observer_env")
+    for job in jobs:
+        job["env"] = dict(job_env)
+        if observer_env:
+            observer = smoke_observer_cpus(profile, repo_root, target_profile, job["threads"])
+            if observer:
+                job["env"][str(observer_env)] = observer
 
     # Validate every production job's static required arguments before smoke submission.
-    production_argv = [build_sbatch_argv(profile, job["named"]) for job in jobs]
+    production_argv = [build_sbatch_argv(profile, job["named"], job["extra"]) for job in jobs]
     for _, cwd in production_argv:
         if not pathlib.Path(cwd).is_dir():
             fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
@@ -957,7 +1026,6 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         checkout=smoke_job["checkout"], target_profile=target_profile,
         suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
     smoke_env = dict(job_env)
-    observer_env = (profile.get("smoke") or {}).get("observer_env")
     if observer_env:
         observer = smoke_observer_cpus(profile, repo_root, target_profile,
                                        smoke_cell["threads"])
@@ -969,15 +1037,20 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                  if key.startswith(("EVO2_", "PINNED_", "FBENCH_", "MKL", "AOCL",
                                     "OPENBLAS", "SBATCH_", "LD_", "PYTHON"))
                  or key in {"PATH", "BENCHMARK_ALLOW_BUSY_HOST"}}
-    plan = [str(repo_root), profile, pins, placement, suite_state, jobs, production_argv,
-            smoke_argv, str(smoke_record_dir), inherited, job_env, smoke_env]
-    fingerprint = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() + "\n"
+    shared = [str(repo_root), profile, pins, placement, smoke_argv, str(smoke_record_dir),
+              inherited, job_env, smoke_env]
+    # One receipt line per job: a job is submitted only if its own dry run passed.
+    fingerprints = [
+        hashlib.sha256(json.dumps(
+            [shared, suite_state[job["suite"]], job, argv], sort_keys=True).encode()).hexdigest()
+        for job, argv in zip(jobs, production_argv)
+    ]
     if args.dry_run:
         temp = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, delete=False) as handle:
                 temp = pathlib.Path(handle.name)
-                handle.write(fingerprint)
+                handle.write("".join(f + "\n" for f in fingerprints))
             temp.replace(receipt)
         except OSError as exc:
             fail(EXIT_USAGE, f"cannot write dry-run receipt {receipt}: {exc}")
@@ -986,14 +1059,23 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                 temp.unlink(missing_ok=True)
         print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
         for job in jobs:
-            print(f"dry_run suite={job['suite']} vendor={job['vendor']} walltime={job['walltime']}")
+            print(f"dry_run suite={job['suite']} vendor={job['vendor']} "
+                  f"threads={job['threads']} regimes={','.join(job['regimes'])} "
+                  f"walltime={job['walltime']}")
         return EXIT_OK
-    try:
-        matches = receipt.read_bytes() == fingerprint.encode()
-    except OSError:
-        matches = False
-    if not matches:
-        fail(EXIT_USAGE, f"no matching passing dry-run receipt at {receipt}; run with --dry-run first")
+
+    def require_dry_run(job: dict, fingerprint: str) -> None:
+        try:
+            passed = receipt.read_text().split()
+        except OSError:
+            passed = []
+        if fingerprint not in passed:
+            fail(EXIT_USAGE, f"no matching passing dry-run receipt at {receipt} for "
+                             f"suite={job['suite']} vendor={job['vendor']} "
+                             f"threads={job['threads']}; run with --dry-run first")
+
+    for job, fingerprint in zip(jobs, fingerprints):
+        require_dry_run(job, fingerprint)
     before = list_run_yamls(smoke_record_dir)
 
     smoke_id = submit_sbatch(profile, smoke_named, passthrough,
@@ -1020,16 +1102,17 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     # this cluster refuses dependencies on already-completed jobs. Set time and
     # dependency at submission; one scontrol update with TimeLimit and Dependency is rejected.
     previous_id = None
-    for job in jobs:
+    for job, fingerprint in zip(jobs, fingerprints):
+        require_dry_run(job, fingerprint)
         named = dict(job["named"])
         dependency = f"afterok:{previous_id}" if previous_id else None
         if dependency:
             named["dependency"] = dependency
-        job_id = submit_sbatch(profile, named, env_overrides=job_env)
+        job_id = submit_sbatch(profile, named, job["extra"], env_overrides=job["env"])
         previous_id = job_id
         job["job_id"] = job_id
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
-              f"job={job_id} dependency={dependency} walltime={job['walltime']}",
+              f"threads={job['threads']} job={job_id} dependency={dependency} walltime={job['walltime']}",
               file=sys.stderr)
 
     # 6. Success-only, parseable stdout lines.

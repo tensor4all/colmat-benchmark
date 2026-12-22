@@ -406,20 +406,27 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(4, done.returncode, done.stderr)
         plans = [dict(field.split("=", 1) for field in line.split()[1:])
                  for line in done.stdout.splitlines() if line.startswith("split_plan ")]
-        self.assertEqual(["00:04:02"] * 10 + ["00:03:15"],
-                         [plan["walltime"] for plan in plans])
-        kept = [json.loads(plan["keep"]) for plan in plans]
-        all_kept = [cell for chunk in kept for cell in chunk]
-        expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
-                    for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
-                                                   ("gemm-small", "gemm", ("64x64x64", "32x32x32")))
-                    for shape in shapes for dtype in ("f64", "c64")
-                    for order in ("c", "f") for threads in (1, 4)}
-        self.assertEqual(expected, set(all_kept))
-        self.assertEqual(len(expected), len(all_kept))
-        for i, plan in enumerate(plans):
-            self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
-                             json.loads(plan["defer"]))
+        # Each thread count is its own job and both regimes are over the limit, so every
+        # (threads, regime) gets its own plan, numbered from 1.
+        for threads in (1, 4):
+            for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
+                                           ("gemm-small", "gemm", ("64x64x64", "32x32x32"))):
+                mine = [plan for plan in plans
+                        if json.loads(plan["keep"])[0].startswith(f"{regime}/")
+                        and json.loads(plan["keep"])[0].endswith(f"/{threads}T")]
+                self.assertEqual([str(i) for i in range(1, len(mine) + 1)],
+                                 [plan["job"] for plan in mine])
+                kept = [json.loads(plan["keep"]) for plan in mine]
+                all_kept = [cell for chunk in kept for cell in chunk]
+                expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
+                            for shape in shapes for dtype in ("f64", "c64")
+                            for order in ("c", "f")}
+                self.assertEqual(expected, set(all_kept))
+                self.assertEqual(len(expected), len(all_kept))
+                for i, plan in enumerate(mine):
+                    self.assertLessEqual(plan["walltime"], "00:04:10")
+                    self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
+                                     json.loads(plan["defer"]))
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_individually_over_limit_cell_refuses_before_sbatch(self):
@@ -511,7 +518,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(2, len(fixture.sbatch_calls()))
+        self.assertEqual(3, len(fixture.sbatch_calls()))
 
     def test_record_missing_production_engine_stops_before_sbatch(self):
         fixture = Fixture(self)
@@ -656,8 +663,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         self.assertEqual(0, done.returncode, done.stderr)
         calls = fixture.sbatch_calls()
-        self.assertEqual(3, len(calls), calls)
-        smoke, prod1, prod2 = calls
+        self.assertEqual(5, len(calls), calls)
+        smoke, *production = calls
 
         self.assertTrue(smoke["smoke"])
         self.assertEqual("500", smoke["id"])
@@ -683,21 +690,22 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         script_index = smoke["argv"].index("scripts/evo2/run.sbatch")
         self.assertEqual(["small", "mkl"], smoke["argv"][script_index + 1:script_index + 3])
 
-        self.assertFalse(prod1["smoke"])
-        self.assertEqual("501", prod1["id"])
-        self.assertFalse(any(a.startswith("--dependency=") for a in prod1["argv"]))
-        self.assertIn("--time=01:05:00", prod1["argv"])
-        self.assertEqual(
-            "scripts/evo2/run.sbatch",
-            prod1["argv"][-3],
-        )
-        self.assertEqual(["small", "mkl"], prod1["argv"][-2:])
-
-        self.assertEqual("502", prod2["id"])
-        self.assertIn("--dependency=afterok:501", prod2["argv"])
-        self.assertEqual(["small", "openblas"], prod2["argv"][-2:])
-        self.assertIn("--chdir=" + str(fixture.repo / "work" / "small-openblas"),
-                      prod2["argv"])
+        previous = None
+        for call, (vendor, threads) in zip(
+                production, [("mkl", "1"), ("mkl", "4"), ("openblas", "1"), ("openblas", "4")]):
+            self.assertFalse(call["smoke"])
+            self.assertIn(f"--job-name=colmat-evo2-small-{vendor}-{threads}t", call["argv"])
+            self.assertIn("--chdir=" + str(fixture.repo / "work" / f"small-{vendor}"),
+                          call["argv"])
+            script_index = call["argv"].index("scripts/evo2/run.sbatch")
+            self.assertEqual(
+                ["small", vendor, "--", "--threads", threads, "--no-publish"],
+                call["argv"][script_index + 1:])
+            dependencies = [a for a in call["argv"] if a.startswith("--dependency=")]
+            self.assertEqual([f"--dependency=afterok:{previous}"] if previous else [],
+                             dependencies)
+            self.assertEqual("8-15", call["observer_env"])
+            previous = call["id"]
 
         # Smoke and production use the same named sbatch argv builder (same base args/script).
         base = ["--parsable", "--partition=bench", "--nodes=1", "--ntasks=1",
@@ -707,9 +715,68 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
 
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertEqual(
-            "smoke_job_id=500\nproduction_job_id=501\nproduction_job_id=502\n",
+            "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 505)),
             done.stdout,
         )
+
+    def test_thread_count_over_split_limit_is_split_by_size(self):
+        fixture = Fixture(self, total_ms=1000.0, walltime={"split_sec": 5000})
+        fixture.create_checkouts(("small", "mkl"))
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        production = fixture.sbatch_calls()[1:]
+        names = [a.split("=", 1)[1] for call in production for a in call["argv"]
+                 if a.startswith("--job-name=")]
+        self.assertEqual([f"colmat-evo2-small-mkl-{t}t-s{part}"
+                          for t in (1, 4) for part in (1, 2)], names)
+        for call in production:
+            self.assertIn("--time=01:15:00", call["argv"])
+            self.assertIn(call["argv"][call["argv"].index("--regimes") + 1],
+                          ("linalg-small", "gemm-small"))
+
+    def test_regime_selection_limits_estimate_and_jobs(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        args = ("--suite", "colmat-kernels", "--vendor", "mkl", "--regimes")
+        unknown = fixture.submit(*args, "nope", "--dry-run")
+        self.assertEqual(2, unknown.returncode, unknown.stderr)
+        done = fixture.submit_after_dry_run(*args, "gemm-small")
+        self.assertEqual(0, done.returncode, done.stderr)
+        for call in fixture.sbatch_calls()[1:]:
+            self.assertEqual("gemm-small", call["argv"][call["argv"].index("--regimes") + 1])
+
+    def test_each_job_needs_its_own_dry_run_line(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        args = ("--suite", "colmat-kernels", "--vendor", "mkl")
+        dry = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        receipt = fixture.root / "receipt"
+        lines = receipt.read_text().splitlines()
+        self.assertEqual(2, len(lines))
+        receipt.write_text(lines[0] + "\n")
+        done = fixture.submit(*args)
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("threads=4", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_leftover_estimate_reports_each_thread_count_and_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = "row,total_ms,status\n"
+            for index, name in enumerate(("run0-linalg-large-4t", "run1-linalg-large-4t",
+                                          "run0-gemm-large-8t")):
+                path = Path(tmp) / f"{name}.csv"
+                path.write_text(header + "colmat,19950,ok\nfaer,,skipped\n")
+                os.utime(path, (1000 + 600 * index, 1000 + 600 * index))
+            done = run_cmd([sys.executable, str(ROOT / "scripts/evo2/estimate_leftover.py"), tmp],
+                           ROOT)
+        self.assertEqual(0, done.returncode, done.stderr)
+        # One row is 0.25 s priming + 5 x 19.95 s = 100 s; aa=3 repeats make 300 s, and the
+        # job limit is 3600 + 2 x 300 rounded up to 300 s.
+        self.assertIn("| 4 | linalg-large | 2/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
+                      done.stdout)
+        self.assertIn("| 8 | gemm-large | 1/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
+                      done.stdout)
 
 
 if __name__ == "__main__":
