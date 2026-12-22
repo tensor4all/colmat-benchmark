@@ -43,7 +43,9 @@ submitted as one exclusive job per (size tier, thread count) pair, named
 `--threads <T> --regimes <regime>`. Sizes are not packed together, however short the estimate.
 This is the granularity of the first weekly campaign after #335: the measured walltime of each job
 is the next week's estimate for that pair. Each job gets the observer CPUs of its thread row as
-`EVO2_RECORDER_TASKSET`, because the recorder refuses to share the measured CPUs.
+`EVO2_RECORDER_TASKSET`, because the recorder refuses to share the measured CPUs. A row with no
+observer (16T) gets none, even if the submitter's shell exports one. The pin covers the recorder
+only; the measured command is bound by Slurm (`placement: allocated`).
 
 The jobs form one `afterok` chain across every selected suite and vendor, ordered by suite, vendor,
 thread count and then size tier (the tier with the smallest cell first). Its length is the number
@@ -191,6 +193,10 @@ directory (no real Slurm, no allocation, no network):
 | `test_individually_over_limit_cell_refuses_before_sbatch` | exact cell, required time and cap; no pseudo-chunk or sbatch |
 | `test_split_retains_cell_whose_engines_all_skipped` | all-skipped cells still appear in the split plan |
 | `test_feature_only_toolkit_pin_is_refused` | a feature-branch-only toolkit pin does not pass |
+| `test_profile_without_exclusive_is_refused_before_sbatch` | `base_args` without `--exclusive` -> exit `2`, no sbatch |
+| `test_row_without_observer_does_not_inherit_the_submitters_pin` | per-row observer pin; 16T gets none despite an exported value |
+| `test_declared_observer_pins_only_the_recorder_for_1_4_16_threads` | real thread rows, real `run.sbatch`: only the recorder is `taskset` to the row's observer |
+| `test_shell_scripts_never_apply_the_recorder_pin_to_the_measured_command` | source check of `common.sh` and `pinned.sh` |
 | `test_dry_run_never_submits_even_smoke` | successful dry run calls no sbatch |
 | `test_submit_requires_matching_dry_run_receipt` | missing or mismatched receipt calls no sbatch |
 | `test_missing_records_stops_before_sbatch` | no record to estimate from -> exit `4`, no sbatch |
