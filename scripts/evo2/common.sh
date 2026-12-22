@@ -141,6 +141,45 @@ evo2_expand_cpu_list() {
     printf '%d\n' "${nums[@]}" | sort -n -u
 }
 
+# Every long option of the recorder's argparse parser (campaign_toolkit.record_run at the commit
+# pinned in requirements.txt); tests/test_evo2_sbatch.py fails if a pin move changes the set.
+EVO2_RECORDER_LONG_OPTS=(
+    --help --checkout --upstream --reps --aa --prime-ms --regimes --families --shapes --threads
+    --dtypes --engines --vendor --collector --external-provider-json --verify-arm --label
+    --no-publish --pre-release --allow-local-commits --bench-ram --ram-root --job-id
+    --quiet-services
+)
+
+# argparse accepts any unambiguous abbreviation (`--no-pub`), while the wrapper matches exact
+# tokens. Rewrite EVO2_EXTRA_ARGS to full option names so the two cannot disagree, and refuse an
+# ambiguous abbreviation. Tokens that match no recorder option (the shim's own flags) are kept.
+evo2_expand_recorder_opts() {
+    local i tok name opt
+    local -a hits
+    for i in "${!EVO2_EXTRA_ARGS[@]}"; do
+        tok=${EVO2_EXTRA_ARGS[i]}
+        [[ "$tok" != "--" ]] || break
+        [[ "$tok" == --* ]] || continue
+        name=${tok%%=*}
+        hits=()
+        for opt in "${EVO2_RECORDER_LONG_OPTS[@]}"; do
+            if [[ "$opt" == "$name" ]]; then
+                hits=("$opt")
+                break
+            fi
+            if [[ "$opt" == "$name"* ]]; then
+                hits+=("$opt")
+            fi
+        done
+        if [[ ${#hits[@]} -gt 1 ]]; then
+            evo2_die "ambiguous option '$name' after '--' (could be ${hits[*]}); spell it in full"
+        fi
+        if [[ ${#hits[@]} -eq 1 ]]; then
+            EVO2_EXTRA_ARGS[i]=${hits[0]}${tok#"$name"}
+        fi
+    done
+}
+
 evo2_parse_args() {
     local mode=$1
     shift
@@ -204,6 +243,7 @@ evo2_parse_args() {
 
     # Prevent smuggling a second cell, suite, vendor, or checkout override after `--`.
     if [[ ${#EVO2_EXTRA_ARGS[@]} -gt 0 ]]; then
+        evo2_expand_recorder_opts
         prev_flag=0
         for tok in "${EVO2_EXTRA_ARGS[@]}"; do
             case "$tok" in

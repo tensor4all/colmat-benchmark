@@ -5,8 +5,10 @@ variables, and stub build/recorder/idle-gate scripts inside a temporary director
 sysfs, Slurm daemon, SSH connection, or network is touched.
 """
 import csv
+import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import site
@@ -1584,6 +1586,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         mutate_during_record: str = "",
         step2_status_missing: bool = False,
         pass_no_publish: bool = True,
+        publish_flag: str = "--no-publish",
     ) -> tuple[subprocess.CompletedProcess, Path, Path, Path | None]:
         """Run RUN_SBATCH end-to-end with real pinned.sh across two measurement steps (1T then 4T)."""
         tmp = tempfile.TemporaryDirectory(prefix="evo2-stage-promote-")
@@ -1615,6 +1618,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "checkout = pathlib.Path.cwd().resolve()\n"
             "stage_root = pathlib.Path(os.environ['EVO2_STAGE_DATA_DIR']).resolve()\n"
             "profile, suite = sys.argv[1], sys.argv[2]\n"
+            "(state / 'recorder_argv.json').write_text(json.dumps(sys.argv[1:]))\n"
             f"run_dir = stage_root / profile / suite / {run_name!r}\n"
             "run_dir.mkdir(parents=True, exist_ok=True)\n"
             "pinned = checkout / 'benchmarks' / 'scripts' / 'pinned.sh'\n"
@@ -1743,7 +1747,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         if mutate_during_record:
             env["TEST_MUTATE_DURING_RECORD"] = mutate_during_record
 
-        extra = ["--no-publish", "--threads", "1,4"] if pass_no_publish else ["--threads", "1,4"]
+        extra = [publish_flag, "--threads", "1,4"] if pass_no_publish else ["--threads", "1,4"]
         res = subprocess.run(
             ["bash", str(RUN_SBATCH), "small", "openblas", "--", *extra],
             env=env,
@@ -1753,6 +1757,51 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             timeout=30,
         )
         return res, state_dir, checkout, output_root
+
+    def test_abbreviated_publication_opt_out_is_expanded_and_never_publishes(self):
+        for flag, full in (
+            ("--no-publish", "--no-publish"),
+            ("--no-pub", "--no-publish"),
+            ("--no-publis", "--no-publish"),
+            ("--n", "--no-publish"),
+            ("--allow-local", "--allow-local-commits"),
+        ):
+            with self.subTest(flag=flag):
+                res, state, _, _ = self._run_two_step_pinned_sbatch(
+                    step2_bound="0-3", with_output_root=False, publish_flag=flag
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                argv = json.loads((state / "recorder_argv.json").read_text())
+                self.assertIn(full, argv)
+                if flag != full:
+                    self.assertNotIn(flag, argv)
+                self.assertFalse((state / "publish_report.json").exists(), f"{flag} run was published")
+
+    def test_ambiguous_or_abbreviated_forbidden_option_is_refused_before_recording(self):
+        for flag, message in (
+            ("--a", "ambiguous option '--a'"),
+            ("--p", "ambiguous option '--p'"),
+            ("--vend=mkl", "cannot pass --vendor after '--'"),
+            ("--check=/x", "cannot pass --checkout=/x after '--'"),
+        ):
+            with self.subTest(flag=flag):
+                res, state, _, _ = self._run_two_step_pinned_sbatch(
+                    step2_bound="0-3", with_output_root=False, publish_flag=flag
+                )
+                self.assertNotEqual(res.returncode, 0, res.stdout)
+                self.assertIn(message, res.stderr)
+                self.assertFalse((state / "recorder_argv.json").exists())
+                self.assertFalse((state / "publish_report.json").exists())
+
+    def test_wrapper_option_table_matches_pinned_recorder_parser(self):
+        spec = importlib.util.find_spec("campaign_toolkit")
+        if spec is None:
+            self.skipTest("campaign_toolkit is not installed")
+        source = (Path(spec.origin).parent / "record_run.py").read_text()
+        parsed = set(re.findall(r"""ap\.add_argument\(\s*['"](--[a-z-]+)['"]""", source))
+        common = (ROOT / "scripts" / "evo2" / "common.sh").read_text()
+        table = re.search(r"^EVO2_RECORDER_LONG_OPTS=\((.*?)\)", common, re.M | re.S).group(1).split()
+        self.assertEqual(set(table), parsed | {"--help"})
 
     def test_later_step_affinity_mismatch_records_failed_cell_and_keeps_run(self):
         # Consistent with #163: an affinity mismatch on step 2 archives that cell as failed
