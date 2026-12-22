@@ -141,13 +141,15 @@ evo2_expand_cpu_list() {
     printf '%d\n' "${nums[@]}" | sort -n -u
 }
 
-# Every long option of the recorder's argparse parser (campaign_toolkit.record_run at the commit
-# pinned in requirements.txt); tests/test_evo2_sbatch.py fails if a pin move changes the set.
+# Every long option of the recorder's argparse parser: campaign_toolkit.record_run at the commit
+# pinned in requirements.txt, plus the SHIM_FLAGS that scripts/record_run.py adds to it (they
+# take part in argparse's ambiguity rule too). tests/test_evo2_sbatch.py fails if either changes.
 EVO2_RECORDER_LONG_OPTS=(
     --help --checkout --upstream --reps --aa --prime-ms --regimes --families --shapes --threads
     --dtypes --engines --vendor --collector --external-provider-json --verify-arm --label
     --no-publish --pre-release --allow-local-commits --bench-ram --ram-root --job-id
     --quiet-services
+    --allow-sub-frozen --target-cpu --target-features
 )
 
 # argparse accepts any unambiguous abbreviation (`--no-pub`), while the wrapper matches exact

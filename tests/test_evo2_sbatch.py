@@ -1765,6 +1765,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             ("--no-publis", "--no-publish"),
             ("--n", "--no-publish"),
             ("--allow-local", "--allow-local-commits"),
+            ("--allow-s", "--allow-sub-frozen"),
         ):
             with self.subTest(flag=flag):
                 res, state, _, _ = self._run_two_step_pinned_sbatch(
@@ -1781,6 +1782,9 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         for flag, message in (
             ("--a", "ambiguous option '--a'"),
             ("--p", "ambiguous option '--p'"),
+            # Ambiguous only because of the flags the shim adds to the recorder's parser.
+            ("--allow", "ambiguous option '--allow'"),
+            ("--t", "ambiguous option '--t'"),
             ("--vend=mkl", "cannot pass --vendor after '--'"),
             ("--check=/x", "cannot pass --checkout=/x after '--'"),
         ):
@@ -1799,9 +1803,12 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             self.skipTest("campaign_toolkit is not installed")
         source = (Path(spec.origin).parent / "record_run.py").read_text()
         parsed = set(re.findall(r"""ap\.add_argument\(\s*['"](--[a-z-]+)['"]""", source))
+        shim = (ROOT / "scripts" / "record_run.py").read_text()
+        shim_flags = set(re.findall(r'^    \(\("(--[a-z-]+)",\)', shim, re.M))
+        shim_flags.add(re.search(r'^SUB_FROZEN = "(--[a-z-]+)"', shim, re.M).group(1))
         common = (ROOT / "scripts" / "evo2" / "common.sh").read_text()
         table = re.search(r"^EVO2_RECORDER_LONG_OPTS=\((.*?)\)", common, re.M | re.S).group(1).split()
-        self.assertEqual(set(table), parsed | {"--help"})
+        self.assertEqual(set(table), parsed | shim_flags | {"--help"})
 
     def test_later_step_affinity_mismatch_records_failed_cell_and_keeps_run(self):
         # Consistent with #163: an affinity mismatch on step 2 archives that cell as failed
