@@ -35,13 +35,24 @@ preflight, refuses to call `sbatch` at all unless every job has a matching line,
 job's line again immediately before submitting it. The receipt does not replace smoke accounting
 or output validation; both must pass before production.
 
-## One job per thread count (#337)
+## One job per size and thread count (#337)
 
-Job 1015 (`large-aocl`, every thread row in one job) hit the 12 h limit, so each (suite, vendor)
-is submitted as one exclusive job per thread count, named `...-<cell>-<vendor>-<T>t`. If a thread
-count's estimate is over `walltime.split_sec` (11 h), its regimes (the size tiers) are packed into
-several jobs (`-s1`, `-s2`, ...). A regime is never divided. Each job gets the observer CPUs of its
-thread row as `EVO2_RECORDER_TASKSET`, because the recorder refuses to share the measured CPUs.
+Job 1015 (`large-aocl`, every thread row in one job) hit the 12 h limit. Each (suite, vendor) is
+submitted as one exclusive job per (size tier, thread count) pair, named
+`...-<cell>-<vendor>-<regime>-<T>t`. The size tier is the suite's regime, and each job passes
+`--threads <T> --regimes <regime>`. Sizes are not packed together, however short the estimate.
+This is the granularity of the first weekly campaign after #335: the measured walltime of each job
+is the next week's estimate for that pair. Each job gets the observer CPUs of its thread row as
+`EVO2_RECORDER_TASKSET`, because the recorder refuses to share the measured CPUs.
+
+The jobs form one `afterok` chain across every selected suite and vendor, ordered by suite, vendor,
+thread count and then size tier (the tier with the smallest cell first). Its length is the number of dry-run job lines: for
+the large suite with `linalg-large,gemm-large,linalg-boundary`, 9 for `mkl` or `aocl` and, since
+the `openblas` arm measures no family outside its own list, one job per (tier it has cells in,
+thread count) for `openblas`. A job that fails leaves every later job in the chain pending.
+
+The `--time` of each job is still the preflight's estimate from committed records (below), not a
+measurement of this granularity.
 
 Every split job records with `--no-publish`: its run covers part of the declaration, and published
 by itself it would take the page path of the run before it. **Nothing in this repository yet joins
@@ -63,7 +74,7 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --layout --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder shim checks `--layout` against the suite, requires `--no-publish`, and sets `FBENCH_ORDER` to that single layout | `2` |
 | 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step). Any other state prints the failing smoke job id and stops | `5` |
 | 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
-| 6 | production submission | one job per thread count (above); submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
+| 6 | production submission | one job per size tier and thread count (above); submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
 `COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
@@ -79,9 +90,9 @@ required named field exits `2` before `sbatch`. For evo2 the builder produces:
 ```text
 sbatch --parsable --partition=bench --nodes=1 --ntasks=1 --cpus-per-task=16 --exclusive \
   --chdir=<work_root>/<cell>-<vendor> \
-  --job-name=<prefix>[-smoke]-<cell>-<vendor>[-<T>t[-s<n>]] \
+  --job-name=<prefix>[-smoke]-<cell>-<vendor>[-<regime>-<T>t] \
   --time=<HH:MM:SS> [--dependency=afterok:<previous-production-job>] \
-  scripts/evo2/run.sbatch <cell> <vendor> -- <smoke grid filters | --threads <T> [--regimes <list>] --no-publish>
+  scripts/evo2/run.sbatch <cell> <vendor> -- <smoke grid filters | --threads <T> --regimes <regime> --no-publish>
 ```
 
 The smoke job uses the same base args, script, checkout, cell/vendor positional pair and builder;
@@ -119,7 +130,7 @@ emitting a chunk. Missing or incomplete records, or records without positive tim
 also exit `4` and print `cannot estimate walltime`.
 
 Plans are diagnostic only. Split-chunk submission with distinct job, log, and result paths
-and `afterok` chaining is not implemented (the thread-count and regime split above is separate and
+and `afterok` chaining is not implemented (the size and thread-count split above is separate and
 is submitted). The pinned campaign-toolkit lacks an exact cell
 selector over `(regime, family, shape, dtype, order, threads)` for arbitrary subsets.
 

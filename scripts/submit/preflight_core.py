@@ -6,7 +6,7 @@ library/pin checks, sbatch argv construction, the validator hook, the Slurm
 query commands and the record directory.  The core owns the fail-closed order:
 
   pin reachability -> required-argument validation -> walltime estimate (one job per
-  thread count)
+  size tier and thread count)
   -> one smoke cell (auto-selected from the grid) -> smoke accounting verdict
   -> same-validator smoke verdict -> chained production submissions.
 
@@ -553,30 +553,6 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
     return lines
 
 
-def split_by_size(profile: dict, cells: list[dict]) -> list[list[dict]]:
-    """Group one thread count's cells into jobs by size tier (regime).
-
-    One group when the estimate is under ``walltime.split_sec``. Otherwise whole regimes are
-    packed greedily under it. A regime is never divided: the recorder names its CSVs by
-    (repeat, regime, threads), so two jobs sharing a regime could not be put back together.
-    A regime that alone exceeds ``split_sec`` gets its own job; the caller refuses it if it
-    also exceeds ``max_sec``.
-    """
-    wt = profile.get("walltime") or {}
-    limit = int(wt.get("split_sec", wt.get("max_sec", 43200)))
-    regimes: dict[str, list[dict]] = {}
-    for cell in cells:
-        regimes.setdefault(cell["regime"], []).append(cell)
-    groups: list[list[dict]] = []
-    for chunk in regimes.values():
-        merged = (groups[-1] + chunk) if groups else chunk
-        if groups and required_walltime_sec(profile, sum(c["seconds"] for c in merged)) <= limit:
-            groups[-1] = merged
-        else:
-            groups.append(list(chunk))
-    return groups
-
-
 def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> str:
     sb = profile["sbatch"]
     work_root = expand_env(sb.get("work_root", ""))
@@ -839,7 +815,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     parser = argparse.ArgumentParser(
         prog="submit-evo2",
         description="Fail-closed preflight, smoke verdict and chained Slurm submission "
-                    "(one exclusive job per thread count).",
+                    "(one exclusive job per size tier and thread count).",
     )
     parser.add_argument("--suite", action="append", required=True,
                         help="suite id, comma separated, or 'all'")
@@ -933,38 +909,32 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             pins.append(check_one_pin(check, repo_root, placeholders))
 
     # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
-    # Each (suite, vendor) is split into one job per thread count, and a thread count whose
-    # estimate passes walltime.split_sec is split again by size tier.
+    # Each (suite, vendor) is split into one job per (thread count, size tier). The size tier is
+    # the suite's regime, which is also what the recorder names its CSVs by.
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
     shortage_plans: list[str] = []
-    thread_jobs: list[dict] = []
+    cell_jobs: list[dict] = []
     for job in jobs:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
         cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
                                                 grid["candidates"], grid.get("engines") or [])
         for threads in sorted({c["threads"] for c in grid["candidates"]}, key=int):
-            groups = split_by_size(profile, [c for c in cells if c["threads"] == threads])
-            for part, group in enumerate(groups, 1):
+            mine = [c for c in cells if c["threads"] == threads]
+            for regime in dict.fromkeys(c["regime"] for c in mine):
+                group = [c for c in mine if c["regime"] == regime]
                 need = required_walltime_sec(profile, sum(c["seconds"] for c in group))
-                suffix = f"-{threads}t" + (f"-s{part}" if len(groups) > 1 else "")
-                group_regimes = list(dict.fromkeys(c["regime"] for c in group))
-                extra = ["--threads", threads]
-                if regimes or len(groups) > 1:
-                    extra += ["--regimes", ",".join(group_regimes)]
-                # A one-thread-count run is partial: published by itself it would take the
-                # page path the previous thread count's run had just written.
-                extra.append("--no-publish")
-                thread_job = {
+                cell_jobs.append({
                     **job,
                     "threads": threads,
-                    "regimes": group_regimes,
-                    "extra": extra,
+                    "regime": regime,
+                    # A one-tier, one-thread-count run is partial: published by itself it would
+                    # take the page path of the run before it.
+                    "extra": ["--threads", threads, "--regimes", regime, "--no-publish"],
                     "timing_evidence": evidence,
                     "walltime": format_duration(need),
                     "named": {**job["named"], "walltime": format_duration(need),
-                              "job_name": job["named"]["job_name"] + suffix},
-                }
-                thread_jobs.append(thread_job)
+                              "job_name": f"{job['named']['job_name']}-{regime}-{threads}t"},
+                })
                 if need > max_sec:
                     shortage_plans.extend(
                         split_plan(profile, job["suite"], job["vendor"], group))
@@ -974,7 +944,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_WALLTIME, f"estimated walltime exceeds the partition maximum "
                             f"{format_duration(max_sec)}; split plan printed to stdout, "
                             f"nothing submitted")
-    jobs = thread_jobs
+    jobs = cell_jobs
 
     # The recorder refuses to share the measured CPUs, so each job carries the observer CPUs
     # its own thread row declares (none when the row measures every CPU).
@@ -1060,7 +1030,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
         for job in jobs:
             print(f"dry_run suite={job['suite']} vendor={job['vendor']} "
-                  f"threads={job['threads']} regimes={','.join(job['regimes'])} "
+                  f"threads={job['threads']} regime={job['regime']} "
                   f"walltime={job['walltime']}")
         return EXIT_OK
 
@@ -1072,7 +1042,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         if fingerprint not in passed:
             fail(EXIT_USAGE, f"no matching passing dry-run receipt at {receipt} for "
                              f"suite={job['suite']} vendor={job['vendor']} "
-                             f"threads={job['threads']}; run with --dry-run first")
+                             f"threads={job['threads']} regime={job['regime']}; "
+                             f"run with --dry-run first")
 
     for job, fingerprint in zip(jobs, fingerprints):
         require_dry_run(job, fingerprint)
@@ -1112,7 +1083,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         previous_id = job_id
         job["job_id"] = job_id
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
-              f"threads={job['threads']} job={job_id} dependency={dependency} walltime={job['walltime']}",
+              f"threads={job['threads']} regime={job['regime']} job={job_id} "
+              f"dependency={dependency} walltime={job['walltime']}",
               file=sys.stderr)
 
     # 6. Success-only, parseable stdout lines.
