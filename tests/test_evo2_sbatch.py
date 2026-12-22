@@ -1566,6 +1566,256 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertFalse((state / "build.json").exists())
                 self.assertFalse((state / "record.json").exists())
 
+    def _run_two_step_pinned_sbatch(
+        self,
+        *,
+        step2_bound: str,
+        with_output_root: bool,
+        mutate_during_record: str = "",
+    ) -> tuple[subprocess.CompletedProcess, Path, Path, Path | None]:
+        """Run RUN_SBATCH end-to-end with real pinned.sh across two measurement steps (1T then 4T)."""
+        tmp = tempfile.TemporaryDirectory(prefix="evo2-stage-promote-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+
+        host_root = make_synthetic_host(root / "host")
+        state_dir = root / "state"
+        state_dir.mkdir()
+        checkout = make_fake_checkout(root / "work" / "small-openblas", state_dir)
+        shutil.copy2(ROOT / "benchmarks" / "scripts" / "pinned.sh", checkout / "benchmarks" / "scripts" / "pinned.sh")
+        (checkout / "benchmarks" / "scripts" / "pinned.sh").chmod(0o755)
+
+        output_root = (root / "out") if with_output_root else None
+        run_name = "20261222T143000Z-step-test"
+
+        # Two-step recorder invoking the real benchmarks/scripts/pinned.sh for 1T ("0") then 4T ("0-3").
+        (checkout / "scripts" / "record_run.py").write_text(
+            "import json, os, pathlib, subprocess, sys\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "checkout = pathlib.Path.cwd().resolve()\n"
+            "stage_root = pathlib.Path(os.environ['EVO2_STAGE_DATA_DIR']).resolve()\n"
+            "profile, suite = sys.argv[1], sys.argv[2]\n"
+            f"run_dir = stage_root / profile / suite / {run_name!r}\n"
+            "run_dir.mkdir(parents=True, exist_ok=True)\n"
+            "pinned = checkout / 'benchmarks' / 'scripts' / 'pinned.sh'\n"
+            "out_root_env = os.environ.get('EVO2_OUTPUT_ROOT')\n"
+            "results_roots = [checkout / 'data' / 'results']\n"
+            "if out_root_env:\n"
+            "    results_roots.append(pathlib.Path(out_root_env) / os.environ['SLURM_JOB_ID'] / 'data' / 'results')\n"
+            "steps = []\n"
+            "for idx, (cpus, fname) in enumerate([('0', 'run0-gemm-1t.csv'), ('0-3', 'run0-gemm-4t.csv')], 1):\n"
+            "    csv_path = run_dir / fname\n"
+            "    env = dict(os.environ, PINNED_CSV=str(csv_path), PINNED_RETRIES='1', PINNED_WAIT='0', PINNED_IDLE_SECONDS='0')\n"
+            "    cmd = [\n"
+            "        str(pinned), cpus, '--',\n"
+            "        sys.executable, '-c',\n"
+            "        'import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(f\"family,step,ms\\\\ngemm,{sys.argv[2]},1.0\\\\n\")',\n"
+            "        str(csv_path), str(idx),\n"
+            "    ]\n"
+            "    r = subprocess.run(cmd, env=env, text=True, capture_output=True)\n"
+            "    leaked = [str(p) for rr in results_roots if rr.exists() for p in sorted(rr.rglob('*.csv'))]\n"
+            "    steps.append({\n"
+            "        'step': idx,\n"
+            "        'cpus': cpus,\n"
+            "        'rc': r.returncode,\n"
+            "        'stderr': r.stderr,\n"
+            "        'staged_csv_exists': csv_path.exists(),\n"
+            "        'staged_csv': str(csv_path),\n"
+            "        'leaked_results_csvs': leaked,\n"
+            "    })\n"
+            "    if r.returncode in (74, 75):\n"
+            "        (state / 'steps.json').write_text(json.dumps({'stage_root': str(stage_root), 'steps': steps}))\n"
+            "        print(r.stderr, file=sys.stderr, end='')\n"
+            "        sys.exit(f'ERROR: run refused (exit {r.returncode}) on step {idx}')\n"
+            "    if r.returncode != 0:\n"
+            "        (state / 'steps.json').write_text(json.dumps({'stage_root': str(stage_root), 'steps': steps}))\n"
+            "        sys.exit(r.returncode)\n"
+            "(state / 'steps.json').write_text(json.dumps({'stage_root': str(stage_root), 'steps': steps}))\n"
+            "mutate = os.environ.get('TEST_MUTATE_DURING_RECORD', '')\n"
+            "if mutate:\n"
+            "    rel, val = mutate.split('=', 1)\n"
+            "    (pathlib.Path(os.environ['EVO2_HOST_ROOT']) / rel).write_text(val + '\\n')\n"
+            "sys.exit(0)\n"
+        )
+
+        # Fake bin with an srun shim that returns valid bindings for pre-build/pre-record probes
+        # and sets PINNED_PROC_STATUS inside real pinned.sh measurement steps (`1T` -> `0`,
+        # `4T` -> `step2_bound`).
+        bindir = make_fake_bin(root / "bin")
+        (bindir / "srun").write_text(
+            f"#!{sys.executable}\n"
+            "import os, subprocess, sys, tempfile\n"
+            "argv = sys.argv[1:]\n"
+            "cpus = None\n"
+            "i = 0\n"
+            "while i < len(argv) and argv[i].startswith('-'):\n"
+            "    tok = argv[i]\n"
+            "    if tok.startswith('--cpus-per-task='):\n"
+            "        cpus = int(tok.split('=', 1)[1])\n"
+            "    elif tok == '--cpus-per-task' and i + 1 < len(argv):\n"
+            "        cpus = int(argv[i + 1])\n"
+            "        i += 1\n"
+            "    i += 1\n"
+            "cmd = argv[i:]\n"
+            "if cmd and cmd[-1].endswith('/proc/self/status'):\n"
+            "    bound = '0' if cpus == 1 else f'0-{cpus - 1}'\n"
+            "    with tempfile.NamedTemporaryFile('w', delete=False) as tf:\n"
+            "        tf.write(f'Name:\\tbash\\nCpus_allowed_list:\\t{bound}\\n')\n"
+            "        status_tmp = tf.name\n"
+            "    try:\n"
+            "        sys.exit(subprocess.call([*cmd[:-1], status_tmp]))\n"
+            "    finally:\n"
+            "        os.unlink(status_tmp)\n"
+            f"step_bound = '0' if cpus == 1 else {step2_bound!r}\n"
+            "with tempfile.NamedTemporaryFile('w', delete=False) as tf:\n"
+            "    tf.write(f'Name:\\tbash\\nCpus_allowed_list:\\t{step_bound}\\n')\n"
+            "    step_status = tf.name\n"
+            "try:\n"
+            "    env = dict(os.environ, PINNED_PROC_STATUS=step_status)\n"
+            "    sys.exit(subprocess.call(cmd, env=env))\n"
+            "finally:\n"
+            "    os.unlink(step_status)\n"
+        )
+        (bindir / "srun").chmod(0o755)
+
+        clean_prefixes = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(clean_prefixes)}
+        env.update(
+            {
+                "PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "SLURM_JOB_ID": "4242",
+                "SLURM_JOB_PARTITION": "bench",
+                "SLURM_CPUS_PER_TASK": "16",
+                "EVO2_HOST_ROOT": str(host_root),
+                "EVO2_CHECKOUT": str(checkout),
+                "EVO2_PYTHON": sys.executable,
+                "EVO2_DISABLE_SQUEUE": "1",
+                "TEST_STATE_DIR": str(state_dir),
+            }
+        )
+        if output_root is not None:
+            env["EVO2_OUTPUT_ROOT"] = str(output_root)
+        if mutate_during_record:
+            env["TEST_MUTATE_DURING_RECORD"] = mutate_during_record
+
+        res = subprocess.run(
+            ["bash", str(RUN_SBATCH), "small", "openblas", "--", "--no-publish", "--threads", "1,4"],
+            env=env,
+            cwd=str(checkout),
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        return res, state_dir, checkout, output_root
+
+    def test_partial_run_staged_outside_results_not_promoted_when_later_step_fails_affinity(self):
+        for label, with_output_root in (("with-output-root", True), ("without-output-root", False)):
+            with self.subTest(case=label):
+                res, state, checkout, output_root = self._run_two_step_pinned_sbatch(
+                    step2_bound="0",
+                    with_output_root=with_output_root,
+                )
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn(
+                    "ERROR: pinned.sh: measurement step CPU affinity mismatch (allocated): declared '0-3'",
+                    res.stderr,
+                )
+                self.assertIn("nothing promoted to results tree", res.stderr)
+
+                info = json.loads((state / "steps.json").read_text())
+                stage_root = Path(info["stage_root"])
+                checkout_results = checkout / "data" / "results"
+                self.assertFalse(stage_root.is_relative_to(checkout_results))
+                if output_root is not None:
+                    self.assertFalse(stage_root.is_relative_to(output_root / "4242" / "data" / "results"))
+
+                self.assertEqual(len(info["steps"]), 2)
+                step1, step2 = info["steps"]
+                self.assertEqual(step1["rc"], 0)
+                self.assertTrue(step1["staged_csv_exists"])
+                self.assertEqual(step1["leaked_results_csvs"], [])
+                self.assertEqual(step2["rc"], 74)
+                self.assertFalse(step2["staged_csv_exists"])
+                self.assertEqual(step2["leaked_results_csvs"], [])
+
+                # Neither checkout/data/results nor EVO2_OUTPUT_ROOT/<job>/data/results may hold any CSV.
+                self.assertEqual(
+                    list(checkout_results.rglob("*.csv")) if checkout_results.exists() else [],
+                    [],
+                )
+                if output_root is not None:
+                    out_results = output_root / "4242" / "data" / "results"
+                    self.assertFalse(out_results.exists(), f"partial run reached {out_results}")
+                    self.assertEqual(list(output_root.rglob("*.csv")), [])
+                self.assertFalse(stage_root.exists(), f"staging dir {stage_root} was not cleaned up")
+
+    def test_staged_run_promoted_per_job_only_on_recorder_and_post_power_success(self):
+        # 1. Both steps pass and post-power check passes -> both CSVs promoted per job.
+        res, state, checkout, output_root = self._run_two_step_pinned_sbatch(
+            step2_bound="0-3",
+            with_output_root=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        info = json.loads((state / "steps.json").read_text())
+        self.assertEqual([s["rc"] for s in info["steps"]], [0, 0])
+        self.assertEqual(info["steps"][0]["leaked_results_csvs"], [], "must not promote per step")
+        self.assertEqual(info["steps"][1]["leaked_results_csvs"], [], "must not promote before job completes")
+
+        rel_run = Path("evo2-zen5-16c-smt-off/colmat-kernels/20261222T143000Z-step-test")
+        checkout_run = checkout / "data" / "results" / rel_run
+        output_run = output_root / "4242" / "data" / "results" / rel_run
+        for target_dir in (checkout_run, output_run):
+            self.assertEqual(
+                sorted(p.name for p in target_dir.glob("*.csv")),
+                ["run0-gemm-1t.csv", "run0-gemm-4t.csv"],
+            )
+        self.assertFalse(Path(info["stage_root"]).exists())
+
+        # 2. Both steps pass, but post-measurement power drifts -> exit 2 and zero CSVs promoted.
+        res_drift, state_drift, checkout_drift, output_drift = self._run_two_step_pinned_sbatch(
+            step2_bound="0-3",
+            with_output_root=True,
+            mutate_during_record="sys/devices/system/cpu/cpu2/cpufreq/boost=1",
+        )
+        self.assertEqual(res_drift.returncode, 2, res_drift.stderr)
+        self.assertIn("power check (post)", res_drift.stderr)
+        drift_results = checkout_drift / "data" / "results"
+        self.assertEqual(list(drift_results.rglob("*.csv")) if drift_results.exists() else [], [])
+        self.assertEqual(list(output_drift.rglob("*.csv")), [])
+        self.assertFalse(Path(json.loads((state_drift / "steps.json").read_text())["stage_root"]).exists())
+
+    def test_record_run_shim_stage_data_dir_keeps_outputs_outside_results_tree(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import record_run as shim
+        finally:
+            sys.path.pop(0)
+        from campaign_toolkit import descriptor, record_run as toolkit_rr
+
+        tmp = tempfile.TemporaryDirectory(prefix="evo2-shim-stage-")
+        self.addCleanup(tmp.cleanup)
+        stage_dir = Path(tmp.name) / "stage"
+
+        descriptor.set_root(ROOT)
+        with self.assertRaises(SystemExit) as cm:
+            with shim._stage_data_dir(ROOT / "data" / "results" / "nested", ROOT):
+                pass
+        self.assertIn("must be outside results tree", str(cm.exception))
+
+        with shim._stage_data_dir(stage_dir, ROOT) as staged_root:
+            d = descriptor.set_root(ROOT)
+            self.assertEqual(d.data_dir, staged_root)
+            self.assertEqual(toolkit_rr.recorder_output_paths(d), ["data/results", "result"])
+            deferred_report = toolkit_rr.subprocess.run(
+                [sys.executable, "-m", "campaign_toolkit.report_run", "--run-dir", str(staged_root)],
+                check=True,
+            )
+            self.assertEqual(deferred_report.returncode, 0)
+            deferred_pub = descriptor.run_module("publish_report", [str(staged_root)], root=ROOT)
+            self.assertEqual(deferred_pub.returncode, 0)
+
+        self.assertEqual(descriptor.set_root(ROOT).data_dir, (ROOT / "data" / "results").resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

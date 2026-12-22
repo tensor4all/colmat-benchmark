@@ -35,7 +35,7 @@
 #   EVO2_PROFILE          hardware profile override (default: inferred from online CPUs / SMT)
 #   EVO2_TIME_LIMIT       walltime override checked against perf's 30-minute ceiling
 #   EVO2_DISABLE_SQUEUE   set to 1 in offline tests to avoid invoking squeue
-#   EVO2_OUTPUT_ROOT      optional output root (e.g. /bench-ram); mirrors run dir to <root>/<job id>/data/results/...
+#   EVO2_OUTPUT_ROOT      optional output root (e.g. /bench-ram); stages outside results tree and promotes on success to <root>/<job id>/data/results/...
 #   EVO2_RECORDER_TASKSET optional CPU list to pin the recorder (smoke observer pin)
 
 EVO2_PERF_MAX_WALLTIME_SEC=1800
@@ -980,41 +980,98 @@ evo2_run_job() {
         record_args+=("${EVO2_EXTRA_ARGS[@]}")
     fi
 
-    local t0 rc=0 marker=""
+    local t0 rc=0 stage_root=""
     local -a recorder_prefix=()
     if [[ -n "${EVO2_RECORDER_TASKSET:-}" ]]; then
         recorder_prefix=(taskset -c "$EVO2_RECORDER_TASKSET")
     fi
-    t0=$(date +%s)
+
+    # Stage measurement outputs outside both results trees ($checkout/data/results and
+    # $EVO2_OUTPUT_ROOT/$SLURM_JOB_ID/data/results); promote per job only after record_run.py
+    # exits 0 and post-measurement power verification passes.
     if [[ -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
         mkdir -p "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID" || evo2_die "cannot create ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
-        marker=$(mktemp "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/.start-marker.XXXXXX")
+        stage_root=$(mktemp -d "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/.record-stage.XXXXXX") \
+            || evo2_die "cannot create staging directory under ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
+    else
+        stage_root=$(mktemp -d "$checkout/target/evo2-record-stage-${SLURM_JOB_ID}.XXXXXX") \
+            || evo2_die "cannot create staging directory under $checkout/target"
     fi
-    ${recorder_prefix[@]+"${recorder_prefix[@]}"} "$python_bin" "$checkout/scripts/record_run.py" "${record_args[@]}" || rc=$?
+
+    local suite_dir="$checkout/data/results/$profile/$EVO2_SUITE"
+    local -A pre_existing_runs=()
+    local existing_dir
+    if [[ -d "$suite_dir" ]]; then
+        while IFS= read -r existing_dir; do
+            [[ -n "$existing_dir" ]] && pre_existing_runs["$(basename "$existing_dir")"]=1
+        done < <(find "$suite_dir" -mindepth 1 -maxdepth 1 -type d | sort)
+    fi
+
+    t0=$(date +%s)
+    EVO2_STAGE_DATA_DIR="$stage_root" \
+        ${recorder_prefix[@]+"${recorder_prefix[@]}"} "$python_bin" "$checkout/scripts/record_run.py" "${record_args[@]}" || rc=$?
     echo "record_run: rc=$rc wall=$(( $(date +%s) - t0 ))s"
 
-    # Mirror newly created run directories into $EVO2_OUTPUT_ROOT/$SLURM_JOB_ID/data/results/...
-    if [[ -n "${EVO2_OUTPUT_ROOT:-}" && -n "$marker" ]]; then
-        local suite_dir="$checkout/data/results/$profile/$EVO2_SUITE"
-        if [[ -d "$suite_dir" ]]; then
-            local dest_suite="${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/data/results/$profile/$EVO2_SUITE"
-            local rdir
-            while IFS= read -r rdir; do
-                [[ -n "$rdir" ]] || continue
-                mkdir -p "$dest_suite"
-                cp -a "$rdir" "$dest_suite/"
-                echo "evo2 output copied: $dest_suite/$(basename "$rdir")"
-            done < <(find "$suite_dir" -mindepth 1 -maxdepth 1 -type d -newer "$marker" | sort)
-        fi
-        rm -f "$marker"
+    # 8. Post-measurement verification of boost, scaling_max_freq, and scaling_governor.
+    # Runs BEFORE promoting staged outputs so neither a power-drifted nor a failed/aborted
+    # recording can place partial CSVs into the results tree.
+    if ! (evo2_check_power_state "$host_root" "post"); then
+        rm -rf "$stage_root"
+        echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); staged output discarded without promotion (discard any run directory written under $checkout/data/results/ before committing or publishing)" >&2
+        exit 2
     fi
 
-    # 8. Post-measurement verification of boost, scaling_max_freq, and scaling_governor.
-    # If power drifted during record_run.py, any run directory already written under data/results/
-    # is tainted and must be discarded manually (never committed or published).
-    if ! (evo2_check_power_state "$host_root" "post"); then
-        echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); discard any run directory written under $checkout/data/results/ before committing or publishing" >&2
-        exit 2
+    if [[ $rc -ne 0 ]]; then
+        rm -rf "$stage_root"
+        echo "evo2 output staged: discarded on record_run failure (rc=$rc); nothing promoted to results tree" >&2
+        exit "$rc"
+    fi
+
+    # 9. Promote staged run directories into the results tree(s) only on job-level success.
+    local stage_suite_dir="$stage_root/$profile/$EVO2_SUITE"
+    local rdir rname promoted_dir tmp_dest tmp_copy
+    if [[ -d "$stage_suite_dir" ]]; then
+        mkdir -p "$suite_dir" || { rm -rf "$stage_root"; evo2_die "cannot create results directory $suite_dir"; }
+        while IFS= read -r rdir; do
+            [[ -n "$rdir" ]] || continue
+            rname=$(basename "$rdir")
+            [[ "$rname" != .* ]] || continue
+            promoted_dir="$suite_dir/$rname"
+            [[ ! -e "$promoted_dir" ]] || { rm -rf "$stage_root"; evo2_die "refusing to overwrite existing results directory $promoted_dir"; }
+            tmp_dest="$suite_dir/.promoting-${SLURM_JOB_ID}-${rname}"
+            rm -rf "$tmp_dest"
+            cp -a "$rdir" "$tmp_dest" || { rm -rf "$tmp_dest" "$stage_root"; evo2_die "failed to promote staged run $rdir into $promoted_dir"; }
+            mv "$tmp_dest" "$promoted_dir" || { rm -rf "$tmp_dest" "$stage_root"; evo2_die "failed to move promoted run $tmp_dest into $promoted_dir"; }
+            echo "evo2 output promoted: $promoted_dir"
+            if [[ -f "$promoted_dir/run.yaml" && ! -f "$promoted_dir/report.md" ]]; then
+                CAMPAIGN_ROOT="$checkout" "$python_bin" -m campaign_toolkit.report_run --run-dir "$promoted_dir" \
+                    || { rm -rf "$stage_root"; evo2_die "report_run failed on promoted run $promoted_dir"; }
+                if ! evo2_extra_has_flag "--no-publish" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
+                        && ! evo2_extra_has_flag "--allow-local-commits" ${EVO2_EXTRA_ARGS[@]+"${EVO2_EXTRA_ARGS[@]}"} \
+                        && [[ -f "$checkout/scripts/publish_report.py" ]]; then
+                    "$python_bin" "$checkout/scripts/publish_report.py" "$promoted_dir" \
+                        || { rm -rf "$stage_root"; evo2_die "publish_report failed on promoted run $promoted_dir"; }
+                fi
+            fi
+        done < <(find "$stage_suite_dir" -mindepth 1 -maxdepth 1 -type d | sort)
+    fi
+    rm -rf "$stage_root"
+
+    # Mirror newly promoted run directories into $EVO2_OUTPUT_ROOT/$SLURM_JOB_ID/data/results/...
+    if [[ -n "${EVO2_OUTPUT_ROOT:-}" && -d "$suite_dir" ]]; then
+        local dest_suite="${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID/data/results/$profile/$EVO2_SUITE"
+        while IFS= read -r rdir; do
+            [[ -n "$rdir" ]] || continue
+            rname=$(basename "$rdir")
+            [[ "$rname" != .* ]] || continue
+            [[ -z "${pre_existing_runs[$rname]:-}" ]] || continue
+            mkdir -p "$dest_suite"
+            tmp_copy="$dest_suite/.promoting-${SLURM_JOB_ID}-${rname}"
+            rm -rf "$tmp_copy"
+            cp -a "$rdir" "$tmp_copy" || { rm -rf "$tmp_copy"; evo2_die "failed to copy promoted run $rdir into $dest_suite/$rname"; }
+            mv "$tmp_copy" "$dest_suite/$rname" || { rm -rf "$tmp_copy"; evo2_die "failed to move copied run into $dest_suite/$rname"; }
+            echo "evo2 output copied: $dest_suite/$rname"
+        done < <(find "$suite_dir" -mindepth 1 -maxdepth 1 -type d | sort)
     fi
 
     exit "$rc"

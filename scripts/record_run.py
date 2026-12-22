@@ -50,6 +50,7 @@ import contextlib
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import time
 
@@ -579,6 +580,88 @@ def apply_boost_judgement(host_root="/"):
         lambda state=None: require_boost_disabled(host_root, state))
 
 
+def _uses_bench_ram(argv):
+    """Whether `campaign_toolkit.record_run` is already staging outputs via quiet-cell tmpfs."""
+    return (
+        "--bench-ram" in argv
+        or (os.environ.get("CAMPAIGN_QUIET_CELL") or "").strip().lower() in ("1", "true", "yes", "on")
+        or (os.environ.get("CAMPAIGN_BENCH_RAM") or "").strip().lower() in ("1", "true", "yes", "on")
+    )
+
+
+@contextlib.contextmanager
+def _stage_data_dir(stage_dir, root):
+    """Stage recorder outputs outside `data/results` and defer `report_run`/`publish_report`.
+
+    When `EVO2_STAGE_DATA_DIR` is exported by `scripts/evo2/common.sh`, every measurement step
+    writes only under `stage_dir` (never under `data/results`). If any step aborts (for example
+    `pinned.sh` exit 74 on an in-step CPU affinity mismatch), `record_run_main` exits non-zero
+    without ever creating a directory or CSV under `data/results`. `validate_run` still runs
+    against the staged `run.yaml`; `report_run` (which embeds `run_dir.relative_to(d.root)` in
+    `report.md`) and `publish_report` (which reads `data/results` and updates `result/INDEX.md`)
+    are deferred so the wrapper runs them only after promoting the validated job output into
+    `data/results`. `recorder_output_paths` keeps the real `data_dir` so `harness.excluded_outputs`
+    and git dirty detection remain identical to an unstaged recording.
+    """
+    stage_path = pathlib.Path(stage_dir).resolve()
+    real_desc = descriptor.current()
+    real_data_dir_value = real_desc.data["data_dir"]
+    real_data_dir = real_desc.data_dir.resolve()
+    if stage_path == real_data_dir or stage_path.is_relative_to(real_data_dir):
+        sys.exit(
+            f"ERROR: EVO2_STAGE_DATA_DIR={stage_path} must be outside results tree "
+            f"{real_data_dir}. Nothing was written."
+        )
+    stage_path.mkdir(parents=True, exist_ok=True)
+
+    resolved_root = pathlib.Path(root).resolve()
+    orig_set_root = descriptor.set_root
+    orig_run_module = descriptor.run_module
+    orig_subproc_run = _toolkit_record_run.subprocess.run
+    orig_output_paths = _toolkit_record_run.recorder_output_paths
+
+    def _patched_set_root(r):
+        d = orig_set_root(r)
+        if pathlib.Path(r).resolve() == resolved_root:
+            d.data["data_dir"] = str(stage_path)
+        return d
+
+    def _patched_output_paths(d):
+        saved = d.data.get("data_dir")
+        d.data["data_dir"] = real_data_dir_value
+        try:
+            return orig_output_paths(d)
+        finally:
+            d.data["data_dir"] = saved
+
+    def _patched_subproc_run(cmd, *args, **kwargs):
+        if (isinstance(cmd, (list, tuple))
+                and len(cmd) >= 3
+                and cmd[1] == "-m"
+                and cmd[2] == "campaign_toolkit.report_run"):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return orig_subproc_run(cmd, *args, **kwargs)
+
+    def _patched_run_module(module, args, *pargs, **kwargs):
+        if module == "publish_report":
+            return subprocess.CompletedProcess([module, *args], 0, "", "")
+        return orig_run_module(module, args, *pargs, **kwargs)
+
+    descriptor.set_root = _patched_set_root
+    descriptor.run_module = _patched_run_module
+    _toolkit_record_run.subprocess.run = _patched_subproc_run
+    _toolkit_record_run.recorder_output_paths = _patched_output_paths
+    try:
+        real_desc.data["data_dir"] = str(stage_path)
+        yield stage_path
+    finally:
+        real_desc.data["data_dir"] = real_data_dir_value
+        descriptor.set_root = orig_set_root
+        descriptor.run_module = orig_run_module
+        _toolkit_record_run.subprocess.run = orig_subproc_run
+        _toolkit_record_run.recorder_output_paths = orig_output_paths
+
+
 def failed_cell_summary(data_dir, since):
     """The runs written since `since` that lost a timing cell (#163): [(run_dir, failed_cells)].
 
@@ -675,10 +758,17 @@ def main(argv=None, root=None, host_root="/"):
             allow_os_shared(profile)
     apply_boost_judgement(host_root)
     started = time.time()
-    with _shim_help():
-        code = record_run_main(argv, root=root)
+    stage_dir = (os.environ.get("EVO2_STAGE_DATA_DIR") or "").strip()
+    if stage_dir and not _uses_bench_ram(argv):
+        with _shim_help(), _stage_data_dir(stage_dir, root) as staged_root:
+            code = record_run_main(argv, root=root)
+            check_data_dir = staged_root
+    else:
+        with _shim_help():
+            code = record_run_main(argv, root=root)
+        check_data_dir = descriptor.current().data_dir
     if code == 0:
-        lost = failed_cell_summary(descriptor.current().data_dir, started)
+        lost = failed_cell_summary(check_data_dir, started)
         for run_dir, cells in lost:
             print(f"ERROR: {run_dir} recorded {len(cells)} failed timing cell(s); the run is kept "
                   f"and is not published:", file=sys.stderr)
