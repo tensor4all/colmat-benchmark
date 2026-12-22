@@ -2,7 +2,7 @@
 
 - Measured `colmat-rs` revision: `b2b8eefe3e0a5007264f548f2d9338c6a62780b8`
 - Profile: `evo2-zen5-16c-smt-off` (AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT off, boost=0, governor=performance, 3.0 GHz cap)
-- Frozen protocol: `--prime-ms 250 --reps 5 --aa 3 --statistic median`, `PINNED_RETRIES=8`, observer pinned outside measured L3 domain (`1T`: measured `0` / observer `8-15`; `4T`: measured `0-3` / observer `8-15`; `8T`: measured `0-7` / observer `8-15`).
+- Frozen protocol: `--prime-ms 250 --reps 5 --aa 3 --statistic median`, `PINNED_RETRIES=8`, observer pinned outside measured L3 domain (`1T`: measured `8` / observer `0-7`; `4T`: measured `0-3` / observer `8-15`; `8T`: measured `0-7` / observer `8-15`).
 - One cell per `sbatch --exclusive` job on partition `perf` (no `candidate_compare.py`).
 
 ## Block A — `svd_thin` `f64` `n=32,64` × 1/4/8T (`colmat <= openblas`) — 6/6 PASS
