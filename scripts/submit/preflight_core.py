@@ -579,13 +579,12 @@ def build_sbatch_argv(profile: dict, named: dict,
     if allowed_vendors and named["vendor"] not in allowed_vendors:
         fail(EXIT_USAGE, f"invalid vendor {named['vendor']!r}; allowed: {allowed_vendors}")
     program = command_list(sb.get("program", "sbatch"))
-    argv = list(program)
-    for item in sb.get("base_args") or []:
-        argv.append(expand_env(str(item)))
+    base_args = [expand_env(str(item)) for item in sb.get("base_args") or []]
     # One exclusive job per cell (#337): the measurement needs the whole node, so a profile
     # that lost the flag is refused here instead of submitting a shared-node job.
-    if "--exclusive" not in argv:
+    if "--exclusive" not in base_args:
         fail(EXIT_USAGE, "host profile sbatch.base_args must contain --exclusive")
+    argv = [*program, *base_args]
     checkout = str(named["checkout"])
     argv.append(f"--chdir={checkout}")
     argv.append(f"--job-name={named['job_name']}")

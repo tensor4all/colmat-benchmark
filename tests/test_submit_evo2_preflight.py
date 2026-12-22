@@ -769,6 +769,18 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("must contain --exclusive", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
+    def test_exclusive_in_program_does_not_stand_in_for_base_args(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["sbatch"]["program"].append("--exclusive")
+        profile["sbatch"]["base_args"] = [a for a in BASE_ARGS if a != "--exclusive"]
+        fixture.profile.write_text(json.dumps(profile))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("must contain --exclusive", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_row_without_observer_does_not_inherit_the_submitters_pin(self):
         fixture = Fixture(self, thread_rows=((1, "0", "9"), (4, "0-3", "12-15"), (16, "0-15", "")))
         fixture.create_checkouts(("small", "mkl"))
