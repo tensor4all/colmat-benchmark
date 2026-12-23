@@ -5,13 +5,21 @@ id: K3-copy-packing
 class: K3
 probe: copy-packing
 producer:
-  status: pending
-  tracking_issue: tensor4all/colmat-benchmark#290
-  needed: "Blocked at pinned t4a-private-gemm-x86 0.1.33 / colmat 0.35.0: pack_rhs is private and no public layout_copy/tri_copy/pack_b/stage_rhs entrypoints exist; needs a single-thread copy/packing runner emitting colmat-probe/1"
+  status: wired
+  entrypoint: scripts/probe_k3.py
 description: >-
-  Layout copies, tiled triangular copy, B packing, and RHS staging kernels on one thread.
+  Layout copy, tiled triangular copy and RHS staging of colmat-next-rs on one thread, each called
+  through the library's public copy entry points.
 target:
-  primitives: [layout_copy, tri_copy, pack_b, stage_rhs]
+  primitives: [layout_copy, tri_copy, stage_rhs]
+# Primitives of K3 that have no callable entry at the measured revision, with the missing hook.
+unreached:
+  - primitive: pack_b
+    missing_hook: >-
+      t4a-private-gemm-x86 `pack_rhs` is private; it runs only inside `gemm_*`. Needed: a public
+      (bench-only) entry that packs one B block with the kernel `gemm` itself selects.
+    upstream_repo: tensor4all/t4a-private-gemm-x86
+    upstream_issue: tensor4all/t4a-private-gemm-x86#61
 dtypes: [f64]
 knob: kernel_variant
 held_fixed:
@@ -29,17 +37,23 @@ orders:
     ld_pad: 0
 shapes:
   copy-sizes:
+    - {m: 16, n: 16}
+    - {m: 32, n: 32}
     - {m: 64, n: 64}
     - {m: 256, n: 256}
     - {m: 512, n: 512}
     - {m: 1024, n: 1024}
+  # colmat-next-rs stages a right-hand side only for 16 <= rows <= 128, 24 <= columns <= 64 and a
+  # column stride that aliases L1 sets; `ld` is that source stride (column-major only).
+  rhs-staging:
+    - {m: 16, n: 32, ld: 512, targets: [stage_rhs]}
+    - {m: 32, n: 32, ld: 512, targets: [stage_rhs]}
+    - {m: 64, n: 64, ld: 512, targets: [stage_rhs]}
+    - {m: 128, n: 64, ld: 512, targets: [stage_rhs]}
 candidates:
   - name: default
     knob_value: default
-    description: "Current copy/packing path"
-  - name: tiled
-    knob_value: tiled
-    description: "Tiled copy/packing arm"
+    description: "The path the library takes for this shape and layout (recorded as `kernel`)"
 repetitions:
   sets: 5
   prime_ms: 250

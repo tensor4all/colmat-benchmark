@@ -67,13 +67,13 @@ All `colmat-tune/1` fields (`shape_group`, `row_stride`, `col_stride`, `flags`, 
 Every declared YAML grid under `benchmarks/probes/` declares a `producer:` mapping:
 
 The repository declares **23 grids** under `benchmarks/probes/` (the 21 probe classes plus the
-two extra B2 stride grids under `b2-stride/`): **19 wired**, **4 pending**. Issue #281 opened with
+two extra B2 stride grids under `b2-stride/`): **20 wired**, **3 pending**. Issue #281 opened with
 19 producer-pending grids when only `T3` and `V` were wired; 15 of those have since been wired
-(including `F1`, `F2`, `S1`, `S2` and `B1` in #323 and `K2`/`F3` in this change), leaving 4
+(including `F1`, `F2`, `S1`, `S2` and `B1` in #323 and `K2`/`F3` in this change), then `K3` in #340, leaving 3
 pending grids.
 
 - **`producer.status: wired`** with `entrypoint:` (and optional `grid:`): the repository can produce
-  records for this grid end-to-end today. Currently **19 grids** are wired:
+  records for this grid end-to-end today. Currently **20 grids** are wired:
   - `T3-width-choice.yaml` (`probe: gemm-f64`, entrypoint `scripts/tune_sweep.py`,
     `benchmarks/tuning/gemm-f64.yaml`)
   - `V-driver-validation.yaml` (`probe: driver-bench`, entrypoint `driver-bench/run.sh`)
@@ -94,13 +94,14 @@ pending grids.
   - `B1-cache-blocking.yaml` (`probe: gemm-pack-rhs`, entrypoint `scripts/probe_b1.py`, binary `probe_b1` in `b1-probe/`)
   - `K2-leaf-kernels.yaml` (`probe: leaf-kernels`, entrypoint `scripts/probe_k2.py`, binary `probe_k2` in `next-probes/`, `tuning` feature)
   - `F3-scratch-bounds.yaml` (`probe: scratch-bounds`, entrypoint `scripts/probe_f3.py`, binary `probe_f3` in `next-probes/`)
-- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **4 grids**
-  (`K3-copy-packing`, `T2-team-decomposition`, `T4-placement`, `O-overlap-stages`) remain pending
+  - `K3-copy-packing.yaml` (`probe: copy-packing`, entrypoint `scripts/probe_k3.py`, binary `probe_k3` in `next-probes/`)
+- **`producer.status: pending`** with `tracking_issue:` and `needed:`: the remaining **3 grids**
+  (`T2-team-decomposition`, `T4-placement`, `O-overlap-stages`) remain pending
   because the upstream kernel/driver hooks in `t4a-private-gemm-x86`, `colmat-rs`, or
   `colmat-next-rs` are missing. `T4-placement` tracks `tensor4all/colmat-next-rs#79` (the 0.1.33 pin
   already contains merged t4a-private-gemm-x86#40, i.e. `PackDomain` and shape-dependent
   `gemm_stack_bytes`; only the multi-node criterion of `tensor4all/t4a-private-gemm-x86#37` stays
-  open); `K3`, `T2` and `O` keep the follow-up #290 (split from #281) and umbrella #273.
+  open); `T2` and `O` keep the follow-up #290 (split from #281) and umbrella #273.
   `scripts/probe_grid.py` (`check_record_against_grid`) **fails closed** and refuses any record for
   a grid whose `producer.status != "wired"`.
 
@@ -137,7 +138,7 @@ pending grids.
   `recursion_threshold` (colmat's partial-pivoting LU does not read its `block_size` field).
 - `--binary` needs `--colmat-rev` (or `--colmat-checkout`); it is refused outright for the
   standalone-workspace producers (`probe_f1`, `probe_f2`, `probe_s1`, `probe_s2`, `probe_b1`,
-  `probe_k2`, `probe_f3`),
+  `probe_k2`, `probe_f3`, `probe_k3`),
   whose revision identity comes from `pins/colmat.rev` and the workspace `Cargo.lock` rather than
   from the supplied executable. `--colmat-rev` and `--colmat-checkout` are likewise refused for
   those producers, with or without `--binary`. `--allow-dirty` waives only the dirty-revision
@@ -167,6 +168,26 @@ once per cell, and the recorded `kernel` is the leaf kernel the plan selected.
 1 and 8, reports `scratch_bytes` (`ScratchReq::caller_backed`) against the
 `scratch_high_water_bytes` measured by the dual-sentinel `MemStack` scan, and checks the
 numerical result once outside the timed query.
+
+## K3 producer (`scripts/probe_k3.py`)
+
+`probe_k3` times the copy kernels of colmat-next-rs on one thread through their public entries:
+`copy_across_layouts` (`layout_copy`), `MatMut::copy_from_triangular_lower` (`tri_copy`, recorded
+`kernel` `tiled` or `elementwise` as `tile_copy_pays` decides) and the `copy_from` round trip
+`trsm` runs through its staged buffer (`stage_rhs`). A sample is the time of one measured
+operation — one copy for `layout_copy` and `tri_copy`, and for `stage_rhs` the whole round trip
+(copy out into the staged buffer plus copy back) — averaged over enough iterations to cover 65536
+elements (`m * n`), on warm buffers. At the measured revision no driver calls `copy_across_layouts`
+or `copy_from_triangular_lower`; they are the library's copy kernels, not a term of the LU or LLT
+drivers.
+
+The staged buffer's column stride restates `trsm`'s private `stage::staged_stride` (a layout
+parameter; a public hook would remove the restatement). A shape of a `shapes` group may declare
+`targets` (the shape is reserved for them, and they run only on reserved shapes) and `ld` (the
+column stride of a column-major source, replacing the `orders` axis).
+
+`pack_b` is not measured: `pack_rhs` of `t4a-private-gemm-x86` is private and runs only inside
+`gemm_*`. The grid lists it under `unreached`.
 
 ## K1 producer (`scripts/probe_k1.py`)
 
