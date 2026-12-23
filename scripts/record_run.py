@@ -111,6 +111,37 @@ class _ShimArgparse:
 
 
 @contextlib.contextmanager
+def _recorded_layout(layout):
+    """Declare in the manifest the one layout that `--layout` ran.
+
+    The toolkit writes `run_spec.order` from the suite, not from `FBENCH_ORDER`, so a `--layout`
+    run of a `[c, f]` suite declared both layouts, verified one, and was refused after the timing:
+    "verification census does not match the declared run grid". Such a run does not cover the
+    declared suite either.
+    """
+    if layout is None:
+        yield
+        return
+    original = _toolkit_record_run.yaml
+
+    class Yaml:
+        def __getattr__(self, name):
+            return getattr(original, name)
+
+        def safe_dump(self, data, *args, **kwargs):
+            spec = data.get("run_spec", {})
+            if "order" in spec and spec["order"] != [layout]:
+                data = dict(data, run_spec=dict(spec, order=[layout], covers_declared_suite=False))
+            return original.safe_dump(data, *args, **kwargs)
+
+    _toolkit_record_run.yaml = Yaml()
+    try:
+        yield
+    finally:
+        _toolkit_record_run.yaml = original
+
+
+@contextlib.contextmanager
 def _shim_help():
     """Let `campaign_toolkit.record_run` show the shim's flags in `--help` and usage lines."""
     original = _toolkit_record_run.argparse
@@ -675,7 +706,7 @@ def main(argv=None, root=None, host_root="/"):
             allow_os_shared(profile)
     apply_boost_judgement(host_root)
     started = time.time()
-    with _shim_help():
+    with _shim_help(), _recorded_layout(layout):
         code = record_run_main(argv, root=root)
     if code == 0:
         lost = failed_cell_summary(descriptor.current().data_dir, started)
