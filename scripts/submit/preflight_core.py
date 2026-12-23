@@ -263,14 +263,26 @@ def load_yaml(path: pathlib.Path, what: str) -> dict:
 
 
 def shape_work(shape: str, family: str) -> int:
+    """Size key that ranks grid cells for smoke selection. Not a time model: see scaling_work."""
     parts = [int(p) for p in str(shape).split("x")]
     if len(parts) == 1:
         d = parts[0]
         return d * d * d if family == "gemm" else d * d
+    return math.prod(parts)
+
+
+def scaling_work(shape: str) -> int:
+    """Operation-count order of one cell, used to scale a donor's time to another shape.
+
+    Every measured dense family is cubic in the dimension, so an area count would
+    under-estimate a larger shape: `d` is `d^3`, `MxN` is `M*N*min(M,N)`, and a `gemm`
+    triple `MxKxN` is `M*K*N`.
+    """
+    parts = [int(p) for p in str(shape).split("x")]
+    if len(parts) == 1:
+        return parts[0] ** 3
     if len(parts) == 2:
-        return parts[0] * parts[1]
-    if len(parts) == 3:
-        return parts[0] * parts[1] * parts[2]
+        return parts[0] * parts[1] * min(parts)
     return math.prod(parts)
 
 
@@ -499,7 +511,7 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                     continue
                 key = (unit[0], unit[1], unit[3])
                 # Break timing ties in favor of the smaller shape (larger extrapolation).
-                rank = (cell["seconds"], -shape_work(unit[2], unit[1]))
+                rank = (cell["seconds"], -scaling_work(unit[2]))
                 if key not in donors or rank > donors[key]:
                     donors[key] = rank
             for unit in sorted(missing_spec):
@@ -512,7 +524,7 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                 seconds, neg_work = donor
                 units[unit] = dict(regime=regime, family=family, shape=shape, dtype=dtype,
                                    order=order, threads=threads, seq=seq, imputed=True,
-                                   seconds=seconds * max(1, shape_work(shape, family) / -neg_work))
+                                   seconds=seconds * max(1, scaling_work(shape) / -neg_work))
                 seq += 1
         cells = [cell for unit, cell in units.items() if unit in expected_units]
         if not cells or sum(c["seconds"] for c in cells) <= 0:
@@ -981,7 +993,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_USAGE, "host profile sbatch.script is empty")
     allowed_cells = sb.get("allowed_cells")
 
-    regimes = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
+    requested = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
     # Build per-suite grids for the requested vendors.
     suite_state: dict[str, dict] = {}
     for suite in suites:
@@ -992,6 +1004,14 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             fail(EXIT_USAGE, f"host profile grid.suites[{suite}] is missing required 'file'")
         if allowed_cells and meta["cell"] not in allowed_cells:
             fail(EXIT_USAGE, f"cell {meta['cell']!r} for suite {suite!r} is not in {allowed_cells}")
+        # Without --regimes a suite measures the profile's default set, if it declares one.
+        defaults = meta.get("default_regimes") or []
+        if not isinstance(defaults, list) or not all(isinstance(r, str) for r in defaults):
+            fail(EXIT_USAGE, f"host profile grid.suites[{suite}].default_regimes must be a list "
+                             f"of regime names")
+        regimes = requested or defaults
+        if regimes and not requested:
+            print(f"default_regimes suite={suite} regimes={','.join(regimes)}", file=sys.stderr)
         grids = {}
         for vendor in vendors:
             grids[vendor] = suite_grid(repo_root, {**meta, "suite": suite}, target_profile, vendor)
