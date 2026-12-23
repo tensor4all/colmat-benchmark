@@ -28,9 +28,7 @@ Both jobs record revision `13bb8a37824e28347d40e826bce24b8f451f689d` (identical 
 | `13bb8a37824e28347d40e826bce24b8f451f689d` | [3275667](measurement-3275667/summary.md) | c18fat3 | 112 | unverified | 14 | 2 | 154 | 0.043 |
 | `13bb8a37824e28347d40e826bce24b8f451f689d` | [3270965](measurement-3270965/summary.md) | c18fat7 | 112 | unverified | 210 | 30 | Slurm elapsed: 00:09:50 (590 s) | 0.1639 |
 
-Using `walltime × node-count / 3600` (1 node per job): GEMM job `3275667` took `154 s × 1 / 3600 = 0.043 node-h` from [logs/gemm37-r1536.3275667.out](logs/gemm37-r1536.3275667.out), giving a subtotal of `1.603 + 0.043 = 1.646 node-h` for jobs `3275663–3275667` (`5920 s / 3600 = 1.644 node-h` from script timestamps). Per the Slurm accounting record supplied for GEMM job `3270965`: `COMPLETED`, 2026-12-21 18:30:41–18:40:31, Elapsed `00:09:50` (590 s), 1 node, `590 × 1 / 3600 = 0.1639 node-h`. The completed p175.3 jobs used `1.603 + 0.043 + 0.164 = 1.810 node-h` of the approved `2.1 node-h`. The manifest-derived `265.86 s` ([manifest.json](measurement-3270965/manifest.json)) covers only the measurement loop, not Slurm elapsed time.
-
-Fat-1 job `3257241` had 0 rows because the harness failed (it is a failed run, not a measurement, and contributes no result rows).
+Using `walltime × node-count / 3600` (1 node per job): GEMM job `3275667` (Slurm `COMPLETED`) took `154 s × 1 / 3600 = 0.043 node-h` from [logs/gemm37-r1536.3275667.out](logs/gemm37-r1536.3275667.out), giving a subtotal of `1.603 + 0.043 = 1.646 node-h` for jobs `3275663–3275667` (`5920 s / 3600 = 1.644 node-h` from script timestamps). Per the Slurm accounting record supplied for GEMM job `3270965`: `COMPLETED`, 2026-12-21 18:30:41–18:40:31, Elapsed `00:09:50` (590 s), 1 node, `590 × 1 / 3600 = 0.1639 node-h`. The completed p175.3 jobs used `1.603 + 0.043 + 0.164 = 1.810 node-h` of the approved `2.1 node-h`. The manifest-derived `265.86 s` ([manifest.json](measurement-3270965/manifest.json)) covers only the measurement loop, not Slurm elapsed time.
 
 ## Archived artifact checksums (SHA-256)
 
