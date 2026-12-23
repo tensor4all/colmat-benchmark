@@ -100,13 +100,13 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | 1b | host profile / job fields | requires metadata (`cell`, grid file) and every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
 | 2 | walltime estimate | reads a recorded run matching profile / suite / vendor under `record_dir.history` whose declared grid covers the current production grid, aggregates the `run0-*.csv` rows into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), and checks the partition maximum. Missing/incomplete records or insufficient headroom stop before any `sbatch` | `4` |
 | 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --layout --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder shim checks `--layout` against the suite, requires `--no-publish`, and sets `FBENCH_ORDER` to that single layout | `2` |
-| 4 | smoke accounting verdict | submits the smoke job, reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n` until terminal; requires state `COMPLETED` and exit code zero (pending/running states wait inside the script; no human step). Any other state prints the failing smoke job id and stops | `5` |
-| 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
+| 4 | smoke accounting verdict | submits the smoke job (or reuses an existing `--smoke-job <id>`), inspects `scontrol show config` for `AccountingStorageType`: when accounting storage is disabled (`(null)` / `none` / `accounting_storage/none`), reads `JobState` and `ExitCode` from `scontrol show job -o <id>` (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `5` |
+| 5 | smoke output validation | requires exactly one `run.yaml` under the smoke checkout's record directory in a directory ending with `-j<smoke_id>` (new for a freshly submitted job; existing output is allowed for `--smoke-job`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
 | 6 | production submission | one job per size tier and thread count (above); submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
 `COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
-job on evo2; check the smoke exit code with `sacct` instead. Slurm rejects
+job on evo2; check the smoke exit code with `scontrol show job -o <id>` (when `AccountingStorageType` is disabled, as on evo2) or `sacct` (when accounting storage is enabled). Slurm rejects
 `scontrol update JobId=<id> TimeLimit=<time> Dependency=afterok:A:B` in one command.
 This script sets time and dependencies in `sbatch`, not `scontrol update`.
 
@@ -181,11 +181,16 @@ toolkit pin. The rows are fixture evidence only.
 
 ## Tests
 
-`tests/test_submit_evo2_preflight.py` fakes `sbatch`, `sacct` and the validator in a temporary
+`tests/test_submit_evo2_preflight.py` fakes `sbatch`, `sacct`, `scontrol` and the validator in a temporary
 directory (no real Slurm, no allocation, no network):
 
 | test | case |
 | --- | --- |
+| `test_scontrol_fallback_when_accounting_storage_disabled_never_calls_sacct` | `scontrol show config` reports `AccountingStorageType = (null)` -> reads `JobState`/`ExitCode` from `scontrol show job -o <id>`, never calls `sacct` |
+| `test_scontrol_fallback_fails_closed_on_bad_or_absent_output` | `FAILED`, non-zero/signal exit, absent/purged job, empty/wrong-id/missing-field/malformed `ExitCode` -> exit `5`, no production sbatch, no `sacct` |
+| `test_scontrol_show_config_error_fails_closed_before_smoke_sbatch` | failing or incomplete `scontrol show config` -> exit `5` before smoke sbatch |
+| `test_scontrol_accounting_enabled_uses_sacct_not_scontrol_show_job` | `AccountingStorageType = accounting_storage/slurmdbd` -> uses `sacct`, skips `scontrol show job` |
+| `test_reuse_smoke_job_skips_duplicate_sbatch_and_judges_via_scontrol` | `--smoke-job <id>` reuses existing queued smoke without duplicate sbatch, judges via `scontrol`, validates output, submits production chain |
 | `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on the default branch -> exit `3`, no sbatch |
 | `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD cannot be verified -> exit `3`, no sbatch |
 | `test_ambient_checkout_override_is_refused_before_sbatch` | ambient `EVO2_CHECKOUT` refused before sbatch -> exit `2` |

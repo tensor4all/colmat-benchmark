@@ -248,7 +248,7 @@ printf 'main\\n'
                 profile = os.environ["TEST_PROFILE"]
                 suite = os.environ["TEST_SUITE"]
                 run_dir = (pathlib.Path(chdir) / "data" / "results" / profile / suite /
-                           f"20260101T000000Z-smoke-{{job_id}}")
+                           f"20260101T000000Z-smoke-j{{job_id}}")
                 run_dir.mkdir(parents=True, exist_ok=True)
                 (run_dir / "run.yaml").write_text("fake smoke manifest\\n")
             print(str(job_id))
@@ -921,6 +921,233 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                       done.stdout)
         self.assertIn("| 8 | gemm-large | 1/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
                       done.stdout)
+
+    def _install_fake_scontrol_and_poison_sacct(self, fixture, *, config_stdout, config_rc=0,
+                                                job_responses=None, create_smoke_run_on_poll=None):
+        """Install fake scontrol + call-logging sacct into `fixture` and wire profile.json."""
+        scontrol = fixture.bin / "fake-scontrol"
+        cfg_file = fixture.state / "scontrol_config.json"
+        cfg_file.write_text(json.dumps({
+            "config_stdout": config_stdout,
+            "config_rc": config_rc,
+            "job_responses": job_responses or [],
+            "create_smoke_run_on_poll": create_smoke_run_on_poll,
+        }))
+        scontrol.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            state = pathlib.Path(os.environ["TEST_STATE_DIR"])
+            cfg = json.loads((state / "scontrol_config.json").read_text())
+            args = sys.argv[1:]
+            with (state / "scontrol_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{"argv": args}}) + "\\n")
+            if args[:2] == ["show", "config"]:
+                sys.stdout.write(cfg["config_stdout"])
+                sys.exit(int(cfg["config_rc"]))
+            if args[:3] == ["show", "job", "-o"] and len(args) == 4:
+                job_id = args[3]
+                poll_file = state / "scontrol_job_polls"
+                poll = int(poll_file.read_text()) if poll_file.exists() else 0
+                poll_file.write_text(str(poll + 1))
+                create = cfg.get("create_smoke_run_on_poll")
+                if create and poll == int(create["poll"]):
+                    run_dir = pathlib.Path(create["run_dir"])
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    (run_dir / "run.yaml").write_text("fake reused smoke manifest\\n")
+                responses = cfg["job_responses"]
+                entry = responses[min(poll, len(responses) - 1)] if responses else {{}}
+                stdout = entry.get("stdout", "").replace("{{job_id}}", job_id)
+                stderr = entry.get("stderr", "").replace("{{job_id}}", job_id)
+                if stdout:
+                    sys.stdout.write(stdout)
+                if stderr:
+                    sys.stderr.write(stderr)
+                sys.exit(int(entry.get("rc", 0)))
+            print(f"unexpected scontrol argv: {{args!r}}", file=sys.stderr)
+            sys.exit(2)
+        """))
+        scontrol.chmod(0o755)
+
+        poison_sacct = fixture.bin / "poison-sacct"
+        poison_sacct.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            state = pathlib.Path(os.environ["TEST_STATE_DIR"])
+            with (state / "sacct_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{"argv": sys.argv[1:]}}) + "\\n")
+            if os.environ.get("TEST_ALLOW_SACCT") == "1":
+                args = sys.argv[1:]
+                job_id = args[args.index("-j") + 1] if "-j" in args else ""
+                print(f"{{job_id}}|COMPLETED|0:0")
+                sys.exit(0)
+            print("Slurm accounting storage is disabled", file=sys.stderr)
+            sys.exit(1)
+        """))
+        poison_sacct.chmod(0o755)
+
+        profile = json.loads(fixture.profile.read_text())
+        profile["slurm"]["scontrol_command"] = [str(scontrol)]
+        profile["slurm"]["accounting_command"] = [str(poison_sacct)]
+        fixture.profile.write_text(json.dumps(profile))
+
+    def _jsonl(self, path):
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def test_scontrol_fallback_when_accounting_storage_disabled_never_calls_sacct(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture,
+            config_stdout=(
+                "Configuration data as of 2026-12-23T09:31:42\n"
+                "AccountingStorageType   = (null)\n"
+                "MinJobAge               = 86400 sec\n"
+            ),
+            job_responses=[
+                {"rc": 0, "stdout": "JobId={job_id} JobName=colmat-evo2-smoke-small-mkl "
+                                    "JobState=PENDING Reason=Priority ExitCode=0:0 Partition=bench\n"},
+                {"rc": 0, "stdout": "JobId={job_id} JobName=colmat-evo2-smoke-small-mkl "
+                                    "JobState=RUNNING Reason=None ExitCode=0:0 Partition=bench\n"},
+                {"rc": 0, "stdout": "JobId={job_id} JobName=colmat-evo2-smoke-small-mkl "
+                                    "JobState=COMPLETED Reason=None ExitCode=0:0 Partition=bench\n"},
+            ],
+        )
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+        scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
+        self.assertEqual(["show", "config"], scontrol_calls[0])
+        self.assertEqual([["show", "job", "-o", "500"]] * 3, scontrol_calls[1:])
+        self.assertEqual(5, len(fixture.sbatch_calls()))
+        self.assertEqual(1, len(fixture.validator_calls()))
+        self.assertTrue(done.stdout.startswith("smoke_job_id=500\n"))
+
+    def test_scontrol_fallback_fails_closed_on_bad_or_absent_output(self):
+        cases = [
+            ("failed_state",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=FAILED ExitCode=1:0\n"}],
+             "ended in state 'FAILED'"),
+            ("completed_nonzero_exit",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=1:0\n"}],
+             "non-zero exit code '1:0'"),
+            ("completed_signal_exit",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:9\n"}],
+             "non-zero exit code '0:9'"),
+            ("absent_purged_job",
+             [{"rc": 1, "stderr": "slurm_load_jobs error: Invalid job id specified\n"}],
+             "scontrol show job failed"),
+            ("empty_output",
+             [{"rc": 0, "stdout": "\n"}],
+             "no parseable row"),
+            ("mismatched_job_id",
+             [{"rc": 0, "stdout": "JobId=9999 JobState=COMPLETED ExitCode=0:0\n"}],
+             "no parseable row"),
+            ("missing_job_state",
+             [{"rc": 0, "stdout": "JobId={job_id} ExitCode=0:0\n"}],
+             "missing JobState"),
+            ("missing_exit_code",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED\n"}],
+             "invalid or missing ExitCode"),
+            ("malformed_exit_code",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=bad\n"}],
+             "invalid or missing ExitCode"),
+        ]
+        for label, responses, expected_err in cases:
+            with self.subTest(case=label):
+                fixture = Fixture(self)
+                fixture.create_checkouts(("small", "mkl"))
+                self._install_fake_scontrol_and_poison_sacct(
+                    fixture,
+                    config_stdout="AccountingStorageType = (null)\n",
+                    job_responses=responses,
+                )
+                done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+                self.assertEqual(5, done.returncode, done.stderr)
+                self.assertIn(expected_err, done.stderr)
+                self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+                calls = fixture.sbatch_calls()
+                self.assertEqual(1, len(calls), calls)
+                self.assertTrue(calls[0]["smoke"])
+                self.assertEqual([], fixture.validator_calls())
+
+    def test_scontrol_show_config_error_fails_closed_before_smoke_sbatch(self):
+        for label, config_stdout, config_rc, expected in (
+            ("rc_nonzero", "", 1, "scontrol show config failed"),
+            ("missing_key", "ClusterName = evo2\n", 0, "did not declare AccountingStorageType"),
+        ):
+            with self.subTest(case=label):
+                fixture = Fixture(self)
+                fixture.create_checkouts(("small", "mkl"))
+                self._install_fake_scontrol_and_poison_sacct(
+                    fixture, config_stdout=config_stdout, config_rc=config_rc,
+                )
+                done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+                self.assertEqual(5, done.returncode, done.stderr)
+                self.assertIn(expected, done.stderr)
+                self.assertEqual([], fixture.sbatch_calls())
+                self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+
+    def test_scontrol_accounting_enabled_uses_sacct_not_scontrol_show_job(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        fixture.env["TEST_ALLOW_SACCT"] = "1"
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture,
+            config_stdout="AccountingStorageType   = accounting_storage/slurmdbd\n",
+        )
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
+        self.assertEqual([["show", "config"]], scontrol_calls)
+        self.assertEqual(1, len(self._jsonl(fixture.state / "sacct_calls.jsonl")))
+        self.assertEqual(5, len(fixture.sbatch_calls()))
+
+    def test_reuse_smoke_job_skips_duplicate_sbatch_and_judges_via_scontrol(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        smoke_run_dir = (fixture.repo / "work" / "small-mkl" / "data" / "results"
+                         / PROFILE_NAME / "colmat-kernels" / "20261223T000000Z-smoke-j1482")
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture,
+            config_stdout="AccountingStorageType = (null)\n",
+            job_responses=[
+                {"rc": 0, "stdout": "JobId={job_id} JobState=PENDING ExitCode=0:0\n"},
+                {"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:0\n"},
+            ],
+            create_smoke_run_on_poll={"poll": 1, "run_dir": str(smoke_run_dir)},
+        )
+        dry = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--smoke-job", "1482")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+        calls = fixture.sbatch_calls()
+        self.assertEqual(4, len(calls), calls)
+        self.assertFalse(any(c["smoke"] for c in calls))
+        self.assertEqual(1, len(fixture.validator_calls()))
+        self.assertTrue(done.stdout.startswith("smoke_job_id=1482\n"))
+        self.assertIn("reusing smoke", done.stderr)
+
+    def test_reused_smoke_ignores_fresh_manifest_from_another_job(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        parent = (fixture.repo / "work" / "small-mkl" / "data" / "results"
+                  / PROFILE_NAME / "colmat-kernels")
+        match = parent / "20261223T000000Z-smoke-j1482" / "run.yaml"
+        match.parent.mkdir(parents=True)
+        match.write_text("matching smoke manifest\n")
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture, config_stdout="AccountingStorageType = (null)\n",
+            job_responses=[{"stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:0\n"}],
+            create_smoke_run_on_poll={"poll": 0, "run_dir": str(parent / "newer-smoke-j1501")},
+        )
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl",
+                                            "--smoke-job", "1482")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(str(match), fixture.validator_calls()[0]["argv"][0])
 
 
 if __name__ == "__main__":
