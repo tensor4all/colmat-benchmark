@@ -8,13 +8,17 @@ toolkit, host-profile allowlist and validator checks and replaces those two step
 1. `--dry-run`: the checks, then `sbatch --test-only` of every smoke and production command line.
    A pass writes a receipt (independent of `--vendor` order). Nothing is submitted.
 2. Without it: refuses unless the receipt matches, submits one short smoke job per vendor, waits
-   for each with `scontrol show job` (if Slurm already purged a finished smoke past `MinJobAge`,
-   judges it from the newly written `run.yaml` and validator instead of aborting), validates each
-   smoke run, and only then submits one exclusive production job per vendor. The walltime is stated
-   by the caller, not estimated.
+   for each with `scontrol show job`, validates each smoke run, and only then submits one
+   exclusive production job per vendor. The walltime is stated by the caller, not estimated.
+
+A smoke run counts only if its job left a completion receipt
+(`<checkout>/target/evo2-completion/<job_id>`, written by `scripts/evo2/common.sh` after the
+end-of-run check passed) naming that run. This also holds when Slurm already purged the finished
+job past `MinJobAge`: a `run.yaml` alone never allows production.
 
 Checkouts default to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and must stay
-inside a campaign directory under `$HOME/work/`.
+inside a campaign directory under `$HOME/work/`. The real path of each checkout's `data/results`
+must stay inside that campaign directory too.
 """
 import argparse
 import hashlib
@@ -81,6 +85,31 @@ def resolve_work_root(profile, work_root_arg):
                   f"work-root {work_root} must be a campaign directory under {allowed_root}/ "
                   f"(e.g. $HOME/work/colmat-evo2)")
     return work_root
+
+
+def require_inside(path, work_root, what):
+    real = path.resolve()
+    if not real.is_relative_to(work_root):
+        core.fail(core.EXIT_USAGE,
+                  f"{what} {path} resolves to {real}, outside work-root {work_root}")
+
+
+def completed_smoke_run(job_id, checkout):
+    """The run.yaml named by the job's completion receipt; fails closed without exactly one."""
+    checkout = pathlib.Path(checkout)
+    receipt = checkout / "target" / "evo2-completion" / job_id
+    try:
+        lines = receipt.read_text().splitlines()
+    except OSError as exc:
+        core.fail(core.EXIT_SMOKE,
+                  f"smoke job {job_id}: normal completion not confirmed, no completion receipt "
+                  f"at {receipt} ({exc.strerror}); discard any run it wrote")
+    runs = [line[len("run="):] for line in lines[1:] if line.startswith("run=")]
+    if lines[:1] != [f"job_id={job_id}"] or len(runs) != 1:
+        core.fail(core.EXIT_SMOKE,
+                  f"smoke job {job_id}: completion receipt {receipt} does not name this job "
+                  f"and exactly one run")
+    return (checkout / runs[0]).resolve()
 
 
 def test_only(profile, named, extra=None):
@@ -178,6 +207,11 @@ def run(args, profile_path=None):
         if not checkout_path.is_dir():
             core.fail(core.EXIT_USAGE, f"job checkout directory does not exist: {checkout_path}")
         checkout = str(checkout_path)
+        history = (profile.get("record_dir") or {}).get("history", "data/results")
+        records = pathlib.Path(profile["record_dir"]["job_template"].format(
+            checkout=checkout, target_profile=target, suite=suite))
+        require_inside(checkout_path / history, work_root, "results directory")
+        require_inside(records, work_root, "record directory")
         where = {"repo_root": str(repo_root), "checkout": checkout, "cell": args.cell,
                  "vendor": vendor, "suite": suite}
         vendor_pins = [
@@ -189,7 +223,8 @@ def run(args, profile_path=None):
                  "job_name": f"{prefix}-{args.cell}-{vendor}"}
         smoke = {**named, "walltime": SMOKE_WALLTIME,
                  "job_name": f"{prefix}-smoke-{args.cell}-{vendor}"}
-        jobs.append({"vendor": vendor, "checkout": checkout, "pins": vendor_pins,
+        jobs.append({"vendor": vendor, "checkout": checkout, "records": records,
+                     "pins": vendor_pins,
                      "named": named, "smoke": smoke})
 
     plan = {
@@ -228,16 +263,13 @@ def run(args, profile_path=None):
                                    f"{args.dry_run_receipt}; run with --dry-run first")
 
     for job in jobs:
-        job["records"] = pathlib.Path(profile["record_dir"]["job_template"].format(
-            checkout=job["checkout"], target_profile=target, suite=suite))
         job["before"] = core.list_run_yamls(job["records"])
         job["smoke_id"] = core.submit_sbatch(profile, job["smoke"], smoke_filters,
                                              env_overrides=env)
         print(f"smoke_job_id={job['smoke_id']} vendor={job['vendor']}", flush=True)
     for job in jobs:
         outcome = wait_for_smoke(job["smoke_id"], args.poll_seconds, args.smoke_timeout_seconds)
-        new = sorted((pathlib.Path(p) for p in (core.list_run_yamls(job["records"]) - job["before"])),
-                     key=lambda p: (p.stat().st_mtime, str(p)))
+        new = core.list_run_yamls(job["records"]) - job["before"]
         if not new:
             if outcome == PURGED:
                 core.fail(core.EXIT_SMOKE,
@@ -245,10 +277,15 @@ def run(args, profile_path=None):
                           f"run.yaml under {job['records']}")
             core.fail(core.EXIT_VALIDATOR,
                       f"smoke job {job['smoke_id']} wrote no run.yaml under {job['records']}")
-        smoke_run = new[-1]
+        smoke_run = completed_smoke_run(job["smoke_id"], job["checkout"])
+        require_inside(smoke_run, work_root, "smoke record")
+        if str(smoke_run) not in new:
+            core.fail(core.EXIT_SMOKE,
+                      f"smoke job {job['smoke_id']}: completion receipt names {smoke_run}, "
+                      f"which is not a new run under {job['records']}")
         if outcome == PURGED:
-            print(f"smoke job {job['smoke_id']} was purged from scontrol; "
-                  f"judging from {smoke_run} and validator", file=sys.stderr)
+            print(f"smoke job {job['smoke_id']} was purged from scontrol; completion receipt "
+                  f"names {smoke_run}", file=sys.stderr)
         errors = core.validate_record(profile, repo_root, profile_path.parent, smoke_run)
         if errors:
             core.fail(core.EXIT_VALIDATOR, f"smoke job {job['smoke_id']} failed the validator: "

@@ -819,6 +819,32 @@ evo2_extra_has_flag() {
     return 1
 }
 
+# run.yaml files under one suite's record directory, one absolute path per line.
+evo2_list_run_yamls() {
+    local suite_dir=$1
+    [[ -d "$suite_dir" ]] || return 0
+    find "$suite_dir/" -name run.yaml | sed 's://*:/:g' | LC_ALL=C sort
+}
+
+# Completion receipt keyed by the job id: line `job_id=<id>`, then one `run=<checkout-relative
+# run.yaml>` per record this job wrote. Call it only after the end-of-run power check passed:
+# submit-evo2-new-suite takes a missing receipt as "this job did not complete normally".
+evo2_write_completion_receipt() {
+    local checkout=$1 suite_dir=$2 before=$3
+    local receipt_dir="$checkout/target/evo2-completion" after tmp run
+    after=$(evo2_list_run_yamls "$suite_dir") || evo2_die "cannot list run.yaml under $suite_dir"
+    mkdir -p "$receipt_dir" || evo2_die "cannot create $receipt_dir"
+    tmp=$(mktemp "$receipt_dir/.tmp.XXXXXX") || evo2_die "cannot create a receipt under $receipt_dir"
+    {
+        printf 'job_id=%s\n' "$SLURM_JOB_ID"
+        while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            printf 'run=%s\n' "${run#"$checkout"/}"
+        done < <(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))
+    } > "$tmp" || evo2_die "cannot write $tmp"
+    mv -f "$tmp" "$receipt_dir/$SLURM_JOB_ID" || evo2_die "cannot publish the completion receipt"
+}
+
 evo2_run_job() {
     local mode=$1
     shift
@@ -854,6 +880,8 @@ evo2_run_job() {
     local checkout
     checkout=$(evo2_resolve_checkout "$EVO2_CELL" "$EVO2_VENDOR")
     cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
+    # A receipt left under a reused job id must not vouch for this job.
+    rm -f "$checkout/target/evo2-completion/$SLURM_JOB_ID" || evo2_die "cannot remove a stale completion receipt"
 
     # Placement: read from the profile this job records under, so the wrapper never holds a second
     # copy of it (an ambient contradiction is refused here, before the build).
@@ -987,6 +1015,8 @@ evo2_run_job() {
     if [[ -n "${EVO2_RECORDER_TASKSET:-}" ]]; then
         recorder_prefix=(taskset -c "$EVO2_RECORDER_TASKSET")
     fi
+    local suite_records="$checkout/data/results/$profile/$EVO2_SUITE" runs_before
+    runs_before=$(evo2_list_run_yamls "$suite_records") || evo2_die "cannot list run.yaml under $suite_records"
     t0=$(date +%s)
     if [[ -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
         mkdir -p "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID" || evo2_die "cannot create ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
@@ -1017,6 +1047,10 @@ evo2_run_job() {
     if ! (evo2_check_power_state "$host_root" "post"); then
         echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); discard any run directory written under $checkout/data/results/ before committing or publishing" >&2
         exit 2
+    fi
+
+    if [[ $rc -eq 0 ]]; then
+        evo2_write_completion_receipt "$checkout" "$suite_records" "$runs_before"
     fi
 
     exit "$rc"

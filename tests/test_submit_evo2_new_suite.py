@@ -18,6 +18,8 @@ from unittest import mock
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+import test_evo2_sbatch as runner_helpers  # noqa: E402
 PROFILE_PATH = ROOT / "scripts" / "submit" / "hosts" / "evo2.json"
 SUITE_PATH = ROOT / "benchmarks" / "suites" / "colmat-kernels-ql-polar.yaml"
 CSV_HEADER = [
@@ -237,6 +239,14 @@ def write_ql_polar_smoke_run(run_dir: pathlib.Path, git_repo: pathlib.Path, comm
     return run_yaml
 
 
+def write_receipt(checkout, job_id: str, run_dir: pathlib.Path):
+    """What the runner leaves after its end-of-run check passed."""
+    receipt = pathlib.Path(checkout) / "target" / "evo2-completion" / job_id
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    run = (run_dir / "run.yaml").relative_to(checkout)
+    receipt.write_text(f"job_id={job_id}\nrun={run}\n")
+
+
 class CellTest(unittest.TestCase):
     def parse(self, cell, *extra):
         script = ('source "$1"; shift; evo2_parse_args bench "$@"; '
@@ -283,6 +293,7 @@ class SubmitTest(unittest.TestCase):
         self.state = ("COMPLETED", "0:0")
         self.smoke_yaml = "x: 1\n"
         self.write_smoke_yaml = True
+        self.write_receipt = True
 
     def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", errors=(),
                profile_path=None):
@@ -295,6 +306,8 @@ class SubmitTest(unittest.TestCase):
                 )
                 run_dir.mkdir(parents=True, exist_ok=True)
                 (run_dir / "run.yaml").write_text(self.smoke_yaml)
+                if self.write_receipt:
+                    write_receipt(named["checkout"], str(len(self.submitted)), run_dir)
             return str(len(self.submitted))
 
         argv = ["--cell", "ql-polar"]
@@ -404,6 +417,48 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
         self.assertEqual(self.submit(errors=["bad"]), M.core.EXIT_VALIDATOR)
         self.assertEqual(len(self.submitted), 1)
+
+    def test_new_run_without_this_jobs_receipt_blocks_production(self):
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.write_receipt = False
+        # A receipt of another job does not vouch for this one.
+        checkout = self.work_root / "ql-polar-mkl"
+        other = checkout / "data/results/other"
+        other.mkdir(parents=True)
+        (other / "run.yaml").write_text("x: 1\n")
+        write_receipt(checkout, "999", other)
+        for state in (("COMPLETED", "0:0"), (M.PURGED, "")):
+            with self.subTest(state=state[0]):
+                self.submitted.clear()
+                self.state = state
+                for run in checkout.glob("data/results/*/*/smoke/run.yaml"):
+                    run.unlink()
+                self.assertEqual(self.submit(), M.core.EXIT_SMOKE)
+                self.assertIn("no completion receipt", self.stderr)
+                self.assertEqual(len(self.submitted), 1)
+
+    def test_results_symlink_outside_work_root_is_refused(self):
+        outside = self.tmp / "outside-results"
+        outside.mkdir()
+        data = self.work_root / "ql-polar-mkl" / "data"
+        suite_dir = data / "results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar"
+        for link in (data / "results", suite_dir):
+            with self.subTest(link=link.name):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(outside)
+                self.assertEqual(self.submit("--dry-run"), M.core.EXIT_USAGE)
+                self.assertIn("outside work-root", self.stderr)
+                self.assertEqual(self.commands, [])
+                self.assertEqual(self.submitted, [])
+                link.unlink()
+
+    def test_results_symlink_inside_work_root_is_accepted(self):
+        inside = self.work_root / "shared-results"
+        inside.mkdir()
+        data = self.work_root / "ql-polar-mkl" / "data"
+        data.mkdir()
+        (data / "results").symlink_to(inside)
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
 
     def test_job_state_parses_scontrol_output_and_purged_vs_error(self):
         completed = subprocess.CompletedProcess(
@@ -526,6 +581,7 @@ class RecordingPathTest(unittest.TestCase):
                     vendor=vendor,
                     bad_row=os.environ.get("TEST_BAD_SMOKE_ROW") == "1",
                 )
+                helpers.write_receipt(chdir, str(job_id), run_dir)
             print(job_id)
         """))
         sbatch.chmod(0o755)
@@ -616,6 +672,79 @@ class RecordingPathTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("purged from scontrol", err)
         self.assertIn("smoke_job_id=100 vendor=mkl", out)
+        self.assertIn("production_job_id=101 vendor=mkl", out)
+
+    def _install_real_runner(self, *, drift: bool):
+        """Make the fake sbatch run the real evo2 runner against a synthetic host."""
+        runner = runner_helpers
+        runner.make_fake_checkout(self.checkout, self.state_dir)
+        host = runner.make_synthetic_host(self.tmp / "host")
+        runner_bin = runner.make_fake_bin(self.tmp / "runner-bin")
+        (self.checkout / "scripts" / "record_run.py").write_text(textwrap.dedent(f"""\
+            import os, pathlib, sys
+            sys.path.insert(0, {str(ROOT / "tests")!r})
+            import test_submit_evo2_new_suite as helpers
+
+            job = os.environ["SLURM_JOB_ID"]
+            helpers.write_ql_polar_smoke_run(
+                pathlib.Path.cwd() / "data/results/evo2-zen5-16c-smt-off"
+                / "colmat-kernels-ql-polar" / f"20261223T000000Z-smoke-j{{job}}",
+                pathlib.Path(os.environ["TEST_GIT_REPO"]), os.environ["TEST_GIT_COMMIT"])
+            if {drift!r}:
+                host = pathlib.Path(os.environ["EVO2_HOST_ROOT"])
+                (host / "sys/devices/system/cpu/cpu2/cpufreq/boost").parent.mkdir(
+                    parents=True, exist_ok=True)
+                (host / "sys/devices/system/cpu/cpu2/cpufreq/boost").write_text("1\\n")
+        """))
+        sbatch = self.bin / "sbatch"
+        sbatch.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import os, pathlib, subprocess, sys
+            args = sys.argv[1:]
+            if "--test-only" in args:
+                sys.exit(0)
+            state = pathlib.Path(os.environ["TEST_SLURM_STATE"])
+            with (state / "submitted").open("a") as fh:
+                fh.write(" ".join(args) + "\\n")
+            job_id = str(99 + len((state / "submitted").read_text().splitlines()))
+            if any("-smoke-" in a for a in args):
+                script = next(i for i, a in enumerate(args) if a.endswith("run.sbatch"))
+                env = dict(os.environ,
+                           PATH={str(runner_bin)!r} + os.pathsep + os.environ["PATH"],
+                           EVO2_HOST_ROOT={str(host)!r}, EVO2_WORK_ROOT={str(self.work_root)!r},
+                           EVO2_DISABLE_SQUEUE="1", PINNED_IDLE_SECONDS="0", PINNED_WAIT="0",
+                           TEST_STATE_DIR=str(state), SLURM_JOB_ID=job_id,
+                           SLURM_JOB_PARTITION="bench")
+                res = subprocess.run(["bash", args[script], *args[script + 1:]],
+                                     env=env, text=True, capture_output=True)
+                (state / "runner.rc").write_text(str(res.returncode))
+                (state / "runner.err").write_text(res.stderr)
+            print(job_id)
+        """))
+
+    def test_end_of_run_drift_then_purge_blocks_production(self):
+        self._install_real_runner(drift=True)
+        code, _, err = self._run("--dry-run")
+        self.assertEqual(code, 0, err)
+        code, out, err = self._run(scontrol_mode="purged")
+        runner_err = (self.state_dir / "runner.err").read_text()
+        self.assertIn("post-measurement power drift", runner_err)
+        self.assertEqual((self.state_dir / "runner.rc").read_text(), "2", runner_err)
+        # The record is on disk and valid; only the end-of-run check failed.
+        [record] = self.checkout.glob("data/results/*/*/*/run.yaml")
+        profile = json.loads(PROFILE_PATH.read_text())
+        self.assertEqual(M.core.validate_record(profile, ROOT, PROFILE_PATH.parent, record), [])
+        self.assertEqual(code, M.core.EXIT_SMOKE, err)
+        self.assertIn("normal completion not confirmed", err)
+        self.assertNotIn("production_job_id=", out)
+        self.assertEqual(len((self.state_dir / "submitted").read_text().splitlines()), 1)
+
+    def test_real_runner_receipt_allows_production_after_purge(self):
+        self._install_real_runner(drift=False)
+        code, _, err = self._run("--dry-run")
+        self.assertEqual(code, 0, err)
+        code, out, err = self._run(scontrol_mode="purged")
+        self.assertEqual(code, 0, err + (self.state_dir / "runner.err").read_text())
         self.assertIn("production_job_id=101 vendor=mkl", out)
 
 
