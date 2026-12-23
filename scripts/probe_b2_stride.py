@@ -44,6 +44,7 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from evo2_placement import resolve_placement  # noqa: E402
 import probe_grid  # noqa: E402
 import probe_record  # noqa: E402
 import tune_sweep  # noqa: E402
@@ -717,8 +718,10 @@ def main(
 
     if not cells:
         raise ProbeB2Error("no cells requested")
-    placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"]
     profile_name = plan["profile"]
+    # Resolved on every path, --dry-run and --skip-pinning included: the profile decides, and a
+    # contradicting ambient PINNED_PLACEMENT is refused.
+    placement_mode = resolve_placement(root, profile_name, dict(os.environ))
     profile_obj = tune_sweep.resolve_profile(profile_name, root=root)
     active_measured_cpus = sorted(
         {
@@ -741,7 +744,7 @@ def main(
         print(f"grid: {plan['grid_id']} ({grid_path})")
         print(
             f"class={plan['class']} probe={plan['probe']} profile={plan['profile']} "
-            f"placement={plan['placement']} cells={len(cells)} candidates={len(grid['candidates'])}"
+            f"placement={placement_mode} cells={len(cells)} candidates={len(grid['candidates'])}"
         )
         print(
             f"power: governor={preflight['governor']} boost=0 "
@@ -857,6 +860,8 @@ def main(
             ]
             run_env = dict(os.environ)
             run_env["PINNED_PLACEMENT"] = placement_mode
+            # The binary reports FBENCH_PLACEMENT; pinned.sh sets it, --skip-pinning must not inherit one.
+            run_env["FBENCH_PLACEMENT"] = placement_mode
             run_env["PINNED_CSV"] = str(attempt_jsonl)
             if args.skip_pinning:
                 cmd = bin_cmd
@@ -892,6 +897,12 @@ def main(
                     cpus = _parse_cpu_list(affinity.get("Cpus_allowed_list"))
                     if not cpus or not set(cpus).issubset(sampler_cpus):
                         raise ProbeB2Error(f"measured affinity {cpus} is empty or outside telemetry-checked CPUs {sampler_cpus}")
+                    # pinned.sh enforces the planned set itself; a --skip-pinning smoke run must match it too.
+                    planned = _parse_cpu_list(measured_cpus_spec)
+                    if args.skip_pinning and cpus != planned:
+                        raise ProbeB2Error(
+                            f"--skip-pinning: measured affinity {cpus} contradicts the planned CPU set {planned}"
+                        )
                     if rep_cpus and cpus != rep_cpus[0]:
                         raise ProbeB2Error(f"measured affinity changed: {rep_cpus[0]} -> {cpus}")
                     observed_affinity = affinity
@@ -943,6 +954,11 @@ def main(
         "binary": build_info,
         "frequency": freq_summary,
         "observed_affinity": observed_affinity,
+        "placement": {
+            "mode": placement_mode,
+            "cpus": observed_affinity.get("Cpus_allowed_list"),
+            "pinning": "skipped" if args.skip_pinning else "pinned.sh",
+        },
         "records_count": 0,
         "failed_cells": failed_cells,
         "status": "failed",

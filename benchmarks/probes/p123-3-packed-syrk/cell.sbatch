@@ -14,9 +14,15 @@ out="$work/out/${SLURM_JOB_ID:?}"
 mkdir -p "$out"
 exec >"$out/job.log" 2>&1
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-export EVO2_ROOT=${EVO2_ROOT:-/} PINNED_EVIDENCE_DIR="$out/failed-evidence"
+export EVO2_ROOT=/ PINNED_EVIDENCE_DIR="$out/failed-evidence"
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET
 source scripts/evo2/common.sh
+# The offline tests' fake host root. An ambient EVO2_ROOT never reaches the gates or the profile
+# detection (overwritten above), and this knob is refused on a real evo2 host.
+if [[ -n ${EVO2_TEST_ROOT:-} ]]; then
+    ! grep -Eiq "$EVO2_EXPECTED_CPU_REGEX" /proc/cpuinfo || evo2_die "EVO2_TEST_ROOT is test-only and is refused on an evo2 host"
+    EVO2_ROOT=$EVO2_TEST_ROOT
+fi
 
 evo2_check_slurm_and_partition perf ""
 evo2_check_forbidden_overrides
