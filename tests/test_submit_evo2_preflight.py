@@ -563,8 +563,83 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
         self.assertEqual(4, done.returncode, done.stderr)
         self.assertIn("split plan printed to stdout", done.stderr)
+        self.assertIn("includes bootstrap estimates for", done.stderr)
         self.assertIn("bootstrap_estimate", done.stdout)
+        imputed = [int(line.split(" imputed=")[1].split()[0])
+                   for line in done.stdout.splitlines() if line.startswith("split_plan ")]
+        self.assertEqual(8, sum(imputed))
         self.assertEqual([], fixture.sbatch_calls())
+
+    def test_single_imputed_cell_over_limit_says_it_is_an_estimate(self):
+        fixture = Fixture(self, total_ms=1000.0,
+                          walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                    "safety_factor": 1, "max_sec": 50})
+        fixture.create_checkouts(("large", "mkl"))
+        self.remove_large_gemm_shape(fixture)
+        # 64x64x64 from 32x32x32 is 8 x 47.25 s = 378 s, so the first imputed cell is too long.
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl",
+                              "--regimes", "gemm-small", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("(bootstrap estimate, not a measurement of this cell)", done.stderr)
+
+    def test_donor_matches_threads_and_order_before_falling_back(self):
+        # (csv seconds per (order, threads) of the 32x32x32 donor) -> imputed seconds at 1T/c.
+        for times, expected in (
+            # Same threads and order wins over a slower donor elsewhere.
+            ({("c", 1): 1000, ("f", 1): 2000, ("c", 4): 3000}, "00:08:00"),
+            # No c-order donor at 1T: the other order at the same thread count.
+            ({("f", 1): 2000, ("c", 4): 3000}, "00:13:00"),
+            # Only a 4T donor: slowed by the thread ratio, 4 times.
+            ({("c", 4): 3000}, "01:14:00"),
+        ):
+            with self.subTest(donors=sorted(times)):
+                self.assertEqual(expected, self._imputed_gemm_walltime(times))
+
+    def _imputed_gemm_walltime(self, times):
+        """Estimate 64x64x64/f64/c/1T from 32x32x32 donors alone; return the 1T job time."""
+        fixture = Fixture(self, history_rows=0, walltime={
+            "fixed_overhead_sec": 0, "round_up_sec": 60, "safety_factor": 1})
+        fixture.create_checkouts(("small", "mkl"))
+        suite = fixture.repo / "benchmarks" / "suites" / "colmat-kernels.yaml"
+        suite.write_text(suite.read_text().replace("dtypes: [f64, c64]", "dtypes: [f64]")
+                         .replace("order: [c, f]", "order: [c]"))
+        run_dir = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / "partial"
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.yaml").write_text(json.dumps({
+            "target_profile": PROFILE_NAME, "suite_id": "colmat-kernels",
+            "vendor": {"name": "mkl"}, "timestamp": "2026-01-01T00:00:00Z",
+            "threads": {"counts": [1, 4]},
+            "run_spec": {"aa": 3, "dtypes": ["f64"], "order": ["c", "f"],
+                         "engines": ["colmat", "faer", "lapack-mkl"],
+                         "populations": [{"regime": "gemm-small", "families": ["gemm"],
+                                          "n": ["32x32x32"], "batch": [1]}]},
+            "result_files": ["run0-cells.csv"],
+        }))
+        lines = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
+        for order in ("c", "f"):
+            for threads in (1, 4):
+                ms = times.get((order, threads))
+                lines += [f"gemm-small,gemm,f64,{order},32,32,32,{engine},{threads},{ms or ''},"
+                          f"{'ok' if ms else 'skipped'}"
+                          for engine in ("colmat", "faer", "lapack-mkl")]
+        (run_dir / "run0-cells.csv").write_text("\n".join(lines) + "\n")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "gemm-small", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        line, = [x for x in done.stdout.splitlines() if " threads=1 " in x]
+        return line.rsplit("=", 1)[1]
+
+    def test_all_skipped_donor_group_is_refused_with_the_reason(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        path = self.remove_large_gemm_shape(fixture)
+        csv_path = path.with_name("run0-cells.csv")
+        csv_path.write_text("".join(
+            line.replace('"ok"', '"skipped"') if line.startswith("gemm-small,") else line
+            for line in csv_path.read_text().splitlines(True)))
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("skipped rows carry no time", done.stderr)
 
     def test_bootstrap_refuses_without_same_regime_donor(self):
         fixture = Fixture(self)
@@ -642,6 +717,9 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         for shape, work in (("2048", 2048 ** 3), ("4096x256", 4096 * 256 * 256),
                             ("256x4096", 256 * 4096 * 256), ("2048x16x240", 2048 * 16 * 240)):
             self.assertEqual(work, preflight_core.scaling_work(shape), shape)
+        # 1024 -> 4096 is 64 times the work, not the 16 times of an area count.
+        self.assertEqual(64 * preflight_core.scaling_work("1024"),
+                         preflight_core.scaling_work("4096"))
 
     def test_bootstrap_scales_a_square_linalg_donor_by_the_cube(self):
         fixture = Fixture(self, total_ms=1000.0,

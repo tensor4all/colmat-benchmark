@@ -44,11 +44,16 @@ preflight has a timing for them (below).
   unit needs a measured donor in that record with the same regime, family and dtype. A donor from
   another regime is never used.
 
-A missing unit takes the slowest such donor's time, multiplied by the ratio of operation counts when
-the unit is larger (never scaled down): `d^3` for a square shape `d`, `M*N*min(M,N)` for `MxN`,
-`M*K*N` for a `gemm` triple. The donor is picked by regime, family and dtype only, so it can come from
-another thread count or layout. The line `bootstrap_estimate ... imputed=N of M` reports the
-imputation.
+Among those, donors with the unit's thread count and order are preferred, then donors with its
+thread count, then any. A missing unit takes the slowest donor's time, multiplied by the ratio of
+operation counts when the unit is larger (never scaled down): `d^3` for a square shape `d`,
+`M*N*min(M,N)` for `MxN`, `M*K*N` for a `gemm` triple. A donor on more threads than the unit is also
+multiplied by the thread ratio. Skipped rows carry no time, so a regime, family and dtype whose
+measured units were all skipped has no donor. The line `bootstrap_estimate ... imputed=N of M`
+reports the imputation, and an over-limit refusal says when it rests on imputed units.
+
+An imputed time is a bound for refusing, not a prediction: extrapolating from a small shape by the
+cube can be several times too high.
 
 ## What a refusal means
 
@@ -166,7 +171,7 @@ greedily chunks the ordered grid units into jobs that fit and prints one line pe
 full boundary identity:
 
 ```text
-split_plan suite=<suite> vendor=<vendor> job=<n> cells=<n> walltime=<HH:MM:SS> keep=<JSON array> defer=<JSON array>
+split_plan suite=<suite> vendor=<vendor> job=<n> cells=<n> imputed=<n> walltime=<HH:MM:SS> keep=<JSON array> defer=<JSON array>
 ```
 
 and exits `4` without submitting. `keep` lists the exact cells in this chunk (including
@@ -233,6 +238,9 @@ directory (no real Slurm, no allocation, no network):
 | `test_scaling_work_is_cubic_for_every_shape_form` | operation counts for square, rectangular and `gemm` shapes |
 | `test_bootstrap_scales_a_square_linalg_donor_by_the_cube` | a 32 -> 128 imputation is scaled 64 times |
 | `test_only_one_partial_record_is_tried` | the best partial record fails -> exit `4`; a second usable partial is not tried |
+| `test_single_imputed_cell_over_limit_says_it_is_an_estimate` | an imputed cell over the cap is named as a bootstrap estimate |
+| `test_donor_matches_threads_and_order_before_falling_back` | donor preference by thread count and order; thread-ratio slowdown |
+| `test_all_skipped_donor_group_is_refused_with_the_reason` | only skipped donors -> exit `4` with the reason |
 | `test_record_missing_production_engine_stops_before_sbatch` | record omits a production engine -> exit `4`, no sbatch |
 | `test_failed_timing_row_stops_before_sbatch` | a failed/invalid timing row in the record -> exit `4`, no sbatch |
 | `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
