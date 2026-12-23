@@ -914,12 +914,21 @@ def summarize_cells(
 
     if out_md is not None:
         out_md.parent.mkdir(parents=True, exist_ok=True)
+        recorded_splits = {
+            (int(row["threads"]), row.get("cpus_measured") or "not recorded",
+             row.get("cpus_observer") or "not recorded")
+            for row in all_rows
+        }
+        split_desc = "; ".join(
+            f"`{t}T`: measured `{measured}` / observer `{observer}`"
+            for t, measured, observer in sorted(recorded_splits)
+        ) or "not recorded"
         lines = [
             f"# `svd-thin-271` Acceptance Measurement (`colmat-rs#372` / `#271`)",
             "",
             f"- Measured `colmat-rs` revision: `{TARGET_COLMAT_SHA}`",
             f"- Profile: `{DEFAULT_PROFILE}` (AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT off, boost=0, governor=performance, 3.0 GHz cap)",
-            f"- Frozen protocol: `--prime-ms {FROZEN_PRIME_MS} --reps {FROZEN_REPS} --aa {FROZEN_AA} --statistic {FROZEN_STATISTIC}`, `PINNED_RETRIES={FROZEN_PINNED_RETRIES}`, observer pinned outside measured L3 domain (`1T`: measured `8` / observer `0-7`; `4T`: measured `0-3` / observer `8-15`; `8T`: measured `0-7` / observer `8-15`).",
+            f"- Frozen protocol: `--prime-ms {FROZEN_PRIME_MS} --reps {FROZEN_REPS} --aa {FROZEN_AA} --statistic {FROZEN_STATISTIC}`, `PINNED_RETRIES={FROZEN_PINNED_RETRIES}`, observer pinned outside measured L3 domain ({split_desc}).",
             "- One cell per `sbatch --exclusive` job on partition `perf` (no `candidate_compare.py`).",
             "",
         ]

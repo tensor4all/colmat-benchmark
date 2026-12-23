@@ -249,12 +249,10 @@ class P100FrequencyVerdictTest(unittest.TestCase):
         low_sampler.accept_attempt()
         self.assertEqual(low_sampler.stats()["freq_verdict"], "FAIL")
 
-    def test_profile_pins_1t_off_cpu0(self):
+    def test_profile_1t_matches_allocated_cpu0(self):
         cpus, observers = measure.load_profile_thread_rows("evo2-zen5-16c-smt-off")
-        self.assertNotEqual(cpus[1], "0")
-        self.assertNotIn(0, measure.parse_cpus(cpus[1]))
-        self.assertEqual(cpus[1], "8")
-        self.assertEqual(observers[1], "0-7")
+        self.assertEqual(cpus[1], "0")
+        self.assertEqual(observers[1], "8-15")
         self.assertEqual(cpus[4], "0-3")
         self.assertEqual(cpus[8], "0-7")
         self.assertEqual(cpus[16], "0-15")

@@ -13,9 +13,31 @@ import tempfile
 import textwrap
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 SUBMIT = ROOT / "scripts" / "submit" / "submit-evo2"
 PROFILE_NAME = "evo2-zen5-16c-smt-off"
+# The real host profile's base args, so a flag lost there fails these tests.
+BASE_ARGS = json.loads((ROOT / "scripts/submit/hosts/evo2.json").read_text())["sbatch"]["base_args"]
+# (threads, measured, observer). Observer sets differ per row so a constant cannot pass.
+THREAD_ROWS = ((1, "0", "8-15"), (4, "0-3", "12-15"))
+
+
+def cpu_set(spec):
+    cpus = set()
+    for part in filter(None, spec.split(",")):
+        lo, _, hi = part.partition("-")
+        cpus.update(range(int(lo), int(hi or lo) + 1))
+    return cpus
+
+
+def real_thread_rows(*threads):
+    profiles = yaml.safe_load((ROOT / "benchmarks/profiles.yaml").read_text())["profiles"]
+    rows = next(p for p in profiles
+                if isinstance(p, dict) and p.get("name") == PROFILE_NAME)["thread_rows"]
+    by_threads = {row["threads"]: row for row in rows}
+    return tuple((t, by_threads[t]["measured"], by_threads[t]["observer"]) for t in threads)
 
 SUITE_YAML = """\
 schema_version: 1
@@ -24,9 +46,9 @@ family_groups:
   gemm: [gemm]
   factor: [lu]
 runs:
-  - threads: [1, 4]
+  - threads: {threads}
     profile_threads:
-      evo2-zen5-16c-smt-off: [1, 4]
+      evo2-zen5-16c-smt-off: {threads}
     dtypes: [f64, c64]
     order: [c, f]
     engines: [colmat, faer, lapack-openblas, lapack-mkl, lapack-aocl]
@@ -44,6 +66,10 @@ runs:
 """
 
 
+sys.path.insert(0, str(ROOT / "tests"))
+import test_evo2_sbatch as evo2_harness  # noqa: E402
+
+
 def run_cmd(argv, cwd, env=None):
     return subprocess.run(argv, cwd=str(cwd), env=env, text=True, capture_output=True,
                           timeout=60)
@@ -51,10 +77,13 @@ def run_cmd(argv, cwd, env=None):
 
 class Fixture:
     def __init__(self, testcase, *, history_rows=4, total_ms=1.0,
-                 walltime=None, validator_rc=0, sacct_state="COMPLETED", sacct_exit="0:0"):
+                 walltime=None, validator_rc=0, sacct_state="COMPLETED", sacct_exit="0:0",
+                 thread_rows=THREAD_ROWS):
+        self.thread_rows = thread_rows
+        self.threads = [row[0] for row in thread_rows]
         self.tmp = tempfile.TemporaryDirectory(prefix="evo2-preflight-test-")
         testcase.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.state = self.root / "state"
         self.state.mkdir()
         self.bin = self.root / "bin"
@@ -124,13 +153,13 @@ class Fixture:
         for suite_id in ("colmat-kernels", "colmat-kernels-large"):
             path = self.repo / "benchmarks" / "suites" / f"{suite_id}.yaml"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(SUITE_YAML.format(suite_id=suite_id))
+            path.write_text(SUITE_YAML.format(suite_id=suite_id, threads=self.threads))
         (self.repo / "benchmarks" / "profiles.yaml").write_text(
             "schema_version: 1\nprofiles:\n"
             f"  - name: {PROFILE_NAME}\n"
             "    thread_rows:\n"
-            "      - {threads: 1, measured: \"0\", observer: \"8-15\"}\n"
-            "      - {threads: 4, measured: \"0-3\", observer: \"8-15\"}\n"
+            + "".join(f'      - {{threads: {t}, measured: "{m}", observer: "{o}"}}\n'
+                      for t, m, o in self.thread_rows)
         )
 
     def _make_history(self, history_rows, total_ms):
@@ -153,7 +182,7 @@ class Fixture:
                     "vendor": {"name": vendor},
                     "timestamp": "2026-01-01T00:00:00Z",
                     "timing_policy": {"minimum_untimed_priming_ms": 250, "repetitions": 5},
-                    "threads": {"counts": [1, 4]},
+                    "threads": {"counts": self.threads},
                     "run_spec": {
                         "aa": 3,
                         "engines": engines,
@@ -176,7 +205,7 @@ class Fixture:
                     for shape in shapes:
                         for dtype in ("f64", "c64"):
                             for order in ("c", "f"):
-                                for threads in (1, 4):
+                                for threads in self.threads:
                                     if family == "gemm":
                                         m, n, k = shape.split("x")
                                     else:
@@ -298,10 +327,7 @@ printf 'main\\n'
             "sbatch": {
                 "program": [str(self.sbatch)],
                 "script": "scripts/evo2/run.sbatch",
-                "base_args": [
-                    "--parsable", "--partition=bench", "--nodes=1", "--ntasks=1",
-                    "--cpus-per-task=16", "--exclusive",
-                ],
+                "base_args": BASE_ARGS,
                 "allowed_cells": ["small", "large"],
                 "job_name_prefix": "colmat-evo2",
                 "work_root": "work",
@@ -406,20 +432,27 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(4, done.returncode, done.stderr)
         plans = [dict(field.split("=", 1) for field in line.split()[1:])
                  for line in done.stdout.splitlines() if line.startswith("split_plan ")]
-        self.assertEqual(["00:04:02"] * 10 + ["00:03:15"],
-                         [plan["walltime"] for plan in plans])
-        kept = [json.loads(plan["keep"]) for plan in plans]
-        all_kept = [cell for chunk in kept for cell in chunk]
-        expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
-                    for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
-                                                   ("gemm-small", "gemm", ("64x64x64", "32x32x32")))
-                    for shape in shapes for dtype in ("f64", "c64")
-                    for order in ("c", "f") for threads in (1, 4)}
-        self.assertEqual(expected, set(all_kept))
-        self.assertEqual(len(expected), len(all_kept))
-        for i, plan in enumerate(plans):
-            self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
-                             json.loads(plan["defer"]))
+        # Each thread count is its own job and both regimes are over the limit, so every
+        # (threads, regime) gets its own plan, numbered from 1.
+        for threads in (1, 4):
+            for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
+                                           ("gemm-small", "gemm", ("64x64x64", "32x32x32"))):
+                mine = [plan for plan in plans
+                        if json.loads(plan["keep"])[0].startswith(f"{regime}/")
+                        and json.loads(plan["keep"])[0].endswith(f"/{threads}T")]
+                self.assertEqual([str(i) for i in range(1, len(mine) + 1)],
+                                 [plan["job"] for plan in mine])
+                kept = [json.loads(plan["keep"]) for plan in mine]
+                all_kept = [cell for chunk in kept for cell in chunk]
+                expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
+                            for shape in shapes for dtype in ("f64", "c64")
+                            for order in ("c", "f")}
+                self.assertEqual(expected, set(all_kept))
+                self.assertEqual(len(expected), len(all_kept))
+                for i, plan in enumerate(mine):
+                    self.assertLessEqual(plan["walltime"], "00:04:10")
+                    self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
+                                     json.loads(plan["defer"]))
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_individually_over_limit_cell_refuses_before_sbatch(self):
@@ -511,7 +544,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(2, len(fixture.sbatch_calls()))
+        self.assertEqual(5, len(fixture.sbatch_calls()))
 
     def test_record_missing_production_engine_stops_before_sbatch(self):
         fixture = Fixture(self)
@@ -656,8 +689,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         self.assertEqual(0, done.returncode, done.stderr)
         calls = fixture.sbatch_calls()
-        self.assertEqual(3, len(calls), calls)
-        smoke, prod1, prod2 = calls
+        self.assertEqual(7, len(calls), calls)
+        smoke, *production = calls
 
         self.assertTrue(smoke["smoke"])
         self.assertEqual("500", smoke["id"])
@@ -683,33 +716,211 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         script_index = smoke["argv"].index("scripts/evo2/run.sbatch")
         self.assertEqual(["small", "mkl"], smoke["argv"][script_index + 1:script_index + 3])
 
-        self.assertFalse(prod1["smoke"])
-        self.assertEqual("501", prod1["id"])
-        self.assertFalse(any(a.startswith("--dependency=") for a in prod1["argv"]))
-        self.assertIn("--time=01:05:00", prod1["argv"])
-        self.assertEqual(
-            "scripts/evo2/run.sbatch",
-            prod1["argv"][-3],
-        )
-        self.assertEqual(["small", "mkl"], prod1["argv"][-2:])
-
-        self.assertEqual("502", prod2["id"])
-        self.assertIn("--dependency=afterok:501", prod2["argv"])
-        self.assertEqual(["small", "openblas"], prod2["argv"][-2:])
-        self.assertIn("--chdir=" + str(fixture.repo / "work" / "small-openblas"),
-                      prod2["argv"])
+        previous = None
+        expected = [("mkl", regime, threads) for threads in ("1", "4")
+                    for regime in ("linalg-small", "gemm-small")]
+        expected += [("openblas", "gemm-small", threads) for threads in ("1", "4")]
+        self.assertEqual(len(expected), len(production))
+        for call, (vendor, regime, threads) in zip(production, expected):
+            self.assertFalse(call["smoke"])
+            self.assertIn(f"--job-name=colmat-evo2-small-{vendor}-{regime}-{threads}t",
+                          call["argv"])
+            self.assertIn("--chdir=" + str(fixture.repo / "work" / f"small-{vendor}"),
+                          call["argv"])
+            script_index = call["argv"].index("scripts/evo2/run.sbatch")
+            self.assertEqual(
+                ["small", vendor, "--", "--threads", threads, "--regimes", regime,
+                 "--no-publish"],
+                call["argv"][script_index + 1:])
+            dependencies = [a for a in call["argv"] if a.startswith("--dependency=")]
+            self.assertEqual([f"--dependency=afterok:{previous}"] if previous else [],
+                             dependencies)
+            self.assertEqual({"1": "8-15", "4": "12-15"}[threads], call["observer_env"])
+            previous = call["id"]
 
         # Smoke and production use the same named sbatch argv builder (same base args/script).
-        base = ["--parsable", "--partition=bench", "--nodes=1", "--ntasks=1",
-                "--cpus-per-task=16", "--exclusive"]
         for call in calls:
-            self.assertEqual(base, call["argv"][:len(base)])
+            flags = dict(a.split("=", 1) for a in call["argv"] if a.startswith("--") and "=" in a)
+            expected_prefix = [
+                "--parsable", "--partition=bench", "--nodes=1", "--ntasks=1",
+                "--cpus-per-task=16", "--exclusive",
+                f"--chdir={call['cwd']}", f"--job-name={flags['--job-name']}",
+                f"--time={call['estimate']}",
+            ]
+            if "--dependency" in flags:
+                expected_prefix.append(f"--dependency={flags['--dependency']}")
+            expected_prefix.append("scripts/evo2/run.sbatch")
+            self.assertEqual(expected_prefix, call["argv"][:len(expected_prefix)])
 
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertEqual(
-            "smoke_job_id=500\nproduction_job_id=501\nproduction_job_id=502\n",
+            "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 507)),
             done.stdout,
         )
+
+    def test_profile_without_exclusive_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["sbatch"]["base_args"] = [a for a in BASE_ARGS if a != "--exclusive"]
+        fixture.profile.write_text(json.dumps(profile))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("must contain --exclusive", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_exclusive_in_program_does_not_stand_in_for_base_args(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["sbatch"]["program"].append("--exclusive")
+        profile["sbatch"]["base_args"] = [a for a in BASE_ARGS if a != "--exclusive"]
+        fixture.profile.write_text(json.dumps(profile))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("must contain --exclusive", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_row_without_observer_does_not_inherit_the_submitters_pin(self):
+        fixture = Fixture(self, thread_rows=((1, "0", "9"), (4, "0-3", "12-15"), (16, "0-15", "")))
+        fixture.create_checkouts(("small", "mkl"))
+        fixture.env["EVO2_RECORDER_TASKSET"] = "3"
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        smoke, *production = fixture.sbatch_calls()
+        self.assertEqual("9", smoke["observer_env"])
+        self.assertEqual(
+            [("1", "9")] * 2 + [("4", "12-15")] * 2 + [("16", None)] * 2,
+            [(c["argv"][c["argv"].index("--threads") + 1], c["observer_env"]) for c in production])
+
+    def test_declared_observer_pins_only_the_recorder_for_1_4_16_threads(self):
+        """Each production job's env and script args, run through the real run.sbatch."""
+        rows = real_thread_rows(1, 4, 16)
+        fixture = Fixture(self, thread_rows=rows)
+        fixture.create_checkouts(("small", "mkl"))
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl",
+                                            "--regimes", "linalg-small")
+        self.assertEqual(0, done.returncode, done.stderr)
+        production = fixture.sbatch_calls()[1:]
+        self.assertEqual(len(rows), len(production))
+        for call, (threads, measured, observer) in zip(production, rows):
+            with self.subTest(threads=threads):
+                self.assertEqual(threads, len(cpu_set(measured)))
+                self.assertEqual(set(), cpu_set(measured) & cpu_set(observer))
+                self.assertEqual(observer or None, call["observer_env"])
+                pins = self._run_job_script(call)
+                if not observer:
+                    self.assertEqual([], pins)
+                    continue
+                self.assertEqual(1, len(pins), pins)
+                flag, cpus, _python, script = pins[0].split()[:4]
+                self.assertEqual(("-c", observer), (flag, cpus))
+                self.assertTrue(script.endswith("/scripts/record_run.py"), pins[0])
+
+    def _run_job_script(self, call):
+        """Run run.sbatch as `call` would on a fake evo2; return the `taskset` invocations."""
+        with tempfile.TemporaryDirectory(prefix="evo2-pin-test-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            host = evo2_harness.make_synthetic_host(root / "host")
+            checkout = evo2_harness.make_fake_checkout(root / "work" / "small-mkl", state)
+            bindir = evo2_harness.make_fake_bin(root / "bin")
+            (bindir / "taskset").write_text(
+                '#!/bin/sh\necho "$*" >> "$TEST_STATE_DIR/taskset.log"\nshift 2\nexec "$@"\n')
+            prefixes = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
+            env.update({
+                "PATH": f"{bindir}{os.pathsep}{env['PATH']}",
+                "EVO2_HOST_ROOT": str(host), "EVO2_WORK_ROOT": str(root / "work"),
+                "EVO2_PYTHON": sys.executable, "EVO2_DISABLE_SQUEUE": "1",
+                "PINNED_IDLE_SECONDS": "0", "PINNED_WAIT": "0",
+                "TEST_STATE_DIR": str(state),
+                "SLURM_JOB_ID": "4242", "SLURM_JOB_PARTITION": "bench",
+            })
+            if call["observer_env"]:
+                env["EVO2_RECORDER_TASKSET"] = call["observer_env"]
+            args = call["argv"][call["argv"].index("scripts/evo2/run.sbatch") + 1:]
+            done = run_cmd(["bash", str(ROOT / "scripts/evo2/run.sbatch"), *args], checkout, env)
+            self.assertEqual(0, done.returncode, done.stderr)
+            self.assertTrue((state / "record.json").exists())
+            log = state / "taskset.log"
+            return log.read_text().splitlines() if log.exists() else []
+
+    def test_shell_scripts_never_apply_the_recorder_pin_to_the_measured_command(self):
+        # Read from the source: pinned.sh launches the measured command, and under
+        # `placement: allocated` it binds through Slurm, not through the recorder's variable.
+        pinned = (ROOT / "benchmarks/scripts/pinned.sh").read_text()
+        self.assertNotIn("EVO2_RECORDER_TASKSET", pinned)
+        launches = [line.strip() for line in pinned.splitlines()
+                    if line.strip().startswith("pin=(srun")]
+        self.assertEqual(1, len(launches), launches)
+        self.assertRegex(launches[0], r"^pin=\(srun --ntasks=1 --cpus-per-task=.* --exact\) ;;$")
+        code = [line.strip() for line in (ROOT / "scripts/evo2/common.sh").read_text().splitlines()
+                if not line.strip().startswith("#")]
+        self.assertEqual(['recorder_prefix=(taskset -c "$EVO2_RECORDER_TASKSET")'],
+                         [line for line in code if "taskset -c" in line])
+        expansions = [line for line in code if "recorder_prefix[@]" in line]
+        self.assertEqual(1, len(expansions), expansions)
+        self.assertIn("scripts/record_run.py", expansions[0])
+
+    def test_each_job_is_estimated_from_its_own_size_and_thread_count(self):
+        fixture = Fixture(self, total_ms=1000.0)
+        fixture.create_checkouts(("small", "mkl"))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        # 8 units per (regime, threads), 3 engines: 24 rows x 3 x (0.25 + 5 x 1.0) s = 378 s,
+        # and 3600 + 2 x 378 rounded up to 300 s is 01:15:00.
+        self.assertEqual(
+            [f"dry_run suite=colmat-kernels vendor=mkl threads={t} regime={regime} "
+             f"walltime=01:15:00"
+             for t in (1, 4) for regime in ("linalg-small", "gemm-small")],
+            done.stdout.splitlines()[1:])
+        self.assertEqual(4, len((fixture.root / "receipt").read_text().splitlines()))
+
+    def test_regime_selection_limits_estimate_and_jobs(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        args = ("--suite", "colmat-kernels", "--vendor", "mkl", "--regimes")
+        unknown = fixture.submit(*args, "nope", "--dry-run")
+        self.assertEqual(2, unknown.returncode, unknown.stderr)
+        done = fixture.submit_after_dry_run(*args, "gemm-small")
+        self.assertEqual(0, done.returncode, done.stderr)
+        for call in fixture.sbatch_calls()[1:]:
+            self.assertEqual("gemm-small", call["argv"][call["argv"].index("--regimes") + 1])
+
+    def test_each_job_needs_its_own_dry_run_line(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        args = ("--suite", "colmat-kernels", "--vendor", "mkl")
+        dry = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        receipt = fixture.root / "receipt"
+        lines = receipt.read_text().splitlines()
+        self.assertEqual(4, len(lines))
+        receipt.write_text("".join(line + "\n" for line in lines[:-1]))
+        done = fixture.submit(*args)
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("threads=4 regime=gemm-small", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_leftover_estimate_reports_each_thread_count_and_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = "row,total_ms,status\n"
+            for index, name in enumerate(("run0-linalg-large-4t", "run1-linalg-large-4t",
+                                          "run0-gemm-large-8t")):
+                path = Path(tmp) / f"{name}.csv"
+                path.write_text(header + "colmat,19950,ok\nfaer,,skipped\n")
+                os.utime(path, (1000 + 600 * index, 1000 + 600 * index))
+            done = run_cmd([sys.executable, str(ROOT / "scripts/evo2/estimate_leftover.py"), tmp],
+                           ROOT)
+        self.assertEqual(0, done.returncode, done.stderr)
+        # One row is 0.25 s priming + 5 x 19.95 s = 100 s; aa=3 repeats make 300 s, and the
+        # job limit is 3600 + 2 x 300 rounded up to 300 s.
+        self.assertIn("| 4 | linalg-large | 2/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
+                      done.stdout)
+        self.assertIn("| 8 | gemm-large | 1/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
+                      done.stdout)
 
 
 if __name__ == "__main__":

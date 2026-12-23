@@ -2,6 +2,7 @@
 
 use crate::host::{format_cpu_list, HostInfo};
 use crate::measure::*;
+use crate::next;
 use colmat::dyn_stack::{MemBuffer, MemStack};
 use colmat::linalg::cholesky::llt::factor as llt_factor;
 use colmat::linalg::lu::partial_pivoting::factor as lu_factor;
@@ -685,10 +686,6 @@ fn probe_b1(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) 
         256, 256, 256, "f", 0, 1, &measured, cands, None, false,
     )?;
     out.records.extend(recs);
-    out.skipped.push(SkippedCell {
-        set: set_name.into(), class: "B1".into(), cell: "pack-always/pack-never".into(),
-        reason: "runtime packing override (t4a-private-gemm-x86#41) is not in the baseline colmat 0.35.0 build; only the shipped default rule was measured".into(),
-    });
     Ok(())
 }
 
@@ -716,10 +713,6 @@ fn probe_s2(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) 
         256, 256, 256, "f", 0, 1, &measured, cands, None, false,
     )?;
     out.records.extend(recs);
-    out.skipped.push(SkippedCell {
-        set: set_name.into(), class: "S2".into(), cell: "forced-kernel-a/b".into(),
-        reason: "COLMAT_FORCE_KERNEL run-time override (colmat-next-rs#101) is not in the baseline colmat 0.35.0 build; only the shipped run-time route was measured".into(),
-    });
     Ok(())
 }
 
@@ -825,19 +818,156 @@ fn lu_residual(n: usize, a_orig: &[f64], lu: &[f64], perm: &[usize]) -> f64 {
     if scale > 0.0 { worst / scale } else { 0.0 }
 }
 
+/// The LLT and LU driver rows of colmat-rs and colmat-next-rs (#341). Both sides follow
+/// `driver-bench`: the same inputs, the same residual check, the input restored outside the timed
+/// region, the scratch allocated once, the shipped default parameters and the same timing loop,
+/// with the two libraries interleaved ABBA.
+fn probe_v_pair(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -> Result<(), String> {
+    let cfg = reps(2, 1000, 11, 400, 1001, "abba");
+    let measured = cpus[..1.min(cpus.len())].to_vec();
+    let held = json!({"width_requested": 1, "width_effective": 1, "layout_class": "col-major"});
+    let sizes = [16usize, 32, 64, 128, 256, 1024];
+    let cand_json: Vec<Value> = ["colmat-rs", "colmat-next"]
+        .iter()
+        .map(|c| json!({"name": c, "knob_value": c, "description": format!("{c} LLT/LU driver")}))
+        .collect();
+    for driver in ["llt", "lu"] {
+        let grid_id = format!("V-driver-validation-{driver}");
+        let mut grid = grid_json(
+            &grid_id, "V", "driver-bench", "candidate", held.clone(),
+            None, Some(driver), &["f64"], &[1], &[("f", "f", 0)],
+            &sizes.map(|n| (n, n, None)), cand_json.clone(), Some(&cfg), &[], "driver_residual_check",
+        );
+        grid["correctness"]["tol"] = json!(driver_bench::RESIDUAL_LIMIT_PUB);
+        out.grids.insert(grid_id, grid);
+        for &n in &sizes {
+            pin_current(&measured)?;
+            let mut idle = IdleTracker::start(&measured, false);
+            let mut samples = [vec![Vec::new(); cfg.sets], vec![Vec::new(); cfg.sets]];
+            let mut residual = [0.0f64; 2];
+            let mut raw = [Vec::new(), Vec::new()];
+            let mut peaks = [Vec::new(), Vec::new()];
+            for rep in 0..cfg.sets {
+                let order = if rep % 2 == 0 { [0usize, 1] } else { [1, 0] };
+                for side in order {
+                    idle.observe(&measured, false);
+                    let (s, r, freq) = if side == 0 {
+                        pin_current(&measured)?;
+                        driver_bench::colmat_rs(driver, n, &measured)?
+                    } else {
+                        next::driver_next(ctx, driver, n, rep, &measured)?
+                    };
+                    samples[side][rep] = s;
+                    residual[side] = r;
+                    if let Some(p) = rep_peak_min_pub(&measured, &freq) {
+                        peaks[side].push(p);
+                    }
+                    raw[side].extend(freq);
+                }
+            }
+            let freq = frequency_block_pub(&measured, &raw[0], &peaks[0]);
+            let mut rec = make_nonmatrix_record(
+                ctx, set_name, "V", "driver-bench", "candidate", json!("colmat-rs"), held.clone(),
+                None, Some(driver), 1, 1, &placement_json(&ctx.host, &measured, None), None,
+                timing_block_pub(&samples[0], &cfg.interleave), &freq, idle.json_pub(), Some("colmat-rs"),
+            );
+            rec["m"] = json!(n);
+            rec["n"] = json!(n);
+            rec["strides"] = json!({"a": [1, n]});
+            rec["layout_class"] = json!("col-major");
+            rec["residual"] = json!(residual[0]);
+            rec["raw_samples_ns"] = json!(samples[0]);
+            out.records.push(rec);
+            out.records.push(next::driver_next_record(
+                ctx, set_name, driver, n, &held, &measured, idle.json_pub(), &samples[1],
+                &cfg.interleave, residual[1], &raw[1], &peaks[1],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The colmat-rs side of the driver rows, sharing `driver-bench/common.rs` with the producer of
+/// the colmat-next-rs side.
+mod driver_bench {
+    #![allow(dead_code)]
+    use colmat::dyn_stack::{MemBuffer, MemStack};
+    use colmat::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+    use colmat::linalg::lu::partial_pivoting::factor::{lu_in_place, lu_in_place_scratch};
+    use colmat::{Mat, Par};
+
+    include!("../../driver-bench/common.rs");
+
+    pub const RESIDUAL_LIMIT_PUB: f64 = RESIDUAL_LIMIT;
+
+    /// One repetition: samples, residual and the frequency readings beside the samples.
+    pub fn colmat_rs(
+        driver: &str,
+        n: usize,
+        cpus: &[usize],
+    ) -> Result<(Vec<u64>, f64, Vec<(usize, u64)>), String> {
+        let eps = f64::EPSILON;
+        let mut freq = Vec::new();
+        let (samples, residual) = if driver == "lu" {
+            let value = |i, j| (lu_value(i, j).0, 0.0);
+            let src = Mat::<f64>::from_fn(n, n, |i, j| value(i, j).0);
+            let mut a = src.clone();
+            let mut perm = vec![0usize; n];
+            let mut perm_inv = vec![0usize; n];
+            let mut mem = MemBuffer::new(lu_in_place_scratch::<usize, f64>(n, n, Par::Seq.shape(), Default::default()));
+            let _ = lu_in_place(a.as_mut(), &mut perm, &mut perm_inv, Par::Seq, MemStack::new(&mut mem), Default::default());
+            let residual = lu_residual(n, &value, &|i, j| (a[(i, j)], 0.0), &perm, false, eps);
+            let samples = measure(|| {
+                a.copy_from(&src);
+                let t = Instant::now();
+                let _ = lu_in_place(a.as_mut(), &mut perm, &mut perm_inv, Par::Seq, MemStack::new(&mut mem), Default::default());
+                let d = t.elapsed();
+                freq.extend(super::read_freq_khz_pub(cpus));
+                d
+            });
+            (samples, residual)
+        } else {
+            let value = |i, j| (llt_value(i, j, n).0, 0.0);
+            let src = Mat::<f64>::from_fn(n, n, |i, j| value(i, j).0);
+            let mut a = src.clone();
+            let mut mem = MemBuffer::new(cholesky_in_place_scratch::<f64>(n, Par::Seq.shape(), Default::default()));
+            cholesky_in_place(a.as_mut(), Default::default(), Par::Seq, MemStack::new(&mut mem), Default::default())
+                .map_err(|e| format!("llt n={n}: {e:?}"))?;
+            let residual = llt_residual(n, &value, &|i, j| (a[(i, j)], 0.0), false, eps);
+            let samples = measure(|| {
+                a.copy_from(&src);
+                let t = Instant::now();
+                let done = cholesky_in_place(a.as_mut(), Default::default(), Par::Seq, MemStack::new(&mut mem), Default::default());
+                let d = t.elapsed();
+                black_box_ok(done.is_ok());
+                freq.extend(super::read_freq_khz_pub(cpus));
+                d
+            });
+            (samples, residual)
+        };
+        if !(residual < RESIDUAL_LIMIT) {
+            return Err(format!("{driver} n={n}: colmat-rs residual {residual:e}"));
+        }
+        Ok((samples, residual, freq))
+    }
+
+    fn black_box_ok(ok: bool) {
+        assert!(std::hint::black_box(ok), "factorization failed while timed");
+    }
+}
+
 fn probe_v(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -> Result<(), String> {
     let cfg = reps(2, 500, 5, 100, 51, "abba");
     let measured = cpus[..1.min(cpus.len())].to_vec();
     let held = json!({"width_requested": 1, "width_effective": 1, "layout_class": "col-major"});
     let sizes = [64usize, 256, 1024];
-    let drivers = ["llt", "lu", "qr", "eigh", "svd"];
-    let cands = vec![CandSpec { name: "colmat-rs".into(), knob_value: json!("colmat-rs"), candidate: Some("colmat-rs".into()), extra: Map::new() }];
+    let drivers = ["qr", "eigh", "svd"];
     let cand_json = vec![json!({"name": "colmat-rs", "knob_value": "colmat-rs", "description": "colmat-rs driver baseline"})];
     out.grids.insert(
         "V-driver-validation".into(),
         grid_json(
             "V-driver-validation", "V", "driver-bench", "candidate", held.clone(),
-            None, Some("llt"), &["f64"], &[1], &[("f", "f", 0)],
+            None, Some("qr"), &["f64"], &[1], &[("f", "f", 0)],
             &sizes.iter().map(|&n| (n, n, None)).collect::<Vec<_>>(),
             cand_json.clone(), Some(&cfg), &[], "driver_residual_check",
         ),
@@ -847,7 +977,7 @@ fn probe_v(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -
             // Target driver must be in the grid; the grid declares all drivers via target? load grid
             // target only supports one driver field; we declare one grid per driver below.
             let grid_id = format!("V-driver-validation-{driver}");
-            let mut g = grid_json(
+            let g = grid_json(
                 &grid_id, "V", "driver-bench", "candidate", held.clone(),
                 None, Some(driver), &["f64"], &[1], &[("f", "f", 0)],
                 &sizes.iter().map(|&n| (n, n, None)).collect::<Vec<_>>(),
@@ -859,8 +989,6 @@ fn probe_v(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -
             let mut raw_freq = Vec::new();
             let mut rep_peaks = Vec::new();
             let mut idle = IdleTracker::start(&measured, false);
-            let mut residual: Option<f64> = None;
-            let a_orig = build_spd(n);
             for rep in 0..cfg.sets {
                 idle.observe(&measured, false);
                 let mut elapsed = Duration::ZERO;
@@ -870,43 +998,6 @@ fn probe_v(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -
                     let c0 = read_cycles();
                     let t0 = Instant::now();
                     match driver {
-                        "llt" => {
-                            let mut a = a_orig.clone();
-                            let mut params = <llt_factor::LltParams as Auto<f64>>::auto();
-                            params.block_size = 32;
-                            let spec = Spec::new(params);
-                            let req = llt_factor::cholesky_in_place_scratch::<f64>(n, ParShape::Seq, spec);
-                            let mut mem = MemBuffer::new(req);
-                            let a_mut = unsafe { MatMut::from_raw_parts_mut(a.as_mut_ptr(), n, n, 1, n as isize) };
-                            let _ = llt_factor::cholesky_in_place(a_mut, Default::default(), Par::Seq, MemStack::new(&mut mem), spec);
-                            let d = t0.elapsed();
-                            if residual.is_none() {
-                                residual = Some(llt_residual(n, &a_orig, &a));
-                            }
-                            samples[rep].push((d.as_nanos() as u64).max(1));
-                            elapsed += d;
-                        }
-                        "lu" => {
-                            let mut a = vec![0.0f64; n * n];
-                            for j in 0..n { for i in 0..n { a[i + j * n] = hval(i, j, 1); } }
-                            let mut perm = vec![0usize; n];
-                            let mut perm_inv = vec![0usize; n];
-                            let mut params = <lu_factor::PartialPivLuParams as Auto<f64>>::auto();
-                            params.recursion_threshold = 32;
-                            let spec = Spec::new(params);
-                            let req = lu_factor::lu_in_place_scratch::<usize, f64>(n, n, ParShape::Seq, spec);
-                            let mut mem = MemBuffer::new(req);
-                            let a_mut = unsafe { MatMut::from_raw_parts_mut(a.as_mut_ptr(), n, n, 1, n as isize) };
-                            let _ = lu_factor::lu_in_place(a_mut, &mut perm, &mut perm_inv, Par::Seq, MemStack::new(&mut mem), spec);
-                            let d = t0.elapsed();
-                            if residual.is_none() {
-                                let mut orig = vec![0.0f64; n * n];
-                                for j in 0..n { for i in 0..n { orig[i + j * n] = hval(i, j, 1); } }
-                                residual = Some(lu_residual(n, &orig, &a, &perm));
-                            }
-                            samples[rep].push((d.as_nanos() as u64).max(1));
-                            elapsed += d;
-                        }
                         "qr" => {
                             let a = Mat::from_fn(n, n, |i, j| hval(i, j, 11));
                             let _q = a.qr(Par::Seq);
@@ -974,9 +1065,6 @@ fn probe_v(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -
                 rec.insert("cycles".into(), cyc);
             }
             rec.insert("counters".into(), Value::Null);
-            if let Some(r) = residual {
-                rec.insert("residual".into(), json!(r));
-            }
             rec.insert("frequency".into(), freq.clone());
             rec.insert("freq_active_peak_min_khz".into(), freq.get("freq_active_peak_min_khz").cloned().unwrap_or(Value::Null));
             rec.insert("freq_active_core_ok".into(), freq.get("freq_active_core_ok").cloned().unwrap_or(json!(false)));
@@ -988,10 +1076,6 @@ fn probe_v(ctx: &Context, set_name: &str, cpus: &[usize], out: &mut SetOutput) -
             out.records.push(Value::Object(rec));
         }
     }
-    out.skipped.push(SkippedCell {
-        set: set_name.into(), class: "V".into(), cell: "colmat-next".into(),
-        reason: "colmat-next-rs driver is not linked in the baseline collect build; colmat-rs rows were measured".into(),
-    });
     Ok(())
 }
 
@@ -1539,6 +1623,9 @@ pub fn collect_set(ctx: &Context, set_name: &str) -> Result<SetOutput, String> {
     match set_name {
         SET_CORE => {
             probe_s1(ctx, set_name, &cpus, &mut out)?;
+            next::probe_f1(ctx, set_name, &cpus, &mut out)?;
+            next::probe_f2(ctx, set_name, &cpus, &mut out)?;
+            next::probe_k2(ctx, set_name, &cpus, &mut out)?;
             probe_f2(ctx, set_name, &cpus, &mut out)?;
             probe_k1(ctx, set_name, &cpus, &mut out)?;
             probe_t1(ctx, set_name, &cpus, &[1, 2], false, json!({"level": "local_l3"}), &mut out)?;
@@ -1546,11 +1633,14 @@ pub fn collect_set(ctx: &Context, set_name: &str) -> Result<SetOutput, String> {
         }
         SET_TABLES => {
             probe_b1(ctx, set_name, &cpus, &mut out)?;
+            next::probe_b1(ctx, set_name, &cpus, &mut out)?;
             probe_b2(ctx, set_name, &cpus, &mut out)?;
             probe_s2(ctx, set_name, &cpus, &mut out)?;
+            next::probe_s2(ctx, set_name, &cpus, &mut out)?;
             probe_t3(ctx, set_name, &cpus, &mut out)?;
         }
         SET_DRIVERS => {
+            probe_v_pair(ctx, set_name, &cpus, &mut out)?;
             probe_v(ctx, set_name, &cpus, &mut out)?;
             probe_d(ctx, set_name, &cpus, &mut out)?;
         }

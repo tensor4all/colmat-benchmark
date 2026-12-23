@@ -80,6 +80,7 @@ pub struct Context {
     pub harness_rev: String,
     pub colmat_rev: String,
     pub collector_version: String,
+    pub producers: Option<crate::next::Producers>,
 }
 
 #[inline]

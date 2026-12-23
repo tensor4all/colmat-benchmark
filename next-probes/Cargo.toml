@@ -3,6 +3,7 @@ name = "next-probes"
 version = "0.0.0"
 edition = "2024"
 publish = false
+build = "build.rs"
 
 # Standalone workspace for probes against colmat-next-rs (F1, F2, S2), like driver-bench's
 # colmat-next crate: colmat-next-rs patches t4a-gemm to a git revision, repeated here because a
@@ -91,6 +92,12 @@ required-features = ["trace-plans"]
 [[bin]]
 name = "probe_v_time"
 path = "src/bin/probe_v_time.rs"
+
+# The colmat-next-rs side of the LLT and LU driver rows: the driver-bench producer, built here
+# at this workspace's revision.
+[[bin]]
+name = "probe_v"
+path = "../driver-bench/colmat-next/src/main.rs"
 
 [profile.release]
 debug = false

@@ -293,6 +293,12 @@ def _validate_manifest(
     if "colmat_probe" in revisions and not _is_hex_digest(revisions.get("colmat_probe"), 40):
         errors.append("manifest: revisions.colmat_probe must be a 40-character lowercase hex SHA")
 
+    # Records of an external producer (next-probes/, b1-probe/) carry that executable's digest.
+    producers = bundle.get("producer_binaries", {})
+    if not isinstance(producers, dict) or not all(_is_hex_digest(v, 64) for v in producers.values()):
+        errors.append("manifest: producer_binaries must map producer names to 64-character sha256 digests")
+        producers = {}
+
     counts = bundle.get("record_counts")
     if not isinstance(counts, dict):
         errors.append("manifest: record_counts must be a mapping")
@@ -331,7 +337,9 @@ def _validate_manifest(
                 errors.append(
                     f"manifest: record {i} revisions.colmat disagrees with bundle revisions.colmat"
                 )
-        if rec.get("binary_sha256") != bundle.get("binary_sha256"):
+        producer = collect.get("producer")
+        expected = bundle.get("binary_sha256") if producer is None else producers.get(str(producer))
+        if expected is None or rec.get("binary_sha256") != expected:
             errors.append(f"manifest: record {i} binary_sha256 disagrees with bundle binary_sha256")
     if not isinstance(by_set, dict):
         errors.append("manifest: record_counts.by_set must be a mapping")
@@ -504,6 +512,12 @@ def validate_bundle(path: pathlib.Path) -> tuple[dict[str, Any], list[dict[str, 
     return bundle, records, grids, raw
 
 
+def _library_rev(rec: dict[str, Any]) -> str:
+    """The revision that separates an external producer's record from a colmat baseline one."""
+    revs = rec.get("revisions") or {}
+    return revs.get("candidate") or revs.get("t4a_private_gemm_x86") or ""
+
+
 def table_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows = []
     for rec in records:
@@ -527,6 +541,7 @@ def table_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "knob": rec.get("knob", ""),
                 "knob_value": json.dumps(rec.get("knob_value"), sort_keys=True) if isinstance(rec.get("knob_value"), (dict, list)) else rec.get("knob_value"),
                 "candidate": rec.get("candidate") or "",
+                "candidate_rev": _library_rev(rec),
                 "placement_cpus": placement.get("cpus") or "",
                 "l3_domain": placement.get("l3_domain"),
                 "node": placement.get("node"),
@@ -786,6 +801,8 @@ def _default_candidate(records: list[dict[str, Any]], host: dict[str, Any]) -> d
         for r in ok:
             if r.get("candidate") == "auto":
                 return r
+        # Forced kernels have no shipped-default arm: there is nothing to compare against.
+        return None
     if cls == "T3":
         for r in ok:
             if r.get("knob_value") == 1:
@@ -897,6 +914,7 @@ def candidate_table(
             r.get("primitive") or r.get("driver"),
             r.get("m"), r.get("n"), r.get("k"),
             r.get("width_requested"), r.get("knob"),
+            _library_rev(r), r.get("layout_class"),
         )
         groups.setdefault(key, []).append(r)
     rows = []
