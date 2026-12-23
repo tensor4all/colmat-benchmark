@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""driver-bench: summarize a run directory (samples.jsonl, manifest.json) as a Markdown table.
+"""driver-bench: summarize a run directory (samples.jsonl[.gz], manifest.json) as a Markdown table.
 
     python3 driver-bench/summarize.py <run dir>
 
@@ -12,6 +12,8 @@ import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+import predict
 
 
 def quantile(xs, q):
@@ -26,7 +28,7 @@ def main(run):
     manifest = json.loads((run / "manifest.json").read_text())
     cells = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     revisions = {}
-    for line in (run / "samples.jsonl").read_text().splitlines():
+    for line in predict.read_samples(run).splitlines():
         r = json.loads(line)
         cells[(r["primitive"], r["dtype"], r["n"])][r["candidate"]][r["rep"]].append(r["ns"] / 1e3)
         revisions.update(r["revisions"])
@@ -36,6 +38,11 @@ def main(run):
     print("Revisions: " + ", ".join(f"{k} `{v[:12]}`" for k, v in sorted(revisions.items()))
           + f"; harness `{manifest['harness']['commit'][:12]}`"
           + (" (dirty)" if manifest["harness"]["dirty"] else "") + ".")
+    # a published run that is a reference value only says so on the page (#272)
+    reference = run / "manifest.reference.json"
+    if reference.exists():
+        note = json.loads(reference.read_text())
+        print(f"**{note['label']}** (all rows below): {note['reason']}")
     print()
     print("| primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |")
     print("|---|---|---:|---|---:|---:|---:|---|---:|")
@@ -57,8 +64,6 @@ def main(run):
                   f"{per_rep} | {ratio} |")
     # a `BENCH_PREDICT=1` run also holds the probe components (#272)
     if (run / "components").is_dir():
-        import predict
-
         print()
         print(predict.table(run))
 

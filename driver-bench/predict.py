@@ -7,15 +7,20 @@ The run directory is one `BENCH_PREDICT=1 driver-bench/run.sh` wrote. Per driver
 each set (`rep`) measuring every input once:
 
     kernel    = sum over the driver's top-level calls of the run time at the call's shape
-    fixed     = sum over those calls of the F2 plan time, one F2 stack check, one driver plan
+    fixed     = sum over those calls of the F2 plan time, one stack check, one driver plan
     predicted = kernel + fixed
     residual  = measured - predicted    (the driver's own time, and the model's error)
+
+The combination rule is provisional, pending #272: it is the one switch `RULE` below, and README.md
+says what it assumes. F2 has no stack check of its own for the driver: the "one stack check" is the
+`check` part of `gemm` at order 1, standing in for it.
 
 Calls a `trsm` or `gemmt` makes itself are inside its run time and are not added again. A cell is
 flagged when the range over sets of the measured time and that of the prediction do not overlap
 (the `require_non_overlapping_ranges` of `benchmarks/probes/V-driver-validation.yaml`); with fewer
 than two sets nothing is judged. Reads the saved data only.
 """
+import gzip
 import json
 import statistics
 import sys
@@ -26,13 +31,16 @@ F2_ORDERS = (1, 4, 8, 32)
 PRIMITIVES = ("potrf_leaf", "lu_leaf", "swap_rows", "trsm", "gemm", "gemmt")
 MIN_SETS = 2
 
-# The combination rule. PROVISIONAL until the core lead answers (#272): both halves are here only.
-# (a) only the outermost call is counted, never the calls a `trsm` / `gemmt` makes inside its run;
-COUNTED_ROLE = "top"
-# (b) the per-call cost is these F2 parts: the order-1 `run` is left out (the kernel time holds it).
-PER_CALL_PARTS = ("plan",)
-# once per factorization, not per call
-PER_FACTORIZATION_PART = "check"
+# THE SWITCH: the combination rule, PROVISIONAL pending #272 (README.md, "provisional rule").
+RULE = {
+    # only the outermost call is counted, never the calls a `trsm` / `gemmt` makes inside its run
+    "counted_role": "top",
+    # the F2 parts paid per call; the order-1 `run` is left out (the kernel time holds it)
+    "per_call_parts": ("plan",),
+    # paid once per factorization: (primitive, order, part) of F2. `gemm`'s order-1 `check` stands in
+    # for the driver's stack check
+    "per_factorization": ("gemm", 1, "check"),
+}
 
 
 def parse_calls(text):
@@ -73,21 +81,21 @@ def parse_f2(text):
 
 def per_call_cost(call, f2):
     name = call.split()[0]
-    return sum(f2[(name, f2_order(call), part)] for part in PER_CALL_PARTS)
+    return sum(f2[(name, f2_order(call), part)] for part in RULE["per_call_parts"])
 
 
 def predict_set(calls, kernels, f2):
     """One cell and one set: (kernel ns, fixed ns, {primitive: kernel ns}).
 
-    The combination rule is `COUNTED_ROLE`, `PER_CALL_PARTS` and `PER_FACTORIZATION_PART`."""
-    kernel, fixed = 0.0, f2[("gemm", F2_ORDERS[0], PER_FACTORIZATION_PART)]
+    The combination rule is `RULE`."""
+    kernel, fixed = 0.0, f2[RULE["per_factorization"]]
     by_primitive = defaultdict(float)
     for role, call in calls:
         if role not in ("driver_plan", "top", "nested"):
             raise ValueError(f"unknown role {role!r}")
         if role == "driver_plan":
             fixed += kernels[call]
-        elif role == COUNTED_ROLE:
+        elif role == RULE["counted_role"]:
             name = call.split()[0]
             kernel += kernels[call]
             by_primitive[name] += kernels[call]
@@ -131,11 +139,28 @@ def judge(measured, predicted):
     return "yes" if apart else "no"
 
 
+def rule_line():
+    primitive, order, part = RULE["per_factorization"]
+    return (
+        f"Combination rule PROVISIONAL, pending #272: kernel run of the `{RULE['counted_role']}` calls + F2 "
+        f"{' + '.join(f'`{x}`' for x in RULE['per_call_parts'])} per call + `{primitive}` order-{order} `{part}` "
+        "once (standing in for the stack check) + driver plan."
+    )
+
+
+def read_samples(run):
+    """`samples.jsonl` of a run directory, or the `.gz` a committed run keeps."""
+    path = run / "samples.jsonl"
+    if path.exists():
+        return path.read_text()
+    return gzip.decompress((run / "samples.jsonl.gz").read_bytes()).decode()
+
+
 def load(run):
     calls = parse_calls((run / "components" / "calls.tsv").read_text())
     samples = defaultdict(list)
     revisions = {}
-    for line in (run / "samples.jsonl").read_text().splitlines():
+    for line in read_samples(run).splitlines():
         r = json.loads(line)
         revisions.update(r["revisions"])
         if r["dtype"] == "f64":
@@ -190,7 +215,7 @@ def table(run):
         )
         parts.append(f"| {driver} | {n} | " + " | ".join(f"{med(split[q]):.0f}" for q in PRIMITIVES) + " |")
     head = [f"{name} revision: {rev}" for name, rev in sorted(revisions.items(), key=lambda kv: kv[0] != "colmat-next")]
-    head += ["", f"Probe prediction, f64, one thread, {len(sets)} set(s). Medians over sets."]
+    head += ["", f"Probe prediction, f64, one thread, {len(sets)} set(s). Medians over sets.", rule_line()]
     return "\n".join(
         [*head, "", *main, "", "Kernel time by primitive, ns:", "", *parts]
         + ["", "Calls per factorization, outermost (+nested); shapes are in `components/calls.tsv`:", ""]

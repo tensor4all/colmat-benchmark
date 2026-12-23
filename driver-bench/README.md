@@ -72,12 +72,28 @@ of `colmat-next/Cargo.toml` (`next-probes/` must be pinned to the same one):
 |---|---|
 | calls and shapes | `next-probes` `probe_v_calls` (`trace-plans`): one `llt_in_place` / `lu_in_place` per order |
 | kernel time | `probe_v_time` (no features): the run of a built plan at each distinct top-level shape and the driver's strides |
-| F2 plan and stack check | colmat-next-rs `examples/f2_per_call.rs`, cloned into `target/` at that revision |
+| F2 plan and stack check (a `gemm` check standing in) | colmat-next-rs `examples/f2_per_call.rs`, cloned into `target/` at that revision |
 | driver plan | `probe_v_time`: `LltPlan::new` / `LuPlan::new` |
+
+`run.sh` prints the prediction and residual itself: its last step, `summarize.py`, appends the
+`predict.py` tables to `summary.md` when the run directory has `components/`.
 
 `predicted = Σ kernel + Σ (F2 plan) + one stack check + driver plan`, `residual = measured −
 predicted`, and a cell is flagged when the ranges over the sets of measured and predicted do not
-overlap (the noise rule of `benchmarks/probes/V-driver-validation.yaml`).
+overlap (the noise rule of `benchmarks/probes/V-driver-validation.yaml`). The fixed column is not
+monotone in `n`, in part because the driver plan is timed once per set.
+
+### provisional rule: outermost calls only, F2 `plan` per call, one `gemm` check per factorization, pending #272
+
+This is an assumption, not the settled Σ rule of #272. It is one switch, `RULE` in `predict.py`, and
+every prediction table names it. It assumes:
+
+- only the calls the driver makes itself are summed; the calls a `trsm` / `gemmt` makes are inside
+  its run time;
+- the per-call fixed cost is the F2 `plan` part; the order-1 `run` is left out, because the kernel
+  time holds it;
+- the driver checks its stack once per factorization. No F2 part measures that check: the `check`
+  part of `gemm` at order 1 (`f2[("gemm", 1, "check")]`) stands in for it.
 
 What the terms do and do not mean:
 
@@ -106,9 +122,15 @@ A run directory holds:
 **Published runs.** A published run keeps its `summary.md` and its `manifest.json`, as `run.sh`
 wrote them, under `driver-bench/results/<host>/<UTC time>-<colmat-next rev8>/`. `<host>` is a short
 machine label, not a profile of `benchmarks/profiles.yaml`. These runs sit outside the suites:
-`data/results/`, `result/`, `validate_run` and `gen_index` do not see them. `samples.jsonl` (about
-64 MB for all cells) is not committed, so a published table cannot be recomputed from the tree; to
-check one, rerun at the revisions its summary names.
+`data/results/`, `result/`, `validate_run` and `gen_index` do not see them. `samples.jsonl` of a
+full run (about 64 MB for all cells) is not committed, so its table cannot be recomputed from the
+tree; to check one, rerun at the revisions its summary names.
+
+A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n samples.jsonl`) and
+`components/`, so that `predict.py` and `summarize.py` recompute its tables, and a `NOTE.md` that
+starts with the full harness commit, the host, the governor and the load. A reference-only run has a
+`manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
+run; `results/i9-13900hx-reference/` lacks the samples and components.
 
 **Placement.** On Linux, `BENCH_CPU=<list>` runs the measured process under `taskset -c`. Choose the
 CPU set and the idle check as the shared measurement rules say (`tensor4all-agent-rules`,

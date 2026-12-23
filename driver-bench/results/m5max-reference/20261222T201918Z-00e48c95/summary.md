@@ -1,5 +1,6 @@
 Host:  (arm64, aarch64+neon), placement: unpinned. rustc 1.100.0 (0ef1bc386 2026-11-09).
 Revisions: colmat-next `00e48c9575e2`, colmat-rs `55bf149f2270`; harness `4f050d6c023c`.
+**参考値** (all rows below): Apple M5 Max, not the M1 Pro of #272 (still open); loaded and unpinned; the records' isa lacks SME, which the host has.
 
 | primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |
 |---|---|---:|---|---:|---:|---:|---|---:|
@@ -44,6 +45,7 @@ colmat-next revision: 00e48c9575e272853510a1635369df6f6c271ddd
 colmat-rs revision: 55bf149f2270cbb0434610b5b892678ae1d982ad
 
 Probe prediction, f64, one thread, 3 set(s). Medians over sets.
+Combination rule PROVISIONAL, pending #272: kernel run of the `top` calls + F2 `plan` per call + `gemm` order-1 `check` once (standing in for the stack check) + driver plan.
 
 | driver | n | measured ns | kernel ns | fixed ns | predicted ns | residual ns | residual / measured | flagged | colmat-rs ns | next − rs ns |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|
