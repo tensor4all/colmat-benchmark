@@ -954,6 +954,16 @@ evo2_run_job() {
     else
         export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$default_evidence_root/$SLURM_JOB_ID}"
     fi
+    local evidence_leaf=${PINNED_EVIDENCE_DIR%/}
+    [[ ! -L "$evidence_leaf" ]] || evo2_die "per-job evidence directory must not be a symlink: $evidence_leaf"
+    [[ ! -e "$evidence_leaf" || -d "$evidence_leaf" ]] || evo2_die "per-job evidence path is not a directory: $evidence_leaf"
+    if [[ "$PINNED_EVIDENCE_DIR" == "$default_evidence_root/$SLURM_JOB_ID" ]]; then
+        local evidence_root_real evidence_leaf_real
+        evidence_root_real=$(realpath -m -- "$default_evidence_root") || evo2_die "cannot resolve evidence root: $default_evidence_root"
+        evidence_leaf_real=$(realpath -m -- "$evidence_leaf") || evo2_die "cannot resolve per-job evidence directory: $evidence_leaf"
+        [[ "$evidence_leaf_real" == "${evidence_root_real%/}/$SLURM_JOB_ID" ]] ||
+            evo2_die "per-job evidence directory $evidence_leaf resolves outside evidence root $evidence_root_real"
+    fi
     mkdir -p "$PINNED_EVIDENCE_DIR" || evo2_die "cannot create PINNED_EVIDENCE_DIR=$PINNED_EVIDENCE_DIR"
 
     # 4. Build parallelism derived from nproc of the allocation (never hardcoded 112).

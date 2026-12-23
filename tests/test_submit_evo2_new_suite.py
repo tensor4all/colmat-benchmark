@@ -607,6 +607,32 @@ class SubmitTest(unittest.TestCase):
             finally:
                 link.unlink()
 
+    def test_unsafe_per_job_evidence_paths_are_refused_before_submission(self):
+        outside = self.tmp / "outside-evidence"
+        outside.mkdir()
+        root = self.work_root / "ql-polar-mkl" / "failed-evidence"
+        root.mkdir()
+        (root / "41").mkdir()
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        leaf = root / "42"
+        for kind in ("symlink", "dangling symlink", "file"):
+            if kind == "file":
+                leaf.touch()
+                message = "per-job evidence path is not a directory"
+            else:
+                leaf.symlink_to(outside if kind == "symlink" else outside / "missing")
+                message = "per-job evidence directory must not be a symlink"
+            try:
+                for extra in (("--dry-run",), ()):
+                    with self.subTest(kind=kind, extra=extra):
+                        self.assertEqual(self.submit(*extra), M.core.EXIT_USAGE)
+                        self.assertIn(message, self.stderr)
+                        self.assertIn(str(leaf), self.stderr)
+                        self.assertEqual(self.commands, [])
+                        self.assertEqual(self.submitted, [])
+            finally:
+                leaf.unlink()
+
     def test_failed_evidence_symlink_inside_work_root_is_accepted(self):
         inside = self.work_root / "shared-evidence"
         inside.mkdir()

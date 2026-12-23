@@ -185,6 +185,28 @@ def require_inside(path, work_root, what):
     if not real.is_relative_to(work_root):
         core.fail(core.EXIT_USAGE,
                   f"{what} {path} resolves to {real}, outside work-root {work_root}")
+    return real
+
+
+def check_evidence_destinations(root, work_root):
+    try:
+        real_root = require_inside(root, work_root, "evidence directory")
+        try:
+            children = list(real_root.iterdir())
+        except FileNotFoundError:
+            return
+        # Slurm assigns the ID after submission, so reject unsafe existing job destinations.
+        for child in children:
+            if not re.fullmatch(r"[0-9]+", child.name):
+                continue
+            if child.is_symlink():
+                core.fail(core.EXIT_USAGE, f"per-job evidence directory must not be a symlink: {child}")
+            if not child.is_dir():
+                core.fail(core.EXIT_USAGE, f"per-job evidence path is not a directory: {child}")
+            if child.resolve(strict=True) != child:
+                core.fail(core.EXIT_USAGE, f"per-job evidence directory {child} resolves outside evidence root {real_root}")
+    except (OSError, RuntimeError) as exc:
+        core.fail(core.EXIT_USAGE, f"cannot check evidence directory {root}: {exc}")
 
 
 def _sha256_file(path):
@@ -529,7 +551,7 @@ def run(args, profile_path=None):
             checkout=checkout, target_profile=target, suite=suite))
         require_inside(checkout_path / history, work_root, "results directory")
         require_inside(records, work_root, "record directory")
-        require_inside(checkout_path / "failed-evidence", work_root, "evidence directory")
+        check_evidence_destinations(checkout_path / "failed-evidence", work_root)
         where = {"repo_root": str(repo_root), "checkout": checkout, "cell": args.cell,
                  "vendor": vendor, "suite": suite}
         vendor_pins = [
