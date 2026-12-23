@@ -709,10 +709,13 @@ class RecordingPathTest(unittest.TestCase):
             job_id = str(99 + len((state / "submitted").read_text().splitlines()))
             if any("-smoke-" in a for a in args):
                 script = next(i for i, a in enumerate(args) if a.endswith("run.sbatch"))
-                env = dict(os.environ,
-                           PATH={str(runner_bin)!r} + os.pathsep + os.environ["PATH"],
+                # Other tests leave these set in the process environment.
+                clean = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
+                env = {{k: v for k, v in os.environ.items() if not k.startswith(clean)}}
+                env.update(PATH={str(runner_bin)!r} + os.pathsep + os.environ["PATH"],
                            EVO2_HOST_ROOT={str(host)!r}, EVO2_WORK_ROOT={str(self.work_root)!r},
                            EVO2_DISABLE_SQUEUE="1", PINNED_IDLE_SECONDS="0", PINNED_WAIT="0",
+                           EVO2_PYTHON=sys.executable,
                            TEST_STATE_DIR=str(state), SLURM_JOB_ID=job_id,
                            SLURM_JOB_PARTITION="bench")
                 res = subprocess.run(["bash", args[script], *args[script + 1:]],
