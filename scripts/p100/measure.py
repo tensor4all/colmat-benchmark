@@ -28,6 +28,9 @@ import time
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from evo2_placement import resolve_placement  # noqa: E402
+
 DEFAULT_PROFILE = "evo2-zen5-16c-smt-off"
 CPU_ROOT = pathlib.Path(os.environ.get("P100_CPU_ROOT", "/sys/devices/system/cpu"))
 MSR_ROOT = pathlib.Path(os.environ.get("P100_MSR_ROOT", "/dev/cpu"))
@@ -360,22 +363,33 @@ def _serve_boundary(sock: socket.socket, fs: FreqSampler, injected_khz: list[int
             pass
 
 
-def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[str, str] | None = None,
+def placement_fields(placement: str, cpus_l: list[int], rc: int) -> dict:
+    """The row columns that keep `allocated` rows apart from the earlier `declared` ones.
+
+    pinned.sh's in-step guard runs the command only if the step's Cpus_allowed_list equals the requested
+    set (b1 has no unpinned fallback), so that set is the effective one for a successful cell.
+    """
+    return {"placement": placement,
+            "cpus_effective": ",".join(str(c) for c in sorted(set(cpus_l))) if rc == 0 else ""}
+
+
+def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, *, profile: str, env_extra: dict[str, str] | None = None,
                 harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None,
                 injected_khz: list[int] | None = None,
                 observer_spec: str | None = None) -> tuple[int, dict]:
     """Run cmd through pinned.sh, attributing MHz samples only to its accepted cell."""
     cpus_l = parse_cpus(cpus)
     threads = len(cpus_l)
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
+    # Resolve before the observer affinity is set, so a refusal leaves this process untouched.
+    env["PINNED_PLACEMENT"] = resolve_placement(harness or ROOT, profile, env)
     # Keep the orchestrator off the measured L3 domain when the profile has an observer row.
     if observer_spec is None:
         observer_spec = OBSERVER.get(threads)
     obs = parse_cpus(observer_spec) if observer_spec else None
     set_affinity(obs)
-    env = os.environ.copy()
-    if env_extra:
-        env.update(env_extra)
-    env["PINNED_PLACEMENT"] = "declared"
     env.setdefault("PINNED_RETRIES", "3")
     env.setdefault("PINNED_WAIT", "30")
     env.setdefault("PINNED_EVIDENCE_DIR", str(log.parent / "failed-evidence"))
@@ -396,7 +410,8 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[st
         boundary_thread.join(timeout=2)
         meta = fs.stats()
     meta.update({"nproc": nproc_now(), "cpus": cpus, "cmd": " ".join(shlex.quote(x) for x in cmd),
-                 "rc": proc.returncode, "wall_s": round(meta["wall_s"], 3)})
+                 "rc": proc.returncode, "wall_s": round(meta["wall_s"], 3),
+                 **placement_fields(env["PINNED_PLACEMENT"], cpus_l, proc.returncode)})
     log.write_text("=== cmd ===\n" + meta["cmd"] + "\n=== rc ===\n" + str(proc.returncode) +
                    "\n=== stdout ===\n" + stdout + "\n=== stderr ===\n" + stderr)
     set_affinity(None)
@@ -405,6 +420,8 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[st
 
 def _cell_row_fields(meta: dict) -> dict:
     return {
+        "placement": meta.get("placement", ""),
+        "cpus_effective": meta.get("cpus_effective", ""),
         "mhz_min": meta.get("mhz_min"),
         "mhz_median": meta.get("mhz_median"),
         "mhz_max": meta.get("mhz_max"),
@@ -415,6 +432,18 @@ def _cell_row_fields(meta: dict) -> dict:
         "freq_threshold_khz": meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
         "freq_verdict": meta.get("freq_verdict", "UNMEASURED"),
     }
+
+
+def row_placement(row: dict) -> str:
+    """Placement of a saved row or cell; records from before p62.5 carry none and were `declared`."""
+    return row.get("placement") or "declared"
+
+
+def require_single_placement(cells_by_placement: dict[str, set[str]]) -> None:
+    """Refuse a summary input that mixes placements: no median or verdict may span launch modes."""
+    if len(cells_by_placement) > 1:
+        detail = "; ".join(f"{p}: {', '.join(sorted(c))}" for p, c in sorted(cells_by_placement.items()))
+        raise SystemExit(f"ERROR: mixed placement in summary input, not comparable ({detail})")
 
 
 class CellStore:
@@ -431,9 +460,14 @@ class CellStore:
         if not path.exists():
             return None
         try:
-            return json.loads(path.read_text())
+            data = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
             return None
+        # Normalize in memory only; the saved file stays as recorded.
+        for record in [data.get("meta"), *data.get("rows", [])]:
+            if record is not None:
+                record["placement"] = row_placement(record)
+        return data
 
     def save(self, cell_id: str, meta: dict, rows: list[dict]) -> None:
         write_json(self._path(cell_id), {"cell_id": cell_id, "meta": meta, "rows": rows})
@@ -449,6 +483,8 @@ class CellStore:
             cell_id = data.get("cell_id", path.stem)
             meta = data.get("meta", {})
             cells[cell_id] = {
+                "placement": row_placement(meta),
+                "cpus_effective": meta.get("cpus_effective", ""),
                 "mhz_min": meta.get("mhz_min"),
                 "mhz_median": meta.get("mhz_median"),
                 "mhz_max": meta.get("mhz_max"),
@@ -581,7 +617,7 @@ def cmd_colmat_fbench(a) -> int:
             vcmd = [str(binp), "verify", "--threads", str(t), "--n", a.shapes,
                     "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                     "--rows", a.rows]
-            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", env_extra=env_extra,
+            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", profile=a.profile, env_extra=env_extra,
                                    harness=harness, observer_spec=obs_spec)
             store.save(vid, meta, [])
             store.summary(vid, meta, "run")
@@ -601,7 +637,7 @@ def cmd_colmat_fbench(a) -> int:
                    "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                    "--rows", a.rows, "--reps", str(a.reps), "--prime-ms", str(a.prime_ms),
                    "--statistic", "median", "--csv", str(csv_path)]
-            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", env_extra=env_extra,
+            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", profile=a.profile, env_extra=env_extra,
                                    harness=harness, pinned_csv=csv_path, observer_spec=obs_spec)
             write_json(out / f"run-t{t}-r{rep}.json", meta)
             if rc != 0 or not csv_path.exists():
@@ -665,7 +701,7 @@ def cmd_colmat_llt_281(a) -> int:
                 continue
             cmd = [str(binp), kind, str(t), *extra]
             log = out / f"{kind}-t{t}.log"
-            rc, meta = run_guarded(cmd, cpus, log, observer_spec=obs_spec)
+            rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
             write_json(out / f"{kind}-t{t}.json", meta)
             if rc != 0:
                 raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
@@ -876,7 +912,7 @@ def cmd_tcontract_159(a) -> int:
             # Unset ambient thread variables: the binary asserts any value that parses != threads.
             old = {k: os.environ.pop(k, None) for k in unsets}
             try:
-                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", pinned_csv=csvp,
+                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", profile=a.profile, pinned_csv=csvp,
                                        observer_spec=obs_spec)
             finally:
                 for k, v in old.items():
@@ -925,7 +961,7 @@ def cmd_dryrun(a) -> int:
     ]
 
     def run_cell(cid: str, injected: list[int]) -> dict:
-        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", injected_khz=injected,
+        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", profile=a.profile, injected_khz=injected,
                                observer_spec=obs_spec)
         if rc != 0:
             raise SystemExit(f"dryrun cell {cid} command failed rc={rc}")
@@ -981,7 +1017,10 @@ def main(argv=None) -> int:
     f.add_argument("--profile", default=DEFAULT_PROFILE)
     f.add_argument("--vendor", default="openblas")
     f.add_argument("--threads", default="1,4,8,16")
-    f.add_argument("--cpus-override", default=None)
+    f.add_argument("--cpus-override", default=None,
+                   help="CPU list to use instead of the profile's. Under `declared` placement the command is "
+                        "pinned to it; under `allocated` it only changes the mask the step is expected to have "
+                        "(Slurm still chooses the binding, and a mismatch is rejected)")
     f.add_argument("--families", required=True)
     f.add_argument("--shapes", required=True)
     f.add_argument("--dtypes", default="f64,c64")

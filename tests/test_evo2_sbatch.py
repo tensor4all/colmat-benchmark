@@ -4,16 +4,22 @@ Everything runs against a synthetic filesystem root (EVO2_HOST_ROOT), fake Slurm
 variables, and stub build/recorder/idle-gate scripts inside a temporary directory. No live host
 sysfs, Slurm daemon, SSH connection, or network is touched.
 """
+import contextlib
 import csv
+import importlib
+import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import site
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 EVO2_DIR = ROOT / "scripts" / "evo2"
@@ -23,6 +29,7 @@ PROBE_SBATCH = EVO2_DIR / "probe.sbatch"
 P100_SBATCH = EVO2_DIR / "p100.sbatch"
 SVD_THIN_271_SBATCH = EVO2_DIR / "svd_thin_271.sbatch"
 COMMON_SH = EVO2_DIR / "common.sh"
+P123_3_CELL = ROOT / "benchmarks" / "probes" / "p123-3-packed-syrk" / "cell.sbatch"
 P269_T1_SBATCH = EVO2_DIR / "p269" / "t1.sbatch"
 
 EVO2_CPUINFO = (
@@ -321,6 +328,17 @@ def make_fake_bin(
         )
         scontrol.chmod(0o755)
     return bindir
+
+
+def _p123_3_cell_on(directory: Path, cpuinfo: str) -> Path:
+    """A copy of the p123-3 cell whose live-host check reads `cpuinfo` instead of /proc/cpuinfo."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "cpuinfo").write_text(cpuinfo)
+    text = P123_3_CELL.read_text()
+    assert text.count(" /proc/cpuinfo ") == 1
+    cell = directory / "cell.sbatch"
+    cell.write_text(text.replace(" /proc/cpuinfo ", f" {directory / 'cpuinfo'} "))
+    return cell
 
 
 class Evo2SbatchOfflineTest(unittest.TestCase):
@@ -1196,6 +1214,83 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertIn("declares placement: allocated", bad.stderr)
         self.assertFalse((state / "svd_env.json").exists())
 
+    def _make_p123_3_env(self) -> tuple[Path, Path, Path, dict[str, str]]:
+        root, state, checkout, env = self._make_wrapper_env(placement="allocated")
+        (checkout / "scripts" / "p100").mkdir(parents=True, exist_ok=True)
+        (checkout / "scripts" / "p100" / "measure.py").write_text(
+            "import json, os, pathlib, sys\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "(state / 'cell_env.json').write_text(json.dumps("
+            "{'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT'), 'argv': sys.argv[1:]}))\n"
+        )
+        home = Path(env["HOME"])
+        (home / "work" / "colmat-p123-3-2026-12-18" / "colmat-rs").mkdir(parents=True)
+        # The cell prepends $HOME/.local/bin to PATH: put the pinned-revision `git` stub there.
+        local_bin = home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        (local_bin / "git").write_text(
+            "#!/usr/bin/env bash\n"
+            '[[ " $* " == *" rev-parse "* ]] && echo 3fff0bda064557466ca8e38bf901a6806bb5a54a\n'
+            "exit 0\n"
+        )
+        (local_bin / "git").chmod(0o755)
+        # A wrapper, not a symlink, so this interpreter keeps its venv and installed packages.
+        (local_bin / "python3").write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
+        (local_bin / "python3").chmod(0o755)
+        return root, state, checkout, env
+
+    def test_p123_3_cell_keeps_an_alternate_topology_root_out_of_live_detection(self):
+        # An SMT-on 32-CPU tree would select `evo2-zen5-16c`, which is declared placement.
+        root, state, checkout, env = self._make_p123_3_env()
+        smt_on = make_synthetic_host(root / "smt-on", online="0-31", smt_active="1", allowed_cpus="0-31")
+        log = Path(env["HOME"]) / "work" / "colmat-p123-3-2026-12-18" / "out" / "4242" / "job.log"
+        other = _p123_3_cell_on(root / "not-evo2", "model name\t: Some Other CPU\n")
+        live = _p123_3_cell_on(root / "evo2", EVO2_CPUINFO)
+
+        def run(cell, **extra):
+            return subprocess.run(["bash", str(cell), "512", "32", "1"], cwd=checkout,
+                                  env={**env, **extra}, text=True, capture_output=True)
+
+        # EVO2_ROOT alone is ignored: the gates read the real host, whatever that is.
+        env.pop("EVO2_ROOT")
+        run(P123_3_CELL, EVO2_ROOT=str(smt_on))
+        self.assertNotIn("profile=evo2-zen5-16c ", log.read_text())
+        self.assertFalse((state / "cell_env.json").exists())
+
+        # On an evo2 host the test-only knob is refused outright.
+        res = run(live, EVO2_TEST_ROOT=str(smt_on))
+        self.assertEqual(res.returncode, 2, log.read_text())
+        self.assertIn("EVO2_TEST_ROOT is test-only", log.read_text())
+        self.assertFalse((state / "cell_env.json").exists())
+
+        # Offline, EVO2_ROOT does not compete with the knob's smt-off tree.
+        res = run(other, EVO2_ROOT=str(smt_on), EVO2_TEST_ROOT=env["EVO2_HOST_ROOT"])
+        self.assertEqual(res.returncode, 0, log.read_text())
+        got = json.loads((state / "cell_env.json").read_text())
+        self.assertEqual(got["argv"][got["argv"].index("--profile") + 1], "evo2-zen5-16c-smt-off")
+
+    def test_p123_3_cell_resolves_placement_from_profile_and_refuses_contradiction(self):
+        # Step p62.5: the p123-3 cell must not export its own placement.
+        root, state, checkout, env = self._make_p123_3_env()
+        home = Path(env["HOME"])
+        env["EVO2_TEST_ROOT"] = env.pop("EVO2_ROOT")
+        cell = _p123_3_cell_on(root / "not-evo2", "model name\t: Some Other CPU\n")
+        cmd = ["bash", str(cell), "512", "32", "1"]
+
+        res = subprocess.run(cmd, cwd=checkout, env=env, text=True, capture_output=True)
+        log = home / "work" / "colmat-p123-3-2026-12-18" / "out" / "4242" / "job.log"
+        self.assertEqual(res.returncode, 0, log.read_text())
+        got = json.loads((state / "cell_env.json").read_text())
+        self.assertEqual(got["PINNED_PLACEMENT"], "allocated")
+        self.assertIn("--profile", got["argv"])
+
+        (state / "cell_env.json").unlink()
+        bad = subprocess.run(cmd, cwd=checkout, env={**env, "PINNED_PLACEMENT": "declared"},
+                             text=True, capture_output=True)
+        self.assertEqual(bad.returncode, 2, log.read_text())
+        self.assertIn("PINNED_PLACEMENT=declared is refused", log.read_text())
+        self.assertFalse((state / "cell_env.json").exists())
+
     def test_bench_cli_time_validation(self):
         for bad_time in ("not-a-duration", "UNLIMITED", "0"):
             with self.subTest(bad_time=bad_time):
@@ -1565,6 +1660,231 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 )
                 self.assertFalse((state / "build.json").exists())
                 self.assertFalse((state / "record.json").exists())
+
+def _import_runner(name: str):
+    """Import a Python runner; p100/measure.py reads the Linux-only CPU affinity at import."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        if hasattr(os, "sched_getaffinity"):
+            return importlib.import_module(name)
+        with mock.patch.object(os, "sched_getaffinity", lambda _pid: {0}, create=True):
+            return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+
+
+class _FakeSampler:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def stats(self):
+        return {"wall_s": 0.0}
+
+
+class RunnerPlacementTest(unittest.TestCase):
+    """Step p62.5: the Python runners hand pinned.sh the profile's placement, never a literal of their own."""
+
+    def _run_runner(self, name: str, placement: str, ambient: str | None = None):
+        runner = _import_runner(name)
+        measure = _import_runner("p100.measure")
+        tmp = tempfile.TemporaryDirectory(prefix="runner-placement-test-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        checkout = make_fake_checkout(root / "checkout", root, placement=placement)
+        seen = root / "placement"
+        (checkout / "benchmarks" / "scripts" / "pinned.sh").write_text(
+            f'printf %s "$PINNED_PLACEMENT" > "{seen}"\n'
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PINNED_")}
+        if ambient:
+            env["PINNED_PLACEMENT"] = ambient
+        kwargs = {"harness": checkout, "profile": "evo2-zen5-16c-smt-off"}
+        args = ["true", "0"]
+        if name == "p100.measure":
+            call = runner.run_guarded
+        else:
+            call = runner.run_guarded_20ms
+            args.append("8-15")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(measure, "FreqSampler", _FakeSampler), \
+                mock.patch.object(measure, "set_affinity"), \
+                mock.patch.object(measure, "nproc_now", return_value=1), \
+                contextlib.redirect_stderr(err):
+            rc, meta = call(*args, root / "cell.log", **kwargs)
+        self.assertEqual(rc, 0)
+        self.assertEqual(meta["placement"], placement)
+        self.assertEqual(meta["cpus_effective"], "0")
+        row = measure._cell_row_fields(meta)  # what reaches rows.csv
+        self.assertEqual((row["placement"], row["cpus_effective"]), (placement, "0"))
+        return seen.read_text()
+
+    RUNNERS = ("p100.measure", "svd_thin_271", "qr_rebaseline_82")
+
+    def test_runners_pass_the_profile_placement_to_pinned_sh(self):
+        for name in self.RUNNERS:
+            for placement in ("allocated", "declared"):
+                with self.subTest(runner=name, placement=placement):
+                    self.assertEqual(self._run_runner(name, placement), placement)
+
+    def test_runners_refuse_a_contradicting_ambient_placement(self):
+        for name in self.RUNNERS:
+            with self.subTest(runner=name):
+                with self.assertRaises(SystemExit) as raised:
+                    self._run_runner(name, "allocated", ambient="declared")
+                self.assertIn("PINNED_PLACEMENT=declared is refused", str(raised.exception))
+
+    def _make_user_site_placement_fixture(self):
+        """Build a python wrapper + user-site fixture where `campaign_toolkit` is importable
+        only from the fixture user site (global/venv site-packages and ambient PYTHONPATH excluded).
+        """
+        tmp = tempfile.TemporaryDirectory(prefix="placement-userbase-test-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        fake_home = root / "empty-home"
+        fake_home.mkdir()
+        fake_userbase = root / "userbase"
+        probe_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PYTHONNOUSERSITE", "PYTHONPATH")
+        }
+        probe_env["PYTHONUSERBASE"] = str(fake_userbase)
+        probe_env["HOME"] = str(fake_home)
+        fake_user_site = Path(
+            subprocess.check_output(
+                [sys.executable, "-S", "-c", "import site; print(site.getusersitepackages())"],
+                env=probe_env,
+                text=True,
+            ).strip()
+        )
+        pkg = fake_user_site / "campaign_toolkit"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "allocation.py").write_text('PLACEMENTS = ("allocated", "declared")\n')
+        (pkg / "descriptor.py").write_text(
+            "class _Desc:\n"
+            "    def profiles(self):\n"
+            '        return [{"name": "user-site-only-profile", "placement": "allocated"}]\n'
+            "\n"
+            "def set_root(_root):\n"
+            "    pass\n"
+            "\n"
+            "def current():\n"
+            "    return _Desc()\n"
+        )
+        py_wrapper = root / "python-user-site-only"
+        py_wrapper.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"exec {shlex.quote(sys.executable)} -S -c '\n"
+            "import site, sys\n"
+            'sys.path = [p for p in sys.path if p != ""]\n'
+            "site.ENABLE_USER_SITE = True\n"
+            "site.addusersitepackages(set())\n"
+            "sys.argv = sys.argv[1:]\n"
+            'exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})\n'
+            "' \"$@\"\n"
+        )
+        py_wrapper.chmod(0o755)
+        return py_wrapper, fake_home, fake_userbase, fake_user_site
+
+    def test_resolve_placement_preserves_pythonuserbase_when_home_changes(self):
+        evo2_placement = _import_runner("evo2_placement")
+        py_wrapper, fake_home, fake_userbase, _ = self._make_user_site_placement_fixture()
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PINNED_PLACEMENT", "PYTHONUSERBASE", "PYTHONPATH", "PYTHONNOUSERSITE")
+        }
+        env["HOME"] = str(fake_home)
+        err = io.StringIO()
+        with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                mock.patch.object(evo2_placement.site, "getuserbase", return_value=str(fake_userbase)), \
+                contextlib.redirect_stderr(err):
+            got = evo2_placement.resolve_placement(ROOT, "user-site-only-profile", env)
+        self.assertEqual(got, "allocated")
+
+    def test_resolve_placement_respects_explicit_pythonuserbase_without_calling_getuserbase(self):
+        evo2_placement = _import_runner("evo2_placement")
+        py_wrapper, fake_home, fake_userbase, _ = self._make_user_site_placement_fixture()
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PINNED_PLACEMENT", "PYTHONPATH", "PYTHONNOUSERSITE")
+        }
+        env["HOME"] = str(fake_home)
+        env["PYTHONUSERBASE"] = str(fake_userbase)
+        err = io.StringIO()
+        with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                mock.patch.object(
+                    evo2_placement.site,
+                    "getuserbase",
+                    side_effect=RuntimeError("getuserbase should not run"),
+                ) as getuserbase, \
+                contextlib.redirect_stderr(err):
+            got = evo2_placement.resolve_placement(ROOT, "user-site-only-profile", env)
+        self.assertEqual(got, "allocated")
+        getuserbase.assert_not_called()
+
+    def test_resolve_placement_runs_helper_when_getuserbase_fails(self):
+        evo2_placement = _import_runner("evo2_placement")
+        py_wrapper, fake_home, _, fake_user_site = self._make_user_site_placement_fixture()
+        base_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PINNED_PLACEMENT", "PYTHONUSERBASE", "PYTHONPATH", "PYTHONNOUSERSITE")
+        }
+        base_env["HOME"] = str(fake_home)
+
+        with self.subTest("succeeds via another import path when getuserbase raises"):
+            env = dict(base_env)
+            env["PYTHONPATH"] = str(fake_user_site)
+            err = io.StringIO()
+            with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                    mock.patch.object(
+                        evo2_placement.site,
+                        "getuserbase",
+                        side_effect=RuntimeError("no userbase"),
+                    ), \
+                    contextlib.redirect_stderr(err):
+                got = evo2_placement.resolve_placement(ROOT, "user-site-only-profile", env)
+            self.assertEqual(got, "allocated")
+
+        with self.subTest("fails in helper (not getuserbase) when no user site is propagated"):
+            err = io.StringIO()
+            with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                    mock.patch.object(
+                        evo2_placement.site,
+                        "getuserbase",
+                        side_effect=RuntimeError("no userbase"),
+                    ), \
+                    contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as raised:
+                    evo2_placement.resolve_placement(ROOT, "user-site-only-profile", dict(base_env))
+            self.assertIn("No module named 'campaign_toolkit'", str(raised.exception))
+
+    def test_no_runner_or_job_script_sets_a_literal_declared_placement(self):
+        literal = re.compile(
+            r"""PINNED_PLACEMENT["']?\]?\s*=\s*["']?declared\b"""
+            r"""|PINNED_PLACEMENT["']\].*\bor\s+["']declared["']"""
+        )
+        files = [f for d in ("scripts", "benchmarks") for ext in ("py", "sh", "sbatch")
+                 for f in (ROOT / d).rglob(f"*.{ext}") if not f.name.startswith("test_")]
+        self.assertIn(P123_3_CELL, files)
+        hits = [
+            f"{f.relative_to(ROOT)}:{n}: {line.strip()}"
+            for f in files
+            for n, line in enumerate(f.read_text().splitlines(), 1)
+            if literal.search(line) and not line.lstrip().startswith("#") and "evo2_die" not in line
+        ]
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":

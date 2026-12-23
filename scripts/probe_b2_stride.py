@@ -44,6 +44,7 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from evo2_placement import resolve_placement  # noqa: E402
 import probe_grid  # noqa: E402
 import probe_record  # noqa: E402
 import tune_sweep  # noqa: E402
@@ -551,9 +552,10 @@ def build_records(
         observed_affinity.get("Cpus_allowed_list")
         or cpu_set_info.get("measured")
     )
-    eff_mode = observed_affinity.get("placement") or placement_mode
-    if eff_mode not in ("declared", "allocated"):
-        eff_mode = placement_mode
+    eff_mode = placement_mode
+    reported_mode = observed_affinity.get("placement")
+    if placement_mode != "unpinned" and reported_mode in ("declared", "allocated"):
+        eff_mode = reported_mode
 
     records: list[dict[str, Any]] = []
     for key in sorted(grouped.keys(), key=lambda t: tuple(str(v) for v in t)):
@@ -680,7 +682,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--shapes", default=None, help="comma-separated subset of declared shapes (e.g. 512x512x512)")
     ap.add_argument("--dry-run", action="store_true", help="validate grid and print plan without measuring")
     ap.add_argument("--allow-dirty", action="store_true", help="allow dirty harness worktree for local smoke only")
-    ap.add_argument("--skip-pinning", action="store_true", help="run binary directly without pinned.sh (local smoke only)")
+    ap.add_argument("--skip-pinning", action="store_true", help="run binary directly without pinned.sh (local smoke only; requires --allow-dirty)")
     return ap
 
 
@@ -717,8 +719,13 @@ def main(
 
     if not cells:
         raise ProbeB2Error("no cells requested")
-    placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"] or "declared"
     profile_name = plan["profile"]
+    # Resolved on every path, --dry-run and --skip-pinning included: the profile decides, and a
+    # contradicting ambient PINNED_PLACEMENT is refused.
+    placement_mode = resolve_placement(root, profile_name, dict(os.environ))
+    if args.skip_pinning and not args.allow_dirty:
+        raise ProbeB2Error("--skip-pinning is for local smoke runs only; pass --allow-dirty")
+    launch_placement = "unpinned" if args.skip_pinning else placement_mode
     profile_obj = tune_sweep.resolve_profile(profile_name, root=root)
     active_measured_cpus = sorted(
         {
@@ -741,7 +748,7 @@ def main(
         print(f"grid: {plan['grid_id']} ({grid_path})")
         print(
             f"class={plan['class']} probe={plan['probe']} profile={plan['profile']} "
-            f"placement={plan['placement']} cells={len(cells)} candidates={len(grid['candidates'])}"
+            f"placement={launch_placement} cells={len(cells)} candidates={len(grid['candidates'])}"
         )
         print(
             f"power: governor={preflight['governor']} boost=0 "
@@ -782,7 +789,7 @@ def main(
     )
     sampler_cpus = sorted(preflight["active_core_cur_freq_khz"])
 
-    if placement_mode == "declared" and observer_cpus and hasattr(os, "sched_setaffinity"):
+    if not args.skip_pinning and placement_mode == "declared" and observer_cpus and hasattr(os, "sched_setaffinity"):
         try:
             os.sched_setaffinity(0, set(observer_cpus))
         except OSError:
@@ -859,6 +866,7 @@ def main(
             run_env["PINNED_PLACEMENT"] = placement_mode
             run_env["PINNED_CSV"] = str(attempt_jsonl)
             if args.skip_pinning:
+                run_env["FBENCH_PLACEMENT"] = launch_placement
                 cmd = bin_cmd
             else:
                 cmd = ["bash", str(pinned_sh), measured_cpus_spec, "--", *bin_cmd]
@@ -892,6 +900,12 @@ def main(
                     cpus = _parse_cpu_list(affinity.get("Cpus_allowed_list"))
                     if not cpus or not set(cpus).issubset(sampler_cpus):
                         raise ProbeB2Error(f"measured affinity {cpus} is empty or outside telemetry-checked CPUs {sampler_cpus}")
+                    # pinned.sh enforces the planned set itself; a --skip-pinning smoke run must match it too.
+                    planned = _parse_cpu_list(measured_cpus_spec)
+                    if args.skip_pinning and cpus != planned:
+                        raise ProbeB2Error(
+                            f"--skip-pinning: measured affinity {cpus} contradicts the planned CPU set {planned}"
+                        )
                     if rep_cpus and cpus != rep_cpus[0]:
                         raise ProbeB2Error(f"measured affinity changed: {rep_cpus[0]} -> {cpus}")
                     observed_affinity = affinity
@@ -943,6 +957,11 @@ def main(
         "binary": build_info,
         "frequency": freq_summary,
         "observed_affinity": observed_affinity,
+        "placement": {
+            "mode": launch_placement,
+            "cpus": observed_affinity.get("Cpus_allowed_list"),
+            "pinning": "skipped" if args.skip_pinning else "pinned.sh",
+        },
         "records_count": 0,
         "failed_cells": failed_cells,
         "status": "failed",
@@ -991,12 +1010,15 @@ def main(
         toolchain=toolchain,
         binary_sha256=build_info["sha256"],
         host_class=host_class,
-        placement_mode=placement_mode,
+        placement_mode=launch_placement,
         observed_affinity=observed_affinity,
         cpu_set_info=cpu_set_info,
         freq_summary=freq_summary,
         slurm_job_id=slurm_job_id,
     )
+    if args.skip_pinning:
+        for rec in records:
+            rec["placement"]["pinning"] = "skipped"  # smoke rows: nothing placed the process
 
     if not args.allow_dirty:
         errs = validate_records_strict(records, grid)
@@ -1029,7 +1051,8 @@ def main(
     )
     (out_dir / "summary.md").write_text(summary_md, encoding="utf-8")
     print(summary_md)
-    print(f"OK: {len(records)} validated B2 record(s) written to {records_path}")
+    validation = "unvalidated (--allow-dirty)" if args.allow_dirty else "validated"
+    print(f"OK: {len(records)} {validation} B2 record(s) written to {records_path}")
     return 0
 
 

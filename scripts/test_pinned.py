@@ -135,7 +135,8 @@ def prepare_evidence_env(add_cleanup, status, cpus='4', **extra_env):
     local.mkdir()
     proc_status = root/'proc_status'
     proc_status.write_text(f'Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t{cpus}\n')
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('SLURM_', 'PINNED_'))}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('SLURM_', 'PINNED_')) and k not in ('FBENCH_PLACEMENT', 'BENCH_CONTAINER')}
     env.update(PATH=str(bindir)+os.pathsep+os.environ['PATH'], SIM_ROOT=str(root),
            TMPDIR=str(local), PINNED_WAIT='0',
            PINNED_IDLE_SECONDS='0',
@@ -150,6 +151,22 @@ def run_evidence(add_cleanup, status, cpus='4', **extra_env):
     root, local, cmd, env = prepare_evidence_env(add_cleanup, status, cpus=cpus, **extra_env)
     result = subprocess.run(cmd, env=env, text=True, capture_output=True, cwd=root)
     return root, local, result
+
+
+class PinnedUnavailableTest(unittest.TestCase):
+    def test_allocated_refuses_unpinned_fallback(self):
+        root, _, cmd, env = prepare_evidence_env(self.addCleanup, 0, SLURM_JOB_ID='1')
+        uname = root/'bin'/'uname'
+        uname.write_text('#!/bin/sh\necho Darwin\n')
+        uname.chmod(0o755)
+        for placement_env in ('PINNED_PLACEMENT', 'FBENCH_PLACEMENT'):
+            with self.subTest(placement_env=placement_env):
+                result = subprocess.run(cmd, env={**env, placement_env: 'allocated'},
+                                        text=True, capture_output=True, cwd=root)
+                self.assertEqual(result.returncode, 74, result.stderr)
+                self.assertRegex(result.stderr, r'ERROR: .*placement=allocated.*nothing measured')
+                self.assertFalse((root/'commands').exists())
+                self.assertFalse((root/'srun').exists())
 
 
 @unittest.skipUnless(sys.platform.startswith('linux') and Path('/proc/stat').exists(), 'Linux guard branch')
