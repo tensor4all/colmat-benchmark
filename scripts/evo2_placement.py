@@ -21,9 +21,13 @@ def resolve_placement(harness: pathlib.Path, profile: str, env: dict[str, str] |
     child_env = dict(os.environ if env is None else env)
     # Preserve the interpreter's user-site base so callers that override HOME do not hide
     # user-installed dependencies (e.g. campaign_toolkit in CI) from the helper subprocess.
-    userbase = site.getuserbase()
-    if userbase and "PYTHONUSERBASE" not in child_env:
-        child_env["PYTHONUSERBASE"] = userbase
+    if "PYTHONUSERBASE" not in child_env:
+        try:
+            userbase = site.getuserbase()
+        except Exception:
+            userbase = None
+        if userbase:
+            child_env["PYTHONUSERBASE"] = userbase
     proc = subprocess.run(
         ["bash", "-c", script, "_", str(COMMON_SH), str(harness), profile, sys.executable],
         env=child_env,

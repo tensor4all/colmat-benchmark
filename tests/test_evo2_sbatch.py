@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import site
 import subprocess
@@ -1739,25 +1740,135 @@ class RunnerPlacementTest(unittest.TestCase):
                     self._run_runner(name, "allocated", ambient="declared")
                 self.assertIn("PINNED_PLACEMENT=declared is refused", str(raised.exception))
 
-    def test_resolve_placement_preserves_pythonuserbase_when_home_changes(self):
-        evo2_placement = _import_runner("evo2_placement")
+    def _make_user_site_placement_fixture(self):
+        """Build a python wrapper + user-site fixture where `campaign_toolkit` is importable
+        only from the fixture user site (global/venv site-packages and ambient PYTHONPATH excluded).
+        """
         tmp = tempfile.TemporaryDirectory(prefix="placement-userbase-test-")
         self.addCleanup(tmp.cleanup)
-        env = {k: v for k, v in os.environ.items() if k not in ("PINNED_PLACEMENT", "PYTHONUSERBASE")}
-        env["HOME"] = tmp.name
-        captured = {}
-        real_run = evo2_placement.subprocess.run
+        root = Path(tmp.name)
+        fake_home = root / "empty-home"
+        fake_home.mkdir()
+        fake_userbase = root / "userbase"
+        probe_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PYTHONNOUSERSITE", "PYTHONPATH")
+        }
+        probe_env["PYTHONUSERBASE"] = str(fake_userbase)
+        probe_env["HOME"] = str(fake_home)
+        fake_user_site = Path(
+            subprocess.check_output(
+                [sys.executable, "-S", "-c", "import site; print(site.getusersitepackages())"],
+                env=probe_env,
+                text=True,
+            ).strip()
+        )
+        pkg = fake_user_site / "campaign_toolkit"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "allocation.py").write_text('PLACEMENTS = ("allocated", "declared")\n')
+        (pkg / "descriptor.py").write_text(
+            "class _Desc:\n"
+            "    def profiles(self):\n"
+            '        return [{"name": "user-site-only-profile", "placement": "allocated"}]\n'
+            "\n"
+            "def set_root(_root):\n"
+            "    pass\n"
+            "\n"
+            "def current():\n"
+            "    return _Desc()\n"
+        )
+        py_wrapper = root / "python-user-site-only"
+        py_wrapper.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"exec {shlex.quote(sys.executable)} -S -c '\n"
+            "import site, sys\n"
+            'sys.path = [p for p in sys.path if p != ""]\n'
+            "site.ENABLE_USER_SITE = True\n"
+            "site.addusersitepackages(set())\n"
+            "sys.argv = sys.argv[1:]\n"
+            'exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})\n'
+            "' \"$@\"\n"
+        )
+        py_wrapper.chmod(0o755)
+        return py_wrapper, fake_home, fake_userbase, fake_user_site
 
-        def spy_run(cmd, **kwargs):
-            captured["env"] = dict(kwargs["env"])
-            return real_run(cmd, **kwargs)
-
+    def test_resolve_placement_preserves_pythonuserbase_when_home_changes(self):
+        evo2_placement = _import_runner("evo2_placement")
+        py_wrapper, fake_home, fake_userbase, _ = self._make_user_site_placement_fixture()
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PINNED_PLACEMENT", "PYTHONUSERBASE", "PYTHONPATH", "PYTHONNOUSERSITE")
+        }
+        env["HOME"] = str(fake_home)
         err = io.StringIO()
-        with mock.patch.object(evo2_placement.subprocess, "run", side_effect=spy_run), \
+        with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                mock.patch.object(evo2_placement.site, "getuserbase", return_value=str(fake_userbase)), \
                 contextlib.redirect_stderr(err):
-            got = evo2_placement.resolve_placement(ROOT, "evo2-zen5-16c-smt-off", env)
+            got = evo2_placement.resolve_placement(ROOT, "user-site-only-profile", env)
         self.assertEqual(got, "allocated")
-        self.assertEqual(captured["env"].get("PYTHONUSERBASE"), site.getuserbase())
+
+    def test_resolve_placement_respects_explicit_pythonuserbase_without_calling_getuserbase(self):
+        evo2_placement = _import_runner("evo2_placement")
+        py_wrapper, fake_home, fake_userbase, _ = self._make_user_site_placement_fixture()
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PINNED_PLACEMENT", "PYTHONPATH", "PYTHONNOUSERSITE")
+        }
+        env["HOME"] = str(fake_home)
+        env["PYTHONUSERBASE"] = str(fake_userbase)
+        err = io.StringIO()
+        with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                mock.patch.object(
+                    evo2_placement.site,
+                    "getuserbase",
+                    side_effect=RuntimeError("getuserbase should not run"),
+                ) as getuserbase, \
+                contextlib.redirect_stderr(err):
+            got = evo2_placement.resolve_placement(ROOT, "user-site-only-profile", env)
+        self.assertEqual(got, "allocated")
+        getuserbase.assert_not_called()
+
+    def test_resolve_placement_runs_helper_when_getuserbase_fails(self):
+        evo2_placement = _import_runner("evo2_placement")
+        py_wrapper, fake_home, _, fake_user_site = self._make_user_site_placement_fixture()
+        base_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PINNED_PLACEMENT", "PYTHONUSERBASE", "PYTHONPATH", "PYTHONNOUSERSITE")
+        }
+        base_env["HOME"] = str(fake_home)
+
+        with self.subTest("succeeds via another import path when getuserbase raises"):
+            env = dict(base_env)
+            env["PYTHONPATH"] = str(fake_user_site)
+            err = io.StringIO()
+            with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                    mock.patch.object(
+                        evo2_placement.site,
+                        "getuserbase",
+                        side_effect=RuntimeError("no userbase"),
+                    ), \
+                    contextlib.redirect_stderr(err):
+                got = evo2_placement.resolve_placement(ROOT, "user-site-only-profile", env)
+            self.assertEqual(got, "allocated")
+
+        with self.subTest("fails in helper (not getuserbase) when no user site is propagated"):
+            err = io.StringIO()
+            with mock.patch.object(evo2_placement.sys, "executable", str(py_wrapper)), \
+                    mock.patch.object(
+                        evo2_placement.site,
+                        "getuserbase",
+                        side_effect=RuntimeError("no userbase"),
+                    ), \
+                    contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as raised:
+                    evo2_placement.resolve_placement(ROOT, "user-site-only-profile", dict(base_env))
+            self.assertIn("No module named 'campaign_toolkit'", str(raised.exception))
 
     def test_no_runner_or_job_script_sets_a_literal_declared_placement(self):
         literal = re.compile(
