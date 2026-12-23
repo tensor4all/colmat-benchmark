@@ -826,21 +826,55 @@ evo2_list_run_yamls() {
     find "$suite_dir/" -name run.yaml | sed 's://*:/:g' | LC_ALL=C sort
 }
 
-# Completion receipt keyed by the job id: line `job_id=<id>`, then one `run=<checkout-relative
-# run.yaml>` per record this job wrote. Call it only after the end-of-run power check passed:
-# submit-evo2-new-suite takes a missing receipt as "this job did not complete normally".
+# Measurement run*.csv files under one suite's record directory (excluding *.freq.csv sidecars),
+# one absolute path per line.
+evo2_list_run_csvs() {
+    local suite_dir=$1
+    [[ -d "$suite_dir" ]] || return 0
+    find "$suite_dir/" -type f -name 'run*.csv' ! -name '*.freq.csv' | sed 's://*:/:g' | LC_ALL=C sort
+}
+
+# Completion receipt keyed by the job id: line `job_id=<id>`, `started_epoch=<sec>`,
+# `finished_epoch=<sec>`, one `run=<checkout-relative run.yaml>` per record this job wrote,
+# and one `csv=<checkout-relative run*.csv> sha256=<hex> mtime=<sec>` per measurement CSV
+# freshly created during this job inside one of its own new run directories (never reusing
+# pre-existing partial CSVs such as those left by a timed-out job). Call it only after the
+# end-of-run power check passed: submit-evo2-new-suite takes a missing receipt as "this job did
+# not complete normally".
 evo2_write_completion_receipt() {
-    local checkout=$1 suite_dir=$2 before=$3
-    local receipt_dir="$checkout/target/evo2-completion" after tmp run
+    local checkout=$1 suite_dir=$2 before=$3 csvs_before=${4:-} started_epoch=${5:-0}
+    local receipt_dir="$checkout/target/evo2-completion" after csvs_after finished_epoch tmp run csv_path run_dir digest mtime owned
+    local -a new_runs=()
     after=$(evo2_list_run_yamls "$suite_dir") || evo2_die "cannot list run.yaml under $suite_dir"
+    csvs_after=$(evo2_list_run_csvs "$suite_dir") || evo2_die "cannot list run*.csv under $suite_dir"
+    finished_epoch=$(date +%s)
     mkdir -p "$receipt_dir" || evo2_die "cannot create $receipt_dir"
     tmp=$(mktemp "$receipt_dir/.tmp.XXXXXX") || evo2_die "cannot create a receipt under $receipt_dir"
     {
         printf 'job_id=%s\n' "$SLURM_JOB_ID"
+        printf 'started_epoch=%s\n' "$started_epoch"
+        printf 'finished_epoch=%s\n' "$finished_epoch"
         while IFS= read -r run; do
             [[ -n "$run" ]] || continue
+            new_runs+=("$run")
             printf 'run=%s\n' "${run#"$checkout"/}"
         done < <(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))
+        while IFS= read -r csv_path; do
+            [[ -n "$csv_path" ]] || continue
+            owned=0
+            for run in ${new_runs[@]+"${new_runs[@]}"}; do
+                run_dir=$(dirname "$run")
+                if [[ "$csv_path" == "$run_dir/"* ]]; then
+                    owned=1
+                    break
+                fi
+            done
+            [[ $owned -eq 1 ]] || continue
+            digest=$(sha256sum "$csv_path" | awk '{print $1}') || evo2_die "cannot hash $csv_path"
+            mtime=$(stat -c '%Y' "$csv_path") || evo2_die "cannot stat $csv_path"
+            [[ -n "$digest" && -n "$mtime" ]] || evo2_die "cannot record provenance for $csv_path"
+            printf 'csv=%s sha256=%s mtime=%s\n' "${csv_path#"$checkout"/}" "$digest" "$mtime"
+        done < <(LC_ALL=C comm -13 <(printf '%s\n' "$csvs_before") <(printf '%s\n' "$csvs_after"))
     } > "$tmp" || evo2_die "cannot write $tmp"
     mv -f "$tmp" "$receipt_dir/$SLURM_JOB_ID" || evo2_die "cannot publish the completion receipt"
 }
@@ -1015,8 +1049,9 @@ evo2_run_job() {
     if [[ -n "${EVO2_RECORDER_TASKSET:-}" ]]; then
         recorder_prefix=(taskset -c "$EVO2_RECORDER_TASKSET")
     fi
-    local suite_records="$checkout/data/results/$profile/$EVO2_SUITE" runs_before
+    local suite_records="$checkout/data/results/$profile/$EVO2_SUITE" runs_before csvs_before
     runs_before=$(evo2_list_run_yamls "$suite_records") || evo2_die "cannot list run.yaml under $suite_records"
+    csvs_before=$(evo2_list_run_csvs "$suite_records") || evo2_die "cannot list run*.csv under $suite_records"
     t0=$(date +%s)
     if [[ -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
         mkdir -p "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID" || evo2_die "cannot create ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
@@ -1050,7 +1085,7 @@ evo2_run_job() {
     fi
 
     if [[ $rc -eq 0 ]]; then
-        evo2_write_completion_receipt "$checkout" "$suite_records" "$runs_before"
+        evo2_write_completion_receipt "$checkout" "$suite_records" "$runs_before" "$csvs_before" "$t0"
     fi
 
     exit "$rc"

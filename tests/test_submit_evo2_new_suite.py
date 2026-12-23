@@ -240,12 +240,34 @@ def write_ql_polar_smoke_run(run_dir: pathlib.Path, git_repo: pathlib.Path, comm
     return run_yaml
 
 
-def write_receipt(checkout, job_id: str, run_dir: pathlib.Path):
+def write_receipt(checkout, job_id: str, run_dir: pathlib.Path, *,
+                  started_epoch: int | None = None, finished_epoch: int | None = None):
     """What the runner leaves after its end-of-run check passed."""
-    receipt = pathlib.Path(checkout) / "target" / "evo2-completion" / job_id
+    checkout = pathlib.Path(checkout)
+    receipt = checkout / "target" / "evo2-completion" / job_id
     receipt.parent.mkdir(parents=True, exist_ok=True)
     run = (run_dir / "run.yaml").relative_to(checkout)
-    receipt.write_text(f"job_id={job_id}\nrun={run}\n")
+    csvs = sorted(
+        p for p in run_dir.glob("run*.csv")
+        if p.is_file() and not p.name.endswith(".freq.csv")
+    )
+    mtimes = [int(p.stat().st_mtime) for p in csvs]
+    now = int(run_dir.stat().st_mtime)
+    if started_epoch is None:
+        started_epoch = min(mtimes) if mtimes else now
+    if finished_epoch is None:
+        finished_epoch = max(mtimes) if mtimes else started_epoch
+    lines = [
+        f"job_id={job_id}",
+        f"started_epoch={started_epoch}",
+        f"finished_epoch={finished_epoch}",
+        f"run={run}",
+    ]
+    for csv_path in csvs:
+        digest = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+        mtime = int(csv_path.stat().st_mtime)
+        lines.append(f"csv={csv_path.relative_to(checkout)} sha256={digest} mtime={mtime}")
+    receipt.write_text("\n".join(lines) + "\n")
 
 
 class CellTest(unittest.TestCase):
@@ -291,15 +313,21 @@ class SubmitTest(unittest.TestCase):
         (self.work_root / "ql-polar-openblas").mkdir(parents=True)
         self.receipt = self.tmp / "receipt"
         self.submitted = []
+        self.submitted_records = []
         self.state = ("COMPLETED", "0:0")
         self.smoke_yaml = "x: 1\n"
         self.write_smoke_yaml = True
         self.write_receipt = True
 
-    def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", errors=(),
-               profile_path=None):
+    def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", walltime="12:00:00",
+               threads=None, errors=(), profile_path=None):
         def sbatch(profile, named, args=None, env_overrides=None):
             self.submitted.append(named["job_name"])
+            self.submitted_records.append({
+                "named": dict(named),
+                "args": list(args or ()),
+                "env": dict(env_overrides or {}),
+            })
             if "smoke" in named["job_name"] and self.write_smoke_yaml:
                 run_dir = (
                     pathlib.Path(named["checkout"])
@@ -314,9 +342,12 @@ class SubmitTest(unittest.TestCase):
         argv = ["--cell", "ql-polar"]
         for vendor in vendors:
             argv.extend(["--vendor", vendor])
+        if threads is not None:
+            for item in threads:
+                argv.extend(["--threads", str(item)])
         if work_root != "DEFAULT":
             argv.extend(["--work-root", str(work_root)])
-        argv.extend(["--walltime", "12:00:00", "--dry-run-receipt", str(self.receipt),
+        argv.extend(["--walltime", str(walltime), "--dry-run-receipt", str(self.receipt),
                      "--poll-seconds", "0", *extra])
         ok = subprocess.CompletedProcess([], 0, "", "")
         env_patch = {"HOME": str(self.tmp)}
@@ -341,7 +372,8 @@ class SubmitTest(unittest.TestCase):
 
     def test_default_work_root_uses_profile_under_home_work(self):
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
-        self.assertEqual(len(self.commands), 2)
+        # 1 smoke + 4 per-thread production jobs (1T, 4T, 8T, 16T).
+        self.assertEqual(len(self.commands), 5)
         expected_chdir = f"--chdir={self.work_root / 'ql-polar-mkl'}"
         for command in self.commands:
             self.assertIn(expected_chdir, command)
@@ -380,33 +412,113 @@ class SubmitTest(unittest.TestCase):
     def test_dry_run_only_tests_and_submits_nothing(self):
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
         self.assertEqual(self.submitted, [])
-        self.assertEqual(len(self.commands), 2)
+        # 1 smoke + 4 per-thread production lines (1T, 4T, 8T, 16T).
+        self.assertEqual(len(self.commands), 5)
         for command in self.commands:
             self.assertEqual(command[:2], ["sbatch", "--test-only"])
             self.assertIn("--exclusive", command)
+        prod_cmds = self.commands[1:]
+        for threads, cmd in zip(("1", "4", "8", "16"), prod_cmds):
+            self.assertIn(f"--job-name=colmat-evo2-ql-polar-mkl-{threads}t", cmd)
+            self.assertIn("--threads", cmd)
+            self.assertEqual(cmd[cmd.index("--threads") + 1], threads)
+            self.assertIn("--no-publish", cmd)
+        self.assertIn("dry_run_plan suite=colmat-kernels-ql-polar", self.stdout)
+        for threads in ("1", "4", "8", "16"):
+            self.assertIn(
+                f"dry_run suite=colmat-kernels-ql-polar vendor=mkl threads={threads} "
+                f"walltime=12:00:00",
+                self.stdout,
+            )
+            self.assertIn(f"run0-ql-polar-square-{threads}t.csv", self.stdout)
+            self.assertIn(f"run2-ql-polar-tall-{threads}t.csv", self.stdout)
 
     def test_submission_needs_a_receipt(self):
         self.assertNotEqual(self.submit(), 0)
         self.assertEqual(self.submitted, [])
 
     def test_dry_run_fingerprint_is_independent_of_vendor_order(self):
-        self.assertEqual(self.submit("--dry-run", vendors=("mkl,openblas",)), 0, self.stderr)
-        self.assertEqual(self.submit(vendors=("openblas,mkl",)), 0, self.stderr)
+        self.assertEqual(
+            self.submit("--dry-run", vendors=("mkl,openblas",), threads=("16,4",)),
+            0, self.stderr,
+        )
+        self.assertEqual(
+            self.submit(vendors=("openblas,mkl",), threads=("4,16",)),
+            0, self.stderr,
+        )
         self.assertEqual(
             self.submitted,
             [
                 "colmat-evo2-smoke-ql-polar-openblas",
                 "colmat-evo2-smoke-ql-polar-mkl",
-                "colmat-evo2-ql-polar-openblas",
-                "colmat-evo2-ql-polar-mkl",
+                "colmat-evo2-ql-polar-openblas-4t",
+                "colmat-evo2-ql-polar-openblas-16t",
+                "colmat-evo2-ql-polar-mkl-4t",
+                "colmat-evo2-ql-polar-mkl-16t",
             ],
         )
 
     def test_production_follows_a_passing_smoke(self):
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
         self.assertEqual(self.submit(), 0, self.stderr)
-        self.assertEqual(self.submitted,
-                         ["colmat-evo2-smoke-ql-polar-mkl", "colmat-evo2-ql-polar-mkl"])
+        self.assertEqual(
+            self.submitted,
+            [
+                "colmat-evo2-smoke-ql-polar-mkl",
+                "colmat-evo2-ql-polar-mkl-1t",
+                "colmat-evo2-ql-polar-mkl-4t",
+                "colmat-evo2-ql-polar-mkl-8t",
+                "colmat-evo2-ql-polar-mkl-16t",
+            ],
+        )
+        prod_records = self.submitted_records[1:]
+        for threads, expected_obs, rec in zip(
+            ("1", "4", "8", "16"), ("8-15", "8-15", "8-15", None), prod_records
+        ):
+            self.assertEqual(rec["args"], ["--threads", threads, "--no-publish"])
+            self.assertEqual(rec["env"].get("EVO2_RECORDER_TASKSET"), expected_obs)
+
+    def test_threads_selector_filters_production_jobs_and_rejects_unknown(self):
+        self.assertEqual(self.submit("--dry-run", threads=("4,16",)), 0, self.stderr)
+        self.assertEqual(len(self.commands), 3)
+        self.assertEqual(self.submit(threads=("4", "16")), 0, self.stderr)
+        self.assertEqual(
+            self.submitted,
+            [
+                "colmat-evo2-smoke-ql-polar-mkl",
+                "colmat-evo2-ql-polar-mkl-4t",
+                "colmat-evo2-ql-polar-mkl-16t",
+            ],
+        )
+        for bad in (("2",), ("32",), ("4,99",), ("bogus",)):
+            for extra in (("--dry-run",), ()):
+                with self.subTest(threads=bad, extra=extra):
+                    self.submitted.clear()
+                    code = self.submit(*extra, threads=bad)
+                    self.assertEqual(code, M.core.EXIT_USAGE)
+                    self.assertEqual(self.commands, [])
+                    self.assertEqual(self.submitted, [])
+
+    def test_walltime_above_12h_or_invalid_is_refused_before_sbatch(self):
+        self.assertEqual(self.submit("--dry-run", walltime="12:00:00"), 0, self.stderr)
+        bad_walltimes = [
+            "12:00:01",
+            "12:01:00",
+            "13:00:00",
+            "1-00:00:00",
+            "721",
+            "UNLIMITED",
+            "00:00:00",
+            "not-a-time",
+        ]
+        for bad in bad_walltimes:
+            for extra in (("--dry-run",), ()):
+                with self.subTest(walltime=bad, extra=extra):
+                    self.submitted.clear()
+                    code = self.submit(*extra, walltime=bad)
+                    self.assertEqual(code, M.core.EXIT_USAGE)
+                    self.assertEqual(self.commands, [])
+                    self.assertEqual(self.submitted, [])
 
     def test_failed_smoke_blocks_production(self):
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
@@ -467,6 +579,7 @@ class SubmitTest(unittest.TestCase):
         link = self.work_root / "mirror"
         link.symlink_to(outside)
         values = [
+            "",
             outside,
             link,
             self.work_root / ".." / ".." / "projects" / "workers" / "x",
@@ -511,8 +624,16 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
         self.state = (M.PURGED, "")
         self.assertEqual(self.submit(), 0, self.stderr)
-        self.assertEqual(self.submitted,
-                         ["colmat-evo2-smoke-ql-polar-mkl", "colmat-evo2-ql-polar-mkl"])
+        self.assertEqual(
+            self.submitted,
+            [
+                "colmat-evo2-smoke-ql-polar-mkl",
+                "colmat-evo2-ql-polar-mkl-1t",
+                "colmat-evo2-ql-polar-mkl-4t",
+                "colmat-evo2-ql-polar-mkl-8t",
+                "colmat-evo2-ql-polar-mkl-16t",
+            ],
+        )
         self.assertIn("purged from scontrol", self.stderr)
 
         # Purged smoke that wrote no run.yaml must block production.
@@ -662,21 +783,33 @@ class RecordingPathTest(unittest.TestCase):
 
         code, out, err = self._run("--dry-run")
         self.assertEqual(code, 0, err)
-        self.assertIn("dry_run suite=colmat-kernels-ql-polar vendor=mkl walltime=12:00:00", out)
-        # Only --test-only invocations during dry run.
+        for threads in ("1", "4", "8", "16"):
+            self.assertIn(
+                f"dry_run suite=colmat-kernels-ql-polar vendor=mkl threads={threads} "
+                f"walltime=12:00:00",
+                out,
+            )
+        # Only --test-only invocations during dry run (1 smoke + 4 per-thread production).
+        self.assertEqual(len(self._sbatch_calls()), 5)
         self.assertTrue(all("--test-only" in c for c in self._sbatch_calls()))
 
         code, out, err = self._run()
         self.assertEqual(code, 0, err)
         self.assertIn("smoke_job_id=100 vendor=mkl", out)
-        self.assertIn("production_job_id=101 vendor=mkl", out)
+        for idx, threads in enumerate(("1", "4", "8", "16"), start=101):
+            self.assertIn(f"production_job_id={idx} vendor=mkl threads={threads}", out)
         # Real list_run_yamls sees the new smoke run written under the computed records dir.
         yamls = M.core.list_run_yamls(records)
         self.assertEqual(len(yamls), 1)
         real_submissions = [c for c in self._sbatch_calls() if "--test-only" not in c]
-        self.assertEqual(len(real_submissions), 2)
+        self.assertEqual(len(real_submissions), 5)
         self.assertIn("--job-name=colmat-evo2-smoke-ql-polar-mkl", real_submissions[0])
-        self.assertIn("--job-name=colmat-evo2-ql-polar-mkl", real_submissions[1])
+        for threads, sub in zip(("1", "4", "8", "16"), real_submissions[1:]):
+            self.assertIn(f"--job-name=colmat-evo2-ql-polar-mkl-{threads}t", sub)
+            self.assertIn("--exclusive", sub)
+            self.assertIn("--threads", sub)
+            self.assertEqual(sub[sub.index("--threads") + 1], threads)
+            self.assertIn("--no-publish", sub)
 
     def test_real_validator_rejects_bad_smoke_record_and_blocks_production(self):
         code, _, err = self._run("--dry-run")
@@ -696,7 +829,8 @@ class RecordingPathTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("purged from scontrol", err)
         self.assertIn("smoke_job_id=100 vendor=mkl", out)
-        self.assertIn("production_job_id=101 vendor=mkl", out)
+        for idx, threads in enumerate(("1", "4", "8", "16"), start=101):
+            self.assertIn(f"production_job_id={idx} vendor=mkl threads={threads}", out)
 
     def _install_real_runner(self, *, drift: bool):
         """Make the fake sbatch run the real evo2 runner against a synthetic host."""
@@ -774,7 +908,164 @@ class RecordingPathTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         code, out, err = self._run(scontrol_mode="purged")
         self.assertEqual(code, 0, err + (self.state_dir / "runner.err").read_text())
-        self.assertIn("production_job_id=101 vendor=mkl", out)
+        for idx, threads in enumerate(("1", "4", "8", "16"), start=101):
+            self.assertIn(f"production_job_id={idx} vendor=mkl threads={threads}", out)
+        # Verify the real runner wrote per-CSV provenance into its completion receipt.
+        receipt_text = (self.checkout / "target/evo2-completion/100").read_text()
+        self.assertIn("started_epoch=", receipt_text)
+        self.assertIn("finished_epoch=", receipt_text)
+        self.assertIn("csv=data/results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/", receipt_text)
+
+    def test_split_27_csv_provenance_fresh_and_excludes_job_1015(self):
+        """Drive real run.sbatch/common.sh on a temp tree: 3 split jobs write 27 fresh CSVs,
+        each named in its job's completion receipt and manifest, with zero reuse from job 1015."""
+        large_checkout = self.work_root / "large-aocl"
+        large_checkout.mkdir(parents=True)
+        runner_helpers.make_fake_checkout(large_checkout, self.state_dir)
+        host = runner_helpers.make_synthetic_host(self.tmp / "host-large")
+        runner_bin = runner_helpers.make_fake_bin(self.tmp / "runner-bin-large")
+
+        # Seed a stale partial job 1015 directory (6 leftover run0-*.csv files, no run.yaml,
+        # old mtime, no completion receipt) — must never be reused by the split jobs.
+        suite_dir = (
+            large_checkout / "data" / "results" / "evo2-zen5-16c-smt-off" / "colmat-kernels-large"
+        )
+        job1015_dir = suite_dir / "20261221T171641Z-evo2-large-aocl-j1015"
+        job1015_dir.mkdir(parents=True)
+        stale_epoch = 1700000000
+        for regime in ("gemm-large", "linalg-large"):
+            for threads in ("4", "8", "16"):
+                stale_csv = job1015_dir / f"run0-{regime}-{threads}t.csv"
+                stale_csv.write_text("stale,job,1015\n")
+                os.utime(stale_csv, (stale_epoch, stale_epoch))
+
+        # Synthetic record_run.py that honors --threads and writes the 9 fresh CSVs + run.yaml
+        # into a job-stamped directory under the checkout's computed record path (no hard-coded path).
+        regimes = ("linalg-boundary", "linalg-large", "gemm-large")
+        (large_checkout / "scripts" / "record_run.py").write_text(textwrap.dedent(f"""\
+            import os, pathlib, sys, yaml
+            argv = sys.argv[1:]
+            profile, suite = argv[0], argv[1]
+            threads = argv[argv.index("--threads") + 1]
+            job_id = os.environ["SLURM_JOB_ID"]
+            run_dir = (
+                pathlib.Path.cwd() / "data" / "results" / profile / suite
+                / f"20261223T000000Z-evo2-large-aocl-{{threads}}t-j{{job_id}}"
+            )
+            run_dir.mkdir(parents=True, exist_ok=True)
+            result_files = []
+            for repeat in range(3):
+                for regime in {regimes!r}:
+                    name = f"run{{repeat}}-{{regime}}-{{threads}}t.csv"
+                    (run_dir / name).write_text(f"job={{job_id}},threads={{threads}},regime={{regime}},r={{repeat}}\\n")
+                    result_files.append(name)
+            (run_dir / "run.yaml").write_text(yaml.safe_dump({{
+                "schema_version": 1,
+                "target_profile": profile,
+                "suite_id": suite,
+                "result_files": result_files,
+                "threads": {{"counts": [int(threads)]}},
+            }}, sort_keys=False))
+        """))
+
+        # Run 3 real split jobs (4T, 8T, 16T) through scripts/evo2/run.sbatch.
+        clean = ("SLURM_", "PINNED_", "BENCHMARK_", "FBENCH_", "EVO2_", "CARGO_BUILD_JOBS")
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith(clean)}
+        base_env.update(
+            HOME=str(self.tmp),
+            PATH=f"{runner_bin}{os.pathsep}{os.environ['PATH']}",
+            EVO2_HOST_ROOT=str(host),
+            EVO2_WORK_ROOT=str(self.work_root),
+            EVO2_DISABLE_SQUEUE="1",
+            PINNED_IDLE_SECONDS="0",
+            PINNED_WAIT="0",
+            EVO2_PYTHON=sys.executable,
+            PYTHONUSERBASE=site.getuserbase(),
+            TEST_STATE_DIR=str(self.state_dir),
+            SLURM_JOB_PARTITION="bench",
+        )
+        run_sbatch = str(ROOT / "scripts" / "evo2" / "run.sbatch")
+        job_specs = []
+        for job_id, threads in (("1506", "4"), ("1507", "8"), ("1508", "16")):
+            env = dict(base_env, SLURM_JOB_ID=job_id)
+            res = subprocess.run(
+                ["bash", run_sbatch, "large", "aocl", "--", "--threads", threads, "--no-publish"],
+                cwd=str(large_checkout), env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            expected = M.expected_csvs_for_thread(regimes, threads, aa=3)
+            self.assertEqual(len(expected), 9)
+            job_specs.append((job_id, expected))
+
+        # Verify full 27-CSV provenance across the 3 jobs, with job 1015 excluded.
+        summary = M.verify_split_provenance(
+            large_checkout, self.work_root, job_specs, forbidden_dirs=[job1015_dir],
+        )
+        self.assertEqual(summary["total_csvs"], 27)
+        self.assertEqual(len(summary["jobs"]), 3)
+        for job_info in summary["jobs"]:
+            self.assertEqual(len(job_info["csvs"]), 9)
+            self.assertNotIn("j1015", job_info["run_dir"])
+            for entry in job_info["csvs"]:
+                self.assertGreaterEqual(entry["mtime"], job_info["started_epoch"])
+                self.assertLessEqual(entry["mtime"], job_info["finished_epoch"] + 1)
+                self.assertFalse(entry["path"].is_relative_to(job1015_dir))
+
+        # Negative 1: tampering with a CSV on disk after job completion fails closed.
+        first_csv = summary["jobs"][0]["csvs"][0]["path"]
+        saved_bytes = first_csv.read_bytes()
+        first_csv.write_text("tampered\n")
+        with self.assertRaises(M.core.PreflightError) as ctx:
+            M.verify_split_provenance(
+                large_checkout, self.work_root, job_specs, forbidden_dirs=[job1015_dir],
+            )
+        self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
+        self.assertIn("sha256 mismatch", ctx.exception.message)
+        first_csv.write_bytes(saved_bytes)
+
+        # Negative 2: reusing a stale job-1015 CSV path in a receipt fails closed.
+        receipt_1506 = large_checkout / "target" / "evo2-completion" / "1506"
+        saved_receipt = receipt_1506.read_text()
+        stale_rel = (job1015_dir / "run0-gemm-large-4t.csv").relative_to(large_checkout)
+        stale_sha = hashlib.sha256((job1015_dir / "run0-gemm-large-4t.csv").read_bytes()).hexdigest()
+        mutated = [
+            (f"csv={stale_rel} sha256={stale_sha} mtime={stale_epoch}"
+             if "run0-gemm-large-4t.csv" in line else line)
+            for line in saved_receipt.splitlines()
+        ]
+        receipt_1506.write_text("\n".join(mutated) + "\n")
+        with self.assertRaises(M.core.PreflightError) as ctx:
+            M.verify_split_provenance(
+                large_checkout, self.work_root, job_specs, forbidden_dirs=[job1015_dir],
+            )
+        self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
+        self.assertIn("outside this job's run directory", ctx.exception.message)
+
+        # Negative 3: dropping 1 of the 27 CSVs from a receipt fails closed.
+        dropped = [line for line in saved_receipt.splitlines() if "run2-gemm-large-4t.csv" not in line]
+        receipt_1506.write_text("\n".join(dropped) + "\n")
+        with self.assertRaises(M.core.PreflightError) as ctx:
+            M.verify_split_provenance(
+                large_checkout, self.work_root, job_specs, forbidden_dirs=[job1015_dir],
+            )
+        self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
+        self.assertIn("not written fresh", ctx.exception.message)
+
+        # Negative 4: a CSV copied into the job's run dir with a stale mtime predating
+        # started_epoch (e.g. cp -p from job 1015) fails closed.
+        stale_mtime_lines = [
+            (line.rsplit("mtime=", 1)[0] + f"mtime={stale_epoch}"
+             if "run0-gemm-large-4t.csv" in line else line)
+            for line in saved_receipt.splitlines()
+        ]
+        receipt_1506.write_text("\n".join(stale_mtime_lines) + "\n")
+        with self.assertRaises(M.core.PreflightError) as ctx:
+            M.verify_split_provenance(
+                large_checkout, self.work_root, job_specs, forbidden_dirs=[job1015_dir],
+            )
+        self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
+        self.assertIn("predates job start", ctx.exception.message)
+        receipt_1506.write_text(saved_receipt)
 
 
 if __name__ == "__main__":
