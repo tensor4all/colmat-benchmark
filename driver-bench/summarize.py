@@ -35,17 +35,15 @@ def main(run):
         toolchain, isa = r["toolchain"], r["isa"]
     print(f"Host: {manifest['host']['model']} ({manifest['host']['machine']}, {isa}), "
           f"placement: {manifest['placement']}. {toolchain}.")
-    print("Revisions: " + ", ".join(f"{k} `{v[:12]}`" for k, v in sorted(revisions.items()))
-          + f"; harness `{manifest['harness']['commit'][:12]}`"
+    print("Revisions: " + ", ".join(f"{k} `{v}`" for k, v in sorted(revisions.items()))
+          + f"; harness `{manifest['harness']['commit']}`"
           + (" (dirty)" if manifest["harness"]["dirty"] else "") + ".")
     # a published run that is a reference value only says so on the page (#272)
-    reference = run / "manifest.reference.json"
-    if reference.exists():
-        note = json.loads(reference.read_text())
-        print(f"**{note['label']}** (all rows below): {note['reason']}")
+    if note := predict.reference_line(run):
+        print(note)
     print()
-    print("| primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |")
-    print("|---|---|---:|---|---:|---:|---:|---|---:|")
+    print("| revision | primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |")
+    print("|---|---|---|---:|---|---:|---:|---:|---|---:|")
     for key in sorted(cells):
         meds = {}
         for cand in sorted(cells[key]):
@@ -59,7 +57,7 @@ def main(run):
             ratio = ""
             if cand == "colmat-next" and "colmat-rs" in meds:
                 ratio = f"{meds['colmat-next'] / meds['colmat-rs']:.2f}"
-            print(f"| {key[0]} | {key[1]} | {key[2]} | {cand} | {meds[cand]:.4g} | "
+            print(f"| `{revisions[cand]}` | {key[0]} | {key[1]} | {key[2]} | {cand} | {meds[cand]:.4g} | "
                   f"{quantile(xs, 0.25):.4g}–{quantile(xs, 0.75):.4g} | {min(xs):.4g} | "
                   f"{per_rep} | {ratio} |")
     # a `BENCH_PREDICT=1` run also holds the probe components (#272)

@@ -184,13 +184,27 @@ def load(run):
     return calls, samples, sets, revisions
 
 
+def reference_line(run):
+    path = Path(run) / "manifest.reference.json"
+    if path.exists():
+        note = json.loads(path.read_text())
+        return f"**{note['label']}** (all rows below): {note['reason']}"
+    return None
+
+
+def revision_column(lines, rev):
+    return ["| revision " + lines[0], "|---" + lines[1]] + [f"| `{rev}` " + line for line in lines[2:]]
+
+
 def table(run):
     calls, samples, sets, revisions = load(Path(run))
+    rev = revisions["colmat-next"]
+    comparison = revisions.get("colmat-rs", "-")
     med = statistics.median
     main = [
         "| driver | n | measured ns | kernel ns | fixed ns | predicted ns | residual ns | residual / measured "
-        "| flagged | colmat-rs ns | next − rs ns |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|",
+        "| flagged | colmat-rs revision | colmat-rs ns | next − rs ns |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|",
     ]
     parts = ["| driver | n | " + " | ".join(PRIMITIVES) + " |", "|---|---:|" + "---:|" * len(PRIMITIVES)]
     for (driver, n), cell in sorted(calls.items()):
@@ -218,21 +232,24 @@ def table(run):
         gap = f"{m - med(other):.0f}" if other else "-"
         main.append(
             f"| {driver} | {n} | {m:.0f} | {med(kernel):.0f} | {med(fixed):.0f} | {p:.0f} | {r:.0f} "
-            f"| {percent(r / m)} | {judge(measured, predicted)} | {rs} | {gap} |"
+            f"| {percent(r / m)} | {judge(measured, predicted)} | `{comparison}` | {rs} | {gap} |"
         )
         parts.append(f"| {driver} | {n} | " + " | ".join(f"{med(split[q]):.0f}" for q in PRIMITIVES) + " |")
     head = [f"{name} revision: {rev}" for name, rev in sorted(revisions.items(), key=lambda kv: kv[0] != "colmat-next")]
     head += ["", f"Probe prediction, f64, one thread, {len(sets)} set(s). Medians over sets.", rule_line()]
     return "\n".join(
-        [*head, "", *main, "", "Kernel time by primitive, ns:", "", *parts]
+        [*head, "", *revision_column(main, rev), "", "Kernel time by primitive, ns:", ""]
+        + revision_column(parts, rev)
         + ["", "Calls per factorization, outermost (+nested); shapes are in `components/calls.tsv`:", ""]
-        + count_table(calls)
+        + revision_column(count_table(calls), rev)
         + ["", "F2 per-call parts, ns:", ""]
-        + f2_table([f2 for _, f2 in sets.values()])
+        + revision_column(f2_table([f2 for _, f2 in sets.values()]), rev)
     )
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit(__doc__)
+    if note := reference_line(sys.argv[1]):
+        print(note, end="\n\n")
     print(table(sys.argv[1]))
