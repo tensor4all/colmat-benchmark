@@ -1739,6 +1739,26 @@ class RunnerPlacementTest(unittest.TestCase):
                     self._run_runner(name, "allocated", ambient="declared")
                 self.assertIn("PINNED_PLACEMENT=declared is refused", str(raised.exception))
 
+    def test_resolve_placement_preserves_pythonuserbase_when_home_changes(self):
+        evo2_placement = _import_runner("evo2_placement")
+        tmp = tempfile.TemporaryDirectory(prefix="placement-userbase-test-")
+        self.addCleanup(tmp.cleanup)
+        env = {k: v for k, v in os.environ.items() if k not in ("PINNED_PLACEMENT", "PYTHONUSERBASE")}
+        env["HOME"] = tmp.name
+        captured = {}
+        real_run = evo2_placement.subprocess.run
+
+        def spy_run(cmd, **kwargs):
+            captured["env"] = dict(kwargs["env"])
+            return real_run(cmd, **kwargs)
+
+        err = io.StringIO()
+        with mock.patch.object(evo2_placement.subprocess, "run", side_effect=spy_run), \
+                contextlib.redirect_stderr(err):
+            got = evo2_placement.resolve_placement(ROOT, "evo2-zen5-16c-smt-off", env)
+        self.assertEqual(got, "allocated")
+        self.assertEqual(captured["env"].get("PYTHONUSERBASE"), site.getuserbase())
+
     def test_no_runner_or_job_script_sets_a_literal_declared_placement(self):
         literal = re.compile(
             r"""PINNED_PLACEMENT["']?\]?\s*=\s*["']?declared\b"""
