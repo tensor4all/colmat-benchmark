@@ -119,10 +119,18 @@ ERROR: accounting command failed for job 1482 (rc=1): Slurm accounting storage i
 RC=5
 ```
 
-### Root cause & why remaining arms were not live-submitted
+## Resolution and live submission (2026-12-23, mac-w7)
 
-1. `scripts/submit/hosts/evo2.json` configures `slurm.accounting_command = "sacct"`, and `scripts/submit/preflight_core.py` (`accounting_status()` / `judge_smoke()`) fails closed with exit `5` whenever `sacct` exits non-zero.
-2. On live `evo2` (`EVO-X2`), `scontrol show config` reports `AccountingStorageType = (null)` (Slurm accounting storage is disabled; `MinJobAge = 86400 sec`). `sacct` unconditionally exits `1` with `Slurm accounting storage is disabled`.
-3. Consequently, every live `scripts/submit/submit-evo2` invocation submits its smoke job and immediately crashes with `rc=5` before judging the smoke or submitting any production `afterok` chain.
-4. Live submission was halted after `small-openblas` (smoke job `1482`) to avoid dumping 5 additional orphaned smoke jobs into `bench` (which already holds 1 running job `1421` and 21 pending jobs `1454`–`1474`, plus 3 pending `perf` jobs `1479`–`1481`). Smoke job `1482` was left queued so it will still execute a single post-#335 smoke cell (`lu/32/f64/c/1T`) on live `evo2`.
-5. Unblocking live `submit-evo2` requires either enabling Slurm accounting (`AccountingStorageType` / `slurmdbd`) on `evo2`, or updating `scripts/submit/hosts/evo2.json` and `scripts/submit/preflight_core.py` to read `JobState` and `ExitCode` from `scontrol show job -o <id>` (which retains finished jobs for `MinJobAge = 86400 sec`).
+1. `scripts/submit/preflight_core.py` and `scripts/submit/hosts/evo2.json` now inspect `scontrol show config` for `AccountingStorageType`: when disabled (`(null)`, `none`, or `accounting_storage/none`; on `evo2`, `AccountingStorageType = (null)` and `MinJobAge = 86400 sec`), `preflight_core.py` reads `JobState` and `ExitCode` from `scontrol show job -o <id>` and never calls `sacct`, preserving fail-closed exit `5` on command failure, absent/purged jobs, unparseable output, non-`COMPLETED` state, or non-zero/signal exit code.
+2. Added `--smoke-job <id>` to `scripts/submit/preflight_core.py` to reuse an already-queued smoke job without submitting a duplicate.
+3. Re-ran `--dry-run` for all 6 arms on `evo2` with the patched script against `~/work/colmat-benchmark` (`61ce76a3ffd5dcc6784b2479ccccb818340bac79`) and `pins/colmat.rev` (`7b9ad9af145a9ee61eff22def10fdc9453562398`): all 6 arms passed (`rc=0`, 123 production jobs planned, receipts refreshed under `~/work/colmat-evo2-p213.5/receipts/`).
+4. Launched all 6 arms via detached `setsid` `submit-evo2` watchers on `evo2` (logs and PIDs under `~/work/colmat-evo2-p213.5/logs/`), reusing smoke job `1482` for `small-openblas` and submitting smoke jobs `1501`–`1505` immediately after it on `bench` (`--exclusive`, `01:00:00`). Each watcher polls `scontrol show job -o <smoke_id>` (never `sacct`), validates the smoke's `run.yaml` upon `COMPLETED` (`ExitCode=0:0`), and submits that arm's `afterok`-chained production jobs.
+
+| arm | suite | dry-run rc | smoke job id | smoke mode | watcher PID (`evo2`) | planned production jobs (after smoke validation) |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| `small-openblas` | `colmat-kernels` | `0` | `1482` | reused (`--smoke-job 1482`) | `1429900` | 32 (`01:05:00`–`01:10:00`) |
+| `small-mkl` | `colmat-kernels` | `0` | `1501` | submitted (`--exclusive`) | `1430046` | 32 (`01:05:00`–`01:35:00`) |
+| `small-aocl` | `colmat-kernels` | `0` | `1502` | submitted (`--exclusive`) | `1430240` | 32 (`01:05:00`–`01:35:00`) |
+| `large-mkl` | `colmat-kernels-large` | `0` | `1503` | submitted (`--exclusive`) | `1430387` | 9 (`01:05:00`–`01:35:00`) |
+| `large-openblas` | `colmat-kernels-large` | `0` | `1504` | submitted (`--exclusive`) | `1430581` | 9 (`01:05:00`–`01:10:00`) |
+| `large-aocl` | `colmat-kernels-large` | `0` | `1505` | submitted (`--exclusive`) | `1430732` | 9 (`01:05:00`–`01:55:00`) |
