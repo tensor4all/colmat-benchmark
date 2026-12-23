@@ -461,6 +461,29 @@ class SubmitTest(unittest.TestCase):
         (data / "results").symlink_to(inside)
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
 
+    def test_output_override_that_could_leave_the_campaign_is_refused(self):
+        outside = self.tmp / "projects" / "workers" / "x"
+        outside.mkdir(parents=True)
+        link = self.work_root / "mirror"
+        link.symlink_to(outside)
+        values = [
+            outside,
+            link,
+            self.work_root / ".." / ".." / "projects" / "workers" / "x",
+            # Refused even inside the campaign: a path checked now can be re-pointed before the job runs.
+            self.work_root / "inside",
+        ]
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        for name in ("EVO2_OUTPUT_ROOT", "PINNED_EVIDENCE_DIR"):
+            for value in values:
+                for extra in (("--dry-run",), ()):
+                    with self.subTest(name=name, value=str(value), extra=extra), \
+                            mock.patch.dict(os.environ, {name: str(value)}):
+                        self.assertEqual(self.submit(*extra), M.core.EXIT_USAGE)
+                        self.assertIn(f"refusing ambient {name}", self.stderr)
+                        self.assertEqual(self.commands, [])
+                        self.assertEqual(self.submitted, [])
+
     def test_job_state_parses_scontrol_output_and_purged_vs_error(self):
         completed = subprocess.CompletedProcess(
             [], 0,

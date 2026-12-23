@@ -35,8 +35,11 @@ use `scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,
 is optional: it defaults to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and refuses
 any path outside a campaign directory under `$HOME/work/`. The dry-run receipt is independent of
 `--vendor` order. It runs `sbatch --test-only`, one smoke job per vendor judged with `scontrol show
-job` (or, if Slurm already purged the completed job past `MinJobAge`, the newly written `run.yaml`
-and validator) and the shared validator, and only then one exclusive production job per vendor.
+job`, the job's own completion receipt (`<checkout>/target/evo2-completion/<job id>`) and the shared
+validator, and only then one exclusive production job per vendor. If Slurm already purged the
+finished job past `MinJobAge`, the matching receipt is still required: a valid `run.yaml` alone is
+insufficient. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be unset for this entry point, so
+results and evidence are not mirrored outside the campaign directory.
 
 ## Order of the automatic checks
 
