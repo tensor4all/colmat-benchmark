@@ -40,6 +40,34 @@ Output of `scripts/evo2/estimate_leftover.py` on job 1015's 6 leftover `run0-*.c
 
 Adding `linalg-boundary` from the committed 2026-12-11 `large-aocl` record (`20261211T163659Z-7b9ad9af-large-aocl`, 9 CSVs per thread count) gives per-thread-count job limits of `02:15:00` (4T), `02:10:00` (8T), and `02:15:00` (16T) — well under the unchanged `12:00:00` partition cap.
 
+## Per-job estimate for the 27 run CSVs of the `large-aocl` selection (step p199.1)
+
+A complete record of `linalg-boundary,linalg-large,gemm-large` at 4/8/16T has 27 run CSVs (3 regimes x 3 thread counts x 3 repeats). Job 1015 left 6 `run0-*.csv` of the `linalg-large` and `gemm-large` ones; its partial rows are not used, so the split jobs write all 27.
+
+Source: the committed 2026-12-11 record `20261211T163659Z-7b9ad9af-large-aocl`, not job 1015. A cell is one `ok` CSV row. Model time per cell and repeat is `250 ms + 5 x total_ms`; minutes per cell and estimated walltime cover all 3 repeats.
+
+| job (threads) | run CSVs | cells | minutes per cell | estimated timing walltime | job limit (`--time`) |
+| --- | ---: | ---: | ---: | --- | --- |
+| 4T | 9 | 1020 | 0.036 | 37.2 min | `02:15:00` |
+| 8T | 9 | 1020 | 0.034 | 34.2 min | `02:10:00` |
+| 16T | 9 | 1020 | 0.035 | 35.3 min | `02:15:00` |
+
+| threads | regime | cells | minutes per cell | estimated timing walltime |
+| ---: | --- | ---: | ---: | --- |
+| 4 | `linalg-boundary` | 664 | 0.015 | 9.9 min |
+| 4 | `linalg-large` | 332 | 0.080 | 26.7 min |
+| 4 | `gemm-large` | 24 | 0.021 | 0.5 min |
+| 8 | `linalg-boundary` | 664 | 0.015 | 9.9 min |
+| 8 | `linalg-large` | 332 | 0.072 | 23.9 min |
+| 8 | `gemm-large` | 24 | 0.017 | 0.4 min |
+| 16 | `linalg-boundary` | 664 | 0.016 | 10.4 min |
+| 16 | `linalg-large` | 332 | 0.074 | 24.6 min |
+| 16 | `gemm-large` | 24 | 0.015 | 0.4 min |
+
+The estimated timing walltime leaves out build, verification and idle-guard waits; the job limit is `3600 s + 2 x model`, rounded up to 300 s, to cover them. `linalg-big` and `gemm-huge` are not in this selection and have no estimate here.
+
+Job ids: the single-job plan submitted one job per suite size and vendor, six jobs (1012-1017); re-recording `large-aocl` under it would be one job (1015's role). The split plan needs three `large-aocl` production jobs (4T, 8T, 16T) after smoke job `1505`; their ids are assigned at submission.
+
 ## Per-thread-count dry runs on `evo2` (all 6 arms)
 
 With `scripts/submit/preflight_core.py` updated to emit one `sbatch --exclusive` job per thread count (regimes inside that job; `max_sec = 43200` unchanged), all 6 arms passed `--dry-run` (`rc=0`), producing 21 total production job fingerprints (4 per small arm, 3 per large arm):
