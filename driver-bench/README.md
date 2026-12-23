@@ -58,6 +58,61 @@ BENCH_SIZES=16,32,64 BENCH_PRIMITIVES=lu BENCH_DTYPES=f64 driver-bench/run.sh /p
 python3 driver-bench/summarize.py /path/to/out    # again, from the saved data
 ```
 
+## Probe prediction and residual (#272, class V)
+
+```bash
+BENCH_PREDICT=1 driver-bench/run.sh /path/to/out   # f64, n = 16..256, 3 sets
+python3 driver-bench/predict.py /path/to/out       # the prediction tables again, from saved data
+```
+
+Each set times the two drivers and then every input of the prediction, at the colmat-next revision
+of `colmat-next/Cargo.toml` (`next-probes/` must be pinned to the same one):
+
+| Input | Source |
+|---|---|
+| calls and shapes | `next-probes` `probe_v_calls` (`trace-plans`): one `llt_in_place` / `lu_in_place` per order |
+| kernel time | `probe_v_time` (no features): the run of a built plan at each distinct top-level shape and the driver's strides |
+| F2 plan and stack check (a `gemm` check standing in) | colmat-next-rs `examples/f2_per_call.rs`, cloned into `target/` at that revision |
+| driver plan | `probe_v_time`: `LltPlan::new` / `LuPlan::new` |
+
+`run.sh` prints the prediction and residual itself: its last step, `summarize.py`, appends the
+`predict.py` tables to `summary.md` when the run directory has `components/`.
+
+`predicted = Σ kernel + Σ (F2 plan) + one stack check + driver plan`, `residual = measured −
+predicted`. The displayed residual is the median of paired per-set differences, not the difference
+of the displayed medians. A cell is flagged when two `[min, max]` ranges do not overlap: that of the measured
+per-set medians (one value per set, not the individual repeats) and that of the per-set predictions.
+This is the noise rule of `benchmarks/probes/V-driver-validation.yaml` (`set_statistic: median`).
+With 3 sets each range spans 3 values, so a flag is weaker evidence than separated repeats: the
+repeats of a flagged cell may still overlap the prediction. The fixed column is not monotone in `n`, in part because the driver plan is timed once per set.
+
+### provisional rule: outermost calls only, F2 `plan` per call, one `gemm` check per factorization, pending #272
+
+This is an assumption, not the settled Σ rule of #272. It is one switch, `RULE` in `predict.py`, and
+every prediction table names it. It assumes:
+
+- only the calls the driver makes itself are summed; the calls a `trsm` / `gemmt` makes are inside
+  its run time;
+- the per-call fixed cost is the F2 `plan` part; the order-1 `run` is left out, because the kernel
+  time holds it;
+- the driver checks its stack once per factorization. No F2 part measures that check: the `check`
+  part of `gemm` at order 1 (`f2[("gemm", 1, "check")]`) stands in for it.
+
+What the terms do and do not mean:
+
+- A `trsm` or `gemmt` runs products of its own. `probe_v_calls` traces each alone on the same
+  shape, requires the driver's trace to repeat it, and leaves those nested calls out of the sum.
+- The run time includes the plan check and the dispatch; the plan build is not in it, so the F2
+  `plan` part adds it once. F2's `run` at order 1 is not used.
+- The F2 plan time is taken at the largest of orders 1, 4, 8, 32 that no dimension of the call is
+  below, on a square shape.
+- Kernels are timed alone and repeatedly, on hashed operands and, for `swap_rows`, hashed pivot
+  offsets: the cache state and the pivots are not the driver's. That error stays in the residual,
+  together with the driver's own work between calls. A negative residual means the provisional
+  model overpredicts; neither sign isolates driver overhead or explains the colmat-next / colmat-rs gap.
+- Operands a call overwrites are restored before each repetition, and the time of the restore
+  alone is subtracted.
+
 A run directory holds:
 
 - `manifest.json`: the host (model, OS, architecture, CPU count; no hostname), the harness commit
@@ -67,12 +122,23 @@ A run directory holds:
 - `summary.md`: per cell, the median, the IQR, the minimum, the median of each rep, and the
   colmat-next / colmat-rs ratio of the medians.
 
-**Published runs.** A published run keeps its `summary.md` and its `manifest.json`, as `run.sh`
-wrote them, under `driver-bench/results/<host>/<UTC time>-<colmat-next rev8>/`. `<host>` is a short
+**Published runs.** A published run keeps its `summary.md` and its original `manifest.json` under `driver-bench/results/<host>/<UTC time>-<colmat-next rev8>/`. `<host>` is a short
 machine label, not a profile of `benchmarks/profiles.yaml`. These runs sit outside the suites:
-`data/results/`, `result/`, `validate_run` and `gen_index` do not see them. `samples.jsonl` (about
-64 MB for all cells) is not committed, so a published table cannot be recomputed from the tree; to
-check one, rerun at the revisions its summary names.
+`data/results/`, `result/`, `validate_run` and `gen_index` do not see them. `samples.jsonl` of a
+full run (about 64 MB for all cells) is not committed, so its table cannot be recomputed from the
+tree; to check one, rerun at the revisions its summary names.
+
+A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n samples.jsonl`) and
+`components/`, so that `predict.py` and `summarize.py` can regenerate the tables without changing
+any measurements, and a `NOTE.md` that
+starts with the full harness commit, the host, the governor and the load. A reference-only run has a
+`manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
+run.
+
+`results/i9-13900hx-reference/` is **not** such a run. It has no samples and no F2 or kernel records,
+so its numbers are outside the recomputable record: they are not measured cells of this benchmark,
+have no publishable status, and serve only as an indication. To get x86 values, run again and commit
+the records.
 
 **Placement.** On Linux, `BENCH_CPU=<list>` runs the measured process under `taskset -c`. Choose the
 CPU set and the idle check as the shared measurement rules say (`tensor4all-agent-rules`,
