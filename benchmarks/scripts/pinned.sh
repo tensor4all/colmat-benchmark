@@ -57,7 +57,8 @@
 # PINNED_PLACEMENT=allocated does not pin: this script launches the measured command itself as
 # `srun --ntasks=1 --cpus-per-task=<number of CPUs in CPUS> --exact` (the site's own placement, with
 # Slurm's default --cpu-bind, which is what a user of the host gets; #176) and refuses to run, with
-# status 2, outside a Slurm job or without srun. CPUS is only the set the idle guard watches and the set the recorder compares the recorded
+# status 2, outside a Slurm job or without srun, and with status 74 if the host lacks pinning support.
+# CPUS is only the set the idle guard watches and the set the recorder compares the recorded
 # allocation with. Either way the value is exported as FBENCH_PLACEMENT, the harness writes it into
 # its `<csv>.affinity` sidecar beside the `Cpus_allowed_list` it read from /proc/self/status, and the
 # recorder judges that list against CPUS. The idle window and the retry budget are the same in both.
@@ -224,6 +225,10 @@ fi
 if [[ $(uname -s) != Linux ]] || [[ ! -r /proc/stat ]] || ! command -v taskset >/dev/null; then
     if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
         echo "pinned.sh: boundary protocol b1 requires CPU pinning; nothing measured" >&2
+        exit 74
+    fi
+    if [[ $placement == allocated || ${FBENCH_PLACEMENT:-} == allocated ]]; then
+        echo "ERROR: pinned.sh: placement=allocated requires CPU pinning support; nothing measured" >&2
         exit 74
     fi
     echo "pinned.sh: CPU pinning unavailable on this host (Linux only); running unpinned" >&2

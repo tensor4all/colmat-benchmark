@@ -468,6 +468,11 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                 build.assert_not_called()
                 self.assertFalse(out.exists())
 
+    def test_skip_pinning_requires_allow_dirty(self):
+        with mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"):
+            with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "pass --allow-dirty"):
+                probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML), "--skip-pinning"])
+
     def test_skip_pinning_refuses_a_cpu_set_other_than_the_planned_one(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -475,13 +480,14 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
             out = root / "out"
 
             def run(cmd, **kwargs):
-                self.assertEqual(kwargs["env"]["FBENCH_PLACEMENT"], "allocated")
+                self.assertEqual(cmd[0], "stub")
+                self.assertEqual(kwargs["env"]["FBENCH_PLACEMENT"], "unpinned")
                 pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
-                    json.dumps({"Cpus_allowed_list": "15", "placement": "allocated"})
+                    json.dumps({"Cpus_allowed_list": "15", "placement": "unpinned"})
                 )
                 return subprocess.CompletedProcess(cmd, 0)
 
-            with mock.patch.dict(os.environ, {"FBENCH_PLACEMENT": "declared"}), \
+            with mock.patch.dict(os.environ, {"FBENCH_PLACEMENT": "allocated"}), \
                  mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                  mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
                  mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
@@ -492,11 +498,11 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                 with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "contradicts the planned CPU set"):
                     probe_b2_stride.main(
                         ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
-                         "--slurm-job-id", "4242", "--skip-pinning"],
+                         "--slurm-job-id", "4242", "--skip-pinning", "--allow-dirty"],
                         host_root=host,
                     )
             manifest = json.loads((out / "manifest.json").read_text())
-            self.assertEqual(manifest["placement"]["mode"], "allocated")
+            self.assertEqual(manifest["placement"]["mode"], "unpinned")
             self.assertEqual(manifest["placement"]["pinning"], "skipped")
 
     def test_native_target_cpu_and_missing_slurm_refused(self):

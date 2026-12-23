@@ -552,9 +552,10 @@ def build_records(
         observed_affinity.get("Cpus_allowed_list")
         or cpu_set_info.get("measured")
     )
-    eff_mode = observed_affinity.get("placement") or placement_mode
-    if eff_mode not in ("declared", "allocated"):
-        eff_mode = placement_mode
+    eff_mode = placement_mode
+    reported_mode = observed_affinity.get("placement")
+    if placement_mode != "unpinned" and reported_mode in ("declared", "allocated"):
+        eff_mode = reported_mode
 
     records: list[dict[str, Any]] = []
     for key in sorted(grouped.keys(), key=lambda t: tuple(str(v) for v in t)):
@@ -681,7 +682,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--shapes", default=None, help="comma-separated subset of declared shapes (e.g. 512x512x512)")
     ap.add_argument("--dry-run", action="store_true", help="validate grid and print plan without measuring")
     ap.add_argument("--allow-dirty", action="store_true", help="allow dirty harness worktree for local smoke only")
-    ap.add_argument("--skip-pinning", action="store_true", help="run binary directly without pinned.sh (local smoke only)")
+    ap.add_argument("--skip-pinning", action="store_true", help="run binary directly without pinned.sh (local smoke only; requires --allow-dirty)")
     return ap
 
 
@@ -722,6 +723,9 @@ def main(
     # Resolved on every path, --dry-run and --skip-pinning included: the profile decides, and a
     # contradicting ambient PINNED_PLACEMENT is refused.
     placement_mode = resolve_placement(root, profile_name, dict(os.environ))
+    if args.skip_pinning and not args.allow_dirty:
+        raise ProbeB2Error("--skip-pinning is for local smoke runs only; pass --allow-dirty")
+    launch_placement = "unpinned" if args.skip_pinning else placement_mode
     profile_obj = tune_sweep.resolve_profile(profile_name, root=root)
     active_measured_cpus = sorted(
         {
@@ -744,7 +748,7 @@ def main(
         print(f"grid: {plan['grid_id']} ({grid_path})")
         print(
             f"class={plan['class']} probe={plan['probe']} profile={plan['profile']} "
-            f"placement={placement_mode} cells={len(cells)} candidates={len(grid['candidates'])}"
+            f"placement={launch_placement} cells={len(cells)} candidates={len(grid['candidates'])}"
         )
         print(
             f"power: governor={preflight['governor']} boost=0 "
@@ -785,7 +789,7 @@ def main(
     )
     sampler_cpus = sorted(preflight["active_core_cur_freq_khz"])
 
-    if placement_mode == "declared" and observer_cpus and hasattr(os, "sched_setaffinity"):
+    if not args.skip_pinning and placement_mode == "declared" and observer_cpus and hasattr(os, "sched_setaffinity"):
         try:
             os.sched_setaffinity(0, set(observer_cpus))
         except OSError:
@@ -860,10 +864,9 @@ def main(
             ]
             run_env = dict(os.environ)
             run_env["PINNED_PLACEMENT"] = placement_mode
-            # The binary reports FBENCH_PLACEMENT; pinned.sh sets it, --skip-pinning must not inherit one.
-            run_env["FBENCH_PLACEMENT"] = placement_mode
             run_env["PINNED_CSV"] = str(attempt_jsonl)
             if args.skip_pinning:
+                run_env["FBENCH_PLACEMENT"] = launch_placement
                 cmd = bin_cmd
             else:
                 cmd = ["bash", str(pinned_sh), measured_cpus_spec, "--", *bin_cmd]
@@ -955,7 +958,7 @@ def main(
         "frequency": freq_summary,
         "observed_affinity": observed_affinity,
         "placement": {
-            "mode": placement_mode,
+            "mode": launch_placement,
             "cpus": observed_affinity.get("Cpus_allowed_list"),
             "pinning": "skipped" if args.skip_pinning else "pinned.sh",
         },
@@ -1007,7 +1010,7 @@ def main(
         toolchain=toolchain,
         binary_sha256=build_info["sha256"],
         host_class=host_class,
-        placement_mode=placement_mode,
+        placement_mode=launch_placement,
         observed_affinity=observed_affinity,
         cpu_set_info=cpu_set_info,
         freq_summary=freq_summary,
@@ -1048,7 +1051,8 @@ def main(
     )
     (out_dir / "summary.md").write_text(summary_md, encoding="utf-8")
     print(summary_md)
-    print(f"OK: {len(records)} validated B2 record(s) written to {records_path}")
+    validation = "unvalidated (--allow-dirty)" if args.allow_dirty else "validated"
+    print(f"OK: {len(records)} {validation} B2 record(s) written to {records_path}")
     return 0
 
 
