@@ -263,14 +263,26 @@ def load_yaml(path: pathlib.Path, what: str) -> dict:
 
 
 def shape_work(shape: str, family: str) -> int:
+    """Size key that ranks grid cells for smoke selection. Not a time model: see scaling_work."""
     parts = [int(p) for p in str(shape).split("x")]
     if len(parts) == 1:
         d = parts[0]
         return d * d * d if family == "gemm" else d * d
+    return math.prod(parts)
+
+
+def scaling_work(shape: str) -> int:
+    """Operation-count order of one cell, used to scale a donor's time to another shape.
+
+    Every measured dense family is cubic in the dimension, so an area count would
+    under-estimate a larger shape: `d` is `d^3`, `MxN` is `M*N*min(M,N)`, and a `gemm`
+    triple `MxKxN` is `M*K*N`.
+    """
+    parts = [int(p) for p in str(shape).split("x")]
+    if len(parts) == 1:
+        return parts[0] ** 3
     if len(parts) == 2:
-        return parts[0] * parts[1]
-    if len(parts) == 3:
-        return parts[0] * parts[1] * parts[2]
+        return parts[0] * parts[1] * min(parts)
     return math.prod(parts)
 
 
@@ -497,22 +509,27 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                     (unit, engine) not in seen_cells for engine in expected_engines
                 ):
                     continue
-                key = (unit[0], unit[1], unit[3])
-                # Break timing ties in favor of the smaller shape (larger extrapolation).
-                rank = (cell["seconds"], -shape_work(unit[2], unit[1]))
-                if key not in donors or rank > donors[key]:
-                    donors[key] = rank
+                donors.setdefault((unit[0], unit[1], unit[3]), []).append(unit)
             for unit in sorted(missing_spec):
                 regime, family, shape, dtype, order, threads = unit
-                donor = donors.get((regime, family, dtype))
-                if donor is None:
+                pool = donors.get((regime, family, dtype))
+                if not pool:
                     fail(EXIT_WALLTIME, f"cannot bootstrap walltime for suite={suite} "
                                         f"vendor={vendor} from {run_yaml}: no measured donor "
-                                        f"for {unit}")
-                seconds, neg_work = donor
+                                        f"for {unit} (no timed unit with the same regime, family "
+                                        f"and dtype; skipped rows carry no time)")
+                # Prefer the same thread count and order, then the same thread count.
+                pool = ([d for d in pool if (d[5], d[4]) == (threads, order)]
+                        or [d for d in pool if d[5] == threads] or pool)
+                # Slowest donor; ties go to the smaller shape (larger extrapolation).
+                donor = max(pool, key=lambda d: (units[d]["seconds"], -scaling_work(d[2])))
+                # A donor on more threads is slowed by the thread ratio (linear-scaling bound).
+                seconds = (units[donor]["seconds"]
+                           * max(1, scaling_work(shape) / scaling_work(donor[2]))
+                           * max(1, int(donor[5]) / int(threads)))
                 units[unit] = dict(regime=regime, family=family, shape=shape, dtype=dtype,
                                    order=order, threads=threads, seq=seq, imputed=True,
-                                   seconds=seconds * max(1, shape_work(shape, family) / -neg_work))
+                                   seconds=seconds)
                 seq += 1
         cells = [cell for unit, cell in units.items() if unit in expected_units]
         if not cells or sum(c["seconds"] for c in cells) <= 0:
@@ -550,9 +567,11 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
     for cell in cells:
         single = required_walltime_sec(profile, cell["seconds"])
         if single > max_sec:
+            source = (" (bootstrap estimate, not a measurement of this cell)"
+                      if cell.get("imputed") else "")
             fail(EXIT_WALLTIME, f"{suite}/{vendor} cell {cell_label(cell)} alone requires "
-                                f"{format_duration(single)}, exceeding the partition maximum "
-                                f"{format_duration(max_sec)}")
+                                f"{format_duration(single)}{source}, exceeding the partition "
+                                f"maximum {format_duration(max_sec)}")
         trial_raw = current_raw + cell["seconds"]
         trial = required_walltime_sec(profile, trial_raw)
         if current and trial > max_sec:
@@ -572,7 +591,8 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
         deferred = [cell_label(c) for c in cells[end:]]
         lines.append(
             f"split_plan suite={suite} vendor={vendor} job={index} "
-            f"cells={len(chunk)} walltime={format_duration(need)} "
+            f"cells={len(chunk)} imputed={sum(bool(c.get('imputed')) for c in chunk)} "
+            f"walltime={format_duration(need)} "
             f"keep={json.dumps(kept, separators=(',', ':'))} "
             f"defer={json.dumps(deferred, separators=(',', ':'))}"
         )
@@ -981,7 +1001,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_USAGE, "host profile sbatch.script is empty")
     allowed_cells = sb.get("allowed_cells")
 
-    regimes = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
+    requested = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
     # Build per-suite grids for the requested vendors.
     suite_state: dict[str, dict] = {}
     for suite in suites:
@@ -992,6 +1012,14 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             fail(EXIT_USAGE, f"host profile grid.suites[{suite}] is missing required 'file'")
         if allowed_cells and meta["cell"] not in allowed_cells:
             fail(EXIT_USAGE, f"cell {meta['cell']!r} for suite {suite!r} is not in {allowed_cells}")
+        # Without --regimes a suite measures the profile's default set, if it declares one.
+        defaults = meta.get("default_regimes") or []
+        if not isinstance(defaults, list) or not all(isinstance(r, str) for r in defaults):
+            fail(EXIT_USAGE, f"host profile grid.suites[{suite}].default_regimes must be a list "
+                             f"of regime names")
+        regimes = requested or defaults
+        if regimes and not requested:
+            print(f"default_regimes suite={suite} regimes={','.join(regimes)}", file=sys.stderr)
         grids = {}
         for vendor in vendors:
             grids[vendor] = suite_grid(repo_root, {**meta, "suite": suite}, target_profile, vendor)
@@ -1041,6 +1069,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
     shortage_plans: list[str] = []
     cell_jobs: list[dict] = []
+    oversized_imputed = 0
     for job in jobs:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
         cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
@@ -1071,12 +1100,15 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                   f"source={evidence[0]} imputed={imputed} of {len(cells)} "
                   f"walltime={format_duration(longest)}")
         for mine in oversized:
+            oversized_imputed += sum(bool(c.get("imputed")) for c in mine)
             shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], mine))
     if shortage_plans:
         for line in shortage_plans:
             print(line)
+        source = (f" (includes bootstrap estimates for {oversized_imputed} units)"
+                  if oversized_imputed else "")
         fail(EXIT_WALLTIME, f"estimated walltime exceeds the partition maximum "
-                            f"{format_duration(max_sec)}; split plan printed to stdout, "
+                            f"{format_duration(max_sec)}{source}; split plan printed to stdout, "
                             f"nothing submitted")
     jobs = cell_jobs
 
