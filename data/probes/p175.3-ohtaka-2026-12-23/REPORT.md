@@ -26,9 +26,9 @@ Both jobs record revision `13bb8a37824e28347d40e826bce24b8f451f689d` (identical 
 | Revision | Job | Host | nproc | MHz | Raw trials with timings | Summary rows | Walltime (s) | Node-h |
 |---|---|---|---:|---|---:|---:|---:|---:|
 | `13bb8a37824e28347d40e826bce24b8f451f689d` | [3275667](measurement-3275667/summary.md) | c18fat3 | 112 | unverified | 14 | 2 | 154 | 0.043 |
-| `13bb8a37824e28347d40e826bce24b8f451f689d` | [3270965](measurement-3270965/summary.md) | c18fat7 | 112 | unverified | 210 | 30 | external `sacct` (manifest 265.86 s) | 0.164 |
+| `13bb8a37824e28347d40e826bce24b8f451f689d` | [3270965](measurement-3270965/summary.md) | c18fat7 | 112 | unverified | 210 | 30 | Slurm elapsed: unavailable | 0.164 |
 
-Using `walltime × node-count / 3600` (1 node per job): GEMM job `3275667` took `154 s × 1 / 3600 = 0.043 node-h` from [logs/gemm37-r1536.3275667.out](logs/gemm37-r1536.3275667.out), giving a subtotal of `1.603 + 0.043 = 1.646 node-h` for jobs `3275663–3275667` (`5920 s / 3600 = 1.644 node-h` from script timestamps). GEMM job `3270965` is `0.164 node-h` from external `sacct` (its Slurm `.out` log is absent from the archive; [measurement-3270965/manifest.json](measurement-3270965/manifest.json) spans `265.86 s = 0.074 node-h` post-load-gate), giving `1.646 + 0.164 = 1.810 node-h` in total.
+Using `walltime × node-count / 3600` (1 node per job): GEMM job `3275667` took `154 s × 1 / 3600 = 0.043 node-h` from [logs/gemm37-r1536.3275667.out](logs/gemm37-r1536.3275667.out), giving a subtotal of `1.603 + 0.043 = 1.646 node-h` for jobs `3275663–3275667` (`5920 s / 3600 = 1.644 node-h` from script timestamps). The previously reported `0.164 node-h` for GEMM job `3270965` was attributed to external `sacct`, but the Slurm elapsed seconds are unavailable, so this figure and the resulting `1.810 node-h` total could not be verified. Separately, the manifest-derived post-load-gate duration is `265.86 s` ([manifest.json](measurement-3270965/manifest.json)); it is not Slurm elapsed time.
 
 Fat-1 job `3257241` had 0 rows because the harness failed (it is a failed run, not a measurement, and contributes no result rows).
 
