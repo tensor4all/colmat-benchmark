@@ -33,6 +33,14 @@ is named on stderr (`default_regimes suite=... regimes=...`).
 name. `linalg-big` and `gemm-huge` are reached only by naming them, and are refused until the
 preflight has a timing for them (below).
 
+Verified excluded grid unit counts for `colmat-kernels-large`:
+
+| vendor arm | `linalg-big` | `gemm-huge` |
+| --- | ---: | ---: |
+| MKL | 360 | 36 |
+| OpenBLAS | 108 | 36 |
+| AOCL | 360 | 36 |
+
 ## What the preflight needs
 
 - A recorded run under `record_dir.history` (default `data/results`) for the same target profile,
@@ -154,9 +162,8 @@ checkout directory to exist before calling `sbatch` (fail-closed `2`).
 ## Walltime estimate and split plan
 
 A record whose declared `run_spec` covers every selected grid unit is preferred, so a newer partial
-smoke record does not replace it. Every unit a record declares must have rows in its `run0-*.csv`
-files. Rows are
-aggregated by selectable grid unit `(regime, family, shape, dtype, order, threads)` before
+smoke record does not replace it. Each selected unit that the record declares must have rows in
+its `run0-*.csv` files. Unselected units need rows only to qualify as donors. Rows are aggregated by selectable grid unit `(regime, family, shape, dtype, order, threads)` before
 splitting, and the production timing budget is used:
 
 ```text

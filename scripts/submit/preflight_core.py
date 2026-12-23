@@ -510,14 +510,20 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                 ):
                     continue
                 donors.setdefault((unit[0], unit[1], unit[3]), []).append(unit)
+            missing_donors = [unit for unit in missing_spec
+                              if (unit[0], unit[1], unit[3]) not in donors]
+            if missing_donors:
+                count = len(missing_donors)
+                affected = f"{count} affected unit(s)"
+                if count < len(expected_units):
+                    affected += f" ({count} of {len(expected_units)} selected units)"
+                fail(EXIT_WALLTIME, f"cannot bootstrap walltime for suite={suite} "
+                                    f"vendor={vendor} from {run_yaml}: no measured donor "
+                                    f"for {min(missing_donors)} ({affected}; no timed unit with "
+                                    f"the same regime, family and dtype; skipped rows carry no time)")
             for unit in sorted(missing_spec):
                 regime, family, shape, dtype, order, threads = unit
-                pool = donors.get((regime, family, dtype))
-                if not pool:
-                    fail(EXIT_WALLTIME, f"cannot bootstrap walltime for suite={suite} "
-                                        f"vendor={vendor} from {run_yaml}: no measured donor "
-                                        f"for {unit} (no timed unit with the same regime, family "
-                                        f"and dtype; skipped rows carry no time)")
+                pool = donors[(regime, family, dtype)]
                 # Prefer the same thread count and order, then the same thread count.
                 pool = ([d for d in pool if (d[5], d[4]) == (threads, order)]
                         or [d for d in pool if d[5] == threads] or pool)

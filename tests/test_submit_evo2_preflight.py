@@ -651,6 +651,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
         self.assertEqual(4, done.returncode, done.stderr)
         self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
+        self.assertIn("16 affected unit(s) (16 of 32 selected units)", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
     def add_unrecorded_large_tier(self, fixture):
@@ -690,6 +691,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         refused = fixture.submit(*args, "--regimes", "gemm-huge", "--dry-run")
         self.assertEqual(4, refused.returncode, refused.stderr)
         self.assertIn("no measured donor for ('gemm-huge', 'gemm', '128x128x128'", refused.stderr)
+        self.assertIn("8 affected unit(s);", refused.stderr)
+        self.assertNotIn("of 8 selected units", refused.stderr)
         self.assertEqual(calls, len(fixture.sbatch_calls()))
 
     def test_default_regimes_must_be_declared_by_the_suite(self):
