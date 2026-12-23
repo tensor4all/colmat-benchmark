@@ -15,6 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write  # delete an earlier attempt's Pages artifact
   contents: read
   pages: write
   id-token: write
@@ -53,6 +54,16 @@ jobs:
         # the landing page, the history, the HTML pages, the charts and the four-way view
         run: python scripts/gen_site.py
       - uses: actions/configure-pages@v5
+      - name: Delete this run's earlier Pages artifacts
+        # A re-run keeps the run id, so an earlier attempt's artifact is still there; upload-pages-artifact@v3
+        # has no overwrite input, and deploy-pages refuses a run holding two `github-pages` artifacts.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.artifacts[].id')
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
       - uses: actions/upload-pages-artifact@v3
         with:
           path: result
