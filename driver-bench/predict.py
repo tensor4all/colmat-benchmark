@@ -16,9 +16,10 @@ says what it assumes. F2 has no stack check of its own for the driver: the "one 
 `check` part of `gemm` at order 1, standing in for it.
 
 Calls a `trsm` or `gemmt` makes itself are inside its run time and are not added again. A cell is
-flagged when the range over sets of the measured time and that of the prediction do not overlap
-(the `require_non_overlapping_ranges` of `benchmarks/probes/V-driver-validation.yaml`); with fewer
-than two sets nothing is judged. Reads the saved data only.
+flagged when the [min, max] of the per-set medians of the measured time (not of the individual
+repeats) and the [min, max] of the per-set predictions do not overlap (`set_statistic: median` and
+`require_non_overlapping_ranges` of `benchmarks/probes/V-driver-validation.yaml`); with fewer than
+two sets nothing is judged. Reads the saved data only.
 """
 import gzip
 import json
@@ -139,6 +140,12 @@ def judge(measured, predicted):
     return "yes" if apart else "no"
 
 
+def percent(ratio):
+    """A signed whole percentage; a ratio that rounds to zero is `0%`, with no sign."""
+    text = f"{ratio:+.0%}"
+    return "0%" if text[1:] == "0%" else text
+
+
 def rule_line():
     primitive, order, part = RULE["per_factorization"]
     return (
@@ -211,7 +218,7 @@ def table(run):
         gap = f"{m - med(other):.0f}" if other else "-"
         main.append(
             f"| {driver} | {n} | {m:.0f} | {med(kernel):.0f} | {med(fixed):.0f} | {p:.0f} | {r:.0f} "
-            f"| {r / m:+.0%} | {judge(measured, predicted)} | {rs} | {gap} |"
+            f"| {percent(r / m)} | {judge(measured, predicted)} | {rs} | {gap} |"
         )
         parts.append(f"| {driver} | {n} | " + " | ".join(f"{med(split[q]):.0f}" for q in PRIMITIVES) + " |")
     head = [f"{name} revision: {rev}" for name, rev in sorted(revisions.items(), key=lambda kv: kv[0] != "colmat-next")]

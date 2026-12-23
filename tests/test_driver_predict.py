@@ -51,6 +51,10 @@ class PredictTest(unittest.TestCase):
         self.assertEqual(predict.judge([1, 2], [11, 13]), "yes")
         self.assertEqual(predict.judge([20], [11]), "n/a")
 
+    def test_a_ratio_that_rounds_to_zero_has_no_sign(self):
+        self.assertEqual([predict.percent(x) for x in (-0.0004, 0.0, 0.004)], ["0%"] * 3)
+        self.assertEqual([predict.percent(x) for x in (-0.02, 0.1)], ["-2%", "+10%"])
+
 
 class RunDirectoryTest(unittest.TestCase):
     def test_load_reads_every_input_of_a_run_directory(self):

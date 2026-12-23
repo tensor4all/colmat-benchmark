@@ -79,9 +79,11 @@ of `colmat-next/Cargo.toml` (`next-probes/` must be pinned to the same one):
 `predict.py` tables to `summary.md` when the run directory has `components/`.
 
 `predicted = Σ kernel + Σ (F2 plan) + one stack check + driver plan`, `residual = measured −
-predicted`, and a cell is flagged when the ranges over the sets of measured and predicted do not
-overlap (the noise rule of `benchmarks/probes/V-driver-validation.yaml`). The fixed column is not
-monotone in `n`, in part because the driver plan is timed once per set.
+predicted`. A cell is flagged when two `[min, max]` ranges do not overlap: that of the measured
+per-set medians (one value per set, not the individual repeats) and that of the per-set predictions.
+This is the noise rule of `benchmarks/probes/V-driver-validation.yaml` (`set_statistic: median`).
+With 3 sets each range spans 3 values, so a flag is weaker evidence than separated repeats: the
+repeats of a flagged cell may still overlap the prediction. The fixed column is not monotone in `n`, in part because the driver plan is timed once per set.
 
 ### provisional rule: outermost calls only, F2 `plan` per call, one `gemm` check per factorization, pending #272
 
@@ -130,7 +132,12 @@ A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n sam
 `components/`, so that `predict.py` and `summarize.py` recompute its tables, and a `NOTE.md` that
 starts with the full harness commit, the host, the governor and the load. A reference-only run has a
 `manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
-run; `results/i9-13900hx-reference/` lacks the samples and components.
+run.
+
+`results/i9-13900hx-reference/` is **not** such a run. It has no samples and no F2 or kernel records,
+so its numbers are outside the recomputable record: they are not measured cells of this benchmark,
+have no publishable status, and serve only as an indication. To get x86 values, run again and commit
+the records.
 
 **Placement.** On Linux, `BENCH_CPU=<list>` runs the measured process under `taskset -c`. Choose the
 CPU set and the idle check as the shared measurement rules say (`tensor4all-agent-rules`,
