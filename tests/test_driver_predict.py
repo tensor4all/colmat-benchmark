@@ -14,6 +14,7 @@ SPEC.loader.exec_module(predict)
 # a cut of the M5 Max run below results/: llt and lu at n = 16 and 48, two sets, three samples each
 RUN = ROOT / "tests" / "fixtures" / "driver_predict_run"
 PUBLISHED = ROOT / "driver-bench" / "results" / "m5max-reference" / "20261222T201918Z-00e48c95"
+M1PRO = ROOT / "driver-bench" / "results" / "m1pro" / "20261223T040033Z-00e48c95"
 
 
 def summarize(run):
@@ -108,6 +109,11 @@ class RunDirectoryTest(unittest.TestCase):
         self.assertTrue(rows)
         for row in rows:
             self.assertRegex(row, r"^\| `[0-9a-f]{40}` \|")
+
+    def test_the_m1_pro_run_is_recomputed_from_the_tree(self):
+        out = summarize(M1PRO)
+        self.assertEqual(out, (M1PRO / "summary.md").read_text())
+        self.assertNotIn("**参考値**", out)
 
 
 if __name__ == "__main__":

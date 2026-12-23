@@ -133,7 +133,7 @@ A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n sam
 any measurements, and a `NOTE.md` that
 starts with the full harness commit, the host, the governor and the load. A reference-only run has a
 `manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
-run.
+run. `results/m1pro/20261223T040033Z-00e48c95/` is the M1 Pro run of #272, on an idle host.
 
 `results/i9-13900hx-reference/` is **not** such a run. It has no samples and no F2 or kernel records,
 so its numbers are outside the recomputable record: they are not measured cells of this benchmark,
