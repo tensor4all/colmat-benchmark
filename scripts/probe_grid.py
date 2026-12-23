@@ -70,7 +70,7 @@ def _parse_probe_shape(entry: Any, group: str, *, allow_null_k: bool) -> dict[st
     if targets is not None:
         if not isinstance(targets, list) or not targets or not all(_is_nonempty_str(t) for t in targets):
             raise ProbeGridError(f"shape {entry!r} in group {group!r}: 'targets' must be a non-empty list of names")
-        shape["targets"] = list(targets)
+        shape["targets"] = [t.strip() for t in targets]
     ld = entry.get("ld")
     if ld is not None:
         if targets is None or not _is_pos_int(ld) or ld <= shape["m"]:
@@ -438,10 +438,13 @@ def load_probe_grid(path: pathlib.Path) -> dict[str, Any]:
             raise ProbeGridError(f"{ctx}: shape {_shape_key(s)} targets undeclared {unknown}")
     seen_shapes: set[tuple[Any, ...]] = set()
     for s in shapes:
-        skey = (s["m"], s["n"], s["k"], *sorted(s.get("targets") or []))
-        if skey in seen_shapes:
-            raise ProbeGridError(f"{ctx}: duplicate shape {skey} declared in 'shapes'")
-        seen_shapes.add(skey)
+        for t in s.get("targets") or [None]:
+            skey = (s["m"], s["n"], s["k"], t)
+            if skey in seen_shapes:
+                raise ProbeGridError(f"{ctx}: duplicate shape {skey} declared in 'shapes'")
+            seen_shapes.add(skey)
+    if any(s.get("ld") is not None for s in shapes) and not any(o["order"] == "f" for o in orders):
+        raise ProbeGridError(f"{ctx}: shapes declaring 'ld' require at least one column-major ('f') entry in 'orders'")
 
     # Candidates
     raw_cands = raw["candidates"]
@@ -693,11 +696,12 @@ def expand_probe_cells(
                 if s is None or (tname in (s.get("targets") or []) if reserved else not s.get("targets"))
             ]
             for dtype in use_dtypes:
+                first_f = next((o for o in use_orders if o is not None and o["order"] == "f"), None)
                 for order_spec in use_orders:
                     for shape in t_shapes:
                         ld = shape.get("ld") if shape else None
                         # A shape with its own stride is column-major: take it once, not per order.
-                        if ld is not None and order_spec["order"] != "f":
+                        if ld is not None and (first_f is None or order_spec is not first_f):
                             continue
                         if sweeps_ld_pad:
                             cell_cands = []
@@ -715,8 +719,9 @@ def expand_probe_cells(
                             cell_cands = t_cands
                             cell_ld_pad = order_spec["ld_pad"] if order_spec else 0
                         layout_class = order_spec["layout_class"] if order_spec else "none"
+                        order_name = order_spec["name"] if order_spec else None
                         if ld is not None:
-                            cell_ld_pad, layout_class = ld - shape["m"], "col-major-padded"
+                            cell_ld_pad, layout_class, order_name = ld - shape["m"], "col-major-padded", "f"
                         cells.append(
                             {
                                 "class": grid["class"],
@@ -730,7 +735,7 @@ def expand_probe_cells(
                                 "k": shape["k"] if shape else None,
                                 "group": shape["group"] if shape else None,
                                 "order": order_spec["order"] if order_spec else None,
-                                "order_name": order_spec["name"] if order_spec else None,
+                                "order_name": order_name,
                                 "ld_pad": cell_ld_pad,
                                 "layout_class": layout_class,
                                 "width_requested": width,
@@ -1042,7 +1047,7 @@ def check_record_against_grid(
                 s for s in grid["shapes"]
                 if s.get("ld") is not None
                 and (rec.get("primitive") or rec.get("driver")) in s["targets"]
-                and (s["m"], s["n"]) == (rec.get("m"), rec.get("n"))
+                and (s["m"], s["n"], s["k"]) == (rec.get("m"), rec.get("n"), rec.get("k"))
             ]
             declared_layouts = (
                 {"col-major-padded"} if own_strides else {o["layout_class"] for o in grid["orders"]}

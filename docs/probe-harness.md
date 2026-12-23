@@ -174,10 +174,12 @@ numerical result once outside the timed query.
 `probe_k3` times the copy kernels of colmat-next-rs on one thread through their public entries:
 `copy_across_layouts` (`layout_copy`), `MatMut::copy_from_triangular_lower` (`tri_copy`, recorded
 `kernel` `tiled` or `elementwise` as `tile_copy_pays` decides) and the `copy_from` round trip
-`trsm` runs through its staged buffer (`stage_rhs`). A sample is the time of one copy, averaged
-over enough copies to move 65536 elements, on warm buffers. At the measured revision no driver
-calls `copy_across_layouts` or `copy_from_triangular_lower`; they are the library's copy kernels,
-not a term of the LU or LLT drivers.
+`trsm` runs through its staged buffer (`stage_rhs`). A sample is the time of one measured
+operation — one copy for `layout_copy` and `tri_copy`, and for `stage_rhs` the whole round trip
+(copy out into the staged buffer plus copy back) — averaged over enough iterations to cover 65536
+elements (`m * n`), on warm buffers. At the measured revision no driver calls `copy_across_layouts`
+or `copy_from_triangular_lower`; they are the library's copy kernels, not a term of the LU or LLT
+drivers.
 
 The staged buffer's column stride restates `trsm`'s private `stage::staged_stride` (a layout
 parameter; a public hook would remove the restatement). A shape of a `shapes` group may declare

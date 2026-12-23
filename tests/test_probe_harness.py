@@ -1817,6 +1817,82 @@ class TestDeclaredProbeGrids(unittest.TestCase):
         errs = probe_grid.check_record_against_grid(unpadded, grid)
         self.assertTrue(any("undeclared layout_class" in e for e in errs), errs)
 
+    def test_duplicate_shape_validation_checks_per_target_overlap(self):
+        base = yaml.safe_load((PROBES_DIR / "K3-copy-packing.yaml").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "grid.yaml"
+
+            # Overlapping targets for the same dimensions must be rejected.
+            overlap = copy.deepcopy(base)
+            overlap["shapes"] = {
+                "copy-sizes": [{"m": 32, "n": 32}],
+                "rhs-staging": [
+                    {"m": 32, "n": 32, "ld": 512, "targets": ["stage_rhs"]},
+                    {"m": 32, "n": 32, "ld": 512, "targets": ["stage_rhs", "layout_copy"]},
+                ],
+            }
+            p.write_text(yaml.safe_dump(overlap), encoding="utf-8")
+            with self.assertRaisesRegex(probe_grid.ProbeGridError, "duplicate shape"):
+                probe_grid.load_probe_grid(p)
+
+            # Same dimensions for disjoint target lists must still be allowed.
+            disjoint = copy.deepcopy(base)
+            disjoint["shapes"] = {
+                "copy-sizes": [{"m": 32, "n": 32}],
+                "rhs-staging": [
+                    {"m": 32, "n": 32, "ld": 512, "targets": ["stage_rhs"]},
+                    {"m": 32, "n": 32, "targets": ["layout_copy"]},
+                ],
+            }
+            p.write_text(yaml.safe_dump(disjoint), encoding="utf-8")
+            grid = probe_grid.load_probe_grid(p)
+            cells = probe_grid.expand_probe_cells(grid)
+            keys = [
+                (c["primitive"], c["dtype"], c["m"], c["n"], c["k"], c["order"], c["width_requested"])
+                for c in cells
+            ]
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertEqual(
+                sum(1 for c in cells if c["primitive"] == "stage_rhs" and (c["m"], c["n"]) == (32, 32)),
+                1,
+            )
+            self.assertEqual(
+                sum(1 for c in cells if c["primitive"] == "layout_copy" and (c["m"], c["n"]) == (32, 32)),
+                2,
+            )
+
+    def test_fixed_stride_shape_emits_once_with_multiple_col_major_orders(self):
+        base = yaml.safe_load((PROBES_DIR / "K3-copy-packing.yaml").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "grid.yaml"
+
+            # Two named column-major orders must still emit each fixed-stride shape only once.
+            multi_f = copy.deepcopy(base)
+            multi_f["orders"] = [
+                {"name": "f", "order": "f", "ld_pad": 0},
+                {"name": "f-padded", "order": "f", "ld_pad": 8},
+                {"name": "c", "order": "c", "ld_pad": 0},
+            ]
+            p.write_text(yaml.safe_dump(multi_f), encoding="utf-8")
+            grid = probe_grid.load_probe_grid(p)
+            cells = probe_grid.expand_probe_cells(grid)
+            staged = [c for c in cells if c["primitive"] == "stage_rhs"]
+            self.assertEqual(len(staged), 4)
+            self.assertEqual([(c["m"], c["n"], c["order"], c["order_name"], c["m"] + c["ld_pad"]) for c in staged], [
+                (16, 32, "f", "f", 512),
+                (32, 32, "f", "f", 512),
+                (64, 64, "f", "f", 512),
+                (128, 64, "f", "f", 512),
+            ])
+            self.assertEqual(probe_grid.expand_probe_cells(grid, orders=["c"], targets=["stage_rhs"]), [])
+
+            # A fixed-stride shape without any column-major order is rejected.
+            no_f = copy.deepcopy(base)
+            no_f["orders"] = [{"name": "c", "order": "c", "ld_pad": 0}]
+            p.write_text(yaml.safe_dump(no_f), encoding="utf-8")
+            with self.assertRaisesRegex(probe_grid.ProbeGridError, "column-major"):
+                probe_grid.load_probe_grid(p)
+
     def test_nothing_timed_that_is_not_declared(self):
         t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")
         with self.assertRaises(probe_grid.ProbeGridError):

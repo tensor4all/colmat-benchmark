@@ -107,19 +107,33 @@ fn measure(
                 return Err(format!("stage_rhs needs a column-major source with ld > m, got {order} ld={ld}"));
             }
             let mut owner = vec![0.0f64; ld * n];
-            let mut rhs = MatMut::from_column_major_slice_with_stride_mut(&mut owner, m, n, ld);
-            rhs.copy_from(col_major.as_ref());
             let stride = staged_stride(m);
             let mut buf = vec![0.0f64; stride * n];
+            let samples = {
+                let mut rhs = MatMut::from_column_major_slice_with_stride_mut(&mut owner, m, n, ld);
+                rhs.copy_from(col_major.as_ref());
+                let mut staged =
+                    MatMut::from_column_major_slice_with_stride_mut(&mut buf, m, n, stride);
+                sample(&mut || {
+                    staged.copy_from(black_box(rhs.as_ref()));
+                    rhs.copy_from(black_box(staged.as_ref()));
+                })
+            };
+            // Verify each leg outside the timed loop with its destination reset to a sentinel,
+            // so a no-op copy in either direction cannot pass.
+            buf.fill(-1.0);
             let mut staged =
                 MatMut::from_column_major_slice_with_stride_mut(&mut buf, m, n, stride);
-            let samples = sample(&mut || {
-                staged.copy_from(black_box(rhs.as_ref()));
-                rhs.copy_from(black_box(staged.as_ref()));
-            });
-            let passed = (0..n).all(|j| {
-                (0..m).all(|i| staged[(i, j)] == value(i, j) && rhs[(i, j)] == value(i, j))
-            });
+            let staged_ok = {
+                let rhs = MatMut::from_column_major_slice_with_stride_mut(&mut owner, m, n, ld);
+                staged.copy_from(rhs.as_ref());
+                (0..n).all(|j| (0..m).all(|i| staged[(i, j)] == value(i, j)))
+            };
+            owner.fill(-1.0);
+            let mut rhs = MatMut::from_column_major_slice_with_stride_mut(&mut owner, m, n, ld);
+            rhs.copy_from(staged.as_ref());
+            let restored_ok = (0..n).all(|j| (0..m).all(|i| rhs[(i, j)] == value(i, j)));
+            let passed = staged_ok && restored_ok;
             Ok(Measured { samples, passed, kernel: "copy_from_round_trip", strides: (1, ld) })
         }
         other => Err(format!("unsupported K3 primitive {other:?}")),
