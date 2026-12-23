@@ -17,7 +17,7 @@ Branch-vs-main note: the pinned `colmat-rs` revision `7b9ad9af145a9ee61eff22def1
 | `unverified (binary path 7b9ad9af145a-mkl)` | [3275665](logs/p175-b64.3275665.log) | c18u04n4 | unverified | unverified | 64 | 56 | 0 | 1149 | 0.319 |
 | `unverified (binary path 7b9ad9af145a-mkl)` | [3275666](logs/p175-b128.3275666.log) | c18u02n4 | unverified | unverified | 128 | 56 | 0 | 2075 | 0.576 |
 
-Node-hour accounting uses `walltime × node-count / 3600` (1 node per job): the four CPU-2 jobs `3275663–3275666` alone sum to `(1493 + 1049 + 1149 + 2075) s × 1 node / 3600 = 5766 / 3600 = 1.602 node-h` from script timestamps, corresponding to `1.603 node-h` in Slurm `sacct` accounting (the four CPU-2 jobs alone, not a combined `cpu-1`/`cpu-2` total). Four other CPU-2 cells remain missing from campaign coverage; they are not failed CSV rows. The archive contains only the four CPU-2 boundary cells above, not a separate `cpu-1` result.
+Node-hour accounting uses `walltime × node-count / 3600` (1 node per job): the four CPU-2 jobs `3275663–3275666` alone sum to `(1493 + 1049 + 1149 + 2075) s × 1 node / 3600 = 5766 / 3600 = 1.602 node-h` from script timestamps, corresponding to `1.603 node-h` in Slurm `sacct` accounting (the four CPU-2 jobs alone, not a combined `cpu-1`/`cpu-2` total). Job `3257240`: Slurm `TIMEOUT`, elapsed `24:00:19`, 1 node. Jobs `3275663–3275666` completed the four cells missing from that job; no rerun is needed. The archive contains only the four CPU-2 boundary cells above, not a separate `cpu-1` result.
 
 ## GEMM diagnostics
 
@@ -26,9 +26,9 @@ Both jobs record revision `13bb8a37824e28347d40e826bce24b8f451f689d` (identical 
 | Revision | Job | Host | nproc | MHz | Raw trials with timings | Summary rows | Walltime (s) | Node-h |
 |---|---|---|---:|---|---:|---:|---:|---:|
 | `13bb8a37824e28347d40e826bce24b8f451f689d` | [3275667](measurement-3275667/summary.md) | c18fat3 | 112 | unverified | 14 | 2 | 154 | 0.043 |
-| `13bb8a37824e28347d40e826bce24b8f451f689d` | [3270965](measurement-3270965/summary.md) | c18fat7 | 112 | unverified | 210 | 30 | Slurm elapsed: unavailable | 0.164 |
+| `13bb8a37824e28347d40e826bce24b8f451f689d` | [3270965](measurement-3270965/summary.md) | c18fat7 | 112 | unverified | 210 | 30 | Slurm elapsed: 00:09:50 (590 s) | 0.1639 |
 
-Using `walltime × node-count / 3600` (1 node per job): GEMM job `3275667` took `154 s × 1 / 3600 = 0.043 node-h` from [logs/gemm37-r1536.3275667.out](logs/gemm37-r1536.3275667.out), giving a subtotal of `1.603 + 0.043 = 1.646 node-h` for jobs `3275663–3275667` (`5920 s / 3600 = 1.644 node-h` from script timestamps). The previously reported `0.164 node-h` for GEMM job `3270965` was attributed to external `sacct`, but the Slurm elapsed seconds are unavailable, so this figure and the resulting `1.810 node-h` total could not be verified. Separately, the manifest-derived post-load-gate duration is `265.86 s` ([manifest.json](measurement-3270965/manifest.json)); it is not Slurm elapsed time.
+Using `walltime × node-count / 3600` (1 node per job): GEMM job `3275667` took `154 s × 1 / 3600 = 0.043 node-h` from [logs/gemm37-r1536.3275667.out](logs/gemm37-r1536.3275667.out), giving a subtotal of `1.603 + 0.043 = 1.646 node-h` for jobs `3275663–3275667` (`5920 s / 3600 = 1.644 node-h` from script timestamps). Per the Slurm accounting record supplied for GEMM job `3270965`: `COMPLETED`, 12-21 18:30:41–18:40:31, Elapsed `00:09:50` (590 s), 1 node, `590 × 1 / 3600 = 0.1639 node-h`. This brings the subtotal for the five completed jobs plus `3270965` to `1.810 node-h`. The manifest-derived `265.86 s` ([manifest.json](measurement-3270965/manifest.json)) covers only the measurement loop, not Slurm elapsed time.
 
 Fat-1 job `3257241` had 0 rows because the harness failed (it is a failed run, not a measurement, and contributes no result rows).
 
