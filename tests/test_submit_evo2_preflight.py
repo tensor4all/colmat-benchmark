@@ -67,7 +67,11 @@ runs:
 
 
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts" / "submit"))
+import preflight_core  # noqa: E402
 import test_evo2_sbatch as evo2_harness  # noqa: E402
+
+LARGE_DEFAULT = ["linalg-large", "gemm-large", "linalg-boundary"]
 
 
 def run_cmd(argv, cwd, env=None):
@@ -573,6 +577,125 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(4, done.returncode, done.stderr)
         self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
+
+    def add_unrecorded_large_tier(self, fixture):
+        """A declared large regime no record has, and a default set that leaves it out."""
+        suite = fixture.repo / "benchmarks" / "suites" / "colmat-kernels-large.yaml"
+        suite.write_text(suite.read_text() + textwrap.indent(textwrap.dedent("""\
+            - regime: gemm-huge
+              groups: [gemm]
+              n: ["128x128x128"]
+              batch: [1]
+            """), "      "))
+        profile = json.loads(fixture.profile.read_text())
+        profile["grid"]["suites"]["colmat-kernels-large"]["default_regimes"] = [
+            "gemm-small", "linalg-small"]
+        fixture.profile.write_text(json.dumps(profile))
+
+    def test_default_regimes_apply_without_the_flag_and_refusal_stays(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        fixture.env["TEST_SUITE"] = "colmat-kernels-large"
+        self.add_unrecorded_large_tier(fixture)
+        args = ("--suite", "colmat-kernels-large", "--vendor", "mkl")
+
+        dry = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        self.assertIn("default_regimes suite=colmat-kernels-large regimes=gemm-small,linalg-small",
+                      dry.stderr)
+        self.assertNotIn("gemm-huge", dry.stdout)
+        # Naming the same set gives the same receipt, so it submits against that dry run.
+        done = fixture.submit(*args, "--regimes", "linalg-small,gemm-small")
+        self.assertEqual(0, done.returncode, done.stderr)
+        for call in fixture.sbatch_calls()[1:]:
+            self.assertEqual("linalg-small,gemm-small",
+                             call["argv"][call["argv"].index("--regimes") + 1])
+
+        calls = len(fixture.sbatch_calls())
+        refused = fixture.submit(*args, "--regimes", "gemm-huge", "--dry-run")
+        self.assertEqual(4, refused.returncode, refused.stderr)
+        self.assertIn("no measured donor for ('gemm-huge', 'gemm', '128x128x128'", refused.stderr)
+        self.assertEqual(calls, len(fixture.sbatch_calls()))
+
+    def test_default_regimes_must_be_declared_by_the_suite(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        meta = profile["grid"]["suites"]["colmat-kernels-large"]
+        for bad, message in (("gemm-small", "must be a list"),
+                             (["nope"], "declares no regime(s) ['nope']")):
+            meta["default_regimes"] = bad
+            fixture.profile.write_text(json.dumps(profile))
+            done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+            self.assertEqual(2, done.returncode, done.stderr)
+            self.assertIn(message, done.stderr)
+
+    def test_evo2_large_default_leaves_out_only_the_adoption_tiers(self):
+        profile = json.loads((ROOT / "scripts/submit/hosts/evo2.json").read_text())
+        meta = profile["grid"]["suites"]["colmat-kernels-large"]
+        self.assertEqual(LARGE_DEFAULT, meta["default_regimes"])
+        suite = yaml.safe_load((ROOT / meta["file"]).read_text())
+        declared = [p["regime"] for p in suite["runs"][0]["populations"]]
+        self.assertEqual({"linalg-big", "gemm-huge"}, set(declared) - set(LARGE_DEFAULT))
+
+    def test_scaling_work_is_cubic_for_every_shape_form(self):
+        for shape, work in (("2048", 2048 ** 3), ("4096x256", 4096 * 256 * 256),
+                            ("256x4096", 256 * 4096 * 256), ("2048x16x240", 2048 * 16 * 240)):
+            self.assertEqual(work, preflight_core.scaling_work(shape), shape)
+
+    def test_bootstrap_scales_a_square_linalg_donor_by_the_cube(self):
+        fixture = Fixture(self, total_ms=1000.0,
+                          walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                    "safety_factor": 1})
+        fixture.create_checkouts(("large", "mkl"))
+        path, = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels-large").glob(
+            "*-mkl/run.yaml")
+        manifest = json.loads(path.read_text())
+        manifest["run_spec"]["populations"][1]["n"] = ["32"]
+        path.write_text(json.dumps(manifest))
+        csv_path = path.with_name("run0-cells.csv")
+        csv_path.write_text("".join(line for line in csv_path.read_text().splitlines(True)
+                                    if ",128,128,," not in line))
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        # A unit is 3 engines x 3 x (0.25 + 5 x 1.0) = 47.25 s. Per thread row: 12 measured
+        # units (567 s) and 4 lu/128 units from lu/32 at (128/32)^3 = 64 times (12096 s).
+        self.assertEqual(
+            ["03:31:03", "03:31:03"],
+            [line.rsplit("=", 1)[1] for line in done.stdout.splitlines()
+             if line.startswith("dry_run suite=")])
+
+    def _add_partial_record(self, fixture, name, shapes, status):
+        run_dir = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / name
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.yaml").write_text(json.dumps({
+            "target_profile": PROFILE_NAME, "suite_id": "colmat-kernels",
+            "vendor": {"name": "mkl"}, "timestamp": name,
+            "threads": {"counts": [1, 4]},
+            "run_spec": {"aa": 3, "dtypes": ["f64", "c64"], "order": ["c", "f"],
+                         "engines": ["colmat", "faer", "lapack-mkl"],
+                         "populations": [{"regime": "linalg-small", "families": ["lu"],
+                                          "n": shapes, "batch": [1]}]},
+            "result_files": ["run0-cells.csv"],
+        }))
+        rows = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
+        rows += [f"linalg-small,lu,{dtype},{order},{n},{n},,{engine},{threads},1.0,{status}"
+                 for n in shapes for dtype in ("f64", "c64") for order in ("c", "f")
+                 for threads in (1, 4) for engine in ("colmat", "faer", "lapack-mkl")]
+        (run_dir / "run0-cells.csv").write_text("\n".join(rows) + "\n")
+
+    def test_only_one_partial_record_is_tried(self):
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        # The wider record has failed rows; a usable narrower one must not be tried after it.
+        self._add_partial_record(fixture, "20260102-narrow", ["32"], "ok")
+        self._add_partial_record(fixture, "20260101-wide", ["32", "128"], "failed")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("20260101-wide", done.stderr)
+        self.assertIn("status 'failed'", done.stderr)
+        self.assertNotIn("20260102-narrow", done.stdout + done.stderr)
 
     def test_newer_partial_record_falls_back_to_complete_record(self):
         fixture = Fixture(self)
