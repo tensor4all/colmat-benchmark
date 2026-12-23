@@ -719,6 +719,7 @@ def summarize_cells(
     missing_cells: list[str] = []
     guard_fails: list[str] = []
     colmat_shas_all: set[str] = set()
+    cells_by_placement: dict[str, set[str]] = {}
 
     for cell in grid:
         tsv_path = cells_dir / f"{cell.cell_id}.tsv"
@@ -743,7 +744,9 @@ def summarize_cells(
         thresholds: set[str] = set()
         cell_guard_ok = True
         # TSVs without the column predate p62.5, when this runner always ran `declared`.
-        placements = {r.get("placement") or "declared" for r in crows}
+        placements = {p100_measure.row_placement(r) for r in crows}
+        for p in placements:
+            cells_by_placement.setdefault(p, set()).add(cell.cell_id)
         cpu_sets = {r.get("cpus_effective") or r.get("cpus_measured") or "" for r in crows}
 
         # (family, backend) -> list of primary total_ms
@@ -830,6 +833,8 @@ def summarize_cells(
                 "idle_samples": str(idle_total),
                 "guard_ok": str(cell_guard_ok),
             })
+
+    p100_measure.require_single_placement(cells_by_placement)
 
     if out_tsv is not None and summary_rows:
         out_tsv.parent.mkdir(parents=True, exist_ok=True)

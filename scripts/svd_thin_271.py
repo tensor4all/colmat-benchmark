@@ -803,6 +803,7 @@ def summarize_cells(
     summary_rows: list[dict] = []
     missing_cells: list[str] = []
     guard_fails: list[str] = []
+    cells_by_placement: dict[str, set[str]] = {}
 
     for cell in grid:
         tsv_path = cells_dir / f"{cell.cell_id}.tsv"
@@ -825,7 +826,9 @@ def summarize_cells(
         colmat_shas: set[str] = set()
         cell_guard_ok = True
         # TSVs without the column predate p62.5, when this runner always ran `declared`.
-        placements = {r.get("placement") or "declared" for r in crows}
+        placements = {p100_measure.row_placement(r) for r in crows}
+        for p in placements:
+            cells_by_placement.setdefault(p, set()).add(cell.cell_id)
         cpu_sets = {r.get("cpus_effective") or r.get("cpus_measured") or "" for r in crows}
 
         for r in crows:
@@ -887,7 +890,10 @@ def summarize_cells(
             base = baselines_d.get((cell.dtype, cell.threads), {})
             ref_ms = base.get("pin_7b9ad9af_ms") or base.get("pre372_dcd94124_ms")
             ref_label = "baseline_7b9ad9af" if "pin_7b9ad9af_ms" in base else "baseline_dcd94124"
-            if ref_ms is not None:
+            if placements != {"declared"}:
+                # The recorded baselines were timed under `declared`: no regression verdict across modes.
+                verdict = "NOT_COMPARABLE"
+            elif ref_ms is not None:
                 ratio = colmat_ms / ref_ms
                 verdict = "PASS" if ratio <= 1.03 else "FAIL"
 
@@ -918,6 +924,8 @@ def summarize_cells(
             "verdict": verdict,
         })
 
+    p100_measure.require_single_placement(cells_by_placement)
+
     if out_tsv is not None:
         out_tsv.parent.mkdir(parents=True, exist_ok=True)
         cols = list(summary_rows[0].keys()) if summary_rows else []
@@ -933,7 +941,7 @@ def summarize_cells(
              row.get("cpus_observer") or "not recorded")
             for row in all_rows
         }
-        placement_desc = ",".join(sorted({row.get("placement") or "declared" for row in all_rows}))
+        placement_desc = ",".join(sorted({p100_measure.row_placement(row) for row in all_rows}))
         split_desc = "; ".join(
             f"`{t}T`: measured `{measured}` / observer `{observer}`"
             for t, measured, observer in sorted(recorded_splits)
@@ -956,7 +964,9 @@ def summarize_cells(
         ):
             brows = [r for r in summary_rows if r["block"] == blk]
             passed = sum(1 for r in brows if r["verdict"] == "PASS")
-            lines.append(f"## {title} — {passed}/{len(brows)} PASS")
+            skipped = sum(1 for r in brows if r["verdict"] == "NOT_COMPARABLE")
+            note = f", {skipped} NOT_COMPARABLE (baseline was recorded under `declared`)" if skipped else ""
+            lines.append(f"## {title} — {passed}/{len(brows)} PASS{note}")
             lines.append("")
             lines.append("| job_id | cell_id | dtype | n | T | colmat (ms) | ref (`ref_label`) (ms) | colmat/ref | openblas (ms) | pureblas (ms) | min/med MHz | gov/boost | verdict |")
             lines.append("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")

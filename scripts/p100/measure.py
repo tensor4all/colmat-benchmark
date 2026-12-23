@@ -434,6 +434,18 @@ def _cell_row_fields(meta: dict) -> dict:
     }
 
 
+def row_placement(row: dict) -> str:
+    """Placement of a saved row or cell; records from before p62.5 carry none and were `declared`."""
+    return row.get("placement") or "declared"
+
+
+def require_single_placement(cells_by_placement: dict[str, set[str]]) -> None:
+    """Refuse a summary input that mixes placements: no median or verdict may span launch modes."""
+    if len(cells_by_placement) > 1:
+        detail = "; ".join(f"{p}: {', '.join(sorted(c))}" for p, c in sorted(cells_by_placement.items()))
+        raise SystemExit(f"ERROR: mixed placement in summary input, not comparable ({detail})")
+
+
 class CellStore:
     def __init__(self, out: pathlib.Path):
         self.dir = out / "cells"
@@ -448,9 +460,14 @@ class CellStore:
         if not path.exists():
             return None
         try:
-            return json.loads(path.read_text())
+            data = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
             return None
+        # Normalize in memory only; the saved file stays as recorded.
+        for record in [data.get("meta"), *data.get("rows", [])]:
+            if record is not None:
+                record["placement"] = row_placement(record)
+        return data
 
     def save(self, cell_id: str, meta: dict, rows: list[dict]) -> None:
         write_json(self._path(cell_id), {"cell_id": cell_id, "meta": meta, "rows": rows})
@@ -466,7 +483,7 @@ class CellStore:
             cell_id = data.get("cell_id", path.stem)
             meta = data.get("meta", {})
             cells[cell_id] = {
-                "placement": meta.get("placement", ""),
+                "placement": row_placement(meta),
                 "cpus_effective": meta.get("cpus_effective", ""),
                 "mhz_min": meta.get("mhz_min"),
                 "mhz_median": meta.get("mhz_median"),
@@ -1000,7 +1017,10 @@ def main(argv=None) -> int:
     f.add_argument("--profile", default=DEFAULT_PROFILE)
     f.add_argument("--vendor", default="openblas")
     f.add_argument("--threads", default="1,4,8,16")
-    f.add_argument("--cpus-override", default=None)
+    f.add_argument("--cpus-override", default=None,
+                   help="CPU list to use instead of the profile's. Under `declared` placement the command is "
+                        "pinned to it; under `allocated` it only changes the mask the step is expected to have "
+                        "(Slurm still chooses the binding, and a mismatch is rejected)")
     f.add_argument("--families", required=True)
     f.add_argument("--shapes", required=True)
     f.add_argument("--dtypes", default="f64,c64")

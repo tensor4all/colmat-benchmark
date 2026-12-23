@@ -43,6 +43,22 @@ def accepted_stats(sampler, samples):
     return sampler.stats()
 
 
+class P100ResumePlacementTest(unittest.TestCase):
+    def test_pre_p625_cell_resumes_as_declared_without_rewriting_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = measure.CellStore(pathlib.Path(td))
+            store.save("fbench-t1-r1", {"freq_verdict": "PASS"}, [{"cell_id": "fbench-t1-r1"}])
+            path = store.dir / "fbench-t1-r1.json"
+            before = path.read_bytes()
+            run, meta, rows = measure._cell_gate(store, "fbench-t1-r1", True)
+            self.assertFalse(run)
+            self.assertEqual(meta["placement"], "declared")
+            self.assertEqual([r["placement"] for r in rows], ["declared"])
+            manifest = json.loads(store.write_manifest().read_text())
+            self.assertEqual(manifest["cells"]["fbench-t1-r1"]["placement"], "declared")
+            self.assertEqual(path.read_bytes(), before)
+
+
 class P100FrequencyVerdictTest(unittest.TestCase):
     def test_zero_active_samples_is_unmeasured_not_pass(self):
         # (a) Empty window and idle-only window are both unmeasured, never PASS.
