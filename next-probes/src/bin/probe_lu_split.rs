@@ -7,14 +7,24 @@
 //!   with built plans and no clock between them;
 //! - `real`: the sum of the calls timed one by one in a loop, on the operands and pivots they
 //!   have in the driver;
-//! - `hashed`: the same sum on hashed operands, as `probe_v_time` times them (the prediction).
+//! - `hashed`: the same sum on hashed operands and pivots, through the same code as `real`;
+//! - `probe`: the same sum as `probe_v_time` times it (`next_probes::v::Op`, the prediction).
 //!
 //! `driver - replay` is the driver's own time (plans, pivots, recursion), `replay - real` what a
-//! call costs more inside the sequence than alone, `real - hashed` the error of the operands.
-//! `driver`, `forwarded` (the driver on the forwarding backend, recording off: a control) and
-//! `replay` are one call per sample, in rotating blocks, with the input copied back outside the
-//! timed region, as in `driver-bench`; means as well as medians are printed, since the clock may tick
-//! in 41.7 ns. One JSON line per order, then one per primitive.
+//! call costs more inside the sequence than alone, `real - hashed` the error of the operands,
+//! `hashed - probe` that of the probe's own copy of the code. `forwarded` is a control: the
+//! driver on the forwarding backend with recording off.
+//!
+//! `driver`, `forwarded` and `replay` are one call per sample, in rotating blocks, with the
+//! input copied back outside the timed region, as in `driver-bench`; a block gives its mean,
+//! since the clock may tick in 41.7 ns.
+//!
+//! The time of a call depends on where the stack is: with the same binary, a longer path or
+//! environment moved the replay at n = 16 from 890 to 1180 ns. So every block of samples and
+//! every repetition of a loop runs at another stack depth, and the medians are over the depths;
+//! `*_lo` and `*_hi` are the 10 and 90 % points of the blocks.
+//!
+//! One JSON line per call, then one per order and one per primitive.
 //!
 //! Usage: `probe_lu_split [orders [check]]`. With `check`, nothing is timed: the replay is
 //! compared with the driver bit by bit and the recorded calls are printed as in `calls.tsv`.
@@ -28,7 +38,7 @@ use colmat_primitives::backend::{
 };
 use colmat_primitives::potrf::{LeafInfo, NonPositivePivot, Regularization};
 use dyn_stack::{MemBuffer, MemStack};
-use next_probes::v::{Call, Op, Shape, driver_input};
+use next_probes::v::{Call, Op, Shape, driver_input, h};
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::sync::Mutex;
@@ -293,7 +303,9 @@ impl Backend<f64> for Forward {
 ///
 /// # Safety
 /// The views' matrix is alive and not otherwise borrowed.
-#[inline]
+///
+/// Never inlined, so that the replay and the calls timed alone run the same machine code.
+#[inline(never)]
 unsafe fn exec(what: &What, trans: &mut [usize], stack: &mut MemStack) {
     unsafe {
         match *what {
@@ -332,8 +344,8 @@ unsafe fn exec(what: &What, trans: &mut [usize], stack: &mut MemStack) {
 }
 
 /// Samples of one kind in a row, and those dropped at the start of a block.
-const BLOCK: usize = 50;
-const WARM: usize = 10;
+const BLOCK: usize = 25;
+const WARM: usize = 5;
 
 /// Spins for a second before the samples of an order, as `driver-bench` primes a cell.
 fn prime() {
@@ -346,8 +358,25 @@ fn prime() {
     }
 }
 
-const REPS: usize = 11;
-const TARGET: Duration = Duration::from_millis(2);
+const REPS: usize = 21;
+const TARGET: Duration = Duration::from_millis(1);
+
+/// Runs `f` below `k` more stack frames.
+#[inline(never)]
+fn deeper(k: usize, f: &mut dyn FnMut()) {
+    let pad = black_box([0u8; 16]);
+    if k == 0 {
+        f();
+    } else {
+        deeper(k - 1, f);
+    }
+    black_box(&pad);
+}
+
+/// The depth of the `i`-th block or repetition: scattered over 0..256 frames.
+fn depth(i: usize) -> usize {
+    i.wrapping_mul(157) % 256
+}
 
 /// The median time per call of a loop: `probe_v_time`'s rule.
 fn time(mut f: impl FnMut()) -> f64 {
@@ -367,12 +396,16 @@ fn time(mut f: impl FnMut()) -> f64 {
     }
     median(
         (0..REPS)
-            .map(|_| {
-                let start = Instant::now();
-                for _ in 0..iters {
-                    f();
-                }
-                start.elapsed().as_nanos() as f64 / iters as f64
+            .map(|i| {
+                let mut ns = 0.0;
+                deeper(depth(i), &mut || {
+                    let start = Instant::now();
+                    for _ in 0..iters {
+                        f();
+                    }
+                    ns = start.elapsed().as_nanos() as f64 / iters as f64;
+                });
+                ns
             })
             .collect(),
     )
@@ -511,7 +544,48 @@ fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer) -> f64 {
         // SAFETY: the views are of `buf`, alive here and not borrowed
         unsafe { exec(&what, &mut trans, MemStack::new(mem)) };
     });
-    both - time(restore)
+    if cols.is_empty() {
+        both
+    } else {
+        both - time(restore)
+    }
+}
+
+/// `rec` on the operands of `next_probes::v::Op`: hashed values at the same place and strides.
+fn hashed(rec: &Rec, base: usize) -> Rec {
+    let mut out = Rec {
+        what: rec.what,
+        before: rec.before.clone(),
+        trans: rec.trans.clone(),
+    };
+    let mut fill = |v: V, f: &dyn Fn(usize, usize) -> f64| {
+        let first = (v.ptr - base) / 8;
+        for j in 0..v.n {
+            for i in 0..v.m {
+                out.before[first + i * v.rs as usize + j * v.cs as usize] = f(i, j);
+            }
+        }
+    };
+    match rec.what {
+        What::Gemm(_, d, l, r, _) => {
+            fill(l, &|i, j| h(i, j, 11));
+            fill(r, &|i, j| h(i, j, 12));
+            fill(d, &|i, j| h(i, j, 13));
+        }
+        What::Trsm(_, t, x) => {
+            let n = t.n as f64;
+            fill(t, &|i, j| if i == j { 2.0 } else { h(i, j, 31) / n });
+            fill(x, &|i, j| h(i, j, 32));
+        }
+        What::Swap(_, a, _, _) => {
+            fill(a, &|i, j| h(i, j, 5));
+            for (j, t) in out.trans.iter_mut().enumerate() {
+                *t = ((h(j, 0, 7) + 1.0) * 0.5 * (a.m - j - 1) as f64) as usize;
+            }
+        }
+        What::Leaf(_, a, _, _, _, _) => fill(a, &|i, j| h(i, j, 1)),
+    }
+    out
 }
 
 fn split(n: usize, samples: usize) {
@@ -608,23 +682,27 @@ fn split(n: usize, samples: usize) {
     for block in 0..blocks {
         for k in 0..3 {
             let which = (block + k) % 3;
-            for s in 0..BLOCK + WARM {
-                a.slice().copy_from_slice(&src);
-                let start = Instant::now();
-                match which {
-                    0 => {
-                        lu!(&NATIVE);
+            let mut sum = 0.0;
+            deeper(depth(block), &mut || {
+                for s in 0..BLOCK + WARM {
+                    a.slice().copy_from_slice(&src);
+                    let start = Instant::now();
+                    match which {
+                        0 => {
+                            lu!(&NATIVE);
+                        }
+                        1 => {
+                            lu!(&fwd);
+                        }
+                        _ => replay(&mut mem),
                     }
-                    1 => {
-                        lu!(&fwd);
+                    let d = start.elapsed().as_nanos() as f64;
+                    if s >= WARM {
+                        sum += d;
                     }
-                    _ => replay(&mut mem),
                 }
-                let d = start.elapsed().as_nanos() as f64;
-                if s >= WARM {
-                    t[which].push(d);
-                }
-            }
+            });
+            t[which].push(sum / BLOCK as f64);
         }
         for _ in 0..BLOCK {
             let start = Instant::now();
@@ -641,14 +719,18 @@ fn split(n: usize, samples: usize) {
         ));
     });
 
-    let mut hashed: HashMap<Call, f64> = HashMap::new();
-    let mut by: Vec<(&str, usize, f64, f64)> = ["lu_leaf", "swap_rows", "trsm", "gemm"]
-        .map(|p| (p, 0, 0.0, 0.0))
+    let mut probe: HashMap<Call, f64> = HashMap::new();
+    let mut on_hash: HashMap<Call, f64> = HashMap::new();
+    let mut by: Vec<(&str, usize, f64, f64, f64)> = ["lu_leaf", "swap_rows", "trsm", "gemm"]
+        .map(|p| (p, 0, 0.0, 0.0, 0.0))
         .to_vec();
     for rec in &log {
         let call = shape(&rec.what);
         let real = alone(rec, base, &mut mem);
-        let h = *hashed.entry(call.clone()).or_insert_with(|| {
+        let hash = *on_hash
+            .entry(call.clone())
+            .or_insert_with(|| alone(&hashed(rec, base), base, &mut mem));
+        let o = *probe.entry(call.clone()).or_insert_with(|| {
             let mut op = Op::new(&call).unwrap();
             let both = time(|| {
                 op.restore();
@@ -660,28 +742,40 @@ fn split(n: usize, samples: usize) {
                 black_box(&mut op);
             })
         });
+        println!(
+            "{{\"n\":{n},\"call\":\"{}\",\"real\":{real:.1},\"hashed\":{hash:.1},\"probe\":{o:.1}}}",
+            call.columns().replace('\t', " ")
+        );
         let row = by.iter_mut().find(|r| r.0 == call.primitive).unwrap();
         row.1 += 1;
         row.2 += real;
-        row.3 += h;
+        row.3 += hash;
+        row.4 += o;
     }
     let real: f64 = by.iter().map(|r| r.2).sum();
     let hash: f64 = by.iter().map(|r| r.3).sum();
+    let probe: f64 = by.iter().map(|r| r.4).sum();
     let clock = mean(&t[3]);
+    let at = |v: &[f64], q: f64| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        v[((v.len() - 1) as f64 * q).round() as usize]
+    };
+    print!("{{\"n\":{n},\"blocks\":{blocks}");
+    for (name, v) in [("driver", &t[0]), ("forwarded", &t[1]), ("replay", &t[2])] {
+        print!(
+            ",\"{name}\":{:.1},\"{name}_lo\":{:.1},\"{name}_hi\":{:.1}",
+            at(v, 0.5),
+            at(v, 0.1),
+            at(v, 0.9)
+        );
+    }
     println!(
-        "{{\"n\":{n},\"samples\":{},\"driver\":{:.1},\"forwarded\":{:.1},\"replay\":{:.1},\
-         \"driver_median\":{:.1},\"replay_median\":{:.1},\"clock\":{clock:.1},\"plan\":{plan:.1},\
-         \"real\":{real:.1},\"hashed\":{hash:.1}}}",
-        t[0].len(),
-        mean(&t[0]),
-        mean(&t[1]),
-        mean(&t[2]),
-        median(t[0].clone()),
-        median(t[2].clone()),
+        ",\"clock\":{clock:.1},\"plan\":{plan:.1},\"real\":{real:.1},\"hashed\":{hash:.1},\"probe\":{probe:.1}}}"
     );
-    for (p, c, r, h) in by {
+    for (p, c, r, h, o) in by {
         println!(
-            "{{\"n\":{n},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1}}}"
+            "{{\"n\":{n},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1},\"probe\":{o:.1}}}"
         );
     }
 }
@@ -693,8 +787,8 @@ fn main() {
     let check = std::env::args().nth(2).is_some_and(|a| a == "check");
     for n in orders.split(',') {
         let n: usize = n.trim().parse().expect("orders: a list like 16,32");
-        // about 0.4 s of samples at the large orders, 3000 at the small ones
-        let samples = (24_000_000 / (n * n * n + 1)).clamp(300, 3000);
+        // 40 to 120 blocks, each at its own stack depth
+        let samples = (24_000_000 / (n * n * n + 1)).clamp(1000, 3000);
         split(n, if check { 0 } else { samples });
     }
 }
