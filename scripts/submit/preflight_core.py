@@ -402,15 +402,14 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                             f"no recorded run under {history} matches "
                             f"{target_profile}/{suite}/{vendor}")
+    ranked = [(path, manifest, expected_units - record_grid_units(manifest))
+              for path, manifest in candidates]
+    complete = [record for record in ranked if not record[2]]
+    # matching_runs is newest-first, so min keeps the newest on coverage ties.
     last_reason = "no record covers the production grid"
-    for run_yaml, manifest in candidates:
+    for run_yaml, manifest, missing_spec in complete or [min(ranked, key=lambda r: len(r[2]))]:
         spec = manifest.get("run_spec") or {}
-        missing_spec = expected_units - record_grid_units(manifest)
-        if missing_spec:
-            last_reason = (f"{run_yaml} does not cover the production grid "
-                           f"({len(missing_spec)} missing grid unit(s), e.g. "
-                           f"{sorted(missing_spec)[0]})")
-            continue
+        measured_units = expected_units - missing_spec
         if expected_engines:
             missing_engines = set(expected_engines) - set(spec.get("engines") or [])
             if missing_engines:
@@ -479,17 +478,42 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
             last_reason = error
             continue
         if expected_engines:
-            missing_cells = {(unit, engine) for unit in expected_units
+            missing_cells = {(unit, engine) for unit in measured_units
                              for engine in expected_engines} - seen_cells
             if missing_cells:
                 last_reason = (f"{run_yaml} has no CSV row for {len(missing_cells)} "
                                f"grid-unit/engine cell(s), e.g. {sorted(missing_cells)[0]}")
                 continue
-        missing_units = expected_units - seen_units
+        missing_units = measured_units - seen_units
         if missing_units:
             last_reason = (f"{run_yaml} has no CSV row for {len(missing_units)} "
                            f"grid unit(s), e.g. {sorted(missing_units)[0]}")
             continue
+        if missing_spec:
+            donors = {}
+            for unit in record_grid_units(manifest) & seen_units:
+                cell = units[unit]
+                if cell["seconds"] <= 0 or any(
+                    (unit, engine) not in seen_cells for engine in expected_engines
+                ):
+                    continue
+                key = (unit[0], unit[1], unit[3])
+                # Break timing ties in favor of the smaller shape (larger extrapolation).
+                rank = (cell["seconds"], -shape_work(unit[2], unit[1]))
+                if key not in donors or rank > donors[key]:
+                    donors[key] = rank
+            for unit in sorted(missing_spec):
+                regime, family, shape, dtype, order, threads = unit
+                donor = donors.get((regime, family, dtype))
+                if donor is None:
+                    fail(EXIT_WALLTIME, f"cannot bootstrap walltime for suite={suite} "
+                                        f"vendor={vendor} from {run_yaml}: no measured donor "
+                                        f"for {unit}")
+                seconds, neg_work = donor
+                units[unit] = dict(regime=regime, family=family, shape=shape, dtype=dtype,
+                                   order=order, threads=threads, seq=seq, imputed=True,
+                                   seconds=seconds * max(1, shape_work(shape, family) / -neg_work))
+                seq += 1
         cells = [cell for unit, cell in units.items() if unit in expected_units]
         if not cells or sum(c["seconds"] for c in cells) <= 0:
             last_reason = f"{run_yaml} has no positive timed rows for the grid"
@@ -501,6 +525,8 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         evidence = [str(run_yaml), hashlib.sha256(run_yaml.read_bytes()).hexdigest()]
         evidence.extend(hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
                         for name in selected)
+        if missing_spec:
+            evidence.append("bootstrap:" + json.dumps(sorted(missing_spec)))
         return cells, evidence
     fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                         f"no usable record covers the production grid; newest: {last_reason}")
@@ -1019,6 +1045,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
         cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
                                                 grid["candidates"], grid.get("engines") or [])
+        longest = 0
+        oversized = []
         for threads in sorted({c["threads"] for c in grid["candidates"]}, key=int):
             mine = [c for c in cells if c["threads"] == threads]
             selected = ",".join(dict.fromkeys(c["regime"] for c in mine))
@@ -1034,8 +1062,16 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                 "named": {**job["named"], "walltime": format_duration(need),
                           "job_name": f"{job['named']['job_name']}-{threads}t"},
             })
+            longest = max(longest, need)
             if need > max_sec:
-                shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], mine))
+                oversized.append(mine)
+        imputed = sum(bool(c.get("imputed")) for c in cells)
+        if imputed:
+            print(f"bootstrap_estimate suite={job['suite']} vendor={job['vendor']} "
+                  f"source={evidence[0]} imputed={imputed} of {len(cells)} "
+                  f"walltime={format_duration(longest)}")
+        for mine in oversized:
+            shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], mine))
     if shortage_plans:
         for line in shortage_plans:
             print(line)

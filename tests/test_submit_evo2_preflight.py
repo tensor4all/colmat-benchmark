@@ -515,6 +515,65 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual([], fixture.validator_calls())
         self.assertNotIn("production_job_id", done.stdout)
 
+    def remove_large_gemm_shape(self, fixture):
+        path, = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels-large").glob(
+            "*-mkl/run.yaml")
+        manifest = json.loads(path.read_text())
+        manifest["run_spec"]["populations"][0]["n"] = ["32x32x32"]
+        path.write_text(json.dumps(manifest))
+        csv_path = path.with_name("run0-cells.csv")
+        csv_path.write_text("".join(line for line in csv_path.read_text().splitlines(True)
+                                    if ",64,64,64," not in line))
+        return path
+
+    def test_bootstrap_changes_receipt_and_logs_in_both_modes(self):
+        fixture = Fixture(self, walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                          "safety_factor": 1})
+        fixture.create_checkouts(("large", "mkl"))
+        fixture.env["TEST_SUITE"] = "colmat-kernels-large"
+        args = ("--suite", "colmat-kernels-large", "--vendor", "mkl")
+        receipt = fixture.root / "receipt"
+        complete = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, complete.returncode, complete.stderr)
+        self.assertNotIn("bootstrap_estimate", complete.stdout)
+        complete_receipt = receipt.read_bytes()
+        path = self.remove_large_gemm_shape(fixture)
+        refused = fixture.submit(*args)
+        self.assertNotEqual(0, refused.returncode)
+        self.assertEqual([], fixture.sbatch_calls())
+        partial = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, partial.returncode, partial.stderr)
+        line = (f"bootstrap_estimate suite=colmat-kernels-large vendor=mkl source={path} "
+                "imputed=8 of 32 walltime=00:01:41")
+        self.assertIn(line, partial.stdout.splitlines())
+        self.assertNotEqual(complete_receipt, receipt.read_bytes())
+        submitted = fixture.submit(*args)
+        self.assertEqual(0, submitted.returncode, submitted.stderr)
+        self.assertIn(line, submitted.stdout.splitlines())
+
+    def test_bootstrap_over_limit_refuses_with_split_plan(self):
+        fixture = Fixture(self, walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                          "safety_factor": 1, "max_sec": 50})
+        fixture.create_checkouts(("large", "mkl"))
+        self.remove_large_gemm_shape(fixture)
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("split plan printed to stdout", done.stderr)
+        self.assertIn("bootstrap_estimate", done.stdout)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_bootstrap_refuses_without_same_regime_donor(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        path = self.remove_large_gemm_shape(fixture)
+        manifest = json.loads(path.read_text())
+        manifest["run_spec"]["populations"].pop(0)
+        path.write_text(json.dumps(manifest))
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_newer_partial_record_falls_back_to_complete_record(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))
