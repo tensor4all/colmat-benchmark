@@ -63,6 +63,8 @@ TSV_COLUMNS = [
     "scaling_max_freq_khz",
     "cpus_measured",
     "cpus_observer",
+    "placement",
+    "cpus_effective",
     "colmat_sha",
     "upstream_faer_sha",
     "harness_sha",
@@ -333,6 +335,7 @@ def run_guarded_20ms(
         "observer": observer_spec,
         "cmd": " ".join(shlex.quote(x) for x in cmd),
         "rc": proc.returncode,
+        **p100_measure.placement_fields(env["PINNED_PLACEMENT"], cpus_l, proc.returncode),
     })
     log.write_text(
         "=== cmd ===\n" + meta["cmd"] +
@@ -604,6 +607,8 @@ def cmd_cell(args) -> int:
                     "scaling_max_freq_khz": power_after["scaling_max_freq_khz"],
                     "cpus_measured": cpus_measured,
                     "cpus_observer": cpus_observer,
+                    "placement": meta["placement"],
+                    "cpus_effective": meta["cpus_effective"],
                     "colmat_sha": prov["colmat_sha"],
                     "upstream_faer_sha": prov["upstream_faer_sha"],
                     "harness_sha": prov["harness_sha"],
@@ -679,6 +684,8 @@ def cmd_cell(args) -> int:
                         "scaling_max_freq_khz": pb_power_after["scaling_max_freq_khz"],
                         "cpus_measured": cpus_measured,
                         "cpus_observer": cpus_observer,
+                        "placement": meta["placement"],
+                        "cpus_effective": meta["cpus_effective"],
                         "colmat_sha": prov["colmat_sha"],
                         "upstream_faer_sha": prov["upstream_faer_sha"],
                         "harness_sha": prov["harness_sha"],
@@ -817,6 +824,9 @@ def summarize_cells(
         boosts: set[str] = set()
         colmat_shas: set[str] = set()
         cell_guard_ok = True
+        # TSVs without the column predate p62.5, when this runner always ran `declared`.
+        placements = {r.get("placement") or "declared" for r in crows}
+        cpu_sets = {r.get("cpus_effective") or r.get("cpus_measured") or "" for r in crows}
 
         for r in crows:
             job_ids.add(r["slurm_job_id"])
@@ -893,6 +903,8 @@ def summarize_cells(
             "dtype": cell.dtype,
             "n": cell.n,
             "threads": cell.threads,
+            "placement": ",".join(sorted(placements)),
+            "cpus_effective": ";".join(sorted(cpu_sets)),
             "colmat_ms": f"{colmat_ms:.6f}" if colmat_ms is not None else "",
             "openblas_ms": f"{openblas_ms:.6f}" if openblas_ms is not None else "",
             "pureblas_ms": f"{pureblas_ms:.6f}" if pureblas_ms is not None else "",
@@ -921,6 +933,7 @@ def summarize_cells(
              row.get("cpus_observer") or "not recorded")
             for row in all_rows
         }
+        placement_desc = ",".join(sorted({row.get("placement") or "declared" for row in all_rows}))
         split_desc = "; ".join(
             f"`{t}T`: measured `{measured}` / observer `{observer}`"
             for t, measured, observer in sorted(recorded_splits)
@@ -931,6 +944,7 @@ def summarize_cells(
             f"- Measured `colmat-rs` revision: `{TARGET_COLMAT_SHA}`",
             f"- Profile: `{DEFAULT_PROFILE}` (AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT off, boost=0, governor=performance, 3.0 GHz cap)",
             f"- Frozen protocol: `--prime-ms {FROZEN_PRIME_MS} --reps {FROZEN_REPS} --aa {FROZEN_AA} --statistic {FROZEN_STATISTIC}`, `PINNED_RETRIES={FROZEN_PINNED_RETRIES}`, observer pinned outside measured L3 domain ({split_desc}).",
+            f"- Placement: `{placement_desc}`.",
             "- One cell per `sbatch --exclusive` job on partition `perf` (no `candidate_compare.py`).",
             "",
         ]

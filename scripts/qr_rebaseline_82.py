@@ -97,6 +97,8 @@ TSV_COLUMNS = [
     "scaling_max_freq_khz",
     "cpus_measured",
     "cpus_observer",
+    "placement",
+    "cpus_effective",
     "vendor",
     "family",
     "dtype",
@@ -399,6 +401,7 @@ def run_guarded_20ms(
         "observer": observer_spec,
         "cmd": " ".join(shlex.quote(x) for x in cmd),
         "rc": proc.returncode,
+        **p100_measure.placement_fields(env["PINNED_PLACEMENT"], cpus_l, proc.returncode),
     })
     log.write_text(
         "=== cmd ===\n" + meta["cmd"]
@@ -645,6 +648,8 @@ def cmd_cell(args) -> int:
                     "scaling_max_freq_khz": power_after["scaling_max_freq_khz"],
                     "cpus_measured": cpus_measured,
                     "cpus_observer": cpus_observer,
+                    "placement": meta["placement"],
+                    "cpus_effective": meta["cpus_effective"],
                     "vendor": cell.vendor,
                     "family": r["family"],
                     "dtype": r["dtype"],
@@ -737,6 +742,9 @@ def summarize_cells(
         freq_sources: set[str] = set()
         thresholds: set[str] = set()
         cell_guard_ok = True
+        # TSVs without the column predate p62.5, when this runner always ran `declared`.
+        placements = {r.get("placement") or "declared" for r in crows}
+        cpu_sets = {r.get("cpus_effective") or r.get("cpus_measured") or "" for r in crows}
 
         # (family, backend) -> list of primary total_ms
         primary_times: dict[tuple[str, str], list[float]] = {}
@@ -806,6 +814,8 @@ def summarize_cells(
                 "dtype": cell.dtype,
                 "order": cell.order,
                 "threads": cell.threads,
+                "placement": ",".join(sorted(placements)),
+                "cpus_effective": ";".join(sorted(cpu_sets)),
                 "colmat_ms": f"{colmat_ms:.6f}" if colmat_ms is not None else "",
                 "faer_ms": f"{faer_ms:.6f}" if faer_ms is not None else "",
                 "mkl_ms": f"{mkl_ms:.6f}" if mkl_ms is not None else "",
@@ -831,11 +841,14 @@ def summarize_cells(
     if out_md is not None:
         out_md.parent.mkdir(parents=True, exist_ok=True)
         sha_line = ",".join(sorted(colmat_shas_all)) or TARGET_COLMAT_SHA
+        placement_desc = ",".join(sorted({r["placement"] for r in summary_rows}))
         lines = [
             "# `qr-rebaseline-82` Measurement (`tensor4all/colmat-rs#82`)",
             "",
             f"- Measured `colmat-rs` full SHA: `{sha_line}`",
             f"- Profile: `{DEFAULT_PROFILE}` (`evo2` / `EVO-X2`, SMT off, boost=0, governor=performance, 3.0 GHz cap)",
+            f"- Placement: `{placement_desc}`; effective CPU sets: "
+            + "; ".join(f"`{r['threads']}T` `{r['cpus_effective']}`" for r in summary_rows if r["family"] == TARGET_FAMILIES[0]),
             f"- Grid: `4096x256`, `f64`, column-major `f`, threads `1 / 4 / 8`, MKL arm (`colmat`, `faer`, `lapack-mkl`), families `qr_factor` and `qr`",
             f"- Frozen protocol: `--prime-ms {FROZEN_PRIME_MS} --reps {FROZEN_REPS} --aa {FROZEN_AA} --statistic {FROZEN_STATISTIC}`, `PINNED_RETRIES={FROZEN_PINNED_RETRIES}`, 20 ms active-window `FreqSampler` (`freq_threshold_khz={FREQ_THRESHOLD_KHZ}`, idle `2000000` kHz excluded from active verdict)",
             "",

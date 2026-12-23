@@ -329,6 +329,17 @@ def make_fake_bin(
     return bindir
 
 
+def _p123_3_cell_on(directory: Path, cpuinfo: str) -> Path:
+    """A copy of the p123-3 cell whose live-host check reads `cpuinfo` instead of /proc/cpuinfo."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "cpuinfo").write_text(cpuinfo)
+    text = P123_3_CELL.read_text()
+    assert text.count(" /proc/cpuinfo ") == 1
+    cell = directory / "cell.sbatch"
+    cell.write_text(text.replace(" /proc/cpuinfo ", f" {directory / 'cpuinfo'} "))
+    return cell
+
+
 class Evo2SbatchOfflineTest(unittest.TestCase):
     def _run_sbatch(
         self,
@@ -1202,8 +1213,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertIn("declares placement: allocated", bad.stderr)
         self.assertFalse((state / "svd_env.json").exists())
 
-    def test_p123_3_cell_resolves_placement_from_profile_and_refuses_contradiction(self):
-        # Step p62.5: the p123-3 cell must not export its own placement.
+    def _make_p123_3_env(self) -> tuple[Path, Path, Path, dict[str, str]]:
         root, state, checkout, env = self._make_wrapper_env(placement="allocated")
         (checkout / "scripts" / "p100").mkdir(parents=True, exist_ok=True)
         (checkout / "scripts" / "p100" / "measure.py").write_text(
@@ -1226,7 +1236,45 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         # A wrapper, not a symlink, so this interpreter keeps its venv and installed packages.
         (local_bin / "python3").write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
         (local_bin / "python3").chmod(0o755)
-        cmd = ["bash", str(P123_3_CELL), "512", "32", "1"]
+        return root, state, checkout, env
+
+    def test_p123_3_cell_keeps_an_alternate_topology_root_out_of_live_detection(self):
+        # An SMT-on 32-CPU tree would select `evo2-zen5-16c`, which is declared placement.
+        root, state, checkout, env = self._make_p123_3_env()
+        smt_on = make_synthetic_host(root / "smt-on", online="0-31", smt_active="1", allowed_cpus="0-31")
+        log = Path(env["HOME"]) / "work" / "colmat-p123-3-2026-12-18" / "out" / "4242" / "job.log"
+        other = _p123_3_cell_on(root / "not-evo2", "model name\t: Some Other CPU\n")
+        live = _p123_3_cell_on(root / "evo2", EVO2_CPUINFO)
+
+        def run(cell, **extra):
+            return subprocess.run(["bash", str(cell), "512", "32", "1"], cwd=checkout,
+                                  env={**env, **extra}, text=True, capture_output=True)
+
+        # EVO2_ROOT alone is ignored: the gates read the real host, whatever that is.
+        env.pop("EVO2_ROOT")
+        run(P123_3_CELL, EVO2_ROOT=str(smt_on))
+        self.assertNotIn("profile=evo2-zen5-16c ", log.read_text())
+        self.assertFalse((state / "cell_env.json").exists())
+
+        # On an evo2 host the test-only knob is refused outright.
+        res = run(live, EVO2_TEST_ROOT=str(smt_on))
+        self.assertEqual(res.returncode, 2, log.read_text())
+        self.assertIn("EVO2_TEST_ROOT is test-only", log.read_text())
+        self.assertFalse((state / "cell_env.json").exists())
+
+        # Offline, EVO2_ROOT does not compete with the knob's smt-off tree.
+        res = run(other, EVO2_ROOT=str(smt_on), EVO2_TEST_ROOT=env["EVO2_HOST_ROOT"])
+        self.assertEqual(res.returncode, 0, log.read_text())
+        got = json.loads((state / "cell_env.json").read_text())
+        self.assertEqual(got["argv"][got["argv"].index("--profile") + 1], "evo2-zen5-16c-smt-off")
+
+    def test_p123_3_cell_resolves_placement_from_profile_and_refuses_contradiction(self):
+        # Step p62.5: the p123-3 cell must not export its own placement.
+        root, state, checkout, env = self._make_p123_3_env()
+        home = Path(env["HOME"])
+        env["EVO2_TEST_ROOT"] = env.pop("EVO2_ROOT")
+        cell = _p123_3_cell_on(root / "not-evo2", "model name\t: Some Other CPU\n")
+        cmd = ["bash", str(cell), "512", "32", "1"]
 
         res = subprocess.run(cmd, cwd=checkout, env=env, text=True, capture_output=True)
         log = home / "work" / "colmat-p123-3-2026-12-18" / "out" / "4242" / "job.log"
@@ -1670,7 +1718,10 @@ class RunnerPlacementTest(unittest.TestCase):
                 contextlib.redirect_stderr(err):
             rc, meta = call(*args, root / "cell.log", **kwargs)
         self.assertEqual(rc, 0)
-        self.assertNotIn("placement", meta)  # recorded row fields are unchanged
+        self.assertEqual(meta["placement"], placement)
+        self.assertEqual(meta["cpus_effective"], "0")
+        row = measure._cell_row_fields(meta)  # what reaches rows.csv
+        self.assertEqual((row["placement"], row["cpus_effective"]), (placement, "0"))
         return seen.read_text()
 
     RUNNERS = ("p100.measure", "svd_thin_271", "qr_rebaseline_82")

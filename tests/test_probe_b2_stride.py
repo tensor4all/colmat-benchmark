@@ -213,6 +213,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                                    return_value={"path": "stub", "target_cpu": "default", "sha256": "deadbeef",
                                                  "colmat_commit": "b" * 40, "colmat_dirty": False}), \
                  mock.patch.object(probe_b2_stride, "_rustc_version", return_value="rustc test"), \
+                 mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                  mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
                  mock.patch.object(probe_b2_stride.probe_grid, "collect_probe_host_metadata", return_value=meta), \
                  mock.patch.object(probe_b2_stride, "build_records", return_value=[{"fake": 1}]), \
@@ -268,6 +269,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                      mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
                      mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
                      mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                     mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                      mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
                      mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
                     sampler.return_value.stop.side_effect = lambda: (
@@ -306,6 +308,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                  mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
                  mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
                  mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                  mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=FileNotFoundError("stub missing")), \
                  mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
                 sampler.return_value.stop.return_value = []
@@ -344,6 +347,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                  mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
                  mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
                  mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                  mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
                  mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
                 sampler.return_value.stop.return_value = [{"freq_khz": {"15": 3000000}}]
@@ -393,6 +397,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                                    return_value={"path": "stub", "target_cpu": "default", "sha256": "deadbeef",
                                                  "colmat_commit": "b" * 40, "colmat_dirty": False}), \
                  mock.patch.object(probe_b2_stride, "_rustc_version", return_value="rustc test"), \
+                 mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                  mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
                  mock.patch.object(probe_b2_stride.probe_grid, "collect_probe_host_metadata", return_value=meta), \
                  mock.patch.object(probe_b2_stride, "build_records", return_value=[{"fake": 1}]), \
@@ -435,6 +440,7 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
                  mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
                  mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
                  mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
                  mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
                  mock.patch.object(probe_b2_stride.probe_grid, "collect_probe_host_metadata", return_value=meta), \
                  mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
@@ -449,6 +455,49 @@ class TestB1PendingAndB2Grids(unittest.TestCase):
             self.assertEqual(manifest["status"], "failed")
             self.assertIn("missing required governor", manifest["execution_error"])
             self.assertFalse((out / "records.jsonl").exists())
+
+    def test_contradicting_ambient_placement_is_refused(self):
+        # The profile of the grid declares `allocated`; every path refuses an ambient `declared`.
+        for extra in (["--dry-run"], ["--slurm-job-id", "4242"], ["--slurm-job-id", "4242", "--skip-pinning"]):
+            with self.subTest(args=extra), tempfile.TemporaryDirectory() as td, \
+                    mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "declared"}), \
+                    mock.patch.object(probe_b2_stride, "build_probe_binary") as build:
+                out = pathlib.Path(td) / "out"
+                with self.assertRaisesRegex(SystemExit, "PINNED_PLACEMENT=declared is refused"):
+                    probe_b2_stride.main(["--grid", str(B2_UPANEL_YAML), "--out", str(out), *extra])
+                build.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def test_skip_pinning_refuses_a_cpu_set_other_than_the_planned_one(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            host = _make_fake_evo2_root(root / "host")
+            out = root / "out"
+
+            def run(cmd, **kwargs):
+                self.assertEqual(kwargs["env"]["FBENCH_PLACEMENT"], "allocated")
+                pathlib.Path(cmd[cmd.index("--affinity-out") + 1]).write_text(
+                    json.dumps({"Cpus_allowed_list": "15", "placement": "allocated"})
+                )
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.dict(os.environ, {"FBENCH_PLACEMENT": "declared"}), \
+                 mock.patch.object(probe_b2_stride, "resolve_placement", return_value="allocated"), \
+                 mock.patch.object(probe_b2_stride, "campaign_lock", return_value=mock.MagicMock()), \
+                 mock.patch.object(probe_b2_stride.tune_sweep, "_git_rev_and_dirty", return_value=("a" * 40, False)), \
+                 mock.patch.object(probe_b2_stride, "build_probe_binary", return_value={"path": "stub"}), \
+                 mock.patch.object(probe_b2_stride.subprocess, "run", side_effect=run), \
+                 mock.patch.object(probe_b2_stride, "ActiveFreqSampler") as sampler:
+                sampler.return_value.stop.return_value = [{"freq_khz": {"15": 3000000}}]
+                with self.assertRaisesRegex(probe_b2_stride.ProbeB2Error, "contradicts the planned CPU set"):
+                    probe_b2_stride.main(
+                        ["--grid", str(B2_UPANEL_YAML), "--orders", "f", "--out", str(out),
+                         "--slurm-job-id", "4242", "--skip-pinning"],
+                        host_root=host,
+                    )
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["placement"]["mode"], "allocated")
+            self.assertEqual(manifest["placement"]["pinning"], "skipped")
 
     def test_native_target_cpu_and_missing_slurm_refused(self):
         with self.assertRaises(probe_b2_stride.ProbeB2Error):

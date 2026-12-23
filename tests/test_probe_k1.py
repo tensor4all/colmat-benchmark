@@ -6,6 +6,7 @@ reductions are deterministic and require no hardware, network, Matrix or GitHub.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -272,6 +273,15 @@ class TestK1RecordBuilder(unittest.TestCase):
         self.assertIsNone(probe_k1._residency_skip_reason(cell_l2, l2, l1d))
         self.assertIn("l1 depth", probe_k1._residency_skip_reason(cell_l2, l1, l1d))
         self.assertIn("kc=512", probe_k1._residency_skip_reason(cell_l1, l2, l1d))
+
+    def test_contradicting_ambient_placement_is_refused_before_the_build(self):
+        # The K1 grid's profile declares `allocated`.
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.dict(os.environ, {"PINNED_PLACEMENT": "declared", "SLURM_JOB_ID": "4242"}), \
+                mock.patch.object(probe_k1, "build_binary") as build:
+            with self.assertRaisesRegex(SystemExit, "PINNED_PLACEMENT=declared is refused"):
+                probe_k1.main(["--out", td])
+            build.assert_not_called()
 
     def test_build_refuses_native_target_flags_before_calling_cargo(self):
         with mock.patch.dict("os.environ", {"RUSTFLAGS": "-C target-cpu=native"}, clear=False):

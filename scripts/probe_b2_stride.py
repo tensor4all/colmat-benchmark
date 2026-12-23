@@ -1013,6 +1013,9 @@ def main(
         freq_summary=freq_summary,
         slurm_job_id=slurm_job_id,
     )
+    if args.skip_pinning:
+        for rec in records:
+            rec["placement"]["pinning"] = "skipped"  # smoke rows: nothing placed the process
 
     if not args.allow_dirty:
         errs = validate_records_strict(records, grid)

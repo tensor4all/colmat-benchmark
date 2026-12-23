@@ -363,6 +363,16 @@ def _serve_boundary(sock: socket.socket, fs: FreqSampler, injected_khz: list[int
             pass
 
 
+def placement_fields(placement: str, cpus_l: list[int], rc: int) -> dict:
+    """The row columns that keep `allocated` rows apart from the earlier `declared` ones.
+
+    pinned.sh's in-step guard runs the command only if the step's Cpus_allowed_list equals the requested
+    set (b1 has no unpinned fallback), so that set is the effective one for a successful cell.
+    """
+    return {"placement": placement,
+            "cpus_effective": ",".join(str(c) for c in sorted(set(cpus_l))) if rc == 0 else ""}
+
+
 def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, *, profile: str, env_extra: dict[str, str] | None = None,
                 harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None,
                 injected_khz: list[int] | None = None,
@@ -400,7 +410,8 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, *, profile: str, e
         boundary_thread.join(timeout=2)
         meta = fs.stats()
     meta.update({"nproc": nproc_now(), "cpus": cpus, "cmd": " ".join(shlex.quote(x) for x in cmd),
-                 "rc": proc.returncode, "wall_s": round(meta["wall_s"], 3)})
+                 "rc": proc.returncode, "wall_s": round(meta["wall_s"], 3),
+                 **placement_fields(env["PINNED_PLACEMENT"], cpus_l, proc.returncode)})
     log.write_text("=== cmd ===\n" + meta["cmd"] + "\n=== rc ===\n" + str(proc.returncode) +
                    "\n=== stdout ===\n" + stdout + "\n=== stderr ===\n" + stderr)
     set_affinity(None)
@@ -409,6 +420,8 @@ def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, *, profile: str, e
 
 def _cell_row_fields(meta: dict) -> dict:
     return {
+        "placement": meta.get("placement", ""),
+        "cpus_effective": meta.get("cpus_effective", ""),
         "mhz_min": meta.get("mhz_min"),
         "mhz_median": meta.get("mhz_median"),
         "mhz_max": meta.get("mhz_max"),
@@ -453,6 +466,8 @@ class CellStore:
             cell_id = data.get("cell_id", path.stem)
             meta = data.get("meta", {})
             cells[cell_id] = {
+                "placement": meta.get("placement", ""),
+                "cpus_effective": meta.get("cpus_effective", ""),
                 "mhz_min": meta.get("mhz_min"),
                 "mhz_median": meta.get("mhz_median"),
                 "mhz_max": meta.get("mhz_max"),

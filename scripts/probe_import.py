@@ -542,6 +542,7 @@ def table_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "knob_value": json.dumps(rec.get("knob_value"), sort_keys=True) if isinstance(rec.get("knob_value"), (dict, list)) else rec.get("knob_value"),
                 "candidate": rec.get("candidate") or "",
                 "candidate_rev": _library_rev(rec),
+                "placement_mode": placement.get("mode") or "",
                 "placement_cpus": placement.get("cpus") or "",
                 "l3_domain": placement.get("l3_domain"),
                 "node": placement.get("node"),
