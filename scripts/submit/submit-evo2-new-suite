@@ -24,7 +24,9 @@ job like job 1015) are never accepted as written by a new job.
 
 Checkouts default to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and must stay
 inside a campaign directory under `$HOME/work/`. The real path of each checkout's `data/results`
-must stay inside that campaign directory too. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be
+must stay inside that campaign directory too. That one rule (inside the campaign directory, not
+necessarily inside the checkout) applies both before submission and when a job's receipt is
+verified. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be
 unset (even an empty value is refused) whatever they point to.
 """
 import argparse
@@ -265,7 +267,6 @@ def verify_job_provenance(job_id, checkout, work_root, *, expected_csvs=None,
     forbidden = [pathlib.Path(p).resolve() for p in forbidden_dirs]
     parsed = parse_completion_receipt(job_id, checkout)
     run_yaml = parsed["run_yaml"]
-    require_inside(run_yaml, checkout, f"job {job_id} run.yaml")
     require_inside(run_yaml, work_root, f"job {job_id} run.yaml")
     if not run_yaml.is_file():
         core.fail(core.EXIT_SMOKE,
@@ -291,7 +292,6 @@ def verify_job_provenance(job_id, checkout, work_root, *, expected_csvs=None,
     recorded_by_name = {}
     for entry in parsed["csvs"]:
         csv_path = entry["path"]
-        require_inside(csv_path, checkout, f"job {job_id} csv {entry['relpath']}")
         require_inside(csv_path, work_root, f"job {job_id} csv {entry['relpath']}")
         if csv_path.parent.resolve() != run_dir:
             core.fail(core.EXIT_SMOKE,
@@ -316,6 +316,12 @@ def verify_job_provenance(job_id, checkout, work_root, *, expected_csvs=None,
             core.fail(core.EXIT_SMOKE,
                       f"job {job_id}: csv {csv_path} sha256 mismatch "
                       f"(receipt {entry['sha256']}, disk {actual_sha})")
+        disk_mtime = int(csv_path.stat().st_mtime)
+        if disk_mtime != entry["mtime"]:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: csv {csv_path} mtime mismatch "
+                      f"(receipt {entry['mtime']}, disk {disk_mtime}); "
+                      f"the file was replaced or touched after the job")
         if entry["name"] in recorded_by_name:
             core.fail(core.EXIT_SMOKE,
                       f"job {job_id}: duplicate csv {entry['name']} in completion receipt")

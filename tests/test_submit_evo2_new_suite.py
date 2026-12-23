@@ -318,6 +318,7 @@ class SubmitTest(unittest.TestCase):
         self.smoke_yaml = "x: 1\n"
         self.write_smoke_yaml = True
         self.write_receipt = True
+        self.smoke_csvs = ()
 
     def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", walltime="12:00:00",
                threads=None, errors=(), profile_path=None):
@@ -335,6 +336,8 @@ class SubmitTest(unittest.TestCase):
                 )
                 run_dir.mkdir(parents=True, exist_ok=True)
                 (run_dir / "run.yaml").write_text(self.smoke_yaml)
+                for name in self.smoke_csvs:
+                    (run_dir / name).write_text("fresh\n")
                 if self.write_receipt:
                     write_receipt(named["checkout"], str(len(self.submitted)), run_dir)
             return str(len(self.submitted))
@@ -566,12 +569,20 @@ class SubmitTest(unittest.TestCase):
                 link.unlink()
 
     def test_results_symlink_inside_work_root_is_accepted(self):
+        # A sibling of the checkout inside the campaign: accepted before submission and again
+        # when the finished smoke job's run.yaml and CSVs are verified.
         inside = self.work_root / "shared-results"
         inside.mkdir()
         data = self.work_root / "ql-polar-mkl" / "data"
         data.mkdir()
         (data / "results").symlink_to(inside)
+        self.smoke_csvs = ("run0-ql-polar-square-1t.csv",)
+        self.smoke_yaml = f"result_files:\n  - {self.smoke_csvs[0]}\n"
         self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(self.submit(), 0, self.stderr)
+        self.assertEqual(len(self.submitted), 5)
+        [written] = inside.glob("*/*/smoke/" + self.smoke_csvs[0])
+        self.assertTrue(written.is_file())
 
     def test_output_override_that_could_leave_the_campaign_is_refused(self):
         outside = self.tmp / "projects" / "workers" / "x"
@@ -1014,6 +1025,7 @@ class RecordingPathTest(unittest.TestCase):
         # Negative 1: tampering with a CSV on disk after job completion fails closed.
         first_csv = summary["jobs"][0]["csvs"][0]["path"]
         saved_bytes = first_csv.read_bytes()
+        saved_stat = first_csv.stat()
         first_csv.write_text("tampered\n")
         with self.assertRaises(M.core.PreflightError) as ctx:
             M.verify_split_provenance(
@@ -1022,6 +1034,7 @@ class RecordingPathTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
         self.assertIn("sha256 mismatch", ctx.exception.message)
         first_csv.write_bytes(saved_bytes)
+        os.utime(first_csv, ns=(saved_stat.st_atime_ns, saved_stat.st_mtime_ns))
 
         # Negative 2: reusing a stale job-1015 CSV path in a receipt fails closed.
         receipt_1506 = large_checkout / "target" / "evo2-completion" / "1506"
@@ -1066,6 +1079,17 @@ class RecordingPathTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
         self.assertIn("predates job start", ctx.exception.message)
         receipt_1506.write_text(saved_receipt)
+
+        # Negative 5: a byte-identical CSV carrying a stale on-disk mtime, receipt untouched.
+        first_csv.unlink()
+        first_csv.write_bytes(saved_bytes)
+        os.utime(first_csv, (stale_epoch, stale_epoch))
+        with self.assertRaises(M.core.PreflightError) as ctx:
+            M.verify_split_provenance(
+                large_checkout, self.work_root, job_specs, forbidden_dirs=[job1015_dir],
+            )
+        self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
+        self.assertIn("mtime mismatch", ctx.exception.message)
 
 
 if __name__ == "__main__":
