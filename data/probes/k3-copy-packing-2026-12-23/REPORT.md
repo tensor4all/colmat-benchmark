@@ -41,5 +41,6 @@ saw busy CPUs and waited in jobs 1411 (2 attempts), 1438 (2) and 1447 (1).
 - `records/K3-copy-packing.jsonl`: the 28 `colmat-probe/1` records.
 - `cells.csv`: one line per record (median, IQR, minimum, spread of the 5 set medians, frequency).
 
-Times are nanoseconds per copy. The largest spread of set medians is 6.1 % of the median
-(`tri_copy` 16x16, column-major).
+Times are nanoseconds per measured operation: one copy for `layout_copy` and `tri_copy`, and for
+`stage_rhs` the whole `MatMut::copy_from` round trip. The largest spread of set medians is 6.1 % of
+the median (`tri_copy` 16x16, column-major).
