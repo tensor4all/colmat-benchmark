@@ -31,6 +31,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from evo2_placement import resolve_placement  # noqa: E402
 from p100 import measure as p100_measure  # noqa: E402
 
 SUITE_ID = "svd-thin-271"
@@ -277,6 +278,7 @@ def run_guarded_20ms(
     log: pathlib.Path,
     *,
     harness: pathlib.Path,
+    profile: str,
     env_extra: dict[str, str] | None = None,
     pinned_csv: pathlib.Path | None = None,
     retries: int = FROZEN_PINNED_RETRIES,
@@ -287,11 +289,11 @@ def run_guarded_20ms(
     if set(cpus_l) & set(obs_l):
         raise SystemExit(f"ERROR: observer CPUs {observer_spec!r} overlap measured CPUs {cpus!r}")
 
-    p100_measure.set_affinity(obs_l)
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
-    env["PINNED_PLACEMENT"] = "declared"
+    env["PINNED_PLACEMENT"] = resolve_placement(harness, profile, env)
+    p100_measure.set_affinity(obs_l)
     env["PINNED_RETRIES"] = str(retries)
     env.setdefault("PINNED_WAIT", "30")
     env.setdefault("PINNED_EVIDENCE_DIR", str(log.parent / "failed-evidence"))
@@ -440,7 +442,7 @@ def cmd_build_verify(args) -> int:
         ]
         rc, meta = run_guarded_20ms(
             vcmd, profile_cpus[t], profile_obs[t], verify_dir / f"fbench-verify-{t}t.log",
-            harness=harness, env_extra={"FBENCH_ORDER": "f"},
+            profile=args.profile, harness=harness, env_extra={"FBENCH_ORDER": "f"},
         )
         print(f"fbench verify {t}T: rc={rc} mhz_min={meta.get('mhz_min')}", flush=True)
         if rc != 0:
@@ -492,7 +494,7 @@ def cmd_build_verify(args) -> int:
     ]
     rc, meta = run_guarded_20ms(
         pb_vcmd, profile_cpus[1], profile_obs[1], verify_dir / "pureblas-verify-1t.log",
-        harness=harness, env_extra=pb_env,
+        profile=args.profile, harness=harness, env_extra=pb_env,
     )
     print(f"pureblas verify 1T: rc={rc} mhz_min={meta.get('mhz_min')}", flush=True)
     if rc != 0:
@@ -576,7 +578,7 @@ def cmd_cell(args) -> int:
         ]
         rc, meta = run_guarded_20ms(
             fcmd, cpus_measured, cpus_observer, raw_dir / f"fbench-aa{aa}.log",
-            harness=harness, env_extra={"FBENCH_ORDER": "f"}, pinned_csv=csv_path,
+            profile=args.profile, harness=harness, env_extra={"FBENCH_ORDER": "f"}, pinned_csv=csv_path,
             retries=FROZEN_PINNED_RETRIES,
         )
         power_after = read_power_state()
@@ -651,7 +653,7 @@ def cmd_cell(args) -> int:
             ]
             rc, meta = run_guarded_20ms(
                 pb_cmd, cpus_measured, cpus_observer, raw_dir / f"pureblas-aa{aa}.log",
-                harness=harness, env_extra=pb_env, pinned_csv=pb_tsv,
+                profile=args.profile, harness=harness, env_extra=pb_env, pinned_csv=pb_tsv,
                 retries=FROZEN_PINNED_RETRIES,
             )
             pb_power_after = read_power_state()

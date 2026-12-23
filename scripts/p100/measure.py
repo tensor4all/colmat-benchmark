@@ -28,6 +28,9 @@ import time
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from evo2_placement import resolve_placement  # noqa: E402
+
 DEFAULT_PROFILE = "evo2-zen5-16c-smt-off"
 CPU_ROOT = pathlib.Path(os.environ.get("P100_CPU_ROOT", "/sys/devices/system/cpu"))
 MSR_ROOT = pathlib.Path(os.environ.get("P100_MSR_ROOT", "/dev/cpu"))
@@ -360,22 +363,23 @@ def _serve_boundary(sock: socket.socket, fs: FreqSampler, injected_khz: list[int
             pass
 
 
-def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, env_extra: dict[str, str] | None = None,
+def run_guarded(cmd: list[str], cpus: str, log: pathlib.Path, *, profile: str, env_extra: dict[str, str] | None = None,
                 harness: pathlib.Path | None = None, pinned_csv: pathlib.Path | None = None,
                 injected_khz: list[int] | None = None,
                 observer_spec: str | None = None) -> tuple[int, dict]:
     """Run cmd through pinned.sh, attributing MHz samples only to its accepted cell."""
     cpus_l = parse_cpus(cpus)
     threads = len(cpus_l)
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
+    # Resolve before the observer affinity is set, so a refusal leaves this process untouched.
+    env["PINNED_PLACEMENT"] = resolve_placement(harness or ROOT, profile, env)
     # Keep the orchestrator off the measured L3 domain when the profile has an observer row.
     if observer_spec is None:
         observer_spec = OBSERVER.get(threads)
     obs = parse_cpus(observer_spec) if observer_spec else None
     set_affinity(obs)
-    env = os.environ.copy()
-    if env_extra:
-        env.update(env_extra)
-    env["PINNED_PLACEMENT"] = "declared"
     env.setdefault("PINNED_RETRIES", "3")
     env.setdefault("PINNED_WAIT", "30")
     env.setdefault("PINNED_EVIDENCE_DIR", str(log.parent / "failed-evidence"))
@@ -581,7 +585,7 @@ def cmd_colmat_fbench(a) -> int:
             vcmd = [str(binp), "verify", "--threads", str(t), "--n", a.shapes,
                     "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                     "--rows", a.rows]
-            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", env_extra=env_extra,
+            rc, meta = run_guarded(vcmd, cpus, out / f"verify-t{t}.log", profile=a.profile, env_extra=env_extra,
                                    harness=harness, observer_spec=obs_spec)
             store.save(vid, meta, [])
             store.summary(vid, meta, "run")
@@ -601,7 +605,7 @@ def cmd_colmat_fbench(a) -> int:
                    "--dtype", a.dtypes, "--family", a.families, "--regime", a.regime,
                    "--rows", a.rows, "--reps", str(a.reps), "--prime-ms", str(a.prime_ms),
                    "--statistic", "median", "--csv", str(csv_path)]
-            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", env_extra=env_extra,
+            rc, meta = run_guarded(cmd, cpus, out / f"run-t{t}-r{rep}.log", profile=a.profile, env_extra=env_extra,
                                    harness=harness, pinned_csv=csv_path, observer_spec=obs_spec)
             write_json(out / f"run-t{t}-r{rep}.json", meta)
             if rc != 0 or not csv_path.exists():
@@ -665,7 +669,7 @@ def cmd_colmat_llt_281(a) -> int:
                 continue
             cmd = [str(binp), kind, str(t), *extra]
             log = out / f"{kind}-t{t}.log"
-            rc, meta = run_guarded(cmd, cpus, log, observer_spec=obs_spec)
+            rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
             write_json(out / f"{kind}-t{t}.json", meta)
             if rc != 0:
                 raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
@@ -876,7 +880,7 @@ def cmd_tcontract_159(a) -> int:
             # Unset ambient thread variables: the binary asserts any value that parses != threads.
             old = {k: os.environ.pop(k, None) for k in unsets}
             try:
-                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", pinned_csv=csvp,
+                rc, meta = run_guarded(cmd, cpus, out / f"run-s{s}-t{t}.log", profile=a.profile, pinned_csv=csvp,
                                        observer_spec=obs_spec)
             finally:
                 for k, v in old.items():
@@ -925,7 +929,7 @@ def cmd_dryrun(a) -> int:
     ]
 
     def run_cell(cid: str, injected: list[int]) -> dict:
-        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", injected_khz=injected,
+        rc, meta = run_guarded(busy, cpus, out / f"{cid}.log", profile=a.profile, injected_khz=injected,
                                observer_spec=obs_spec)
         if rc != 0:
             raise SystemExit(f"dryrun cell {cid} command failed rc={rc}")

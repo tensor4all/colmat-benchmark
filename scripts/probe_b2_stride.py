@@ -717,7 +717,7 @@ def main(
 
     if not cells:
         raise ProbeB2Error("no cells requested")
-    placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"] or "declared"
+    placement_mode = os.environ.get("PINNED_PLACEMENT") or plan["placement"]
     profile_name = plan["profile"]
     profile_obj = tune_sweep.resolve_profile(profile_name, root=root)
     active_measured_cpus = sorted(

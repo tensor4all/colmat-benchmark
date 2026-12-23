@@ -262,7 +262,7 @@ class P100FrequencyVerdictTest(unittest.TestCase):
 
         captured_envs = []
 
-        def fake_run_guarded(cmd, cpus, log, env_extra=None, harness=None, pinned_csv=None,
+        def fake_run_guarded(cmd, cpus, log, profile=None, env_extra=None, harness=None, pinned_csv=None,
                              injected_khz=None, observer_spec=None):
             captured_envs.append((cmd[1], env_extra))
             if pinned_csv is not None:

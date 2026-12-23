@@ -1043,7 +1043,7 @@ def main(argv: list[str] | None = None) -> int:
                     inner += ["--groups", args.groups]
                 if args.candidates:
                     inner += ["--candidates", args.candidates]
-                env["PINNED_PLACEMENT"] = str(plan.get("placement") or "declared")
+                env["PINNED_PLACEMENT"] = str(plan["placement"])
                 proc = subprocess.run(
                     ["bash", str(ROOT / "benchmarks" / "scripts" / "pinned.sh"), cpus, "--", *inner],
                     env=env,
