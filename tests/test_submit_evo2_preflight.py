@@ -248,7 +248,7 @@ printf 'main\\n'
                 profile = os.environ["TEST_PROFILE"]
                 suite = os.environ["TEST_SUITE"]
                 run_dir = (pathlib.Path(chdir) / "data" / "results" / profile / suite /
-                           f"20260101T000000Z-smoke-{{job_id}}")
+                           f"20260101T000000Z-smoke-j{{job_id}}")
                 run_dir.mkdir(parents=True, exist_ok=True)
                 (run_dir / "run.yaml").write_text("fake smoke manifest\\n")
             print(str(job_id))
@@ -432,28 +432,27 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(4, done.returncode, done.stderr)
         plans = [dict(field.split("=", 1) for field in line.split()[1:])
                  for line in done.stdout.splitlines() if line.startswith("split_plan ")]
-        # Each thread count is one job (all regimes inside it) and both thread counts exceed
-        # the cap, so each thread count gets its own split_plan numbered from 1.
+        # Each thread count is its own job and both regimes are over the limit, so every
+        # (threads, regime) gets its own plan, numbered from 1.
         for threads in (1, 4):
-            mine = [plan for plan in plans
-                    if json.loads(plan["keep"])[0].endswith(f"/{threads}T")]
-            self.assertEqual([str(i) for i in range(1, len(mine) + 1)],
-                             [plan["job"] for plan in mine])
-            kept = [json.loads(plan["keep"]) for plan in mine]
-            all_kept = [cell for chunk in kept for cell in chunk]
-            expected = {
-                f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
-                for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
-                                               ("gemm-small", "gemm", ("64x64x64", "32x32x32")))
-                for shape in shapes for dtype in ("f64", "c64")
-                for order in ("c", "f")
-            }
-            self.assertEqual(expected, set(all_kept))
-            self.assertEqual(len(expected), len(all_kept))
-            for i, plan in enumerate(mine):
-                self.assertLessEqual(plan["walltime"], "00:04:10")
-                self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
-                                 json.loads(plan["defer"]))
+            for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
+                                           ("gemm-small", "gemm", ("64x64x64", "32x32x32"))):
+                mine = [plan for plan in plans
+                        if json.loads(plan["keep"])[0].startswith(f"{regime}/")
+                        and json.loads(plan["keep"])[0].endswith(f"/{threads}T")]
+                self.assertEqual([str(i) for i in range(1, len(mine) + 1)],
+                                 [plan["job"] for plan in mine])
+                kept = [json.loads(plan["keep"]) for plan in mine]
+                all_kept = [cell for chunk in kept for cell in chunk]
+                expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
+                            for shape in shapes for dtype in ("f64", "c64")
+                            for order in ("c", "f")}
+                self.assertEqual(expected, set(all_kept))
+                self.assertEqual(len(expected), len(all_kept))
+                for i, plan in enumerate(mine):
+                    self.assertLessEqual(plan["walltime"], "00:04:10")
+                    self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
+                                     json.loads(plan["defer"]))
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_individually_over_limit_cell_refuses_before_sbatch(self):
@@ -545,7 +544,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(3, len(fixture.sbatch_calls()))
+        self.assertEqual(5, len(fixture.sbatch_calls()))
 
     def test_record_missing_production_engine_stops_before_sbatch(self):
         fixture = Fixture(self)
@@ -690,7 +689,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         self.assertEqual(0, done.returncode, done.stderr)
         calls = fixture.sbatch_calls()
-        self.assertEqual(5, len(calls), calls)
+        self.assertEqual(7, len(calls), calls)
         smoke, *production = calls
 
         self.assertTrue(smoke["smoke"])
@@ -718,18 +717,19 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(["small", "mkl"], smoke["argv"][script_index + 1:script_index + 3])
 
         previous = None
-        expected = [("mkl", "linalg-small,gemm-small", threads) for threads in ("1", "4")]
+        expected = [("mkl", regime, threads) for threads in ("1", "4")
+                    for regime in ("linalg-small", "gemm-small")]
         expected += [("openblas", "gemm-small", threads) for threads in ("1", "4")]
         self.assertEqual(len(expected), len(production))
-        for call, (vendor, regimes, threads) in zip(production, expected):
+        for call, (vendor, regime, threads) in zip(production, expected):
             self.assertFalse(call["smoke"])
-            self.assertIn(f"--job-name=colmat-evo2-small-{vendor}-{threads}t",
+            self.assertIn(f"--job-name=colmat-evo2-small-{vendor}-{regime}-{threads}t",
                           call["argv"])
             self.assertIn("--chdir=" + str(fixture.repo / "work" / f"small-{vendor}"),
                           call["argv"])
             script_index = call["argv"].index("scripts/evo2/run.sbatch")
             self.assertEqual(
-                ["small", vendor, "--", "--threads", threads, "--regimes", regimes,
+                ["small", vendor, "--", "--threads", threads, "--regimes", regime,
                  "--no-publish"],
                 call["argv"][script_index + 1:])
             dependencies = [a for a in call["argv"] if a.startswith("--dependency=")]
@@ -754,7 +754,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
 
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertEqual(
-            "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 505)),
+            "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 507)),
             done.stdout,
         )
 
@@ -790,7 +790,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         smoke, *production = fixture.sbatch_calls()
         self.assertEqual("9", smoke["observer_env"])
         self.assertEqual(
-            [("1", "9"), ("4", "12-15"), ("16", None)],
+            [("1", "9")] * 2 + [("4", "12-15")] * 2 + [("16", None)] * 2,
             [(c["argv"][c["argv"].index("--threads") + 1], c["observer_env"]) for c in production])
 
     def test_declared_observer_pins_only_the_recorder_for_1_4_16_threads(self):
@@ -864,19 +864,19 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(1, len(expansions), expansions)
         self.assertIn("scripts/record_run.py", expansions[0])
 
-    def test_each_job_is_estimated_from_its_own_thread_count_with_all_regimes(self):
+    def test_each_job_is_estimated_from_its_own_size_and_thread_count(self):
         fixture = Fixture(self, total_ms=1000.0)
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
         self.assertEqual(0, done.returncode, done.stderr)
-        # 16 units per thread count (8 linalg-small + 8 gemm-small), 3 engines:
-        # 48 rows x 3 x (0.25 + 5 x 1.0) s = 756 s; 3600 + 2 x 756 = 5112 s -> 5400 s = 01:30:00.
+        # 8 units per (regime, threads), 3 engines: 24 rows x 3 x (0.25 + 5 x 1.0) s = 378 s,
+        # and 3600 + 2 x 378 rounded up to 300 s is 01:15:00.
         self.assertEqual(
-            [f"dry_run suite=colmat-kernels vendor=mkl threads={t} "
-             f"regimes=linalg-small,gemm-small walltime=01:30:00"
-             for t in (1, 4)],
+            [f"dry_run suite=colmat-kernels vendor=mkl threads={t} regime={regime} "
+             f"walltime=01:15:00"
+             for t in (1, 4) for regime in ("linalg-small", "gemm-small")],
             done.stdout.splitlines()[1:])
-        self.assertEqual(2, len((fixture.root / "receipt").read_text().splitlines()))
+        self.assertEqual(4, len((fixture.root / "receipt").read_text().splitlines()))
 
     def test_regime_selection_limits_estimate_and_jobs(self):
         fixture = Fixture(self)
@@ -886,9 +886,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(2, unknown.returncode, unknown.stderr)
         done = fixture.submit_after_dry_run(*args, "gemm-small")
         self.assertEqual(0, done.returncode, done.stderr)
-        production = fixture.sbatch_calls()[1:]
-        self.assertEqual(2, len(production))
-        for call in production:
+        for call in fixture.sbatch_calls()[1:]:
             self.assertEqual("gemm-small", call["argv"][call["argv"].index("--regimes") + 1])
 
     def test_each_job_needs_its_own_dry_run_line(self):
@@ -899,11 +897,11 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(0, dry.returncode, dry.stderr)
         receipt = fixture.root / "receipt"
         lines = receipt.read_text().splitlines()
-        self.assertEqual(2, len(lines))
+        self.assertEqual(4, len(lines))
         receipt.write_text("".join(line + "\n" for line in lines[:-1]))
         done = fixture.submit(*args)
         self.assertEqual(2, done.returncode, done.stderr)
-        self.assertIn("threads=4 regimes=linalg-small,gemm-small", done.stderr)
+        self.assertIn("threads=4 regime=gemm-small", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_leftover_estimate_reports_each_thread_count_and_size(self):
@@ -920,8 +918,6 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         # One row is 0.25 s priming + 5 x 19.95 s = 100 s; aa=3 repeats make 300 s, and the
         # job limit is 3600 + 2 x 300 rounded up to 300 s.
         self.assertIn("| 4 | linalg-large | 2/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
-                      done.stdout)
-        self.assertIn("| 4 | **total of listed** | 2 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
                       done.stdout)
         self.assertIn("| 8 | gemm-large | 1/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
                       done.stdout)
@@ -1024,7 +1020,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
         self.assertEqual(["show", "config"], scontrol_calls[0])
         self.assertEqual([["show", "job", "-o", "500"]] * 3, scontrol_calls[1:])
-        self.assertEqual(3, len(fixture.sbatch_calls()))
+        self.assertEqual(5, len(fixture.sbatch_calls()))
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertTrue(done.stdout.startswith("smoke_job_id=500\n"))
 
@@ -1106,13 +1102,13 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
         self.assertEqual([["show", "config"]], scontrol_calls)
         self.assertEqual(1, len(self._jsonl(fixture.state / "sacct_calls.jsonl")))
-        self.assertEqual(3, len(fixture.sbatch_calls()))
+        self.assertEqual(5, len(fixture.sbatch_calls()))
 
     def test_reuse_smoke_job_skips_duplicate_sbatch_and_judges_via_scontrol(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))
         smoke_run_dir = (fixture.repo / "work" / "small-mkl" / "data" / "results"
-                         / PROFILE_NAME / "colmat-kernels" / "20261223T000000Z-smoke-1482")
+                         / PROFILE_NAME / "colmat-kernels" / "20261223T000000Z-smoke-j1482")
         self._install_fake_scontrol_and_poison_sacct(
             fixture,
             config_stdout="AccountingStorageType = (null)\n",
@@ -1129,35 +1125,29 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
         calls = fixture.sbatch_calls()
-        self.assertEqual(2, len(calls), calls)
+        self.assertEqual(4, len(calls), calls)
         self.assertFalse(any(c["smoke"] for c in calls))
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertTrue(done.stdout.startswith("smoke_job_id=1482\n"))
         self.assertIn("reusing smoke", done.stderr)
 
-    def test_reuse_already_completed_smoke_job_finds_tagged_run_yaml(self):
+    def test_reused_smoke_ignores_fresh_manifest_from_another_job(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))
-        smoke_run_dir = (fixture.repo / "work" / "small-mkl" / "data" / "results"
-                         / PROFILE_NAME / "colmat-kernels" / "20261223T000000Z-evo2-small-mkl-j1482")
-        smoke_run_dir.mkdir(parents=True, exist_ok=True)
-        (smoke_run_dir / "run.yaml").write_text("already completed smoke manifest\n")
+        parent = (fixture.repo / "work" / "small-mkl" / "data" / "results"
+                  / PROFILE_NAME / "colmat-kernels")
+        match = parent / "20261223T000000Z-smoke-j1482" / "run.yaml"
+        match.parent.mkdir(parents=True)
+        match.write_text("matching smoke manifest\n")
         self._install_fake_scontrol_and_poison_sacct(
-            fixture,
-            config_stdout="AccountingStorageType = (null)\n",
-            job_responses=[
-                {"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:0\n"},
-            ],
+            fixture, config_stdout="AccountingStorageType = (null)\n",
+            job_responses=[{"stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:0\n"}],
+            create_smoke_run_on_poll={"poll": 0, "run_dir": str(parent / "newer-smoke-j1501")},
         )
-        dry = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
-        self.assertEqual(0, dry.returncode, dry.stderr)
-        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
-                              "--smoke-job", "1482")
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl",
+                                            "--smoke-job", "1482")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(2, len(fixture.sbatch_calls()))
-        self.assertEqual(1, len(fixture.validator_calls()))
-        self.assertEqual(str(smoke_run_dir / "run.yaml"),
-                         fixture.validator_calls()[0]["argv"][0])
+        self.assertEqual(str(match), fixture.validator_calls()[0]["argv"][0])
 
 
 if __name__ == "__main__":

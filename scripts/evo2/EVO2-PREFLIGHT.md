@@ -35,46 +35,50 @@ preflight, refuses to call `sbatch` at all unless every job has a matching line,
 job's line again immediately before submitting it. The receipt does not replace smoke accounting
 or output validation; both must pass before production.
 
-## One exclusive job per thread count (#337)
+## One job per size and thread count (#337)
 
 Job 1015 (`large-aocl`, every thread row in one job) hit the 12 h limit. Each (suite, vendor) is
-submitted as one `sbatch --exclusive` job per thread count (thread count = job count), named
-`...-<cell>-<vendor>-<T>t`, with all selected regimes inside that job (`--threads <T> --regimes
-<r1,r2,...> --no-publish`). The partition walltime cap (`max_sec = 43200`, 12 h) is unchanged; if a
-single thread count's estimated walltime exceeds 12 h, preflight prints `split_plan` lines and exits
-`4` before any `sbatch`.
-Each job gets the observer CPUs of its thread row as `EVO2_RECORDER_TASKSET`, because the recorder
-refuses to share the measured CPUs. A row with no observer (16T) gets none, even if the submitter's
-shell exports one. The pin covers the recorder only; the measured command is bound by Slurm
-(`placement: allocated`).
+submitted as one exclusive job per (size tier, thread count) pair, named
+`...-<cell>-<vendor>-<regime>-<T>t`. The size tier is the suite's regime, and each job passes
+`--threads <T> --regimes <regime>`. Sizes are not packed together, however short the estimate.
+This is the granularity of the first weekly campaign after #335: the measured walltime of each job
+is the next week's estimate for that pair. Each job gets the observer CPUs of its thread row as
+`EVO2_RECORDER_TASKSET`, because the recorder refuses to share the measured CPUs. A row with no
+observer (16T) gets none, even if the submitter's shell exports one. The pin covers the recorder
+only; the measured command is bound by Slurm (`placement: allocated`).
 
 The jobs form one `afterok` chain across every selected suite and vendor, ordered by suite, vendor,
-and thread count. Its length is the number of dry-run job lines: for the large suite with
-`linalg-large,gemm-large,linalg-boundary` (4/8/16T), **3 jobs per vendor arm** (9 for all three
-arms in one invocation); for the small suite (1/4/8/16T), **4 jobs per vendor arm**. A job that
-fails leaves every later job in the chain pending.
+thread count and then size tier (the tier with the smallest cell first). Its length is the number
+of dry-run job lines: for the large suite with `linalg-large,gemm-large,linalg-boundary`
+(3 tiers x 4/8/16T), 9 per vendor arm and 27 for all three arms in one invocation. A job that fails leaves every later job in the chain pending.
 
 The `--time` of each job is still the preflight's estimate from committed records (below), not a
 measurement of this granularity.
 
-The three jobs of the `mkl` and `aocl` arms (`--suite colmat-kernels-large --regimes
+The nine jobs of the `mkl` arm (`--suite colmat-kernels-large --regimes
 linalg-large,gemm-large,linalg-boundary`), in chain order:
 
-source: 12-11 campaign records (`20261211T134151Z-7b9ad9af-large-mkl` and `20261211T163659Z-7b9ad9af-large-aocl`); see job-1015 leftover CSVs below for the partial 2026-12-21 `large-aocl` run.
+source: 12-11 campaign record, applied via estimate_leftover.py; not re-derived from job 1015 CSVs
 
-| job | threads | regimes inside job | `large-mkl` limit | `large-aocl` limit |
-| --- | ---: | --- | --- | --- |
-| 1 | 4 | `linalg-boundary,linalg-large,gemm-large` | `01:55:00` | `02:15:00` |
-| 2 | 8 | `linalg-boundary,linalg-large,gemm-large` | `01:50:00` | `02:10:00` |
-| 3 | 16 | `linalg-boundary,linalg-large,gemm-large` | `01:50:00` | `02:15:00` |
+| job | threads | size tier | job limit |
+| --- | --- | --- | --- |
+| 1 | 4 | linalg-boundary | 01:20:00 |
+| 2 | 4 | linalg-large | 01:35:00 |
+| 3 | 4 | gemm-large | 01:05:00 |
+| 4 | 8 | linalg-boundary | 01:20:00 |
+| 5 | 8 | linalg-large | 01:30:00 |
+| 6 | 8 | gemm-large | 01:05:00 |
+| 7 | 16 | linalg-boundary | 01:20:00 |
+| 8 | 16 | linalg-large | 01:30:00 |
+| 9 | 16 | gemm-large | 01:05:00 |
 
 The smoke job ahead of the chain is `linalg-boundary/lu/255/f64/c/4T`, 01:00:00.
 
-**These limits are derived from the 2026-12-11 records (`20261211T134151Z-7b9ad9af-large-mkl` /
-`20261211T163659Z-7b9ad9af-large-aocl`, `run0` CSVs, x3 repeats), as 3600 s + 2 x model rounded up
-to 300 s. They are NOT measurements of these jobs.** A job that hits its limit yields no measured
-walltime and leaves the rest of the `afterok` chain pending. The other vendor arms have their own
-estimates; the dry run prints them.
+**These limits are derived from the 2026-12-11 record (`20261211T134151Z-7b9ad9af-large-mkl`, one
+`run0` CSV per row, x3 repeats), as 3600 s + 2 x model rounded up to 300 s. They are NOT
+measurements of these jobs.** A job that hits its limit yields no measured walltime and leaves the
+rest of the `afterok` chain pending. The other vendor arms have their own estimates; the dry run
+prints them.
 
 Every split job records with `--no-publish`: its run covers part of the declaration, and published
 by itself it would take the page path of the run before it. **Nothing in this repository yet joins
@@ -96,9 +100,9 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | 1b | host profile / job fields | requires metadata (`cell`, grid file) and every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
 | 2 | walltime estimate | reads a recorded run matching profile / suite / vendor under `record_dir.history` whose declared grid covers the current production grid, aggregates the `run0-*.csv` rows into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), and checks the partition maximum. Missing/incomplete records or insufficient headroom stop before any `sbatch` | `4` |
 | 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --layout --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder shim checks `--layout` against the suite, requires `--no-publish`, and sets `FBENCH_ORDER` to that single layout | `2` |
-| 4 | smoke accounting verdict | submits the smoke job (or reuses an existing `--smoke-job <id>`), inspects `scontrol show config` for `AccountingStorageType` (note: on any host where `slurm.scontrol_command` is set or bare `sacct` + `scontrol` are both on `PATH`, a failing or incomplete `scontrol show config` fails closed with exit `5` before smoke submission): when accounting storage is disabled (`(null)` / `none` / `accounting_storage/none`), reads `JobState` and `ExitCode` from `scontrol show job -o <id>` (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `5` |
-| 5 | smoke output validation | finds the new `run.yaml` written under the smoke checkout's record directory (or, when reusing an already-completed `--smoke-job <id>`, a `run.yaml` in a directory ending with `-j<id>`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
-| 6 | production submission | one exclusive job per thread count (all selected regimes inside that job); submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
+| 4 | smoke accounting verdict | submits the smoke job (or reuses an existing `--smoke-job <id>`), inspects `scontrol show config` for `AccountingStorageType`: when accounting storage is disabled (`(null)` / `none` / `accounting_storage/none`), reads `JobState` and `ExitCode` from `scontrol show job -o <id>` (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `5` |
+| 5 | smoke output validation | requires exactly one `run.yaml` under the smoke checkout's record directory in a directory ending with `-j<smoke_id>` (new for a freshly submitted job; existing output is allowed for `--smoke-job`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
+| 6 | production submission | one job per size tier and thread count (above); submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
 `COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
@@ -114,9 +118,9 @@ required named field exits `2` before `sbatch`. For evo2 the builder produces:
 ```text
 sbatch --parsable --partition=bench --nodes=1 --ntasks=1 --cpus-per-task=16 --exclusive \
   --chdir=<work_root>/<cell>-<vendor> \
-  --job-name=<prefix>[-smoke]-<cell>-<vendor>[-<T>t] \
+  --job-name=<prefix>[-smoke]-<cell>-<vendor>[-<regime>-<T>t] \
   --time=<HH:MM:SS> [--dependency=afterok:<previous-production-job>] \
-  scripts/evo2/run.sbatch <cell> <vendor> -- <smoke grid filters | --threads <T> --regimes <r1,r2,...> --no-publish>
+  scripts/evo2/run.sbatch <cell> <vendor> -- <smoke grid filters | --threads <T> --regimes <regime> --no-publish>
 ```
 
 The smoke job uses the same base args, script, checkout, cell/vendor positional pair and builder;
@@ -187,7 +191,6 @@ directory (no real Slurm, no allocation, no network):
 | `test_scontrol_show_config_error_fails_closed_before_smoke_sbatch` | failing or incomplete `scontrol show config` -> exit `5` before smoke sbatch |
 | `test_scontrol_accounting_enabled_uses_sacct_not_scontrol_show_job` | `AccountingStorageType = accounting_storage/slurmdbd` -> uses `sacct`, skips `scontrol show job` |
 | `test_reuse_smoke_job_skips_duplicate_sbatch_and_judges_via_scontrol` | `--smoke-job <id>` reuses existing queued smoke without duplicate sbatch, judges via `scontrol`, validates output, submits production chain |
-| `test_reuse_already_completed_smoke_job_finds_tagged_run_yaml` | `--smoke-job <id>` for an already-completed smoke job finds its `-j<id>/run.yaml`, validates it, and submits production chain |
 | `test_unreachable_pin_sha_stops_before_sbatch` | pin SHA not on the default branch -> exit `3`, no sbatch |
 | `test_unreachable_job_checkout_head_stops_before_sbatch` | per-cell checkout HEAD cannot be verified -> exit `3`, no sbatch |
 | `test_ambient_checkout_override_is_refused_before_sbatch` | ambient `EVO2_CHECKOUT` refused before sbatch -> exit `2` |
