@@ -24,9 +24,9 @@ job like job 1015) are never accepted as written by a new job.
 
 Checkouts default to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and must stay
 inside a campaign directory under `$HOME/work/`. The real path of each checkout's `data/results`
-must stay inside that campaign directory too. That one rule (inside the campaign directory, not
-necessarily inside the checkout) applies both before submission and when a job's receipt is
-verified. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be
+and `failed-evidence` must stay inside that campaign directory too. That one rule (inside the
+campaign directory, not necessarily inside the checkout) applies both before submission and when a
+job's receipt is verified. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be
 unset (even an empty value is refused) whatever they point to.
 """
 import argparse
@@ -122,11 +122,9 @@ def resolve_cell_suite(profile, cell):
         core.fail(core.EXIT_USAGE, f"invalid cell {cell!r}; allowed: {allowed_cells}")
     grid_cfg = profile.get("grid") or {}
     suites_cfg = grid_cfg.get("suites") or {}
-    ordered = list(grid_cfg.get("suites_order") or suites_cfg.keys())
     matches = [
-        suite_id for suite_id in ordered
-        if isinstance(suites_cfg.get(suite_id), dict)
-        and suites_cfg[suite_id].get("cell") == cell
+        suite_id for suite_id, meta in suites_cfg.items()
+        if isinstance(meta, dict) and meta.get("cell") == cell
     ]
     if len(matches) != 1:
         core.fail(core.EXIT_USAGE,
@@ -531,6 +529,7 @@ def run(args, profile_path=None):
             checkout=checkout, target_profile=target, suite=suite))
         require_inside(checkout_path / history, work_root, "results directory")
         require_inside(records, work_root, "record directory")
+        require_inside(checkout_path / "failed-evidence", work_root, "evidence directory")
         where = {"repo_root": str(repo_root), "checkout": checkout, "cell": args.cell,
                  "vendor": vendor, "suite": suite}
         vendor_pins = [

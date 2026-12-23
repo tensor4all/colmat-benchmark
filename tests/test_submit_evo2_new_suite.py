@@ -288,12 +288,14 @@ class CellTest(unittest.TestCase):
 
     def test_evo2_profile_declares_ql_polar_suite_and_allowed_cell(self):
         profile = json.loads(PROFILE_PATH.read_text())
-        self.assertIn("colmat-kernels-ql-polar", profile["grid"]["suites_order"])
+        self.assertNotIn("colmat-kernels-ql-polar", profile["grid"]["suites_order"])
         meta = profile["grid"]["suites"].get("colmat-kernels-ql-polar")
         self.assertIsInstance(meta, dict)
         self.assertEqual(meta["cell"], "ql-polar")
         self.assertEqual(meta["file"], "benchmarks/suites/colmat-kernels-ql-polar.yaml")
         self.assertIn("ql-polar", profile["sbatch"]["allowed_cells"])
+        suite, _ = M.resolve_cell_suite(profile, "ql-polar")
+        self.assertEqual(suite, "colmat-kernels-ql-polar")
         for vendor in profile["grid"]["vendors"]:
             grid = M.core.suite_grid(
                 ROOT, {**meta, "suite": "colmat-kernels-ql-polar"},
@@ -583,6 +585,36 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual(len(self.submitted), 5)
         [written] = inside.glob("*/*/smoke/" + self.smoke_csvs[0])
         self.assertTrue(written.is_file())
+
+    def test_failed_evidence_symlink_outside_work_root_is_refused(self):
+        outside = self.tmp / "outside-evidence"
+        outside.mkdir()
+        dangling = self.tmp / "outside-evidence-dangling"
+        link = self.work_root / "ql-polar-mkl" / "failed-evidence"
+        # Passing dry run before the symlink exists gives a valid receipt for real mode too.
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        for target in (outside, dangling):
+            link.symlink_to(target)
+            try:
+                for extra in (("--dry-run",), ()):
+                    with self.subTest(target=target.name, extra=extra):
+                        self.submitted.clear()
+                        self.assertEqual(self.submit(*extra), M.core.EXIT_USAGE)
+                        self.assertIn("evidence directory", self.stderr)
+                        self.assertIn("outside work-root", self.stderr)
+                        self.assertEqual(self.commands, [])
+                        self.assertEqual(self.submitted, [])
+            finally:
+                link.unlink()
+
+    def test_failed_evidence_symlink_inside_work_root_is_accepted(self):
+        inside = self.work_root / "shared-evidence"
+        inside.mkdir()
+        link = self.work_root / "ql-polar-mkl" / "failed-evidence"
+        link.symlink_to(inside)
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(self.submit(), 0, self.stderr)
+        self.assertEqual(len(self.submitted), 5)
 
     def test_output_override_that_could_leave_the_campaign_is_refused(self):
         outside = self.tmp / "projects" / "workers" / "x"

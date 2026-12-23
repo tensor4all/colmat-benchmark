@@ -1,6 +1,8 @@
 # evo2 preflight and submission gate
 
-`scripts/submit/submit-evo2` is the only entry point that submits evo2 measurements. It passes
+`scripts/submit/submit-evo2` and `scripts/submit/submit-evo2-new-suite` are the two entry points
+that submit evo2 measurements (`submit-evo2` for suites with prior records and `sacct` accounting;
+`submit-evo2-new-suite` for a new suite with no recorded run yet, see below). `submit-evo2` passes
 the evo2 host profile (`scripts/submit/hosts/evo2.json`) to the shared core
 `scripts/submit/preflight_core.py`; no benchmark code lives in the core or calls Slurm itself.
 The same core takes an ohtaka host profile with a different grid, library pin list, sbatch argv,
@@ -63,8 +65,9 @@ scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl 
   a timed-out job). If Slurm already purged the finished job past `MinJobAge`, the matching
   receipt is still required: a valid `run.yaml` alone is insufficient.
 - `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be unset (even an explicitly empty value is
-  refused with exit `2` before any `sbatch`) for this entry point, so results and evidence are not
-  mirrored outside the campaign directory.
+  refused with exit `2` before any `sbatch`) for this entry point, and each checkout's resolved
+  `data/results` and default `failed-evidence` paths must stay inside the campaign work-root, so
+  results and evidence are not mirrored or written outside the campaign directory.
 
 Per-thread production plan for `colmat-kernels-ql-polar` (`cell=ql-polar`, profile
 `evo2-zen5-16c-smt-off`, `--aa 3`, per-job `--time <= 12:00:00`, pinned baseline
