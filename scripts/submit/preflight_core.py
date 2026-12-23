@@ -24,6 +24,7 @@ import math
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -630,6 +631,87 @@ def submit_sbatch(profile: dict, named: dict,
     return job_id
 
 
+DISABLED_ACCOUNTING_STORAGE_TYPES = {"(null)", "none", "accounting_storage/none"}
+
+
+def _scontrol_command(profile: dict) -> list[str] | None:
+    slurm = profile.get("slurm") or {}
+    configured = slurm.get("scontrol_command")
+    if configured:
+        return command_list(configured)
+    accounting = command_list(slurm.get("accounting_command", "sacct"))
+    if accounting == ["sacct"] and shutil.which("scontrol"):
+        return ["scontrol"]
+    return None
+
+
+def accounting_storage_disabled(profile: dict) -> tuple[bool, list[str] | None]:
+    """Inspect `scontrol show config` for disabled accounting storage.
+
+    Returns (True, scontrol_cmd) when AccountingStorageType is disabled (e.g.
+    `(null)` or `accounting_storage/none`), (False, None) when accounting
+    storage is enabled or scontrol probing does not apply. Fails closed
+    (EXIT_SMOKE) if scontrol fails or omits AccountingStorageType.
+    """
+    scontrol_cmd = _scontrol_command(profile)
+    if not scontrol_cmd:
+        return False, None
+    argv = [*scontrol_cmd, "show", "config"]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SMOKE, f"cannot run scontrol show config ({' '.join(argv)}): {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        fail(EXIT_SMOKE, f"scontrol show config failed (rc={result.returncode}): {detail}")
+    match = re.search(r"^\s*AccountingStorageType\s*=\s*(\S+)\s*$",
+                      result.stdout, re.MULTILINE)
+    if not match:
+        fail(EXIT_SMOKE, "scontrol show config output did not declare AccountingStorageType")
+    if match.group(1).strip().lower() in DISABLED_ACCOUNTING_STORAGE_TYPES:
+        return True, scontrol_cmd
+    return False, None
+
+
+def _parse_scontrol_job_line(stdout: str, job_id: str) -> tuple[str, str]:
+    matched_line = None
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        id_match = re.search(r"(?:^|\s)JobId=(\S+)", line)
+        if id_match and id_match.group(1) == job_id:
+            matched_line = line
+            break
+    if matched_line is None:
+        fail(EXIT_SMOKE, f"scontrol show job -o returned no parseable row for job {job_id}")
+    state_match = re.search(r"(?:^|\s)JobState=(\S+)", matched_line)
+    exit_match = re.search(r"(?:^|\s)ExitCode=(\S+)", matched_line)
+    if not state_match or not state_match.group(1):
+        fail(EXIT_SMOKE, f"scontrol show job -o output for job {job_id} is missing JobState")
+    if not exit_match or not re.fullmatch(r"\d+:\d+", exit_match.group(1)):
+        bad = exit_match.group(1) if exit_match else None
+        fail(EXIT_SMOKE, f"scontrol show job -o output for job {job_id} has invalid or "
+                         f"missing ExitCode {bad!r}")
+    return state_match.group(1).upper(), exit_match.group(1)
+
+
+def scontrol_status(profile: dict, scontrol_cmd: list[str], job_id: str) -> tuple[str, str]:
+    slurm = profile.get("slurm") or {}
+    args = slurm.get("scontrol_job_args") or ["show", "job", "-o", "{job_id}"]
+    placeholders = {"job_id": job_id}
+    argv = [*scontrol_cmd, *command_list(args, placeholders)]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SMOKE, f"cannot run scontrol show job for job {job_id}: {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        fail(EXIT_SMOKE, f"scontrol show job failed for job {job_id} (rc={result.returncode}): "
+                         f"{detail}")
+    return _parse_scontrol_job_line(result.stdout, job_id)
+
+
 def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | None]:
     slurm = profile.get("slurm") or {}
     command = slurm.get("accounting_command", "sacct")
@@ -653,16 +735,24 @@ def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | Non
     return None, None
 
 
-def judge_smoke(profile: dict, job_id: str) -> None:
+def judge_smoke(profile: dict, job_id: str,
+                backend: tuple[bool, list[str] | None] | None = None) -> None:
     slurm = profile.get("slurm") or {}
     interval = float(slurm.get("poll_interval_sec", 30))
     timeout = float(slurm.get("smoke_timeout_sec", 86400))
+    use_scontrol, scontrol_cmd = (
+        accounting_storage_disabled(profile) if backend is None else backend
+    )
     started = time.monotonic()
     waiting = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED",
                "REQUEUED", "RESIZING", "REQUEUE_HOLD", "POWER_UP_NODE"}
     while True:
-        state, exitcode = accounting_status(profile, job_id)
-        if state in waiting or (state is None and exitcode is None):
+        if use_scontrol:
+            assert scontrol_cmd is not None
+            state, exitcode = scontrol_status(profile, scontrol_cmd, job_id)
+        else:
+            state, exitcode = accounting_status(profile, job_id)
+        if state in waiting or (not use_scontrol and state is None and exitcode is None):
             if time.monotonic() - started >= timeout:
                 fail(EXIT_SMOKE, f"smoke job {job_id} did not finish within {int(timeout)}s "
                                  f"(last state {state or 'no accounting row'})")
@@ -670,8 +760,7 @@ def judge_smoke(profile: dict, job_id: str) -> None:
                 time.sleep(interval)
             continue
         if state == "COMPLETED":
-            parts = [p.strip() for p in (exitcode or "").split(":")]
-            if exitcode and all(p in ("0", "") for p in parts):
+            if exitcode and re.fullmatch(r"0(?::0)?", exitcode.strip()):
                 return
             fail(EXIT_SMOKE, f"smoke job {job_id} COMPLETED with non-zero exit code {exitcode!r}")
         fail(EXIT_SMOKE, f"smoke job {job_id} ended in state {state!r} (exit {exitcode!r})")
@@ -836,7 +925,11 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="check pins, placement and walltime; never submit even the smoke")
     parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True,
                         help="write on successful dry run; require a match before submission")
+    parser.add_argument("--smoke-job", default=None,
+                        help="reuse an already-queued smoke job id instead of submitting a duplicate")
     args = parser.parse_args(argv)
+    if args.smoke_job is not None and not re.fullmatch(r"[0-9A-Za-z_.-]+", args.smoke_job):
+        fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
     suites = normalize_selection(args.suite, allowed_suites, "suite")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
 
@@ -1056,16 +1149,23 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
 
     for job, fingerprint in zip(jobs, fingerprints):
         require_dry_run(job, fingerprint)
+    smoke_backend = accounting_storage_disabled(profile)
     before = list_run_yamls(smoke_record_dir)
 
-    smoke_id = submit_sbatch(profile, smoke_named, passthrough,
-                             env_overrides=smoke_env or None)
-    print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
-          f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
-          file=sys.stderr)
+    if args.smoke_job:
+        smoke_id = args.smoke_job
+        print(f"reusing smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
+              f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
+              file=sys.stderr, flush=True)
+    else:
+        smoke_id = submit_sbatch(profile, smoke_named, passthrough,
+                                 env_overrides=smoke_env or None)
+        print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
+              f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
+              file=sys.stderr, flush=True)
 
     # 4. Smoke verdict: job COMPLETED (exit 0), THEN the same production validator accepts its output.
-    judge_smoke(profile, smoke_id)
+    judge_smoke(profile, smoke_id, backend=smoke_backend)
     after = list_run_yamls(smoke_record_dir)
     new_runs = sorted((pathlib.Path(p) for p in (after - before)),
                       key=lambda p: (p.stat().st_mtime, str(p)))
@@ -1078,7 +1178,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_VALIDATOR, f"smoke job {smoke_id} output {smoke_run} failed the validator: "
                              f"{errors[0]}")
 
-    # 5. The completed smoke is gated by sacct + validation, not afterok:
+    # 5. The completed smoke is gated by job verdict (sacct or scontrol) + validation, not afterok:
     # this cluster refuses dependencies on already-completed jobs. Set time and
     # dependency at submission; one scontrol update with TimeLimit and Dependency is rejected.
     previous_id = None
@@ -1094,7 +1194,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
               f"threads={job['threads']} regime={job['regime']} job={job_id} "
               f"dependency={dependency} walltime={job['walltime']}",
-              file=sys.stderr)
+              file=sys.stderr, flush=True)
 
     # 6. Success-only, parseable stdout lines.
     print(f"smoke_job_id={smoke_id}")
