@@ -86,8 +86,10 @@ class RunDirectoryTest(unittest.TestCase):
             kernel.append(ns["potrf_leaf"])
             fixed.append(ns["driver_plan"] + f2[("potrf_leaf", 8, "plan")] + f2[("gemm", 1, "check")])
         table = predict.table(RUN)
-        row = next(x for x in table.splitlines() if x.startswith("| llt | 16 |"))
-        cols = [c.strip() for c in row.strip("|").split("|")]
+        revs = predict.load(RUN)[3]
+        row = next(x for x in table.splitlines() if x.startswith(f"| `{revs['colmat-next']}` | llt | 16 |"))
+        cols = [c.strip() for c in row.strip("|").split("|")][1:]
+        self.assertEqual(cols[9], f"`{revs['colmat-rs']}`")
         self.assertEqual(cols[3], f"{sum(kernel) / 2:.0f}")
         self.assertEqual(cols[4], f"{sum(fixed) / 2:.0f}")
         self.assertEqual(cols[5], f"{(sum(kernel) + sum(fixed)) / 2:.0f}")
@@ -99,7 +101,13 @@ class RunDirectoryTest(unittest.TestCase):
         self.assertIn(predict.table(RUN), out)
 
     def test_the_published_reference_run_is_recomputed_from_the_tree(self):
-        self.assertEqual(summarize(PUBLISHED), (PUBLISHED / "summary.md").read_text())
+        out = summarize(PUBLISHED)
+        self.assertEqual(out, (PUBLISHED / "summary.md").read_text())
+        self.assertIn("**参考値**", out)
+        rows = [line for line in out.splitlines() if line.startswith("| ") and not line.startswith("| revision |")]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertRegex(row, r"^\| `[0-9a-f]{40}` \|")
 
 
 if __name__ == "__main__":

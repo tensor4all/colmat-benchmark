@@ -79,7 +79,8 @@ of `colmat-next/Cargo.toml` (`next-probes/` must be pinned to the same one):
 `predict.py` tables to `summary.md` when the run directory has `components/`.
 
 `predicted = Σ kernel + Σ (F2 plan) + one stack check + driver plan`, `residual = measured −
-predicted`. A cell is flagged when two `[min, max]` ranges do not overlap: that of the measured
+predicted`. The displayed residual is the median of paired per-set differences, not the difference
+of the displayed medians. A cell is flagged when two `[min, max]` ranges do not overlap: that of the measured
 per-set medians (one value per set, not the individual repeats) and that of the per-set predictions.
 This is the noise rule of `benchmarks/probes/V-driver-validation.yaml` (`set_statistic: median`).
 With 3 sets each range spans 3 values, so a flag is weaker evidence than separated repeats: the
@@ -107,8 +108,8 @@ What the terms do and do not mean:
   below, on a square shape.
 - Kernels are timed alone and repeatedly, on hashed operands and, for `swap_rows`, hashed pivot
   offsets: the cache state and the pivots are not the driver's. That error stays in the residual,
-  together with the driver's own work between calls. A negative residual means the isolated times
-  exceed what the calls cost inside the driver.
+  together with the driver's own work between calls. A negative residual means the provisional
+  model overpredicts; neither sign isolates driver overhead or explains the colmat-next / colmat-rs gap.
 - Operands a call overwrites are restored before each repetition, and the time of the restore
   alone is subtracted.
 
@@ -121,15 +122,15 @@ A run directory holds:
 - `summary.md`: per cell, the median, the IQR, the minimum, the median of each rep, and the
   colmat-next / colmat-rs ratio of the medians.
 
-**Published runs.** A published run keeps its `summary.md` and its `manifest.json`, as `run.sh`
-wrote them, under `driver-bench/results/<host>/<UTC time>-<colmat-next rev8>/`. `<host>` is a short
+**Published runs.** A published run keeps its `summary.md` and its original `manifest.json` under `driver-bench/results/<host>/<UTC time>-<colmat-next rev8>/`. `<host>` is a short
 machine label, not a profile of `benchmarks/profiles.yaml`. These runs sit outside the suites:
 `data/results/`, `result/`, `validate_run` and `gen_index` do not see them. `samples.jsonl` of a
 full run (about 64 MB for all cells) is not committed, so its table cannot be recomputed from the
 tree; to check one, rerun at the revisions its summary names.
 
 A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n samples.jsonl`) and
-`components/`, so that `predict.py` and `summarize.py` recompute its tables, and a `NOTE.md` that
+`components/`, so that `predict.py` and `summarize.py` can regenerate the tables without changing
+any measurements, and a `NOTE.md` that
 starts with the full harness commit, the host, the governor and the load. A reference-only run has a
 `manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
 run.
