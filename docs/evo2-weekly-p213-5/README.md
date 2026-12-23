@@ -6,7 +6,7 @@ Production now submits one exclusive Slurm job per (suite, vendor, regime, threa
 
 The archived Slurm log `~/work/archive/colmat-evo2-weekly-20261221/logs/colmat-p177.2-large-aocl-1015.out` confirms job `1015` timed out on `EVO-X2`. `build-info.json` identifies the library revision below and upstream `0539947ffb757a739d7e703a7d2fa0c792a909c1`. The harness revision and `nproc` are unverified (binary info reports 16 logical CPUs, not a recorded `nproc`).
 
-Paths below are relative to `~/work/archive/colmat-evo2-weekly-20261221/checkouts/large-aocl/data/results/evo2-zen5-16c-smt-off/colmat-kernels-large/20261221T171641Z-evo2-large-aocl-j1015/`. SHA-256 is over the archived timing CSV bytes. MHz is the min–max of samples in the adjacent `<CSV stem>.freq.csv`, converted from kHz. Model time extrapolates each surviving `run0` CSV to three repeats; it is not elapsed walltime.
+Paths below are relative to `~/work/archive/colmat-evo2-weekly-20261221/checkouts/large-aocl/data/results/evo2-zen5-16c-smt-off/colmat-kernels-large/20261221T171641Z-evo2-large-aocl-j1015/`. From that directory, run `sha256sum run0-{gemm-large,linalg-large}-{4,8,16}t.csv` to check the timing CSV identities. Measured MHz is the min–max of the `freq_khz` column in each adjacent `<CSV stem>.freq.csv`, divided by 1000; it is not a host snapshot. Model time extrapolates each surviving `run0` CSV to three repeats; it is not elapsed walltime.
 
 | Library revision | Host | Measured MHz | nproc | Slurm job | CSV path | SHA-256 | OK rows | Modeled timing | Job limit estimate |
 | --- | --- | --- | --- | --- | --- | --- | ---: | --- | --- |
@@ -19,7 +19,7 @@ Paths below are relative to `~/work/archive/colmat-evo2-weekly-20261221/checkout
 
 ## December 11 baseline: modeled limits, not new measurements
 
-Source: committed [`run.yaml`](../../data/results/evo2-zen5-16c-smt-off/colmat-kernels-large/20261211T163659Z-7b9ad9af-large-aocl/run.yaml) and adjacent timing CSVs. Harness `2e6214eff63b5ba75c714730776dc35ae82a0b99`, upstream `0539947ffb757a739d7e703a7d2fa0c792a909c1`, vendor AOCL. The manifest reports host and `nproc`, but no measured MHz or Slurm job ID was verified. These estimates do not use job `1015`.
+Source: committed [`run.yaml`](../../data/results/evo2-zen5-16c-smt-off/colmat-kernels-large/20261211T163659Z-7b9ad9af-large-aocl/run.yaml) and adjacent timing CSVs. Harness `2e6214eff63b5ba75c714730776dc35ae82a0b99`, upstream `0539947ffb757a739d7e703a7d2fa0c792a909c1`, vendor AOCL. The manifest records `host.hostname` and documents `nproc=16` in the host notes, but no measured MHz or Slurm job ID was verified for this baseline. These estimates do not use job `1015`.
 
 For each planned job, the model uses the `run0` OK rows: three repeats of `250 ms + 5 × total_ms` per row. The limit is `3600 s + 2 × modeled timing`, rounded up to 300 s. Nine planned jobs would produce 27 timing CSVs; the job IDs do not exist for this plan yet.
 
