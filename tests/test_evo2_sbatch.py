@@ -1223,9 +1223,9 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             "exit 0\n"
         )
         (local_bin / "git").chmod(0o755)
-        (local_bin / "python3").symlink_to(sys.executable)
-        env["VIRTUAL_ENV"] = sys.prefix
-        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p.endswith("site-packages"))
+        # A wrapper, not a symlink, so this interpreter keeps its venv and installed packages.
+        (local_bin / "python3").write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
+        (local_bin / "python3").chmod(0o755)
         cmd = ["bash", str(P123_3_CELL), "512", "32", "1"]
 
         res = subprocess.run(cmd, cwd=checkout, env=env, text=True, capture_output=True)
