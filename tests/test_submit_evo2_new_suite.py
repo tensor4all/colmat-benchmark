@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import site
 import subprocess
 import sys
 import tempfile
@@ -716,6 +717,8 @@ class RecordingPathTest(unittest.TestCase):
                            EVO2_HOST_ROOT={str(host)!r}, EVO2_WORK_ROOT={str(self.work_root)!r},
                            EVO2_DISABLE_SQUEUE="1", PINNED_IDLE_SECONDS="0", PINNED_WAIT="0",
                            EVO2_PYTHON=sys.executable,
+                           # The test overrides HOME; keep user-installed dependencies visible.
+                           PYTHONUSERBASE={site.getuserbase()!r},
                            TEST_STATE_DIR=str(state), SLURM_JOB_ID=job_id,
                            SLURM_JOB_PARTITION="bench")
                 res = subprocess.run(["bash", args[script], *args[script + 1:]],
