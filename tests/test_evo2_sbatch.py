@@ -4,16 +4,21 @@ Everything runs against a synthetic filesystem root (EVO2_HOST_ROOT), fake Slurm
 variables, and stub build/recorder/idle-gate scripts inside a temporary directory. No live host
 sysfs, Slurm daemon, SSH connection, or network is touched.
 """
+import contextlib
 import csv
+import importlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import site
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 EVO2_DIR = ROOT / "scripts" / "evo2"
@@ -23,6 +28,7 @@ PROBE_SBATCH = EVO2_DIR / "probe.sbatch"
 P100_SBATCH = EVO2_DIR / "p100.sbatch"
 SVD_THIN_271_SBATCH = EVO2_DIR / "svd_thin_271.sbatch"
 COMMON_SH = EVO2_DIR / "common.sh"
+P123_3_CELL = ROOT / "benchmarks" / "probes" / "p123-3-packed-syrk" / "cell.sbatch"
 P269_T1_SBATCH = EVO2_DIR / "p269" / "t1.sbatch"
 
 EVO2_CPUINFO = (
@@ -1196,6 +1202,46 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertIn("declares placement: allocated", bad.stderr)
         self.assertFalse((state / "svd_env.json").exists())
 
+    def test_p123_3_cell_resolves_placement_from_profile_and_refuses_contradiction(self):
+        # Step p62.5: the p123-3 cell must not export its own placement.
+        root, state, checkout, env = self._make_wrapper_env(placement="allocated")
+        (checkout / "scripts" / "p100").mkdir(parents=True, exist_ok=True)
+        (checkout / "scripts" / "p100" / "measure.py").write_text(
+            "import json, os, pathlib, sys\n"
+            "state = pathlib.Path(os.environ['TEST_STATE_DIR'])\n"
+            "(state / 'cell_env.json').write_text(json.dumps("
+            "{'PINNED_PLACEMENT': os.environ.get('PINNED_PLACEMENT'), 'argv': sys.argv[1:]}))\n"
+        )
+        home = Path(env["HOME"])
+        (home / "work" / "colmat-p123-3-2026-12-18" / "colmat-rs").mkdir(parents=True)
+        # The cell prepends $HOME/.local/bin to PATH: put the pinned-revision `git` stub there.
+        local_bin = home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        (local_bin / "git").write_text(
+            "#!/usr/bin/env bash\n"
+            '[[ " $* " == *" rev-parse "* ]] && echo 3fff0bda064557466ca8e38bf901a6806bb5a54a\n'
+            "exit 0\n"
+        )
+        (local_bin / "git").chmod(0o755)
+        (local_bin / "python3").symlink_to(sys.executable)
+        env["VIRTUAL_ENV"] = sys.prefix
+        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p.endswith("site-packages"))
+        cmd = ["bash", str(P123_3_CELL), "512", "32", "1"]
+
+        res = subprocess.run(cmd, cwd=checkout, env=env, text=True, capture_output=True)
+        log = home / "work" / "colmat-p123-3-2026-12-18" / "out" / "4242" / "job.log"
+        self.assertEqual(res.returncode, 0, log.read_text())
+        got = json.loads((state / "cell_env.json").read_text())
+        self.assertEqual(got["PINNED_PLACEMENT"], "allocated")
+        self.assertIn("--profile", got["argv"])
+
+        (state / "cell_env.json").unlink()
+        bad = subprocess.run(cmd, cwd=checkout, env={**env, "PINNED_PLACEMENT": "declared"},
+                             text=True, capture_output=True)
+        self.assertEqual(bad.returncode, 2, log.read_text())
+        self.assertIn("PINNED_PLACEMENT=declared is refused", log.read_text())
+        self.assertFalse((state / "cell_env.json").exists())
+
     def test_bench_cli_time_validation(self):
         for bad_time in ("not-a-duration", "UNLIMITED", "0"):
             with self.subTest(bad_time=bad_time):
@@ -1565,6 +1611,98 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 )
                 self.assertFalse((state / "build.json").exists())
                 self.assertFalse((state / "record.json").exists())
+
+def _import_runner(name: str):
+    """Import a Python runner; p100/measure.py reads the Linux-only CPU affinity at import."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        if hasattr(os, "sched_getaffinity"):
+            return importlib.import_module(name)
+        with mock.patch.object(os, "sched_getaffinity", lambda _pid: {0}, create=True):
+            return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+
+
+class _FakeSampler:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def stats(self):
+        return {"wall_s": 0.0}
+
+
+class RunnerPlacementTest(unittest.TestCase):
+    """Step p62.5: the Python runners hand pinned.sh the profile's placement, never a literal of their own."""
+
+    def _run_runner(self, name: str, placement: str, ambient: str | None = None):
+        runner = _import_runner(name)
+        measure = _import_runner("p100.measure")
+        tmp = tempfile.TemporaryDirectory(prefix="runner-placement-test-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        checkout = make_fake_checkout(root / "checkout", root, placement=placement)
+        seen = root / "placement"
+        (checkout / "benchmarks" / "scripts" / "pinned.sh").write_text(
+            f'printf %s "$PINNED_PLACEMENT" > "{seen}"\n'
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PINNED_")}
+        if ambient:
+            env["PINNED_PLACEMENT"] = ambient
+        kwargs = {"harness": checkout, "profile": "evo2-zen5-16c-smt-off"}
+        args = ["true", "0"]
+        if name == "p100.measure":
+            call = runner.run_guarded
+        else:
+            call = runner.run_guarded_20ms
+            args.append("8-15")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(measure, "FreqSampler", _FakeSampler), \
+                mock.patch.object(measure, "set_affinity"), \
+                mock.patch.object(measure, "nproc_now", return_value=1), \
+                contextlib.redirect_stderr(err):
+            rc, meta = call(*args, root / "cell.log", **kwargs)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("placement", meta)  # recorded row fields are unchanged
+        return seen.read_text()
+
+    RUNNERS = ("p100.measure", "svd_thin_271", "qr_rebaseline_82")
+
+    def test_runners_pass_the_profile_placement_to_pinned_sh(self):
+        for name in self.RUNNERS:
+            for placement in ("allocated", "declared"):
+                with self.subTest(runner=name, placement=placement):
+                    self.assertEqual(self._run_runner(name, placement), placement)
+
+    def test_runners_refuse_a_contradicting_ambient_placement(self):
+        for name in self.RUNNERS:
+            with self.subTest(runner=name):
+                with self.assertRaises(SystemExit) as raised:
+                    self._run_runner(name, "allocated", ambient="declared")
+                self.assertIn("PINNED_PLACEMENT=declared is refused", str(raised.exception))
+
+    def test_no_runner_or_job_script_sets_a_literal_declared_placement(self):
+        literal = re.compile(
+            r"""PINNED_PLACEMENT["']?\]?\s*=\s*["']?declared\b"""
+            r"""|PINNED_PLACEMENT["']\].*\bor\s+["']declared["']"""
+        )
+        files = [f for d in ("scripts", "benchmarks") for ext in ("py", "sh", "sbatch")
+                 for f in (ROOT / d).rglob(f"*.{ext}") if not f.name.startswith("test_")]
+        self.assertIn(P123_3_CELL, files)
+        hits = [
+            f"{f.relative_to(ROOT)}:{n}: {line.strip()}"
+            for f in files
+            for n, line in enumerate(f.read_text().splitlines(), 1)
+            if literal.search(line) and not line.lstrip().startswith("#") and "evo2_die" not in line
+        ]
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":
