@@ -1419,6 +1419,12 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             if args[:2] == ["show", "config"]:
                 sys.stdout.write(cfg["config_stdout"])
                 sys.exit(int(cfg["config_rc"]))
+            if args[:2] == ["show", "partition"] and len(args) == 3:
+                part_out = cfg.get("partition_stdout")
+                if part_out is None:
+                    part_out = f"PartitionName={{args[2]}} MaxTime=12:00:00 State=UP\\n"
+                sys.stdout.write(part_out)
+                sys.exit(int(cfg.get("partition_rc", 0)))
             if args[:3] == ["show", "job", "-o"] and len(args) == 4:
                 job_id = args[3]
                 poll_file = state / "scontrol_job_polls"
@@ -1494,7 +1500,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
         scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
         self.assertEqual(["show", "config"], scontrol_calls[0])
-        self.assertEqual([["show", "job", "-o", "500"]] * 3, scontrol_calls[1:])
+        self.assertEqual(["show", "partition", "bench"], scontrol_calls[1])
+        self.assertEqual([["show", "job", "-o", "500"]] * 3, scontrol_calls[2:])
         self.assertEqual(3, len(fixture.sbatch_calls()))
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertTrue(done.stdout.startswith("smoke_job_id=500\n"))
@@ -1575,7 +1582,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
         scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
-        self.assertEqual([["show", "config"]], scontrol_calls)
+        self.assertEqual([["show", "config"], ["show", "partition", "bench"]], scontrol_calls)
         self.assertEqual(1, len(self._jsonl(fixture.state / "sacct_calls.jsonl")))
         self.assertEqual(3, len(fixture.sbatch_calls()))
 

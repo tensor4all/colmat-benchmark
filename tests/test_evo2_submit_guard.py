@@ -366,6 +366,153 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         with self.assertRaises(guard.GuardError):
             guard.parse_scontrol_partition_timelimit(one_line, "bench")
 
+    def test_preflight_core_partition_limit_check_refuses_over_limit_before_sbatch(self) -> None:
+        import preflight_core as core
+
+        profile = {
+            "sbatch": {
+                "base_args": ["--parsable", "--partition=perf", "--exclusive"],
+            },
+            "slurm": {
+                "scontrol_command": [str(self.fake_scontrol)],
+            },
+        }
+        # Live scontrol fixture check: 01:00:00 > perf MaxTime 00:30:00 -> EXIT_WALLTIME.
+        with self.assertRaises(core.PreflightError) as cm:
+            core.check_jobs_against_partition_limit(
+                profile, ["00:30:00", "01:00:00"], query_live=True
+            )
+        self.assertEqual(cm.exception.code, core.EXIT_WALLTIME)
+        self.assertIn("01:00:00", cm.exception.message)
+        self.assertIn("00:30:00", cm.exception.message)
+        self.assertIn("perf", cm.exception.message)
+
+        # Offline override works with no scontrol at all.
+        offline_profile = {
+            "sbatch": {"base_args": ["--parsable", "--partition=perf", "--exclusive"]},
+            "slurm": {"scontrol_command": ["/nonexistent/scontrol"]},
+        }
+        with self.assertRaises(core.PreflightError) as cm2:
+            core.check_jobs_against_partition_limit(
+                offline_profile, ["01:00:00"], partition_time_limit="00:30:00", query_live=False
+            )
+        self.assertEqual(cm2.exception.code, core.EXIT_WALLTIME)
+        self.assertIn("01:00:00", cm2.exception.message)
+        self.assertIn("00:30:00", cm2.exception.message)
+
+        # Within limit passes cleanly.
+        core.check_jobs_against_partition_limit(
+            offline_profile, ["00:30:00"], partition_time_limit="00:30:00", query_live=False
+        )
+
+    def _find_bash4(self) -> str:
+        candidates = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash"]
+        for cand in candidates:
+            if not pathlib.Path(cand).is_file():
+                continue
+            ver = subprocess.run(
+                [cand, "-c", "echo ${BASH_VERSINFO[0]}"],
+                text=True, capture_output=True, check=False,
+            )
+            if ver.returncode == 0 and ver.stdout.strip().isdigit() and int(ver.stdout.strip()) >= 4:
+                return cand
+        self.skipTest("Bash 4+ required for per-cell submit_*.sh integration test")
+
+    def test_submit_gemm_nano_gate_438_enforces_partition_limit_and_one_cell_first(self) -> None:
+        bash_bin = self._find_bash4()
+        harness = self.tmp / "harness"
+        (harness / "scripts" / "evo2").mkdir(parents=True)
+        (harness / "scripts" / "submit").mkdir(parents=True)
+        (harness / "scripts" / "submit" / "evo2_submit_guard.py").symlink_to(GUARD)
+        (harness / "scripts" / "evo2" / "gemm_nano_gate_438.sbatch").symlink_to(
+            ROOT / "scripts" / "evo2" / "gemm_nano_gate_438.sbatch"
+        )
+        # Tiny hermetic plan generator emitting 3 cells so this test stays Linux/macOS portable.
+        (harness / "scripts" / "gemm_nano_gate_438.py").write_text(
+            "#!/usr/bin/env python3\n"
+            "print('cell_id\\tdesc')\n"
+            "print('cell-1\\tfirst')\n"
+            "print('cell-2\\tsecond')\n"
+            "print('cell-3\\tthird')\n",
+            encoding="utf-8",
+        )
+        work_dir = self.tmp / "campaign-work"
+        submit_sh = ROOT / "scripts" / "evo2" / "submit_gemm_nano_gate_438.sh"
+
+        def run_submit(*extra: str):
+            env = dict(os.environ)
+            env["PATH"] = f"{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["SBATCH_BIN"] = str(self.fake_sbatch)
+            env["SCONTROL_BIN"] = str(self.fake_scontrol)
+            env["NANO438_SKIP_TOOLKIT_CHECK"] = "1"
+            return subprocess.run(
+                [
+                    bash_bin,
+                    str(submit_sh),
+                    "--harness-dir", str(harness),
+                    "--work-dir", str(work_dir),
+                    "--python", sys.executable,
+                    *extra,
+                ],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        # (i) --time above perf TimeLimit (00:30:00 from fake scontrol) -> refused before ANY sbatch.
+        over = run_submit("--submit", "--time", "1:00:00")
+        self.assertNotEqual(over.returncode, 0)
+        self.assertIn("1:00:00", over.stderr)
+        self.assertIn("00:30:00", over.stderr)
+        self.assertEqual(self._sbatch_calls(), [])
+
+        # (ii) --submit --all (>1 cell) without --after-row / --allow-batch -> refused before ANY sbatch.
+        batch_refused = run_submit("--submit", "--all")
+        self.assertNotEqual(batch_refused.returncode, 0)
+        self.assertIn("--after-row", batch_refused.stderr)
+        self.assertEqual(self._sbatch_calls(), [])
+
+        # Default --submit submits build-verify + ONLY 1 cell (cell-1).
+        first = run_submit("--submit")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        live_calls_1 = [c for c in self._sbatch_calls() if "--test-only" not in c]
+        self.assertEqual(len(live_calls_1), 2)  # build-verify + cell-1
+        self.assertIn("cell-1", live_calls_1[1])
+        self.assertNotIn("cell-2", "\n".join(live_calls_1))
+        calls_after_first = len(self._sbatch_calls())
+
+        # Second submission while first row is missing -> refused before ANY sbatch.
+        second_no_row = run_submit("--submit")
+        self.assertNotEqual(second_no_row.returncode, 0)
+        self.assertIn("--after-row", second_no_row.stderr)
+        self.assertEqual(len(self._sbatch_calls()), calls_after_first)
+
+        # Second submission with invalid first row -> refused before ANY sbatch.
+        bad_row = self.tmp / "cell-1-bad.tsv"
+        bad_row.write_text("cell_id\tstatus\ttime_ms\ncell-1\tfailed\t1.0\n", encoding="utf-8")
+        second_bad = run_submit("--submit", "--after-row", str(bad_row))
+        self.assertNotEqual(second_bad.returncode, 0)
+        self.assertIn("invalid status", second_bad.stderr)
+        self.assertEqual(len(self._sbatch_calls()), calls_after_first)
+
+        # Second submission with valid first row -> succeeds, reuses build-verify, submits ONLY cell-2.
+        good_row = _write_valid_tsv(self.tmp / "cell-1-ok.tsv")
+        second_ok = run_submit("--submit", "--after-row", str(good_row))
+        self.assertEqual(second_ok.returncode, 0, second_ok.stdout + second_ok.stderr)
+        live_calls_2 = [c for c in self._sbatch_calls() if "--test-only" not in c]
+        self.assertEqual(len(live_calls_2), 3)  # build-verify + cell-1 + cell-2
+        self.assertIn("cell-2", live_calls_2[2])
+
+        # --allow-batch prints the bypassed rule and submits remaining cell(s) (cell-3).
+        bypass = run_submit("--submit", "--allow-batch")
+        self.assertEqual(bypass.returncode, 0, bypass.stdout + bypass.stderr)
+        self.assertIn("--allow-batch", bypass.stderr)
+        self.assertIn("one-cell-first", bypass.stderr)
+        live_calls_3 = [c for c in self._sbatch_calls() if "--test-only" not in c]
+        self.assertEqual(len(live_calls_3), 4)  # build-verify + cell-1 + cell-2 + cell-3
+        self.assertIn("cell-3", live_calls_3[3])
+
 
 if __name__ == "__main__":
     unittest.main()

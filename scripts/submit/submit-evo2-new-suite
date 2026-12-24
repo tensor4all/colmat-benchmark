@@ -520,6 +520,11 @@ def run(args, profile_path=None):
         if name in os.environ:
             core.fail(core.EXIT_USAGE, f"refusing ambient {name}={os.environ[name]!r}")
     _, max_walltime_sec = validate_walltime(profile, args.walltime)
+    if args.partition_time_limit:
+        core.check_jobs_against_partition_limit(
+            profile, [SMOKE_WALLTIME, args.walltime],
+            partition_time_limit=args.partition_time_limit, query_live=False,
+        )
     vendors = core.normalize_selection(args.vendor, profile["grid"]["vendors"], "vendor")
     work_root = resolve_work_root(profile, args.work_root)
     grid_plans = {
@@ -641,6 +646,11 @@ def run(args, profile_path=None):
     if not args.dry_run_receipt.is_file() or args.dry_run_receipt.read_text() != fingerprint:
         core.fail(core.EXIT_USAGE, f"no matching passing dry-run receipt at "
                                    f"{args.dry_run_receipt}; run with --dry-run first")
+    if not args.partition_time_limit:
+        core.check_jobs_against_partition_limit(
+            profile, [SMOKE_WALLTIME, args.walltime],
+            partition_time_limit=None, query_live=True,
+        )
 
     for job in jobs:
         job["before"] = core.list_run_yamls(job["records"])
@@ -695,6 +705,9 @@ def main(argv=None, profile_path=None):
                              "(default: profile sbatch.work_root; must be under $HOME/work/)")
     parser.add_argument("--walltime", required=True,
                         help="per-job production time limit (Slurm duration, <= 12:00:00)")
+    parser.add_argument("--partition-time-limit", default=None,
+                        help="offline override for the target partition's TimeLimit "
+                             "(e.g. 00:30:00) when Slurm is absent")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True)
     parser.add_argument("--poll-seconds", type=float, default=30)

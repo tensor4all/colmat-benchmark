@@ -354,7 +354,13 @@ class SubmitTest(unittest.TestCase):
             argv.extend(["--work-root", str(work_root)])
         argv.extend(["--walltime", str(walltime), "--dry-run-receipt", str(self.receipt),
                      "--poll-seconds", "0", *extra])
-        ok = subprocess.CompletedProcess([], 0, "", "")
+        def fake_run(cmd, *a, **kw):
+            if len(cmd) >= 4 and cmd[1:3] == ["show", "partition"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, f"PartitionName={cmd[3]} MaxTime=12:00:00 State=UP\n", ""
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
         env_patch = {"HOME": str(self.tmp)}
         stderr_buf = io.StringIO()
         stdout_buf = io.StringIO()
@@ -366,11 +372,14 @@ class SubmitTest(unittest.TestCase):
                 mock.patch.object(M.core, "submit_sbatch", sbatch), \
                 mock.patch.object(M.core, "validate_record", return_value=list(errors)), \
                 mock.patch.object(M, "job_state", lambda job_id: self.state), \
-                mock.patch.object(M.subprocess, "run", return_value=ok) as run, \
+                mock.patch.object(M.subprocess, "run", side_effect=fake_run) as run, \
                 contextlib.redirect_stdout(stdout_buf), \
                 contextlib.redirect_stderr(stderr_buf):
             code = M.main(argv, profile_path=profile_path)
-        self.commands = [call.args[0] for call in run.call_args_list]
+        self.commands = [
+            call.args[0] for call in run.call_args_list
+            if not (len(call.args[0]) >= 3 and call.args[0][1:3] == ["show", "partition"])
+        ]
         self.stdout = stdout_buf.getvalue()
         self.stderr = stderr_buf.getvalue()
         return code
@@ -817,6 +826,9 @@ class RecordingPathTest(unittest.TestCase):
         scontrol.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
             import os, sys
+            if sys.argv[1:3] == ["show", "partition"] and len(sys.argv) == 4:
+                print(f"PartitionName={{sys.argv[3]}} MaxTime=12:00:00 State=UP")
+                sys.exit(0)
             mode = os.environ.get("TEST_SCONTROL_MODE", "completed")
             job_id = sys.argv[-1]
             if mode == "purged":
