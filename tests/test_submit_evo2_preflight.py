@@ -1136,7 +1136,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("linalg-small/lu/32/c64/f/4T", kept)
         self.assertEqual([], fixture.sbatch_calls())
 
-    def test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok(self):
+    def test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterany(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
         done = fixture.submit_after_dry_run(
@@ -1188,7 +1188,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                  "--no-publish"],
                 call["argv"][script_index + 1:])
             dependencies = [a for a in call["argv"] if a.startswith("--dependency=")]
-            self.assertEqual([f"--dependency=afterok:{previous}"] if previous else [],
+            self.assertEqual([f"--dependency=afterany:{previous}"] if previous else [],
                              dependencies)
             self.assertEqual({"1": "8-15", "4": "12-15"}[threads], call["observer_env"])
             previous = call["id"]

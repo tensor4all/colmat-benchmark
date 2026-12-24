@@ -122,7 +122,9 @@ def inventory(directory):
 
 
 def state():
-    rr.require_observer_off_measured_cpus({1: CFG['cpus']})
+    cpu_sets = {1: CFG['cpus']}
+    rr.require_observer_off_measured_cpus(cpu_sets)
+    rr.require_quiet_ancestors(cpu_sets)
     suite = yaml.safe_load((ROOT / 'benchmarks/suites/faer-kernels.yaml').read_text())['runs'][0]
     assert CFG['cpus'] == suite['cpu_sets'][suite['threads'].index(1)]
     measured = rr.parse_cpu_list(CFG['cpus'])

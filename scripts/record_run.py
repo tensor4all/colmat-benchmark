@@ -452,8 +452,8 @@ def apply_cell_policy(suite_id, root):
 def allow_os_shared(profile):
     """Explicit override for a profile that declares `os_shared: true` (keyaki-64-os-shared).
 
-    A row that measures every core leaves no CPU for the observing side, so the toolkit's two
-    observer refusals can never pass. Only those two are skipped, only for a profile that says
+    A row that measures every core leaves no CPU for the observing side, so the toolkit's
+    observer and ancestor guards can refuse it. Only those guards are skipped, only for a profile that says
     `os_shared: true`, and the skip is printed; the boost gate, the idle guard, the host check
     above and every other refusal stay in force. The profile's description carries the caveat
     onto the page, and the recording notes it beside the run.
@@ -463,7 +463,8 @@ def allow_os_shared(profile):
             print(f"warning: os-shared override ({profile['name']}): {name} skipped; the observing "
                   f"side shares the measured CPUs {', '.join(cpu_sets.values())}", file=sys.stderr)
         return override
-    for name in ("require_observer_off_measured_cpus", "require_quiet_observing_side"):
+    for name in ("require_observer_off_measured_cpus", "require_quiet_ancestors",
+                 "require_quiet_observing_side"):
         setattr(_toolkit_record_run, name, skipped(name))
 
 
