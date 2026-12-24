@@ -9,7 +9,7 @@
 #
 # Reuses scripts/evo2/common.sh fail-closed gates:
 #   - SLURM_JOB_ID required (refuses runs outside Slurm, exit 2)
-#   - Partition walltime ceiling enforced for `perf` (<= 30m, exit 2); pass `--partition=bench -t ...`
+#   - Partition walltime ceiling enforced for `perf` (<= 60m, exit 2); pass `--partition=bench -t ...`
 #     for longer sweeps (e.g. full T3-width-choice).
 #   - Host CPU identity (Ryzen AI MAX+ 395), boost=0, scaling_max_freq=3000000, and
 #     scaling_governor=performance checked via `evo2_check_power_state "$host_root" <phase>`

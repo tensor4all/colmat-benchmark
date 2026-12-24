@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """p100 evo2 Slurm measurements: colmat-rs #372/#281/#315 and tcontract-rs #159.
 
-Every measurement runs in one Slurm job (perf partition, <=30 min). Frequency is
+Every measurement runs in one Slurm job (perf partition, <=60 min). Frequency is
 sampled repeatedly from the measured CPUs, only inside the accepted pinned.sh cell
 window: APERF/MPERF effective frequency (excluding halted/idle time) when readable,
 otherwise multi-sample scaling_cur_freq. Prep, idle-guard gaps, retries and teardown

@@ -44,15 +44,15 @@ def main() -> int:
     ap.add_argument("--threads", default="1,4,8,16")
     ap.add_argument("--sessions", type=int, default=3)
     a = ap.parse_args()
-    # walltime HH:MM:SS <= 30m
+    # Walltime HH:MM:SS, matching the evo2 perf ceiling in scripts/evo2/common.sh.
     try:
         h, m, s = [int(x) for x in a.walltime.split(":")]
         sec = h * 3600 + m * 60 + s
     except Exception:
         print(f"DRY-RUN FAIL: invalid walltime {a.walltime}")
         return 2
-    if not (0 < sec <= 1800):
-        print(f"DRY-RUN FAIL: walltime {a.walltime} exceeds 30 minutes")
+    if not (0 < sec <= 3600):
+        print(f"DRY-RUN FAIL: walltime {a.walltime} must be positive and at most 60 minutes")
         return 2
     if not a.repo.is_dir():
         print(f"DRY-RUN FAIL: repo missing {a.repo}")

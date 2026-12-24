@@ -8,10 +8,12 @@ once Slurm is enabled on that host.
 | partition | script | default walltime | purpose |
 | --- | --- | --- | --- |
 | `bench` | [`scripts/evo2/run.sbatch`](../scripts/evo2/run.sbatch) | `12:00:00` | Periodic long measurements. Strictly **1 cell = 1 job** (`-N 1 -n 1 -c 16 --exclusive`; `-c 16` matches the SMT-off measurement profile `evo2-zen5-16c-smt-off` in `benchmarks/profiles.yaml:53-89`, while `--exclusive` reserves the whole node — pass `--cpus-per-task=32` if `slurm.conf` exposes 32 SMT-on CPUs). Never bundle multiple cells (e.g. all 6 cells) into one job. |
-| `perf` | [`scripts/evo2/perf.sbatch`](../scripts/evo2/perf.sbatch) | `00:30:00` | Short performance-iteration jobs (`-N 1 -n 1 -c 16 --exclusive`). Hard ceiling **30 minutes** (any request above 30 min is refused with exit 2). Intended for higher `PriorityTier` than `bench` in site `slurm.conf` so short iterations can interleave between `bench` cells (site configuration; the script itself does not set Slurm priority). Runs the exact same host/power/idle/placement gates as `bench`. |
+| `perf` | [`scripts/evo2/perf.sbatch`](../scripts/evo2/perf.sbatch) | `01:00:00` | Short performance-iteration jobs (`-N 1 -n 1 -c 16 --exclusive`). Hard ceiling **60 minutes** (any request above 60 min is refused with exit 2). Intended for higher `PriorityTier` than `bench` in site `slurm.conf` so short iterations can interleave between `bench` cells (site configuration; the script itself does not set Slurm priority). Runs the exact same host/power/idle/placement gates as `bench`. |
 
-You may also submit `scripts/evo2/run.sbatch` with `--partition=perf --time=00:30:00`; when
-`SLURM_JOB_PARTITION=perf` is seen, the same 30-minute ceiling is enforced (exit 2 above 30 min).
+You may also submit `scripts/evo2/run.sbatch` with `--partition=perf --time=01:00:00`; when
+`SLURM_JOB_PARTITION=perf` is seen, the same ceiling is enforced.
+On evo2, jobs that request at most 60 minutes and name no partition go to `perf`.
+For a `perf` cell, set `--time` to about twice its expected runtime, capped at 60 minutes (owner rule, 2026-12-25).
 
 ## One cell = one job (6 cells)
 
@@ -64,7 +66,7 @@ The expected pre-record line is:
 evo2 cpu binding check (pre-record): ok placement=allocated batch=0-15 rows=1T:0 4T:0-3 8T:0-7 16T:0-15
 ```
 
-Short performance iteration on `perf` (max 30 min):
+Short performance iteration on `perf` (max 60 min):
 
 ```sh
 jid=$(ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdir=\$HOME/work/colmat-evo2/small-mkl scripts/evo2/perf.sbatch small mkl -- --no-publish --shapes 64,64x64x64,32,32x32x32 --threads 4,8 --label perf-exp")
@@ -104,7 +106,7 @@ post-measurement power drift occurs, which exits `2`):
   drift**: because `post` runs after `record_run.py` has already written CSVs and `run.yaml` under
   `data/results/`, a `post` failure exits `2` and prints a warning; any run directory written by
   that job is tainted and **must be discarded manually** (never committed or published).
-- **Walltime (`perf` 30-minute ceiling)**: `SLURM_TIMELIMIT` is not exported to the batch
+- **Walltime (`perf` 60-minute ceiling)**: `SLURM_TIMELIMIT` is not exported to the batch
   environment, so the wrapper calls `evo2_export_timelimit` from `evo2_check_slurm_and_partition`
   (after `SLURM_JOB_ID` is validated, so line 1 of the job log stays the `evo2 job init:` line),
   which takes the job's own `TimeLimit` from `scontrol show job -o` (what `sbatch --time` actually

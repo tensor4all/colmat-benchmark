@@ -32,4 +32,5 @@ evo2_locate_common() {
 EVO2_COMMON_SH=$(evo2_locate_common)
 # shellcheck source=scripts/evo2/common.sh
 source "$EVO2_COMMON_SH"
+# common.sh enforces the shared walltime ceiling when Slurm assigns partition perf.
 evo2_run_job bench "$@"

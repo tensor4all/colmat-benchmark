@@ -485,7 +485,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 "#SBATCH -n 1",
                 "#SBATCH -c 16",
                 "#SBATCH --exclusive",
-                "#SBATCH -t 00:30:00",
+                "#SBATCH -t 01:00:00",
             ],
         )
 
@@ -833,16 +833,15 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertIn("BENCHMARK_ALLOW_BUSY_HOST", res.stderr)
         self.assertFalse((state / "build.json").exists())
 
-    # ---- perf partition 30-minute ceiling ----
+    # ---- perf partition 60-minute ceiling ----
 
-    def test_perf_walltime_above_30m_or_missing_exits_2(self):
+    def test_perf_walltime_above_60m_or_missing_exits_2(self):
         bad_envs = [
-            ("timelimit-31m", {"SLURM_TIMELIMIT": "31"}),
-            ("timelimit-30m01s", {"SLURM_TIMELIMIT": "00:30:01"}),
-            ("timelimit-1h", {"SLURM_TIMELIMIT": "01:00:00"}),
+            ("timelimit-61m", {"SLURM_TIMELIMIT": "61"}),
+            ("timelimit-60m01s", {"SLURM_TIMELIMIT": "01:00:01"}),
             ("timelimit-1d", {"SLURM_TIMELIMIT": "1-00:00:00"}),
             ("timelimit-unlimited", {"SLURM_TIMELIMIT": "UNLIMITED"}),
-            ("start-end-1801s", {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000", "SLURM_JOB_END_TIME": "2801"}),
+            ("start-end-3601s", {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000", "SLURM_JOB_END_TIME": "4601"}),
             ("start-only-no-timelimit", {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000"}),
             ("no-walltime-at-all", {"SLURM_TIMELIMIT": None}),
             ("wrong-partition-bench", {"SLURM_JOB_PARTITION": "bench"}),
@@ -853,31 +852,31 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 2, f"{label}: {res.stderr}")
                 self.assertFalse((state / "build.json").exists())
 
-        # CLI --time > 30m rejected too
+        # CLI --time above 60m rejected too
         res, state, _ = self._run_sbatch(
-            PERF_SBATCH, ["--time", "00:45:00", "small", "mkl"]
+            PERF_SBATCH, ["--time", "01:00:01", "small", "mkl"]
         )
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertFalse((state / "build.json").exists())
 
-        # run.sbatch submitted to perf partition also enforces 30m cap
+        # run.sbatch submitted to perf partition also enforces the cap
         res, _, _ = self._run_sbatch(
             RUN_SBATCH,
             ["small", "mkl"],
-            env_overrides={"SLURM_JOB_PARTITION": "perf", "SLURM_TIMELIMIT": "01:00:00"},
+            env_overrides={"SLURM_JOB_PARTITION": "perf", "SLURM_TIMELIMIT": "01:00:01"},
         )
         self.assertEqual(res.returncode, 2, res.stderr)
 
-    def test_perf_walltime_at_or_below_30m_succeeds(self):
+    def test_perf_walltime_at_or_below_60m_succeeds(self):
         # The last case has no SLURM_TIMELIMIT and no scheduler record (the fake scontrol fails), so
         # only SLURM_JOB_START_TIME/END_TIME can supply the limit; a host whose own scontrol answers
         # is simulated too, hence the explicit failing stub rather than a bare PATH lookup.
         good_cases = [
-            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "00:30:00"}, {}),
-            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "30"}, {}),
-            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "00:30:00", "SLURM_JOB_START_TIME": "1000"}, {}),
-            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000", "SLURM_JOB_END_TIME": "2800"}, {"scontrol_rc": 1}),
-            (RUN_SBATCH, ["small", "mkl"], {"SLURM_JOB_PARTITION": "perf", "SLURM_TIMELIMIT": "00:25:00"}, {}),
+            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "01:00:00"}, {}),
+            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "60"}, {}),
+            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": "00:59:59", "SLURM_JOB_START_TIME": "1000"}, {}),
+            (PERF_SBATCH, ["small", "mkl"], {"SLURM_TIMELIMIT": None, "SLURM_JOB_START_TIME": "1000", "SLURM_JOB_END_TIME": "4600"}, {"scontrol_rc": 1}),
+            (RUN_SBATCH, ["small", "mkl"], {"SLURM_JOB_PARTITION": "perf", "SLURM_TIMELIMIT": "01:00:00"}, {}),
         ]
         for script, args, ov, kw in good_cases:
             with self.subTest(script=script.name, ov=ov):
@@ -889,14 +888,14 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
 
     def test_perf_reads_the_time_limit_from_the_scheduler_job_record(self):
         # Slurm does not export SLURM_TIMELIMIT to the batch environment, so the template takes the
-        # allocation's own TimeLimit from scontrol: an over-30m `sbatch --time` (which overrides the
+        # allocation's own TimeLimit from scontrol: an over-60m `sbatch --time` (which overrides the
         # template's `#SBATCH -t`) is then refused, and a within-limit one is accepted.
         res, state, _ = self._run_sbatch(
             PERF_SBATCH, ["small", "mkl"],
-            env_overrides={"SLURM_TIMELIMIT": None}, scontrol_timelimit="00:45:00",
+            env_overrides={"SLURM_TIMELIMIT": None}, scontrol_timelimit="01:00:01",
         )
         self.assertEqual(res.returncode, 2, res.stderr)
-        self.assertIn("SLURM_TIMELIMIT='00:45:00'", res.stderr)
+        self.assertIn("SLURM_TIMELIMIT='01:00:01'", res.stderr)
         self.assertFalse((state / "build.json").exists())
 
         res, state, _ = self._run_sbatch(

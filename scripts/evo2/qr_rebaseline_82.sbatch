@@ -8,7 +8,7 @@
 # Exclusive evo2 perf Slurm job for tensor4all/colmat-rs#82 QR re-baseline
 # (4096x256 f64 F, 1/4/8T, MKL arm).
 # Runs either `build-verify` or exactly ONE thread-count cell (`cell <cell_id>`).
-# Enforces fail-closed host, partition, walltime (<=30m), governor=performance,
+# Enforces fail-closed host, partition, perf walltime, governor=performance,
 # boost=0, scaling_max_freq=3000000, and idle gates before and after via common.sh.
 set -euo pipefail
 

@@ -5,7 +5,7 @@
 # Design contract:
 #   - One cell (small|large|ql-polar, mkl|openblas|aocl) per job; multi-cell requests fail closed (exit 2).
 #   - Requires SLURM_JOB_ID; refuses runs outside Slurm (exit 2).
-#   - Enforces the 30-minute walltime ceiling for partition `perf` (exit 2).
+#   - Enforces the 60-minute walltime ceiling for partition `perf` (exit 2).
 #   - Verifies host CPU (Ryzen AI MAX+ 395, matched case-insensitively because the live host prints
 #     the model name in capitals), boost=0 (same rule as pinned campaign_toolkit
 #     hostinfo.boost_decision: per-CPU decides when present on every online CPU, else whole-host;
@@ -18,7 +18,7 @@
 #     value as PINNED_PLACEMENT: the wrapper holds no copy of its own. An ambient PINNED_PLACEMENT
 #     that contradicts the profile is refused (exit 2) before the build.
 #   - Exports SLURM_TIMELIMIT from the scheduler's own job record (scontrol) when Slurm did not put it
-#     in the batch environment, so the perf 30-minute ceiling is judged on the allocation's stated
+#     in the batch environment, so the perf 60-minute ceiling is judged on the allocation's stated
 #     limit and not only on the squeue fallback.
 #   - Runs an idle gate equivalent to pinned.sh against allocated CPUs (Cpus_allowed_list):
 #     exits 75 when busy, refuses BENCHMARK_ALLOW_BUSY_HOST=1 (exit 2).
@@ -33,12 +33,12 @@
 #   EVO2_IDLE_CPUS_SCRIPT path to idle_cpus.py (default: <checkout>/benchmarks/scripts/idle_cpus.py)
 #   EVO2_PYTHON           Python interpreter (default: python3)
 #   EVO2_PROFILE          hardware profile override (default: inferred from online CPUs / SMT)
-#   EVO2_TIME_LIMIT       walltime override checked against perf's 30-minute ceiling
+#   EVO2_TIME_LIMIT       walltime override checked against perf's 60-minute ceiling
 #   EVO2_DISABLE_SQUEUE   set to 1 in offline tests to avoid invoking squeue
 #   EVO2_OUTPUT_ROOT      optional output root (e.g. /bench-ram); mirrors run dir to <root>/<job id>/data/results/...
 #   EVO2_RECORDER_TASKSET optional CPU list to pin the recorder (smoke observer pin)
 
-EVO2_PERF_MAX_WALLTIME_SEC=1800
+EVO2_PERF_MAX_WALLTIME_SEC=3600
 # Matched with `grep -Eqi`: the live evo2 prints `AMD RYZEN AI MAX+ 395 w/ Radeon 8060S` (step
 # p62.1, 2026-12-16), while other boots print the mixed-case form, so the case must not decide.
 EVO2_EXPECTED_CPU_REGEX='^model name[[:space:]]*:.*Ryzen AI MAX\+ 395'
@@ -243,24 +243,25 @@ evo2_parse_args() {
 }
 
 evo2_check_perf_walltime() {
+    local max_minutes=$((EVO2_PERF_MAX_WALLTIME_SEC / 60))
     local cli_time=$1
     local checked=0 sec start end duration sq_limit
 
     if [[ -n "$cli_time" ]]; then
-        sec=$(evo2_parse_slurm_time_sec "$cli_time") || evo2_die "perf partition rejects invalid/unlimited --time '$cli_time' (max 30m / 1800s)"
-        (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is 30m (1800s), but --time='$cli_time' is ${sec}s"
+        sec=$(evo2_parse_slurm_time_sec "$cli_time") || evo2_die "perf partition rejects invalid/unlimited --time '$cli_time' (max ${max_minutes}m / ${EVO2_PERF_MAX_WALLTIME_SEC}s)"
+        (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is ${max_minutes}m (${EVO2_PERF_MAX_WALLTIME_SEC}s), but --time='$cli_time' is ${sec}s"
         checked=1
     fi
 
     if [[ -n "${EVO2_TIME_LIMIT:-}" ]]; then
-        sec=$(evo2_parse_slurm_time_sec "$EVO2_TIME_LIMIT") || evo2_die "perf partition rejects invalid/unlimited EVO2_TIME_LIMIT='$EVO2_TIME_LIMIT' (max 30m / 1800s)"
-        (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is 30m (1800s), but EVO2_TIME_LIMIT='$EVO2_TIME_LIMIT' is ${sec}s"
+        sec=$(evo2_parse_slurm_time_sec "$EVO2_TIME_LIMIT") || evo2_die "perf partition rejects invalid/unlimited EVO2_TIME_LIMIT='$EVO2_TIME_LIMIT' (max ${max_minutes}m / ${EVO2_PERF_MAX_WALLTIME_SEC}s)"
+        (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is ${max_minutes}m (${EVO2_PERF_MAX_WALLTIME_SEC}s), but EVO2_TIME_LIMIT='$EVO2_TIME_LIMIT' is ${sec}s"
         checked=1
     fi
 
     if [[ -n "${SLURM_TIMELIMIT:-}" ]]; then
-        sec=$(evo2_parse_slurm_time_sec "$SLURM_TIMELIMIT") || evo2_die "perf partition rejects invalid/unlimited SLURM_TIMELIMIT='$SLURM_TIMELIMIT' (max 30m / 1800s)"
-        (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is 30m (1800s), but SLURM_TIMELIMIT='$SLURM_TIMELIMIT' is ${sec}s"
+        sec=$(evo2_parse_slurm_time_sec "$SLURM_TIMELIMIT") || evo2_die "perf partition rejects invalid/unlimited SLURM_TIMELIMIT='$SLURM_TIMELIMIT' (max ${max_minutes}m / ${EVO2_PERF_MAX_WALLTIME_SEC}s)"
+        (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is ${max_minutes}m (${EVO2_PERF_MAX_WALLTIME_SEC}s), but SLURM_TIMELIMIT='$SLURM_TIMELIMIT' is ${sec}s"
         checked=1
     fi
 
@@ -270,7 +271,7 @@ evo2_check_perf_walltime() {
         [[ "$start" =~ ^[0-9]+$ && "$end" =~ ^[0-9]+$ ]] || evo2_die "perf partition requires integer SLURM_JOB_START_TIME/SLURM_JOB_END_TIME (got '$start' / '$end')"
         duration=$(( 10#$end - 10#$start ))
         (( duration > 0 )) || evo2_die "perf partition got non-positive Slurm job duration (${duration}s)"
-        (( duration <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is 30m (1800s), but job allocation is ${duration}s"
+        (( duration <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is ${max_minutes}m (${EVO2_PERF_MAX_WALLTIME_SEC}s), but job allocation is ${duration}s"
         checked=1
     fi
 
@@ -278,14 +279,14 @@ evo2_check_perf_walltime() {
         sq_limit=$(squeue -h -j "$SLURM_JOB_ID" -o %l 2>/dev/null | head -n 1 || true)
         sq_limit=$(evo2_trim "$sq_limit")
         if [[ -n "$sq_limit" ]]; then
-            sec=$(evo2_parse_slurm_time_sec "$sq_limit") || evo2_die "perf partition rejects invalid/unlimited Slurm time limit '$sq_limit' (max 30m / 1800s)"
-            (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is 30m (1800s), but Slurm time limit '$sq_limit' is ${sec}s"
+            sec=$(evo2_parse_slurm_time_sec "$sq_limit") || evo2_die "perf partition rejects invalid/unlimited Slurm time limit '$sq_limit' (max ${max_minutes}m / ${EVO2_PERF_MAX_WALLTIME_SEC}s)"
+            (( sec <= EVO2_PERF_MAX_WALLTIME_SEC )) || evo2_die "perf partition walltime limit is ${max_minutes}m (${EVO2_PERF_MAX_WALLTIME_SEC}s), but Slurm time limit '$sq_limit' is ${sec}s"
             checked=1
         fi
     fi
 
     if [[ $checked -eq 0 ]]; then
-        evo2_die "perf partition cannot verify walltime <= 30m (1800s): none of --time, EVO2_TIME_LIMIT, SLURM_TIMELIMIT, SLURM_JOB_START_TIME/SLURM_JOB_END_TIME, or squeue provided a limit"
+        evo2_die "perf partition cannot verify walltime <= ${max_minutes}m (${EVO2_PERF_MAX_WALLTIME_SEC}s): none of --time, EVO2_TIME_LIMIT, SLURM_TIMELIMIT, SLURM_JOB_START_TIME/SLURM_JOB_END_TIME, or squeue provided a limit"
     fi
 }
 
@@ -927,7 +928,7 @@ evo2_run_job() {
     [[ -d "$upstream_checkout" ]] || evo2_die "upstream checkout not found: $upstream_checkout"
 
     # Retry defaults follow docs/protocol-v2-baseline.md (small: 8x30s, large: 40x60s).
-    # In perf mode (max 30m walltime), keep a short default retry budget so the idle gate cannot
+    # In perf mode, keep a short default retry budget so the idle gate cannot
     # outlast the allocation.
     if [[ "$EVO2_EFFECTIVE_MODE" == "perf" ]]; then
         export PINNED_RETRIES=${PINNED_RETRIES:-3}

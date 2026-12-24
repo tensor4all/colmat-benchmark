@@ -247,10 +247,10 @@ class TestEvo2ProbeSbatch(unittest.TestCase):
         self.assertEqual(res2.returncode, 2)
         self.assertIn("one probe grid per Slurm job", res2.stderr)
 
-    def test_refuses_perf_walltime_above_30m(self) -> None:
-        res = self._run_probe(["T3-width-choice"], extra_env={"SLURM_TIMELIMIT": "00:45:00"})
+    def test_refuses_perf_walltime_above_60m(self) -> None:
+        res = self._run_probe(["T3-width-choice"], extra_env={"SLURM_TIMELIMIT": "01:00:01"})
         self.assertEqual(res.returncode, 2)
-        self.assertIn("30m", res.stderr)
+        self.assertIn("60m", res.stderr)
 
     def test_refuses_pending_grid(self) -> None:
         res = self._run_probe(["T2-team-decomposition"])
