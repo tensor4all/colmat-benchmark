@@ -43,10 +43,10 @@ affinity is per process and is not inherited backwards. Two runs of this campaig
 exactly that - the harness process kept the whole machine in its affinity and used CPU 4 while the
 cells were timed. So the checklist is short and every line is checked by the recorder itself:
 
-1. **The agent is pinned off the measured domain.** `require_observer_off_measured_cpus` walks the
-   ancestor chain and refuses when a process that still owns a measured CPU was using at least 1% of a core during a
-   half-second sample, naming the pid, the comm, the affinity and the rate, and printing the `taskset
-   -pc <free> <pid>` that fixes it. Do that before anything else, and redo it after a restart.
+1. **The agent is pinned off the measured domain.** `require_observer_off_measured_cpus` checks recorder
+   placement. `require_quiet_ancestors` samples ancestors that can run on measured CPUs, retrying every
+   five seconds for up to 60 seconds before refusing. It names the busy processes and prints a
+   `taskset -pc <free> <pid>` command. Pin the agent before recording and again after a restart.
 2. **The measured sets come from the suite**, not from memory: `benchmarks/suites/<suite>.yaml`
    declares them per thread count and the profile names the L3 domains.
 3. **Nothing else is running.** The guard checks the whole domain three seconds before and after
