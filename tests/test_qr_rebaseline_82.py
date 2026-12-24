@@ -206,6 +206,18 @@ class QrRebaseline82Test(unittest.TestCase):
             self.assertIn("EVO-X2", md)
             self.assertIn("2850000", md)
 
+            # An allocated sample among the pre-p62.5 (declared) rows of one cell is refused.
+            path = cells_dir / "qr-4096x256-f64-f-1t.tsv"
+            with path.open(newline="") as f:
+                rows = list(csv.DictReader(f, delimiter="\t"))
+            rows[0]["placement"] = "allocated"
+            with path.open("w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=qr_rebaseline_82.TSV_COLUMNS, delimiter="\t")
+                w.writeheader()
+                w.writerows(rows)
+            with self.assertRaisesRegex(SystemExit, "mixed placement"):
+                qr_rebaseline_82.summarize_cells(cells_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

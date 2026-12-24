@@ -1,5 +1,7 @@
 //! Shared helpers for the colmat-next-rs probe binaries (F1, F2, S2).
 
+pub mod v;
+
 use dyn_stack::{MemBuffer, MemStack, StackReq};
 use std::fs::File;
 use std::hint::black_box;

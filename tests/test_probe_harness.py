@@ -1769,9 +1769,10 @@ class TestDeclaredProbeGrids(unittest.TestCase):
                 "S1-kernel-route",
                 "K2-leaf-kernels",
                 "F3-scratch-bounds",
+                "K3-copy-packing",
             },
         )
-        self.assertEqual(len(pending_ids), 4)
+        self.assertEqual(len(pending_ids), 3)
         k1 = probe_grid.load_probe_grid(PROBES_DIR / "K1-register-tile.yaml")
         self.assertNotIn(k1["id"], pending_ids)
         self.assertEqual(k1["producer"]["status"], "wired")
@@ -1779,13 +1780,118 @@ class TestDeclaredProbeGrids(unittest.TestCase):
         self.assertEqual(k1["producer"]["entrypoint"], "scripts/probe_k1.py")
 
         # check_record_against_grid must refuse records for any producer-pending grid.
-        k3_grid = probe_grid.load_probe_grid(PROBES_DIR / "K3-copy-packing.yaml")
-        errs_k3 = probe_grid.check_record_against_grid(_base_timing_record(), k3_grid)
-        self.assertTrue(any("producer-pending" in e for e in errs_k3), errs_k3)
+        t2_grid = probe_grid.load_probe_grid(PROBES_DIR / "T2-team-decomposition.yaml")
+        errs_t2 = probe_grid.check_record_against_grid(_base_timing_record(), t2_grid)
+        self.assertTrue(any("producer-pending" in e for e in errs_t2), errs_t2)
 
         o_grid = probe_grid.load_probe_grid(PROBES_DIR / "O-overlap-stages.yaml")
         errs_o = probe_grid.check_record_against_grid(_base_counting_record("F1"), o_grid)
         self.assertTrue(any("producer-pending" in e for e in errs_o), errs_o)
+
+    def test_shapes_reserved_for_a_target_carry_their_own_source_stride(self):
+        grid = probe_grid.load_probe_grid(PROBES_DIR / "K3-copy-packing.yaml")
+        cells = probe_grid.expand_probe_cells(grid)
+        staged = [c for c in cells if c["primitive"] == "stage_rhs"]
+        self.assertEqual({c["group"] for c in staged}, {"rhs-staging"})
+        self.assertEqual({c["group"] for c in cells if c["primitive"] != "stage_rhs"}, {"copy-sizes"})
+        # Column-major only, once per shape, with the padding that gives the declared stride.
+        self.assertEqual([(c["order"], c["m"] + c["ld_pad"]) for c in staged], [("f", 512)] * 4)
+        self.assertEqual({c["layout_class"] for c in staged}, {"col-major-padded"})
+
+        rec = _base_timing_record()
+        rec.update(
+            {
+                "class": "K3", "probe": grid["probe"], "knob": grid["knob"], "knob_value": "default",
+                "primitive": "stage_rhs", "driver": None, "m": 32, "n": 32, "k": None,
+                "strides": {"a": [1, 512]}, "row_stride": 1, "col_stride": 512,
+                "layout_class": "col-major-padded", "flags": {"order": "f", "ld_pad": 480},
+            }
+        )
+        errs = probe_grid.check_record_against_grid(rec, grid)
+        self.assertFalse([e for e in errs if "shape" in e or "layout_class" in e or "ld_pad" in e], errs)
+        # The staging shape is not a copy shape, and a copy stride is not the staging stride.
+        errs = probe_grid.check_record_against_grid(dict(rec, m=128, n=64, primitive="tri_copy"), grid)
+        self.assertTrue(any("undeclared shape" in e for e in errs), errs)
+        unpadded = dict(rec, strides={"a": [1, 32]}, col_stride=32, layout_class="col-major",
+                        flags={"order": "f", "ld_pad": 0})
+        errs = probe_grid.check_record_against_grid(unpadded, grid)
+        self.assertTrue(any("undeclared layout_class" in e for e in errs), errs)
+
+    def test_duplicate_shape_validation_checks_per_target_overlap(self):
+        base = yaml.safe_load((PROBES_DIR / "K3-copy-packing.yaml").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "grid.yaml"
+
+            # Overlapping targets for the same dimensions must be rejected.
+            overlap = copy.deepcopy(base)
+            overlap["shapes"] = {
+                "copy-sizes": [{"m": 32, "n": 32}],
+                "rhs-staging": [
+                    {"m": 32, "n": 32, "ld": 512, "targets": ["stage_rhs"]},
+                    {"m": 32, "n": 32, "ld": 512, "targets": ["stage_rhs", "layout_copy"]},
+                ],
+            }
+            p.write_text(yaml.safe_dump(overlap), encoding="utf-8")
+            with self.assertRaisesRegex(probe_grid.ProbeGridError, "duplicate shape"):
+                probe_grid.load_probe_grid(p)
+
+            # Same dimensions for disjoint target lists must still be allowed.
+            disjoint = copy.deepcopy(base)
+            disjoint["shapes"] = {
+                "copy-sizes": [{"m": 32, "n": 32}],
+                "rhs-staging": [
+                    {"m": 32, "n": 32, "ld": 512, "targets": ["stage_rhs"]},
+                    {"m": 32, "n": 32, "targets": ["layout_copy"]},
+                ],
+            }
+            p.write_text(yaml.safe_dump(disjoint), encoding="utf-8")
+            grid = probe_grid.load_probe_grid(p)
+            cells = probe_grid.expand_probe_cells(grid)
+            keys = [
+                (c["primitive"], c["dtype"], c["m"], c["n"], c["k"], c["order"], c["width_requested"])
+                for c in cells
+            ]
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertEqual(
+                sum(1 for c in cells if c["primitive"] == "stage_rhs" and (c["m"], c["n"]) == (32, 32)),
+                1,
+            )
+            self.assertEqual(
+                sum(1 for c in cells if c["primitive"] == "layout_copy" and (c["m"], c["n"]) == (32, 32)),
+                2,
+            )
+
+    def test_fixed_stride_shape_emits_once_with_multiple_col_major_orders(self):
+        base = yaml.safe_load((PROBES_DIR / "K3-copy-packing.yaml").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "grid.yaml"
+
+            # Two named column-major orders must still emit each fixed-stride shape only once.
+            multi_f = copy.deepcopy(base)
+            multi_f["orders"] = [
+                {"name": "f", "order": "f", "ld_pad": 0},
+                {"name": "f-padded", "order": "f", "ld_pad": 8},
+                {"name": "c", "order": "c", "ld_pad": 0},
+            ]
+            p.write_text(yaml.safe_dump(multi_f), encoding="utf-8")
+            grid = probe_grid.load_probe_grid(p)
+            cells = probe_grid.expand_probe_cells(grid)
+            staged = [c for c in cells if c["primitive"] == "stage_rhs"]
+            self.assertEqual(len(staged), 4)
+            self.assertEqual([(c["m"], c["n"], c["order"], c["order_name"], c["m"] + c["ld_pad"]) for c in staged], [
+                (16, 32, "f", "f", 512),
+                (32, 32, "f", "f", 512),
+                (64, 64, "f", "f", 512),
+                (128, 64, "f", "f", 512),
+            ])
+            self.assertEqual(probe_grid.expand_probe_cells(grid, orders=["c"], targets=["stage_rhs"]), [])
+
+            # A fixed-stride shape without any column-major order is rejected.
+            no_f = copy.deepcopy(base)
+            no_f["orders"] = [{"name": "c", "order": "c", "ld_pad": 0}]
+            p.write_text(yaml.safe_dump(no_f), encoding="utf-8")
+            with self.assertRaisesRegex(probe_grid.ProbeGridError, "column-major"):
+                probe_grid.load_probe_grid(p)
 
     def test_nothing_timed_that_is_not_declared(self):
         t3_grid = probe_grid.load_probe_grid(PROBES_DIR / "T3-width-choice.yaml")

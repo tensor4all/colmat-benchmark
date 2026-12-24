@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""driver-bench: summarize a run directory (samples.jsonl, manifest.json) as a Markdown table.
+"""driver-bench: summarize a run directory (samples.jsonl[.gz], manifest.json) as a Markdown table.
 
     python3 driver-bench/summarize.py <run dir>
 
@@ -12,6 +12,8 @@ import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+import predict
 
 
 def quantile(xs, q):
@@ -26,19 +28,22 @@ def main(run):
     manifest = json.loads((run / "manifest.json").read_text())
     cells = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     revisions = {}
-    for line in (run / "samples.jsonl").read_text().splitlines():
+    for line in predict.read_samples(run).splitlines():
         r = json.loads(line)
         cells[(r["primitive"], r["dtype"], r["n"])][r["candidate"]][r["rep"]].append(r["ns"] / 1e3)
         revisions.update(r["revisions"])
         toolchain, isa = r["toolchain"], r["isa"]
     print(f"Host: {manifest['host']['model']} ({manifest['host']['machine']}, {isa}), "
           f"placement: {manifest['placement']}. {toolchain}.")
-    print("Revisions: " + ", ".join(f"{k} `{v[:12]}`" for k, v in sorted(revisions.items()))
-          + f"; harness `{manifest['harness']['commit'][:12]}`"
+    print("Revisions: " + ", ".join(f"{k} `{v}`" for k, v in sorted(revisions.items()))
+          + f"; harness `{manifest['harness']['commit']}`"
           + (" (dirty)" if manifest["harness"]["dirty"] else "") + ".")
+    # a published run that is a reference value only says so on the page (#272)
+    if note := predict.reference_line(run):
+        print(note)
     print()
-    print("| primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |")
-    print("|---|---|---:|---|---:|---:|---:|---|---:|")
+    print("| revision | primitive | dtype | n | candidate | median µs | IQR µs | min µs | rep medians µs | ratio |")
+    print("|---|---|---|---:|---|---:|---:|---:|---|---:|")
     for key in sorted(cells):
         meds = {}
         for cand in sorted(cells[key]):
@@ -52,9 +57,13 @@ def main(run):
             ratio = ""
             if cand == "colmat-next" and "colmat-rs" in meds:
                 ratio = f"{meds['colmat-next'] / meds['colmat-rs']:.2f}"
-            print(f"| {key[0]} | {key[1]} | {key[2]} | {cand} | {meds[cand]:.4g} | "
+            print(f"| `{revisions[cand]}` | {key[0]} | {key[1]} | {key[2]} | {cand} | {meds[cand]:.4g} | "
                   f"{quantile(xs, 0.25):.4g}–{quantile(xs, 0.75):.4g} | {min(xs):.4g} | "
                   f"{per_rep} | {ratio} |")
+    # a `BENCH_PREDICT=1` run also holds the probe components (#272)
+    if (run / "components").is_dir():
+        print()
+        print(predict.table(run))
 
 
 if __name__ == "__main__":

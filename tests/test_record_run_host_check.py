@@ -21,7 +21,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import record_run  # noqa: E402
-from campaign_toolkit import hostinfo  # noqa: E402
+from campaign_toolkit import hostinfo, timing_evidence  # noqa: E402
 
 CPU = 'sys/devices/system/cpu'
 
@@ -210,6 +210,63 @@ class OhtakaFatObserverTest(unittest.TestCase):
             clean = {t: c for t, c in cpu_sets.items() if t != '112'}
             self.assertEqual(toolkit.unobserved_rows(profile('ohtaka-fat'), clean), [])
             self.assertNotIn('caveat', toolkit.observer_affinity(clean))
+
+
+class LayoutRunGridTest(unittest.TestCase):
+    """The manifest of a `--layout` run declares the layout it ran, so the census matches it."""
+
+    def record(self, argv):
+        """The manifest the shim lets the toolkit write for a `[c, f]` suite."""
+        written = {}
+
+        def toolkit(_argv, root=None):
+            written['text'] = record_run._toolkit_record_run.yaml.safe_dump({'run_spec': {
+                'populations': [{'regime': 'linalg-small', 'families': ['lu'], 'n': ['32'],
+                                 'batch': [1]}],
+                'dtypes': ['f64'], 'order': ['c', 'f'], 'engines': ['colmat'], 'aa': 2,
+                'covers_declared_suite': True}})
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(record_run, 'record_run_main', toolkit), \
+                mock.patch.object(record_run, 'failed_cell_summary', return_value=[]):
+            os.environ.pop('FBENCH_ORDER', None)
+            campaign = campaign_root(tmp, suites=True)
+            host = sysfs(pathlib.Path(tmp) / 'host', '0-63', '0')
+            record_run.main(argv, root=campaign, host_root=host)
+        return yaml.safe_load(written['text'])
+
+    def check_census(self, manifest, order):
+        """Run the toolkit's evidence check on a census that verified only `order`."""
+        source = {'commit': 'a' * 40, 'dirty': False}
+        manifest.update({
+            'timing_policy': {'statistic': 'median', 'repetitions': 2, 'row_rotation_step': 1},
+            'library': source, 'harness': source, 'toolkit': source,
+            'binary': {'path': 'fbench', 'sha256': '0' * 64},
+            'threads': {'counts': [1]}, 'verification_files': ['verify.csv'],
+            'result_files': []})
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, 'verify.csv').write_text(
+                'regime,family,dtype,order,m,n,k,batch,row,threads,status,note\n'
+                f'linalg-small,lu,f64,{order},32,32,,1,colmat,1,ok,\n')
+            timing_evidence.validate(manifest, tmp)
+
+    def test_a_layout_run_declares_only_what_it_verified(self):
+        for order in ('c', 'f'):
+            manifest = self.record(['zen2-64-smt-off', 'colmat-kernels', '--layout', order,
+                                    '--no-publish'])
+            self.assertEqual([order], manifest['run_spec']['order'])
+            self.assertFalse(manifest['run_spec']['covers_declared_suite'])
+            # The census passes; the next check is the missing timing files.
+            with self.assertRaisesRegex(ValueError, '^(?!verification census)'):
+                self.check_census(manifest, order)
+
+    def test_without_layout_both_orders_are_still_required(self):
+        manifest = self.record(['zen2-64-smt-off', 'colmat-kernels'])
+        self.assertEqual(['c', 'f'], manifest['run_spec']['order'])
+        with self.assertRaisesRegex(ValueError, 'verification census does not match'):
+            self.check_census(manifest, 'c')
 
 
 class HarnessOrderTest(unittest.TestCase):

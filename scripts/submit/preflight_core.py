@@ -6,7 +6,7 @@ library/pin checks, sbatch argv construction, the validator hook, the Slurm
 query commands and the record directory.  The core owns the fail-closed order:
 
   pin reachability -> required-argument validation -> walltime estimate (one job per
-  size tier and thread count)
+  thread count, covering all selected regimes)
   -> one smoke cell (auto-selected from the grid) -> smoke accounting verdict
   -> same-validator smoke verdict -> chained production submissions.
 
@@ -24,6 +24,7 @@ import math
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -262,14 +263,26 @@ def load_yaml(path: pathlib.Path, what: str) -> dict:
 
 
 def shape_work(shape: str, family: str) -> int:
+    """Size key that ranks grid cells for smoke selection. Not a time model: see scaling_work."""
     parts = [int(p) for p in str(shape).split("x")]
     if len(parts) == 1:
         d = parts[0]
         return d * d * d if family == "gemm" else d * d
+    return math.prod(parts)
+
+
+def scaling_work(shape: str) -> int:
+    """Operation-count order of one cell, used to scale a donor's time to another shape.
+
+    Every measured dense family is cubic in the dimension, so an area count would
+    under-estimate a larger shape: `d` is `d^3`, `MxN` is `M*N*min(M,N)`, and a `gemm`
+    triple `MxKxN` is `M*K*N`.
+    """
+    parts = [int(p) for p in str(shape).split("x")]
+    if len(parts) == 1:
+        return parts[0] ** 3
     if len(parts) == 2:
-        return parts[0] * parts[1]
-    if len(parts) == 3:
-        return parts[0] * parts[1] * parts[2]
+        return parts[0] * parts[1] * min(parts)
     return math.prod(parts)
 
 
@@ -401,15 +414,14 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                             f"no recorded run under {history} matches "
                             f"{target_profile}/{suite}/{vendor}")
+    ranked = [(path, manifest, expected_units - record_grid_units(manifest))
+              for path, manifest in candidates]
+    complete = [record for record in ranked if not record[2]]
+    # matching_runs is newest-first, so min keeps the newest on coverage ties.
     last_reason = "no record covers the production grid"
-    for run_yaml, manifest in candidates:
+    for run_yaml, manifest, missing_spec in complete or [min(ranked, key=lambda r: len(r[2]))]:
         spec = manifest.get("run_spec") or {}
-        missing_spec = expected_units - record_grid_units(manifest)
-        if missing_spec:
-            last_reason = (f"{run_yaml} does not cover the production grid "
-                           f"({len(missing_spec)} missing grid unit(s), e.g. "
-                           f"{sorted(missing_spec)[0]})")
-            continue
+        measured_units = expected_units - missing_spec
         if expected_engines:
             missing_engines = set(expected_engines) - set(spec.get("engines") or [])
             if missing_engines:
@@ -478,17 +490,53 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
             last_reason = error
             continue
         if expected_engines:
-            missing_cells = {(unit, engine) for unit in expected_units
+            missing_cells = {(unit, engine) for unit in measured_units
                              for engine in expected_engines} - seen_cells
             if missing_cells:
                 last_reason = (f"{run_yaml} has no CSV row for {len(missing_cells)} "
                                f"grid-unit/engine cell(s), e.g. {sorted(missing_cells)[0]}")
                 continue
-        missing_units = expected_units - seen_units
+        missing_units = measured_units - seen_units
         if missing_units:
             last_reason = (f"{run_yaml} has no CSV row for {len(missing_units)} "
                            f"grid unit(s), e.g. {sorted(missing_units)[0]}")
             continue
+        if missing_spec:
+            donors = {}
+            for unit in record_grid_units(manifest) & seen_units:
+                cell = units[unit]
+                if cell["seconds"] <= 0 or any(
+                    (unit, engine) not in seen_cells for engine in expected_engines
+                ):
+                    continue
+                donors.setdefault((unit[0], unit[1], unit[3]), []).append(unit)
+            missing_donors = [unit for unit in missing_spec
+                              if (unit[0], unit[1], unit[3]) not in donors]
+            if missing_donors:
+                count = len(missing_donors)
+                affected = f"{count} affected unit(s)"
+                if count < len(expected_units):
+                    affected += f" ({count} of {len(expected_units)} selected units)"
+                fail(EXIT_WALLTIME, f"cannot bootstrap walltime for suite={suite} "
+                                    f"vendor={vendor} from {run_yaml}: no measured donor "
+                                    f"for {min(missing_donors)} ({affected}; no timed unit with "
+                                    f"the same regime, family and dtype; skipped rows carry no time)")
+            for unit in sorted(missing_spec):
+                regime, family, shape, dtype, order, threads = unit
+                pool = donors[(regime, family, dtype)]
+                # Prefer the same thread count and order, then the same thread count.
+                pool = ([d for d in pool if (d[5], d[4]) == (threads, order)]
+                        or [d for d in pool if d[5] == threads] or pool)
+                # Slowest donor; ties go to the smaller shape (larger extrapolation).
+                donor = max(pool, key=lambda d: (units[d]["seconds"], -scaling_work(d[2])))
+                # A donor on more threads is slowed by the thread ratio (linear-scaling bound).
+                seconds = (units[donor]["seconds"]
+                           * max(1, scaling_work(shape) / scaling_work(donor[2]))
+                           * max(1, int(donor[5]) / int(threads)))
+                units[unit] = dict(regime=regime, family=family, shape=shape, dtype=dtype,
+                                   order=order, threads=threads, seq=seq, imputed=True,
+                                   seconds=seconds)
+                seq += 1
         cells = [cell for unit, cell in units.items() if unit in expected_units]
         if not cells or sum(c["seconds"] for c in cells) <= 0:
             last_reason = f"{run_yaml} has no positive timed rows for the grid"
@@ -500,6 +548,8 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         evidence = [str(run_yaml), hashlib.sha256(run_yaml.read_bytes()).hexdigest()]
         evidence.extend(hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
                         for name in selected)
+        if missing_spec:
+            evidence.append("bootstrap:" + json.dumps(sorted(missing_spec)))
         return cells, evidence
     fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
                         f"no usable record covers the production grid; newest: {last_reason}")
@@ -523,9 +573,11 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
     for cell in cells:
         single = required_walltime_sec(profile, cell["seconds"])
         if single > max_sec:
+            source = (" (bootstrap estimate, not a measurement of this cell)"
+                      if cell.get("imputed") else "")
             fail(EXIT_WALLTIME, f"{suite}/{vendor} cell {cell_label(cell)} alone requires "
-                                f"{format_duration(single)}, exceeding the partition maximum "
-                                f"{format_duration(max_sec)}")
+                                f"{format_duration(single)}{source}, exceeding the partition "
+                                f"maximum {format_duration(max_sec)}")
         trial_raw = current_raw + cell["seconds"]
         trial = required_walltime_sec(profile, trial_raw)
         if current and trial > max_sec:
@@ -545,7 +597,8 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
         deferred = [cell_label(c) for c in cells[end:]]
         lines.append(
             f"split_plan suite={suite} vendor={vendor} job={index} "
-            f"cells={len(chunk)} walltime={format_duration(need)} "
+            f"cells={len(chunk)} imputed={sum(bool(c.get('imputed')) for c in chunk)} "
+            f"walltime={format_duration(need)} "
             f"keep={json.dumps(kept, separators=(',', ':'))} "
             f"defer={json.dumps(deferred, separators=(',', ':'))}"
         )
@@ -630,6 +683,87 @@ def submit_sbatch(profile: dict, named: dict,
     return job_id
 
 
+DISABLED_ACCOUNTING_STORAGE_TYPES = {"(null)", "none", "accounting_storage/none"}
+
+
+def _scontrol_command(profile: dict) -> list[str] | None:
+    slurm = profile.get("slurm") or {}
+    configured = slurm.get("scontrol_command")
+    if configured:
+        return command_list(configured)
+    accounting = command_list(slurm.get("accounting_command", "sacct"))
+    if accounting == ["sacct"] and shutil.which("scontrol"):
+        return ["scontrol"]
+    return None
+
+
+def accounting_storage_disabled(profile: dict) -> tuple[bool, list[str] | None]:
+    """Inspect `scontrol show config` for disabled accounting storage.
+
+    Returns (True, scontrol_cmd) when AccountingStorageType is disabled (e.g.
+    `(null)` or `accounting_storage/none`), (False, None) when accounting
+    storage is enabled or scontrol probing does not apply. Fails closed
+    (EXIT_SMOKE) if scontrol fails or omits AccountingStorageType.
+    """
+    scontrol_cmd = _scontrol_command(profile)
+    if not scontrol_cmd:
+        return False, None
+    argv = [*scontrol_cmd, "show", "config"]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SMOKE, f"cannot run scontrol show config ({' '.join(argv)}): {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        fail(EXIT_SMOKE, f"scontrol show config failed (rc={result.returncode}): {detail}")
+    match = re.search(r"^\s*AccountingStorageType\s*=\s*(\S+)\s*$",
+                      result.stdout, re.MULTILINE)
+    if not match:
+        fail(EXIT_SMOKE, "scontrol show config output did not declare AccountingStorageType")
+    if match.group(1).strip().lower() in DISABLED_ACCOUNTING_STORAGE_TYPES:
+        return True, scontrol_cmd
+    return False, None
+
+
+def _parse_scontrol_job_line(stdout: str, job_id: str) -> tuple[str, str]:
+    matched_line = None
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        id_match = re.search(r"(?:^|\s)JobId=(\S+)", line)
+        if id_match and id_match.group(1) == job_id:
+            matched_line = line
+            break
+    if matched_line is None:
+        fail(EXIT_SMOKE, f"scontrol show job -o returned no parseable row for job {job_id}")
+    state_match = re.search(r"(?:^|\s)JobState=(\S+)", matched_line)
+    exit_match = re.search(r"(?:^|\s)ExitCode=(\S+)", matched_line)
+    if not state_match or not state_match.group(1):
+        fail(EXIT_SMOKE, f"scontrol show job -o output for job {job_id} is missing JobState")
+    if not exit_match or not re.fullmatch(r"\d+:\d+", exit_match.group(1)):
+        bad = exit_match.group(1) if exit_match else None
+        fail(EXIT_SMOKE, f"scontrol show job -o output for job {job_id} has invalid or "
+                         f"missing ExitCode {bad!r}")
+    return state_match.group(1).upper(), exit_match.group(1)
+
+
+def scontrol_status(profile: dict, scontrol_cmd: list[str], job_id: str) -> tuple[str, str]:
+    slurm = profile.get("slurm") or {}
+    args = slurm.get("scontrol_job_args") or ["show", "job", "-o", "{job_id}"]
+    placeholders = {"job_id": job_id}
+    argv = [*scontrol_cmd, *command_list(args, placeholders)]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_SMOKE, f"cannot run scontrol show job for job {job_id}: {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        fail(EXIT_SMOKE, f"scontrol show job failed for job {job_id} (rc={result.returncode}): "
+                         f"{detail}")
+    return _parse_scontrol_job_line(result.stdout, job_id)
+
+
 def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | None]:
     slurm = profile.get("slurm") or {}
     command = slurm.get("accounting_command", "sacct")
@@ -653,16 +787,24 @@ def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | Non
     return None, None
 
 
-def judge_smoke(profile: dict, job_id: str) -> None:
+def judge_smoke(profile: dict, job_id: str,
+                backend: tuple[bool, list[str] | None] | None = None) -> None:
     slurm = profile.get("slurm") or {}
     interval = float(slurm.get("poll_interval_sec", 30))
     timeout = float(slurm.get("smoke_timeout_sec", 86400))
+    use_scontrol, scontrol_cmd = (
+        accounting_storage_disabled(profile) if backend is None else backend
+    )
     started = time.monotonic()
     waiting = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED",
                "REQUEUED", "RESIZING", "REQUEUE_HOLD", "POWER_UP_NODE"}
     while True:
-        state, exitcode = accounting_status(profile, job_id)
-        if state in waiting or (state is None and exitcode is None):
+        if use_scontrol:
+            assert scontrol_cmd is not None
+            state, exitcode = scontrol_status(profile, scontrol_cmd, job_id)
+        else:
+            state, exitcode = accounting_status(profile, job_id)
+        if state in waiting or (not use_scontrol and state is None and exitcode is None):
             if time.monotonic() - started >= timeout:
                 fail(EXIT_SMOKE, f"smoke job {job_id} did not finish within {int(timeout)}s "
                                  f"(last state {state or 'no accounting row'})")
@@ -670,8 +812,7 @@ def judge_smoke(profile: dict, job_id: str) -> None:
                 time.sleep(interval)
             continue
         if state == "COMPLETED":
-            parts = [p.strip() for p in (exitcode or "").split(":")]
-            if exitcode and all(p in ("0", "") for p in parts):
+            if exitcode and re.fullmatch(r"0(?::0)?", exitcode.strip()):
                 return
             fail(EXIT_SMOKE, f"smoke job {job_id} COMPLETED with non-zero exit code {exitcode!r}")
         fail(EXIT_SMOKE, f"smoke job {job_id} ended in state {state!r} (exit {exitcode!r})")
@@ -824,7 +965,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     parser = argparse.ArgumentParser(
         prog="submit-evo2",
         description="Fail-closed preflight, smoke verdict and chained Slurm submission "
-                    "(one exclusive job per size tier and thread count).",
+                    "(one exclusive job per suite, vendor and thread count).",
     )
     parser.add_argument("--suite", action="append", required=True,
                         help="suite id, comma separated, or 'all'")
@@ -836,7 +977,11 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="check pins, placement and walltime; never submit even the smoke")
     parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True,
                         help="write on successful dry run; require a match before submission")
+    parser.add_argument("--smoke-job", default=None,
+                        help="reuse an already-queued smoke job id instead of submitting a duplicate")
     args = parser.parse_args(argv)
+    if args.smoke_job is not None and not re.fullmatch(r"[0-9A-Za-z_.-]+", args.smoke_job):
+        fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
     suites = normalize_selection(args.suite, allowed_suites, "suite")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
 
@@ -862,7 +1007,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_USAGE, "host profile sbatch.script is empty")
     allowed_cells = sb.get("allowed_cells")
 
-    regimes = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
+    requested = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
     # Build per-suite grids for the requested vendors.
     suite_state: dict[str, dict] = {}
     for suite in suites:
@@ -873,6 +1018,14 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             fail(EXIT_USAGE, f"host profile grid.suites[{suite}] is missing required 'file'")
         if allowed_cells and meta["cell"] not in allowed_cells:
             fail(EXIT_USAGE, f"cell {meta['cell']!r} for suite {suite!r} is not in {allowed_cells}")
+        # Without --regimes a suite measures the profile's default set, if it declares one.
+        defaults = meta.get("default_regimes") or []
+        if not isinstance(defaults, list) or not all(isinstance(r, str) for r in defaults):
+            fail(EXIT_USAGE, f"host profile grid.suites[{suite}].default_regimes must be a list "
+                             f"of regime names")
+        regimes = requested or defaults
+        if regimes and not requested:
+            print(f"default_regimes suite={suite} regimes={','.join(regimes)}", file=sys.stderr)
         grids = {}
         for vendor in vendors:
             grids[vendor] = suite_grid(repo_root, {**meta, "suite": suite}, target_profile, vendor)
@@ -918,40 +1071,50 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             pins.append(check_one_pin(check, repo_root, placeholders))
 
     # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
-    # Each (suite, vendor) is split into one job per (thread count, size tier). The size tier is
-    # the suite's regime, which is also what the recorder names its CSVs by.
+    # Each (suite, vendor) gets one exclusive job per thread count, covering all selected regimes.
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
     shortage_plans: list[str] = []
     cell_jobs: list[dict] = []
+    oversized_imputed = 0
     for job in jobs:
         grid = suite_state[job["suite"]]["grids"][job["vendor"]]
         cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
                                                 grid["candidates"], grid.get("engines") or [])
+        longest = 0
+        oversized = []
         for threads in sorted({c["threads"] for c in grid["candidates"]}, key=int):
             mine = [c for c in cells if c["threads"] == threads]
-            for regime in dict.fromkeys(c["regime"] for c in mine):
-                group = [c for c in mine if c["regime"] == regime]
-                need = required_walltime_sec(profile, sum(c["seconds"] for c in group))
-                cell_jobs.append({
-                    **job,
-                    "threads": threads,
-                    "regime": regime,
-                    # A one-tier, one-thread-count run is partial: published by itself it would
-                    # take the page path of the run before it.
-                    "extra": ["--threads", threads, "--regimes", regime, "--no-publish"],
-                    "timing_evidence": evidence,
-                    "walltime": format_duration(need),
-                    "named": {**job["named"], "walltime": format_duration(need),
-                              "job_name": f"{job['named']['job_name']}-{regime}-{threads}t"},
-                })
-                if need > max_sec:
-                    shortage_plans.extend(
-                        split_plan(profile, job["suite"], job["vendor"], group))
+            selected = ",".join(dict.fromkeys(c["regime"] for c in mine))
+            need = required_walltime_sec(profile, sum(c["seconds"] for c in mine))
+            cell_jobs.append({
+                **job,
+                "threads": threads,
+                "regimes": selected,
+                # A single thread row must not replace the full run's page.
+                "extra": ["--threads", threads, "--regimes", selected, "--no-publish"],
+                "timing_evidence": evidence,
+                "walltime": format_duration(need),
+                "named": {**job["named"], "walltime": format_duration(need),
+                          "job_name": f"{job['named']['job_name']}-{threads}t"},
+            })
+            longest = max(longest, need)
+            if need > max_sec:
+                oversized.append(mine)
+        imputed = sum(bool(c.get("imputed")) for c in cells)
+        if imputed:
+            print(f"bootstrap_estimate suite={job['suite']} vendor={job['vendor']} "
+                  f"source={evidence[0]} imputed={imputed} of {len(cells)} "
+                  f"walltime={format_duration(longest)}")
+        for mine in oversized:
+            oversized_imputed += sum(bool(c.get("imputed")) for c in mine)
+            shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], mine))
     if shortage_plans:
         for line in shortage_plans:
             print(line)
+        source = (f" (includes bootstrap estimates for {oversized_imputed} units)"
+                  if oversized_imputed else "")
         fail(EXIT_WALLTIME, f"estimated walltime exceeds the partition maximum "
-                            f"{format_duration(max_sec)}; split plan printed to stdout, "
+                            f"{format_duration(max_sec)}{source}; split plan printed to stdout, "
                             f"nothing submitted")
     jobs = cell_jobs
 
@@ -1039,7 +1202,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
         for job in jobs:
             print(f"dry_run suite={job['suite']} vendor={job['vendor']} "
-                  f"threads={job['threads']} regime={job['regime']} "
+                  f"threads={job['threads']} regimes={job['regimes']} "
                   f"walltime={job['walltime']}")
         return EXIT_OK
 
@@ -1051,34 +1214,42 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         if fingerprint not in passed:
             fail(EXIT_USAGE, f"no matching passing dry-run receipt at {receipt} for "
                              f"suite={job['suite']} vendor={job['vendor']} "
-                             f"threads={job['threads']} regime={job['regime']}; "
+                             f"threads={job['threads']} regimes={job['regimes']}; "
                              f"run with --dry-run first")
 
     for job, fingerprint in zip(jobs, fingerprints):
         require_dry_run(job, fingerprint)
+    smoke_backend = accounting_storage_disabled(profile)
     before = list_run_yamls(smoke_record_dir)
 
-    smoke_id = submit_sbatch(profile, smoke_named, passthrough,
-                             env_overrides=smoke_env or None)
-    print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
-          f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
-          file=sys.stderr)
+    if args.smoke_job:
+        smoke_id = args.smoke_job
+        print(f"reusing smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
+              f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
+              file=sys.stderr, flush=True)
+    else:
+        smoke_id = submit_sbatch(profile, smoke_named, passthrough,
+                                 env_overrides=smoke_env or None)
+        print(f"submitted smoke suite={smoke_job['suite']} vendor={smoke_job['vendor']} "
+              f"cell={cell_label(smoke_cell)} job={smoke_id} walltime={smoke_walltime}",
+              file=sys.stderr, flush=True)
 
     # 4. Smoke verdict: job COMPLETED (exit 0), THEN the same production validator accepts its output.
-    judge_smoke(profile, smoke_id)
+    judge_smoke(profile, smoke_id, backend=smoke_backend)
     after = list_run_yamls(smoke_record_dir)
-    new_runs = sorted((pathlib.Path(p) for p in (after - before)),
-                      key=lambda p: (p.stat().st_mtime, str(p)))
-    if not new_runs:
-        fail(EXIT_VALIDATOR, f"smoke job {smoke_id} completed but wrote no run.yaml under "
-                             f"{smoke_record_dir}")
-    smoke_run = new_runs[-1]
+    candidates = after if args.smoke_job else after - before
+    matches = [pathlib.Path(p) for p in candidates
+               if pathlib.Path(p).parent.name.endswith(f"-j{smoke_id}")]
+    if len(matches) != 1:
+        fail(EXIT_VALIDATOR, f"smoke job {smoke_id} requires exactly one matching run.yaml "
+                             f"under {smoke_record_dir}; found {len(matches)}")
+    smoke_run, = matches
     errors = validate_record(profile, repo_root, profile_dir, smoke_run)
     if errors:
         fail(EXIT_VALIDATOR, f"smoke job {smoke_id} output {smoke_run} failed the validator: "
                              f"{errors[0]}")
 
-    # 5. The completed smoke is gated by sacct + validation, not afterok:
+    # 5. The completed smoke is gated by job verdict (sacct or scontrol) + validation, not afterok:
     # this cluster refuses dependencies on already-completed jobs. Set time and
     # dependency at submission; one scontrol update with TimeLimit and Dependency is rejected.
     previous_id = None
@@ -1092,9 +1263,9 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         previous_id = job_id
         job["job_id"] = job_id
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
-              f"threads={job['threads']} regime={job['regime']} job={job_id} "
+              f"threads={job['threads']} regimes={job['regimes']} job={job_id} "
               f"dependency={dependency} walltime={job['walltime']}",
-              file=sys.stderr)
+              file=sys.stderr, flush=True)
 
     # 6. Success-only, parseable stdout lines.
     print(f"smoke_job_id={smoke_id}")

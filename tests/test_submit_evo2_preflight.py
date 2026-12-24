@@ -67,7 +67,11 @@ runs:
 
 
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts" / "submit"))
+import preflight_core  # noqa: E402
 import test_evo2_sbatch as evo2_harness  # noqa: E402
+
+LARGE_DEFAULT = ["linalg-large", "gemm-large", "linalg-boundary"]
 
 
 def run_cmd(argv, cwd, env=None):
@@ -248,7 +252,7 @@ printf 'main\\n'
                 profile = os.environ["TEST_PROFILE"]
                 suite = os.environ["TEST_SUITE"]
                 run_dir = (pathlib.Path(chdir) / "data" / "results" / profile / suite /
-                           f"20260101T000000Z-smoke-{{job_id}}")
+                           f"20260101T000000Z-smoke-j{{job_id}}")
                 run_dir.mkdir(parents=True, exist_ok=True)
                 (run_dir / "run.yaml").write_text("fake smoke manifest\\n")
             print(str(job_id))
@@ -425,34 +429,30 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             self,
             total_ms=1000.0,
             walltime={"safety_factor": 1.0, "fixed_overhead_sec": 100,
-                      "max_sec": 250, "round_up_sec": 1, "smoke_sec": 100},
+                      "max_sec": 600, "round_up_sec": 1, "smoke_sec": 100},
         )
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(4, done.returncode, done.stderr)
         plans = [dict(field.split("=", 1) for field in line.split()[1:])
                  for line in done.stdout.splitlines() if line.startswith("split_plan ")]
-        # Each thread count is its own job and both regimes are over the limit, so every
-        # (threads, regime) gets its own plan, numbered from 1.
+        # All regimes of a thread row must appear in one numbered split plan.
         for threads in (1, 4):
-            for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
-                                           ("gemm-small", "gemm", ("64x64x64", "32x32x32"))):
-                mine = [plan for plan in plans
-                        if json.loads(plan["keep"])[0].startswith(f"{regime}/")
-                        and json.loads(plan["keep"])[0].endswith(f"/{threads}T")]
-                self.assertEqual([str(i) for i in range(1, len(mine) + 1)],
-                                 [plan["job"] for plan in mine])
-                kept = [json.loads(plan["keep"]) for plan in mine]
-                all_kept = [cell for chunk in kept for cell in chunk]
-                expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
-                            for shape in shapes for dtype in ("f64", "c64")
-                            for order in ("c", "f")}
-                self.assertEqual(expected, set(all_kept))
-                self.assertEqual(len(expected), len(all_kept))
-                for i, plan in enumerate(mine):
-                    self.assertLessEqual(plan["walltime"], "00:04:10")
-                    self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
-                                     json.loads(plan["defer"]))
+            mine = [plan for plan in plans if json.loads(plan["keep"])[0].endswith(f"/{threads}T")]
+            self.assertEqual([str(i) for i in range(1, len(mine) + 1)],
+                             [plan["job"] for plan in mine])
+            kept = [json.loads(plan["keep"]) for plan in mine]
+            all_kept = [cell for chunk in kept for cell in chunk]
+            expected = {f"{regime}/{family}/{shape}/{dtype}/{order}/{threads}T"
+                        for regime, family, shapes in (("linalg-small", "lu", ("128", "32")),
+                                                       ("gemm-small", "gemm", ("64x64x64", "32x32x32")))
+                        for shape in shapes for dtype in ("f64", "c64") for order in ("c", "f")}
+            self.assertEqual(expected, set(all_kept))
+            self.assertEqual(len(expected), len(all_kept))
+            for i, plan in enumerate(mine):
+                self.assertLessEqual(plan["walltime"], "00:10:00")
+                self.assertEqual([cell for chunk in kept[i + 1:] for cell in chunk],
+                                 json.loads(plan["defer"]))
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_individually_over_limit_cell_refuses_before_sbatch(self):
@@ -519,6 +519,265 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual([], fixture.validator_calls())
         self.assertNotIn("production_job_id", done.stdout)
 
+    def remove_large_gemm_shape(self, fixture):
+        path, = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels-large").glob(
+            "*-mkl/run.yaml")
+        manifest = json.loads(path.read_text())
+        manifest["run_spec"]["populations"][0]["n"] = ["32x32x32"]
+        path.write_text(json.dumps(manifest))
+        csv_path = path.with_name("run0-cells.csv")
+        csv_path.write_text("".join(line for line in csv_path.read_text().splitlines(True)
+                                    if ",64,64,64," not in line))
+        return path
+
+    def test_bootstrap_changes_receipt_and_logs_in_both_modes(self):
+        fixture = Fixture(self, walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                          "safety_factor": 1})
+        fixture.create_checkouts(("large", "mkl"))
+        fixture.env["TEST_SUITE"] = "colmat-kernels-large"
+        args = ("--suite", "colmat-kernels-large", "--vendor", "mkl")
+        receipt = fixture.root / "receipt"
+        complete = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, complete.returncode, complete.stderr)
+        self.assertNotIn("bootstrap_estimate", complete.stdout)
+        complete_receipt = receipt.read_bytes()
+        path = self.remove_large_gemm_shape(fixture)
+        refused = fixture.submit(*args)
+        self.assertNotEqual(0, refused.returncode)
+        self.assertEqual([], fixture.sbatch_calls())
+        partial = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, partial.returncode, partial.stderr)
+        line = (f"bootstrap_estimate suite=colmat-kernels-large vendor=mkl source={path} "
+                "imputed=8 of 32 walltime=00:01:41")
+        self.assertIn(line, partial.stdout.splitlines())
+        self.assertNotEqual(complete_receipt, receipt.read_bytes())
+        submitted = fixture.submit(*args)
+        self.assertEqual(0, submitted.returncode, submitted.stderr)
+        self.assertIn(line, submitted.stdout.splitlines())
+
+    def test_bootstrap_over_limit_refuses_with_split_plan(self):
+        fixture = Fixture(self, walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                          "safety_factor": 1, "max_sec": 50})
+        fixture.create_checkouts(("large", "mkl"))
+        self.remove_large_gemm_shape(fixture)
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("split plan printed to stdout", done.stderr)
+        self.assertIn("includes bootstrap estimates for", done.stderr)
+        self.assertIn("bootstrap_estimate", done.stdout)
+        imputed = [int(line.split(" imputed=")[1].split()[0])
+                   for line in done.stdout.splitlines() if line.startswith("split_plan ")]
+        self.assertEqual(8, sum(imputed))
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_single_imputed_cell_over_limit_says_it_is_an_estimate(self):
+        fixture = Fixture(self, total_ms=1000.0,
+                          walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                    "safety_factor": 1, "max_sec": 50})
+        fixture.create_checkouts(("large", "mkl"))
+        self.remove_large_gemm_shape(fixture)
+        # 64x64x64 from 32x32x32 is 8 x 47.25 s = 378 s, so the first imputed cell is too long.
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl",
+                              "--regimes", "gemm-small", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("(bootstrap estimate, not a measurement of this cell)", done.stderr)
+
+    def test_donor_matches_threads_and_order_before_falling_back(self):
+        # (csv seconds per (order, threads) of the 32x32x32 donor) -> imputed seconds at 1T/c.
+        for times, expected in (
+            # Same threads and order wins over a slower donor elsewhere.
+            ({("c", 1): 1000, ("f", 1): 2000, ("c", 4): 3000}, "00:08:00"),
+            # No c-order donor at 1T: the other order at the same thread count.
+            ({("f", 1): 2000, ("c", 4): 3000}, "00:13:00"),
+            # Only a 4T donor: slowed by the thread ratio, 4 times.
+            ({("c", 4): 3000}, "01:14:00"),
+        ):
+            with self.subTest(donors=sorted(times)):
+                self.assertEqual(expected, self._imputed_gemm_walltime(times))
+
+    def _imputed_gemm_walltime(self, times):
+        """Estimate 64x64x64/f64/c/1T from 32x32x32 donors alone; return the 1T job time."""
+        fixture = Fixture(self, history_rows=0, walltime={
+            "fixed_overhead_sec": 0, "round_up_sec": 60, "safety_factor": 1})
+        fixture.create_checkouts(("small", "mkl"))
+        suite = fixture.repo / "benchmarks" / "suites" / "colmat-kernels.yaml"
+        suite.write_text(suite.read_text().replace("dtypes: [f64, c64]", "dtypes: [f64]")
+                         .replace("order: [c, f]", "order: [c]"))
+        run_dir = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / "partial"
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.yaml").write_text(json.dumps({
+            "target_profile": PROFILE_NAME, "suite_id": "colmat-kernels",
+            "vendor": {"name": "mkl"}, "timestamp": "2026-01-01T00:00:00Z",
+            "threads": {"counts": [1, 4]},
+            "run_spec": {"aa": 3, "dtypes": ["f64"], "order": ["c", "f"],
+                         "engines": ["colmat", "faer", "lapack-mkl"],
+                         "populations": [{"regime": "gemm-small", "families": ["gemm"],
+                                          "n": ["32x32x32"], "batch": [1]}]},
+            "result_files": ["run0-cells.csv"],
+        }))
+        lines = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
+        for order in ("c", "f"):
+            for threads in (1, 4):
+                ms = times.get((order, threads))
+                lines += [f"gemm-small,gemm,f64,{order},32,32,32,{engine},{threads},{ms or ''},"
+                          f"{'ok' if ms else 'skipped'}"
+                          for engine in ("colmat", "faer", "lapack-mkl")]
+        (run_dir / "run0-cells.csv").write_text("\n".join(lines) + "\n")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "gemm-small", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        line, = [x for x in done.stdout.splitlines() if " threads=1 " in x]
+        return line.rsplit("=", 1)[1]
+
+    def test_all_skipped_donor_group_is_refused_with_the_reason(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        path = self.remove_large_gemm_shape(fixture)
+        csv_path = path.with_name("run0-cells.csv")
+        csv_path.write_text("".join(
+            line.replace('"ok"', '"skipped"') if line.startswith("gemm-small,") else line
+            for line in csv_path.read_text().splitlines(True)))
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("skipped rows carry no time", done.stderr)
+
+    def test_bootstrap_refuses_without_same_regime_donor(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        path = self.remove_large_gemm_shape(fixture)
+        manifest = json.loads(path.read_text())
+        manifest["run_spec"]["populations"].pop(0)
+        path.write_text(json.dumps(manifest))
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
+        self.assertIn("16 affected unit(s) (16 of 32 selected units)", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def add_unrecorded_large_tier(self, fixture):
+        """A declared large regime no record has, and a default set that leaves it out."""
+        suite = fixture.repo / "benchmarks" / "suites" / "colmat-kernels-large.yaml"
+        suite.write_text(suite.read_text() + textwrap.indent(textwrap.dedent("""\
+            - regime: gemm-huge
+              groups: [gemm]
+              n: ["128x128x128"]
+              batch: [1]
+            """), "      "))
+        profile = json.loads(fixture.profile.read_text())
+        profile["grid"]["suites"]["colmat-kernels-large"]["default_regimes"] = [
+            "gemm-small", "linalg-small"]
+        fixture.profile.write_text(json.dumps(profile))
+
+    def test_default_regimes_apply_without_the_flag_and_refusal_stays(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        fixture.env["TEST_SUITE"] = "colmat-kernels-large"
+        self.add_unrecorded_large_tier(fixture)
+        args = ("--suite", "colmat-kernels-large", "--vendor", "mkl")
+
+        dry = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        self.assertIn("default_regimes suite=colmat-kernels-large regimes=gemm-small,linalg-small",
+                      dry.stderr)
+        self.assertNotIn("gemm-huge", dry.stdout)
+        # Naming the same set gives the same receipt, so it submits against that dry run.
+        done = fixture.submit(*args, "--regimes", "linalg-small,gemm-small")
+        self.assertEqual(0, done.returncode, done.stderr)
+        for call in fixture.sbatch_calls()[1:]:
+            self.assertEqual("linalg-small,gemm-small",
+                             call["argv"][call["argv"].index("--regimes") + 1])
+
+        calls = len(fixture.sbatch_calls())
+        refused = fixture.submit(*args, "--regimes", "gemm-huge", "--dry-run")
+        self.assertEqual(4, refused.returncode, refused.stderr)
+        self.assertIn("no measured donor for ('gemm-huge', 'gemm', '128x128x128'", refused.stderr)
+        self.assertIn("8 affected unit(s);", refused.stderr)
+        self.assertNotIn("of 8 selected units", refused.stderr)
+        self.assertEqual(calls, len(fixture.sbatch_calls()))
+
+    def test_default_regimes_must_be_declared_by_the_suite(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("large", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        meta = profile["grid"]["suites"]["colmat-kernels-large"]
+        for bad, message in (("gemm-small", "must be a list"),
+                             (["nope"], "declares no regime(s) ['nope']")):
+            meta["default_regimes"] = bad
+            fixture.profile.write_text(json.dumps(profile))
+            done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+            self.assertEqual(2, done.returncode, done.stderr)
+            self.assertIn(message, done.stderr)
+
+    def test_evo2_large_default_leaves_out_only_the_adoption_tiers(self):
+        profile = json.loads((ROOT / "scripts/submit/hosts/evo2.json").read_text())
+        meta = profile["grid"]["suites"]["colmat-kernels-large"]
+        self.assertEqual(LARGE_DEFAULT, meta["default_regimes"])
+        suite = yaml.safe_load((ROOT / meta["file"]).read_text())
+        declared = [p["regime"] for p in suite["runs"][0]["populations"]]
+        self.assertEqual({"linalg-big", "gemm-huge"}, set(declared) - set(LARGE_DEFAULT))
+
+    def test_scaling_work_is_cubic_for_every_shape_form(self):
+        for shape, work in (("2048", 2048 ** 3), ("4096x256", 4096 * 256 * 256),
+                            ("256x4096", 256 * 4096 * 256), ("2048x16x240", 2048 * 16 * 240)):
+            self.assertEqual(work, preflight_core.scaling_work(shape), shape)
+        # 1024 -> 4096 is 64 times the work, not the 16 times of an area count.
+        self.assertEqual(64 * preflight_core.scaling_work("1024"),
+                         preflight_core.scaling_work("4096"))
+
+    def test_bootstrap_scales_a_square_linalg_donor_by_the_cube(self):
+        fixture = Fixture(self, total_ms=1000.0,
+                          walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
+                                    "safety_factor": 1})
+        fixture.create_checkouts(("large", "mkl"))
+        path, = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels-large").glob(
+            "*-mkl/run.yaml")
+        manifest = json.loads(path.read_text())
+        manifest["run_spec"]["populations"][1]["n"] = ["32"]
+        path.write_text(json.dumps(manifest))
+        csv_path = path.with_name("run0-cells.csv")
+        csv_path.write_text("".join(line for line in csv_path.read_text().splitlines(True)
+                                    if ",128,128,," not in line))
+        done = fixture.submit("--suite", "colmat-kernels-large", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        # A unit is 3 engines x 3 x (0.25 + 5 x 1.0) = 47.25 s. Per thread row: 12 measured
+        # units (567 s) and 4 lu/128 units from lu/32 at (128/32)^3 = 64 times (12096 s).
+        self.assertEqual(
+            ["03:31:03", "03:31:03"],
+            [line.rsplit("=", 1)[1] for line in done.stdout.splitlines()
+             if line.startswith("dry_run suite=")])
+
+    def _add_partial_record(self, fixture, name, shapes, status):
+        run_dir = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / name
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.yaml").write_text(json.dumps({
+            "target_profile": PROFILE_NAME, "suite_id": "colmat-kernels",
+            "vendor": {"name": "mkl"}, "timestamp": name,
+            "threads": {"counts": [1, 4]},
+            "run_spec": {"aa": 3, "dtypes": ["f64", "c64"], "order": ["c", "f"],
+                         "engines": ["colmat", "faer", "lapack-mkl"],
+                         "populations": [{"regime": "linalg-small", "families": ["lu"],
+                                          "n": shapes, "batch": [1]}]},
+            "result_files": ["run0-cells.csv"],
+        }))
+        rows = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
+        rows += [f"linalg-small,lu,{dtype},{order},{n},{n},,{engine},{threads},1.0,{status}"
+                 for n in shapes for dtype in ("f64", "c64") for order in ("c", "f")
+                 for threads in (1, 4) for engine in ("colmat", "faer", "lapack-mkl")]
+        (run_dir / "run0-cells.csv").write_text("\n".join(rows) + "\n")
+
+    def test_only_one_partial_record_is_tried(self):
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        # The wider record has failed rows; a usable narrower one must not be tried after it.
+        self._add_partial_record(fixture, "20260102-narrow", ["32"], "ok")
+        self._add_partial_record(fixture, "20260101-wide", ["32", "128"], "failed")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertIn("20260101-wide", done.stderr)
+        self.assertIn("status 'failed'", done.stderr)
+        self.assertNotIn("20260102-narrow", done.stdout + done.stderr)
+
     def test_newer_partial_record_falls_back_to_complete_record(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))
@@ -544,7 +803,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(5, len(fixture.sbatch_calls()))
+        self.assertEqual(3, len(fixture.sbatch_calls()))
 
     def test_record_missing_production_engine_stops_before_sbatch(self):
         fixture = Fixture(self)
@@ -689,7 +948,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         )
         self.assertEqual(0, done.returncode, done.stderr)
         calls = fixture.sbatch_calls()
-        self.assertEqual(7, len(calls), calls)
+        self.assertEqual(5, len(calls), calls)
         smoke, *production = calls
 
         self.assertTrue(smoke["smoke"])
@@ -717,19 +976,18 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(["small", "mkl"], smoke["argv"][script_index + 1:script_index + 3])
 
         previous = None
-        expected = [("mkl", regime, threads) for threads in ("1", "4")
-                    for regime in ("linalg-small", "gemm-small")]
+        expected = [("mkl", "linalg-small,gemm-small", threads) for threads in ("1", "4")]
         expected += [("openblas", "gemm-small", threads) for threads in ("1", "4")]
         self.assertEqual(len(expected), len(production))
-        for call, (vendor, regime, threads) in zip(production, expected):
+        for call, (vendor, regimes, threads) in zip(production, expected):
             self.assertFalse(call["smoke"])
-            self.assertIn(f"--job-name=colmat-evo2-small-{vendor}-{regime}-{threads}t",
+            self.assertIn(f"--job-name=colmat-evo2-small-{vendor}-{threads}t",
                           call["argv"])
             self.assertIn("--chdir=" + str(fixture.repo / "work" / f"small-{vendor}"),
                           call["argv"])
             script_index = call["argv"].index("scripts/evo2/run.sbatch")
             self.assertEqual(
-                ["small", vendor, "--", "--threads", threads, "--regimes", regime,
+                ["small", vendor, "--", "--threads", threads, "--regimes", regimes,
                  "--no-publish"],
                 call["argv"][script_index + 1:])
             dependencies = [a for a in call["argv"] if a.startswith("--dependency=")]
@@ -754,7 +1012,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
 
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertEqual(
-            "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 507)),
+            "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 505)),
             done.stdout,
         )
 
@@ -790,7 +1048,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         smoke, *production = fixture.sbatch_calls()
         self.assertEqual("9", smoke["observer_env"])
         self.assertEqual(
-            [("1", "9")] * 2 + [("4", "12-15")] * 2 + [("16", None)] * 2,
+            [("1", "9"), ("4", "12-15"), ("16", None)],
             [(c["argv"][c["argv"].index("--threads") + 1], c["observer_env"]) for c in production])
 
     def test_declared_observer_pins_only_the_recorder_for_1_4_16_threads(self):
@@ -864,19 +1122,17 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(1, len(expansions), expansions)
         self.assertIn("scripts/record_run.py", expansions[0])
 
-    def test_each_job_is_estimated_from_its_own_size_and_thread_count(self):
+    def test_each_thread_job_estimates_all_selected_regimes(self):
         fixture = Fixture(self, total_ms=1000.0)
         fixture.create_checkouts(("small", "mkl"))
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
         self.assertEqual(0, done.returncode, done.stderr)
-        # 8 units per (regime, threads), 3 engines: 24 rows x 3 x (0.25 + 5 x 1.0) s = 378 s,
-        # and 3600 + 2 x 378 rounded up to 300 s is 01:15:00.
+        # Two regimes at 378 s each: 3600 + 2 x 756 rounds up to 5400 s.
         self.assertEqual(
-            [f"dry_run suite=colmat-kernels vendor=mkl threads={t} regime={regime} "
-             f"walltime=01:15:00"
-             for t in (1, 4) for regime in ("linalg-small", "gemm-small")],
+            [f"dry_run suite=colmat-kernels vendor=mkl threads={t} "
+             "regimes=linalg-small,gemm-small walltime=01:30:00" for t in (1, 4)],
             done.stdout.splitlines()[1:])
-        self.assertEqual(4, len((fixture.root / "receipt").read_text().splitlines()))
+        self.assertEqual(2, len((fixture.root / "receipt").read_text().splitlines()))
 
     def test_regime_selection_limits_estimate_and_jobs(self):
         fixture = Fixture(self)
@@ -897,11 +1153,11 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(0, dry.returncode, dry.stderr)
         receipt = fixture.root / "receipt"
         lines = receipt.read_text().splitlines()
-        self.assertEqual(4, len(lines))
+        self.assertEqual(2, len(lines))
         receipt.write_text("".join(line + "\n" for line in lines[:-1]))
         done = fixture.submit(*args)
         self.assertEqual(2, done.returncode, done.stderr)
-        self.assertIn("threads=4 regime=gemm-small", done.stderr)
+        self.assertIn("threads=4 regimes=linalg-small,gemm-small", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_legacy_suite_all_does_not_expand_to_ql_polar(self):
@@ -912,6 +1168,9 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         profile = json.loads(fixture.profile.read_text())
         profile["grid"]["suites_order"] = real_profile["grid"]["suites_order"]
         profile["grid"]["suites"] = real_profile["grid"]["suites"]
+        # The fixture's suite YAML does not declare the real default regimes.
+        for meta in profile["grid"]["suites"].values():
+            meta.pop("default_regimes", None)
         profile["sbatch"]["allowed_cells"] = real_profile["sbatch"]["allowed_cells"]
         fixture.profile.write_text(json.dumps(profile))
         ql_yaml = fixture.repo / "benchmarks" / "suites" / "colmat-kernels-ql-polar.yaml"
@@ -943,6 +1202,233 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                       done.stdout)
         self.assertIn("| 8 | gemm-large | 1/3 | 0 | 00:05:00 | 01:10:00 | 00:30:00 |",
                       done.stdout)
+
+    def _install_fake_scontrol_and_poison_sacct(self, fixture, *, config_stdout, config_rc=0,
+                                                job_responses=None, create_smoke_run_on_poll=None):
+        """Install fake scontrol + call-logging sacct into `fixture` and wire profile.json."""
+        scontrol = fixture.bin / "fake-scontrol"
+        cfg_file = fixture.state / "scontrol_config.json"
+        cfg_file.write_text(json.dumps({
+            "config_stdout": config_stdout,
+            "config_rc": config_rc,
+            "job_responses": job_responses or [],
+            "create_smoke_run_on_poll": create_smoke_run_on_poll,
+        }))
+        scontrol.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            state = pathlib.Path(os.environ["TEST_STATE_DIR"])
+            cfg = json.loads((state / "scontrol_config.json").read_text())
+            args = sys.argv[1:]
+            with (state / "scontrol_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{"argv": args}}) + "\\n")
+            if args[:2] == ["show", "config"]:
+                sys.stdout.write(cfg["config_stdout"])
+                sys.exit(int(cfg["config_rc"]))
+            if args[:3] == ["show", "job", "-o"] and len(args) == 4:
+                job_id = args[3]
+                poll_file = state / "scontrol_job_polls"
+                poll = int(poll_file.read_text()) if poll_file.exists() else 0
+                poll_file.write_text(str(poll + 1))
+                create = cfg.get("create_smoke_run_on_poll")
+                if create and poll == int(create["poll"]):
+                    run_dir = pathlib.Path(create["run_dir"])
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    (run_dir / "run.yaml").write_text("fake reused smoke manifest\\n")
+                responses = cfg["job_responses"]
+                entry = responses[min(poll, len(responses) - 1)] if responses else {{}}
+                stdout = entry.get("stdout", "").replace("{{job_id}}", job_id)
+                stderr = entry.get("stderr", "").replace("{{job_id}}", job_id)
+                if stdout:
+                    sys.stdout.write(stdout)
+                if stderr:
+                    sys.stderr.write(stderr)
+                sys.exit(int(entry.get("rc", 0)))
+            print(f"unexpected scontrol argv: {{args!r}}", file=sys.stderr)
+            sys.exit(2)
+        """))
+        scontrol.chmod(0o755)
+
+        poison_sacct = fixture.bin / "poison-sacct"
+        poison_sacct.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            state = pathlib.Path(os.environ["TEST_STATE_DIR"])
+            with (state / "sacct_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{"argv": sys.argv[1:]}}) + "\\n")
+            if os.environ.get("TEST_ALLOW_SACCT") == "1":
+                args = sys.argv[1:]
+                job_id = args[args.index("-j") + 1] if "-j" in args else ""
+                print(f"{{job_id}}|COMPLETED|0:0")
+                sys.exit(0)
+            print("Slurm accounting storage is disabled", file=sys.stderr)
+            sys.exit(1)
+        """))
+        poison_sacct.chmod(0o755)
+
+        profile = json.loads(fixture.profile.read_text())
+        profile["slurm"]["scontrol_command"] = [str(scontrol)]
+        profile["slurm"]["accounting_command"] = [str(poison_sacct)]
+        fixture.profile.write_text(json.dumps(profile))
+
+    def _jsonl(self, path):
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def test_scontrol_fallback_when_accounting_storage_disabled_never_calls_sacct(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture,
+            config_stdout=(
+                "Configuration data as of 2026-12-23T09:31:42\n"
+                "AccountingStorageType   = (null)\n"
+                "MinJobAge               = 86400 sec\n"
+            ),
+            job_responses=[
+                {"rc": 0, "stdout": "JobId={job_id} JobName=colmat-evo2-smoke-small-mkl "
+                                    "JobState=PENDING Reason=Priority ExitCode=0:0 Partition=bench\n"},
+                {"rc": 0, "stdout": "JobId={job_id} JobName=colmat-evo2-smoke-small-mkl "
+                                    "JobState=RUNNING Reason=None ExitCode=0:0 Partition=bench\n"},
+                {"rc": 0, "stdout": "JobId={job_id} JobName=colmat-evo2-smoke-small-mkl "
+                                    "JobState=COMPLETED Reason=None ExitCode=0:0 Partition=bench\n"},
+            ],
+        )
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+        scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
+        self.assertEqual(["show", "config"], scontrol_calls[0])
+        self.assertEqual([["show", "job", "-o", "500"]] * 3, scontrol_calls[1:])
+        self.assertEqual(3, len(fixture.sbatch_calls()))
+        self.assertEqual(1, len(fixture.validator_calls()))
+        self.assertTrue(done.stdout.startswith("smoke_job_id=500\n"))
+
+    def test_scontrol_fallback_fails_closed_on_bad_or_absent_output(self):
+        cases = [
+            ("failed_state",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=FAILED ExitCode=1:0\n"}],
+             "ended in state 'FAILED'"),
+            ("completed_nonzero_exit",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=1:0\n"}],
+             "non-zero exit code '1:0'"),
+            ("completed_signal_exit",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:9\n"}],
+             "non-zero exit code '0:9'"),
+            ("absent_purged_job",
+             [{"rc": 1, "stderr": "slurm_load_jobs error: Invalid job id specified\n"}],
+             "scontrol show job failed"),
+            ("empty_output",
+             [{"rc": 0, "stdout": "\n"}],
+             "no parseable row"),
+            ("mismatched_job_id",
+             [{"rc": 0, "stdout": "JobId=9999 JobState=COMPLETED ExitCode=0:0\n"}],
+             "no parseable row"),
+            ("missing_job_state",
+             [{"rc": 0, "stdout": "JobId={job_id} ExitCode=0:0\n"}],
+             "missing JobState"),
+            ("missing_exit_code",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED\n"}],
+             "invalid or missing ExitCode"),
+            ("malformed_exit_code",
+             [{"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=bad\n"}],
+             "invalid or missing ExitCode"),
+        ]
+        for label, responses, expected_err in cases:
+            with self.subTest(case=label):
+                fixture = Fixture(self)
+                fixture.create_checkouts(("small", "mkl"))
+                self._install_fake_scontrol_and_poison_sacct(
+                    fixture,
+                    config_stdout="AccountingStorageType = (null)\n",
+                    job_responses=responses,
+                )
+                done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+                self.assertEqual(5, done.returncode, done.stderr)
+                self.assertIn(expected_err, done.stderr)
+                self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+                calls = fixture.sbatch_calls()
+                self.assertEqual(1, len(calls), calls)
+                self.assertTrue(calls[0]["smoke"])
+                self.assertEqual([], fixture.validator_calls())
+
+    def test_scontrol_show_config_error_fails_closed_before_smoke_sbatch(self):
+        for label, config_stdout, config_rc, expected in (
+            ("rc_nonzero", "", 1, "scontrol show config failed"),
+            ("missing_key", "ClusterName = evo2\n", 0, "did not declare AccountingStorageType"),
+        ):
+            with self.subTest(case=label):
+                fixture = Fixture(self)
+                fixture.create_checkouts(("small", "mkl"))
+                self._install_fake_scontrol_and_poison_sacct(
+                    fixture, config_stdout=config_stdout, config_rc=config_rc,
+                )
+                done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+                self.assertEqual(5, done.returncode, done.stderr)
+                self.assertIn(expected, done.stderr)
+                self.assertEqual([], fixture.sbatch_calls())
+                self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+
+    def test_scontrol_accounting_enabled_uses_sacct_not_scontrol_show_job(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        fixture.env["TEST_ALLOW_SACCT"] = "1"
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture,
+            config_stdout="AccountingStorageType   = accounting_storage/slurmdbd\n",
+        )
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(0, done.returncode, done.stderr)
+        scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
+        self.assertEqual([["show", "config"]], scontrol_calls)
+        self.assertEqual(1, len(self._jsonl(fixture.state / "sacct_calls.jsonl")))
+        self.assertEqual(3, len(fixture.sbatch_calls()))
+
+    def test_reuse_smoke_job_skips_duplicate_sbatch_and_judges_via_scontrol(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        smoke_run_dir = (fixture.repo / "work" / "small-mkl" / "data" / "results"
+                         / PROFILE_NAME / "colmat-kernels" / "20261223T000000Z-smoke-j1482")
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture,
+            config_stdout="AccountingStorageType = (null)\n",
+            job_responses=[
+                {"rc": 0, "stdout": "JobId={job_id} JobState=PENDING ExitCode=0:0\n"},
+                {"rc": 0, "stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:0\n"},
+            ],
+            create_smoke_run_on_poll={"poll": 1, "run_dir": str(smoke_run_dir)},
+        )
+        dry = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--smoke-job", "1482")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], self._jsonl(fixture.state / "sacct_calls.jsonl"))
+        calls = fixture.sbatch_calls()
+        self.assertEqual(2, len(calls), calls)
+        self.assertFalse(any(c["smoke"] for c in calls))
+        self.assertEqual(1, len(fixture.validator_calls()))
+        self.assertTrue(done.stdout.startswith("smoke_job_id=1482\n"))
+        self.assertIn("reusing smoke", done.stderr)
+
+    def test_reused_smoke_ignores_fresh_manifest_from_another_job(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        parent = (fixture.repo / "work" / "small-mkl" / "data" / "results"
+                  / PROFILE_NAME / "colmat-kernels")
+        match = parent / "20261223T000000Z-smoke-j1482" / "run.yaml"
+        match.parent.mkdir(parents=True)
+        match.write_text("matching smoke manifest\n")
+        self._install_fake_scontrol_and_poison_sacct(
+            fixture, config_stdout="AccountingStorageType = (null)\n",
+            job_responses=[{"stdout": "JobId={job_id} JobState=COMPLETED ExitCode=0:0\n"}],
+            create_smoke_run_on_poll={"poll": 0, "run_dir": str(parent / "newer-smoke-j1501")},
+        )
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl",
+                                            "--smoke-job", "1482")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(str(match), fixture.validator_calls()[0]["argv"][0])
 
 
 if __name__ == "__main__":
