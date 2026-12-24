@@ -455,41 +455,45 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         error = ""
         for name in selected:
             csv_path = run_dir / name
-            if not csv_path.is_file():
-                error = f"{run_yaml} names missing CSV {name}"
-                break
-            with csv_path.open(newline="") as handle:
-                for row in csv.DictReader(handle):
-                    unit = (row.get("regime", ""), row.get("family", ""), parse_shape(row),
-                            row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
-                    engine = row.get("row", "")
-                    status = row.get("status", "")
-                    if unit not in units:
-                        units[unit] = dict(zip(
-                            ("regime", "family", "shape", "dtype", "order", "threads"), unit),
-                            seconds=0.0, seq=seq)
-                        seq += 1
-                    if status == "skipped":
+            try:
+                if not csv_path.is_file():
+                    error = f"{run_yaml} names missing CSV {name}"
+                    break
+                with csv_path.open(encoding="utf-8", newline="") as handle:
+                    for row in csv.DictReader(handle):
+                        unit = (row.get("regime", ""), row.get("family", ""), parse_shape(row),
+                                row.get("dtype", ""), row.get("order", ""), row.get("threads", ""))
+                        engine = row.get("row", "")
+                        status = row.get("status", "")
+                        if unit not in units:
+                            units[unit] = dict(zip(
+                                ("regime", "family", "shape", "dtype", "order", "threads"), unit),
+                                seconds=0.0, seq=seq)
+                            seq += 1
+                        if status == "skipped":
+                            seen_cells.add((unit, engine))
+                            seen_units.add(unit)
+                            continue
+                        if status != "ok":
+                            error = (f"{run_yaml}: row {unit}/{engine} "
+                                     f"has status {status!r}")
+                            break
+                        try:
+                            total_ms = float(row.get("total_ms") or "")
+                        except (TypeError, ValueError):
+                            total_ms = float("nan")
+                        if not math.isfinite(total_ms) or total_ms <= 0:
+                            error = f"{run_yaml}: ok row for {unit}/{engine} has invalid total_ms"
+                            break
                         seen_cells.add((unit, engine))
                         seen_units.add(unit)
-                        continue
-                    if status != "ok":
-                        error = (f"{run_yaml}: row {unit}/{engine} "
-                                 f"has status {status!r}")
-                        break
-                    try:
-                        total_ms = float(row.get("total_ms") or "")
-                    except (TypeError, ValueError):
-                        total_ms = float("nan")
-                    if not math.isfinite(total_ms) or total_ms <= 0:
-                        error = f"{run_yaml}: ok row for {unit}/{engine} has invalid total_ms"
-                        break
-                    seen_cells.add((unit, engine))
-                    seen_units.add(unit)
-                    cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
-                    units[unit]["seconds"] += cell_sec
-                if error:
-                    break
+                        cell_sec = aa * (prime_ms / 1000.0 + reps * total_ms / 1000.0)
+                        units[unit]["seconds"] += cell_sec
+            except (OSError, UnicodeError, csv.Error) as exc:
+                error = f"{run_yaml}: cannot read CSV {name}: {exc}"
+                break
+            if error:
+                break
         if error:
             best_reason = best_reason or error
             continue
@@ -555,9 +559,13 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         for candidate in grid_candidates:
             order.setdefault(candidate["regime"], len(order))
         cells.sort(key=lambda c: (order.get(c["regime"], len(order)), c["seq"]))
-        evidence = [str(run_yaml), hashlib.sha256(run_yaml.read_bytes()).hexdigest()]
-        evidence.extend(hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
-                        for name in selected)
+        try:
+            evidence = [str(run_yaml), hashlib.sha256(run_yaml.read_bytes()).hexdigest()]
+            evidence.extend(hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
+                            for name in selected)
+        except OSError as exc:
+            best_reason = best_reason or f"{run_yaml}: cannot read record files: {exc}"
+            continue
         if missing_spec:
             evidence.append("bootstrap:" + json.dumps(sorted(missing_spec)))
         return cells, evidence

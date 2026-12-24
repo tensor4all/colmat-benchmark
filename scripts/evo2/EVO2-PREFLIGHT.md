@@ -81,7 +81,7 @@ Exit `4` means nothing was submitted, including the smoke. The message says whic
 | --- | --- | --- |
 | `no recorded run ... matches` | no history for this profile, suite and vendor | record one |
 | `no usable record covers the production grid; best candidate: ... has no measured donor for (...)` | no candidate record succeeded; reports only the highest-ranked candidate's failure (its first missing timed same-regime donor unit, affected unit counts, and that skipped rows carry no time; lower-ranked candidates may have failed for other reasons and are not listed) | leave the regime out, or record it |
-| `no usable record covers the production grid; best candidate: ...` | no candidate record succeeded; reports only the highest-ranked candidate's failure (e.g. missing engine, row or CSV, or a failed/invalid timing row; lower-ranked candidates' failures are not listed) | fix or re-record the named record |
+| `no usable record covers the production grid; best candidate: ...` | no candidate record succeeded; reports only the highest-ranked candidate's failure (e.g. missing engine, row, or missing/unreadable CSV, or a failed/invalid timing row; lower-ranked candidates' failures are not listed) | fix or re-record the named record |
 | `alone requires` | a single cell alone exceeds the partition maximum (exits `4` and prints no `split_plan` lines; notes when it rests on a bootstrap estimate) | leave the cell/regime out, or record it if imputed |
 | `split plan printed` | a thread row's combined estimate exceeds the partition maximum while every individual cell fits (prints `split_plan ...` lines to stdout after any `bootstrap_estimate ...` lines and exits `4`; notes when bootstrap estimates are included) | select fewer regimes; split submission is not implemented |
 
@@ -230,7 +230,7 @@ toolkit pin. The rows are fixture evidence only.
 
 | code | meaning |
 | --- | --- |
-| `0` | smoke passed validation and all production jobs were submitted |
+| `0` | `--dry-run`: static preflight passed and the dry-run receipt was written without calling Slurm; live submission: smoke passed validation and all production jobs were submitted |
 | `2` | usage / missing required argument / missing or mismatched dry-run receipt / invalid host profile or grid |
 | `3` | harness or pin is not a commit reachable from the freshly fetched default branch, or its repository/default branch cannot be verified |
 | `4` | walltime cannot be estimated from records, a single cell alone exceeds the partition maximum (exits with `alone requires` and prints no `split_plan` lines), or a thread row exceeds the partition maximum (`split_plan` lines printed) |
@@ -276,6 +276,7 @@ directory (no real Slurm, no allocation, no network):
 | `test_bootstrap_estimator_ratios_for_cubic_and_rectangular_doubling` | exact estimator ratios for `linalg-big` `2048 -> 4096` (`8x`), `linalg-boundary` `255 -> 513` (`(513^3)/(255^3)`), rectangular `m*n*min(m,n)` (`256x128 -> 512x256` at `8x`, `256x128 -> 256x256` at `4x`, `256x128 -> 384x192` at `3.375x`, and `256x192 -> 384x256` at `8/3`), and GEMM `1024^3 -> 2048^3` (`8x`) |
 | `test_bootstrap_scales_a_square_linalg_donor_by_the_cube` | a 32 -> 128 imputation is scaled 64 times |
 | `test_partial_records_walk_past_unusable_and_missing_donor_candidates` | walks past a failed record or a wider partial missing a regime donor to the next usable partial record; fails with `EXIT_WALLTIME` only when no partial record can serve as a donor |
+| `test_unreadable_csv_falls_back_to_lower_ranked_record_or_exits_4` | invalid UTF-8 / unreadable CSV in a higher-ranked record falls back to a usable lower-ranked record, or exits `4` with the highest-ranked failure reason and no traceback when none is usable |
 | `test_single_imputed_cell_over_limit_says_it_is_an_estimate` | an imputed cell over the cap is named as a bootstrap estimate |
 | `test_donor_matches_threads_and_order_before_falling_back` | donor preference by thread count and order; thread-ratio slowdown |
 | `test_all_skipped_donor_group_is_refused_with_the_reason` | only skipped donors -> exit `4` with the reason |

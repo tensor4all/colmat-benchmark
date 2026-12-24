@@ -12,6 +12,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -907,6 +908,61 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn(str(first), done.stderr)
         self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
+
+    def test_unreadable_csv_falls_back_to_lower_ranked_record_or_exits_4(self):
+        # 1. Invalid UTF-8 in the highest-ranked record falls back to a usable lower-ranked record.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        bad_utf8 = self._add_partial_record(fixture, "20260103-bad-utf8", ["32", "128"], "ok")
+        bad_utf8.with_name("run0-cells.csv").write_bytes(b"regime,family\n\xff\xfe\x80\n")
+        usable = self._add_partial_record(fixture, "20260102-usable", ["32"], "ok")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={usable}",
+                      done.stdout)
+        self.assertEqual([], fixture.sbatch_calls())
+
+        # 2. Invalid UTF-8 with no usable lower-ranked record exits 4 with the highest-ranked
+        #    candidate's decode failure reason (never an unhandled traceback).
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        bad_utf8 = self._add_partial_record(fixture, "20260103-bad-utf8", ["32", "128"], "ok")
+        bad_utf8.with_name("run0-cells.csv").write_bytes(b"regime,family\n\xff\xfe\x80\n")
+        self._add_partial_record(fixture, "20260102-failed", ["32"], "failed")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn(str(bad_utf8), done.stderr)
+        self.assertIn("cannot read CSV run0-cells.csv", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+        # 3. OSError and csv.Error (NUL byte) during CSV read also fall back to a usable record.
+        fixture = Fixture(self, history_rows=0)
+        bad_nul = self._add_partial_record(fixture, "20260104-nul-csv", ["32", "128"], "ok")
+        bad_nul.with_name("run0-cells.csv").write_bytes(b"regime,family\n\x00bad\n")
+        bad_io = self._add_partial_record(fixture, "20260103-io-err", ["32", "128"], "ok")
+        bad_io_csv = bad_io.with_name("run0-cells.csv")
+        usable = self._add_partial_record(fixture, "20260102-usable", ["32"], "ok")
+        profile = json.loads(fixture.profile.read_text())
+        grid = preflight_core.suite_grid(
+            fixture.repo, profile["grid"]["suites"]["colmat-kernels"], PROFILE_NAME, "mkl",
+        )
+        selected = [c for c in grid["candidates"] if c["regime"] == "linalg-small"]
+        real_open = Path.open
+
+        def failing_open(path_self, *args, **kwargs):
+            if path_self == bad_io_csv:
+                raise PermissionError("simulated permission denied")
+            return real_open(path_self, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", failing_open):
+            cells, evidence = preflight_core.estimate_from_records(
+                profile, fixture.repo, "colmat-kernels", "mkl", selected, grid["engines"],
+            )
+        self.assertTrue(cells)
+        self.assertEqual(str(usable), evidence[0])
 
     def test_newer_partial_record_falls_back_to_complete_record(self):
         fixture = Fixture(self)
