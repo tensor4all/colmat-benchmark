@@ -1362,7 +1362,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     for job, fingerprint in zip(jobs, fingerprints):
         require_dry_run(job, fingerprint)
         named = dict(job["named"])
-        dependency = f"afterok:{previous_id}" if previous_id else None
+        # Production rows are independent; serialize them even if a predecessor fails.
+        dependency = f"afterany:{previous_id}" if previous_id else None
         if dependency:
             named["dependency"] = dependency
         job_id = submit_sbatch(profile, named, job["extra"], env_overrides=job["env"])

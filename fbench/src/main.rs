@@ -1788,6 +1788,15 @@ fn emit(
     note: String,
     workspace: String,
 ) {
+    let rayon_threads = rayon::current_num_threads();
+    // When built without a linked vendor library (`--vendor none`), there is no separate vendor
+    // thread pool to query; record the observed Rayon thread budget so v2 timing-evidence
+    // validation sees the effective budget rather than an empty `vendor_threads` column.
+    let vendor_threads = if vendor::NAME == "none" {
+        Some(rayon_threads)
+    } else {
+        vendor::reported_threads()
+    };
     records.push(Record {
         regime: args.regime.clone(),
         family: family.to_owned(),
@@ -1799,8 +1808,8 @@ fn emit(
         batch: case.batch,
         row: row.to_owned(),
         threads,
-        rayon_threads: rayon::current_num_threads(),
-        vendor_threads: vendor::reported_threads(),
+        rayon_threads,
+        vendor_threads,
         total_ms: samples.as_ref().and_then(|s| summarize(s, args.statistic)),
         samples_ms: samples.unwrap_or_default(),
         status,
@@ -1969,5 +1978,46 @@ mod tests {
         assert_eq!(parse_result(&empty, 0, 2).unwrap().workspace, "");
         let old: Vec<&str> = "RESULT\t0\tok\tblocked\t1.5,2.5".split('\t').collect();
         assert!(parse_result(&old, 0, 2).is_err());
+    }
+
+    /// A vendor-free (`--vendor none`) build has no linked vendor thread pool; `emit` records the
+    /// observed Rayon thread count in `vendor_threads` so v2 timing evidence carries both thread
+    /// budget columns instead of leaving `vendor_threads` blank.
+    #[test]
+    fn vendorless_emit_records_rayon_budget_in_vendor_threads() {
+        let mut records = Vec::new();
+        emit(
+            &mut records,
+            &cli(&[]).unwrap(),
+            1,
+            &Dtype::F64,
+            "gemm",
+            Case {
+                m: 257,
+                n: 4,
+                k: Some(4),
+                batch: 1,
+            },
+            Order::F,
+            ROW_COLMAT,
+            Some(vec![0.3, 0.3, 0.3]),
+            "ok",
+            String::new(),
+            String::new(),
+        );
+        let expected_rayon = rayon::current_num_threads();
+        assert_eq!(records[0].rayon_threads, expected_rayon);
+        if vendor::NAME == "none" {
+            assert_eq!(records[0].vendor_threads, Some(expected_rayon));
+            assert!(
+                records[0]
+                    .line()
+                    .ends_with(&format!(",{expected_rayon},{expected_rayon},,")),
+                "unexpected CSV line: {}",
+                records[0].line()
+            );
+        } else {
+            assert_eq!(records[0].vendor_threads, vendor::reported_threads());
+        }
     }
 }
