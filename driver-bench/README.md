@@ -113,6 +113,29 @@ What the terms do and do not mean:
 - Operands a call overwrites are restored before each repetition, and the time of the restore
   alone is subtracted.
 
+### Where a residual goes (`probe_v_split`)
+
+`next-probes` `probe_v_split` is not an input of the prediction. It splits what a driver takes
+beyond its kernels, for LLT and LU:
+
+```bash
+cargo build --release --locked --manifest-path next-probes/Cargo.toml --bin probe_v_split
+next-probes/target/release/probe_v_split                                   # both drivers, n = 16..256
+next-probes/target/release/probe_v_split --driver lu --orders 120,128,136 --pad 0,8
+next-probes/target/release/probe_v_split --check                           # nothing timed
+```
+
+It records the driver's calls on a forwarding backend and replays them, in the driver's order and
+on its matrix, without the driver. Per driver, order and column stride it prints the driver's time,
+the replay's, and the sum of the calls timed alone: on the operands and pivots they have in the
+driver (`real`), on hashed ones (`hashed`), and as `probe_v_time` times them (`probe`). `--pad`
+adds elements to the column stride, to tell a cost of the call from one of a power-of-two stride.
+`--check` compares the replay with the driver bit by bit and prints the calls as `calls.tsv` has them.
+
+The time of a call depends on the position of the stack. `probe_v_split` and `probe_v_time` run
+every loop at another stack depth and take the median. **`driver-bench` itself does not yet:** each
+of its processes measures at one position, so its small spread does not show this effect.
+
 A run directory holds:
 
 - `manifest.json`: the host (model, OS, architecture, CPU count; no hostname), the harness commit

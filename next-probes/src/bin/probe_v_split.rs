@@ -1,8 +1,8 @@
-//! Prototype (#272): where the LU driver's residual goes (`f64`, one thread, `driver-bench`'s
-//! input). The driver runs on a backend that forwards to `NativeBackend` and records its calls;
-//! four times are then compared, in ns:
+//! Class V (#272): where the residual of the LLT and LU drivers goes (`f64`, one thread,
+//! `driver-bench`'s input). The driver runs on a backend that forwards to `NativeBackend` and
+//! records its calls; five times are then compared, in ns:
 //!
-//! - `driver`: `lu_in_place` on the plain `NativeBackend`;
+//! - `driver`: `llt_in_place` or `lu_in_place` on the plain `NativeBackend`;
 //! - `replay`: the recorded kernel calls alone, in the driver's order, on the driver's matrix,
 //!   with built plans and no clock between them;
 //! - `real`: the sum of the calls timed one by one in a loop, on the operands and pivots they
@@ -24,23 +24,27 @@
 //! every repetition of a loop runs at another stack depth, and the medians are over the depths;
 //! `*_lo` and `*_hi` are the 10 and 90 % points of the blocks.
 //!
-//! One JSON line per call, then one per order and one per primitive.
+//! One JSON line per call, then one per cell (driver, order, column stride) and one per primitive.
 //!
-//! Usage: `probe_lu_split [orders [check]]`. With `check`, nothing is timed: the replay is
-//! compared with the driver bit by bit and the recorded calls are printed as in `calls.tsv`.
+//! Usage: `probe_v_split [--driver llt|lu|both] [--orders 16,32] [--pad 0,8] [--check]`.
+//! `--pad` adds that many elements to the column stride, to tell a cost of the calls from one of
+//! a stride that is a power of two. With `--check` nothing is timed: the replay is compared with
+//! the driver bit by bit and the recorded calls are printed as in `calls.tsv`.
 
 use colmat_base::mat::{MatMut, MatRef};
 use colmat_base::workspace::ScratchReq;
 use colmat_core::{Accum, Backend, Conj, Mat, NativeBackend, Par, ParShape};
+use colmat_lapack::cholesky::{LltPlan, llt_in_place, llt_in_place_scratch};
 use colmat_lapack::lu::{LuPlan, lu_in_place, lu_in_place_scratch};
 use colmat_primitives::backend::{
     Estimate, GemmCall, GemmtCall, LuLeafCall, PotrfLeafCall, SwapRowsCall, TrsmCall,
 };
 use colmat_primitives::potrf::{LeafInfo, NonPositivePivot, Regularization};
 use dyn_stack::{MemBuffer, MemStack};
-use next_probes::v::{Call, Op, Shape, driver_input, h};
+use next_probes::v::{Call, Op, Shape, deeper, depth, driver_input, h};
 use std::collections::HashMap;
 use std::hint::black_box;
+use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -95,7 +99,10 @@ impl V {
 #[derive(Clone, Copy)]
 enum What {
     Gemm(GemmPlan, V, V, V, f64),
-    Trsm(TrsmPlan, V, V),
+    Gemmt(GemmtPlan, V, V, V, f64),
+    /// The solve, and whether the triangle is conjugated (which `f64` does not notice).
+    Trsm(TrsmPlan, V, Conj, V),
+    Potrf(PotrfPlan, V),
     Swap(SwapPlan, V, usize, usize),
     Leaf(LeafPlan, V, usize, usize, usize, usize),
 }
@@ -217,7 +224,28 @@ impl Backend<f64> for Forward {
         _: Par<'_>,
         _: &mut MemStack,
     ) {
-        unreachable!("LU has no gemmt");
+        unreachable!("the LLT driver calls the prechecked run");
+    }
+    #[inline]
+    fn gemmt_run_prechecked(
+        &self,
+        plan: &GemmtPlan,
+        dst: MatMut<'_, f64, usize, usize>,
+        accum: Accum,
+        lhs: MatRef<'_, f64, usize, usize>,
+        cl: Conj,
+        rhs: MatRef<'_, f64, usize, usize>,
+        cr: Conj,
+        alpha: &f64,
+        par: Par<'_>,
+        stack: &mut MemStack,
+    ) {
+        assert!(matches!((accum, cl, cr), (Accum::Add, Conj::No, Conj::Yes)));
+        self.note(
+            What::Gemmt(*plan, V::of(dst.as_ref()), V::of(lhs), V::of(rhs), *alpha),
+            &[],
+        );
+        NATIVE.gemmt_run_prechecked(plan, dst, accum, lhs, cl, rhs, cr, alpha, par, stack)
     }
     fn trsm_run(
         &self,
@@ -240,18 +268,23 @@ impl Backend<f64> for Forward {
         par: Par<'_>,
         stack: &mut MemStack,
     ) {
-        self.note(What::Trsm(*plan, V::of(tri), V::of(rhs.as_ref())), &[]);
+        self.note(
+            What::Trsm(*plan, V::of(tri), conj, V::of(rhs.as_ref())),
+            &[],
+        );
         NATIVE.trsm_run_prechecked(plan, tri, conj, rhs, par, stack)
     }
+    #[inline]
     fn potrf_leaf_run(
         &self,
-        _: &PotrfPlan,
-        _: MatMut<'_, f64, usize, usize>,
-        _: Regularization<f64>,
-        _: Par<'_>,
-        _: &mut MemStack,
+        plan: &PotrfPlan,
+        a: MatMut<'_, f64, usize, usize>,
+        regularization: Regularization<f64>,
+        par: Par<'_>,
+        stack: &mut MemStack,
     ) -> Result<LeafInfo, NonPositivePivot> {
-        unreachable!("LU has no Cholesky leaf");
+        self.note(What::Potrf(*plan, V::of(a.as_ref())), &[]);
+        NATIVE.potrf_leaf_run(plan, a, regularization, par, stack)
     }
     #[inline]
     fn swap_rows_run(
@@ -321,8 +354,25 @@ unsafe fn exec(what: &What, trans: &mut [usize], stack: &mut MemStack) {
                 Par::Seq,
                 stack,
             ),
-            What::Trsm(p, t, x) => {
-                NATIVE.trsm_run_prechecked(&p, t.get(), Conj::No, x.get_mut(), Par::Seq, stack)
+            What::Gemmt(p, d, l, r, alpha) => NATIVE.gemmt_run_prechecked(
+                &p,
+                d.get_mut(),
+                Accum::Add,
+                l.get(),
+                Conj::No,
+                r.get(),
+                Conj::Yes,
+                &alpha,
+                Par::Seq,
+                stack,
+            ),
+            What::Trsm(p, t, conj, x) => {
+                NATIVE.trsm_run_prechecked(&p, t.get(), conj, x.get_mut(), Par::Seq, stack)
+            }
+            What::Potrf(p, a) => {
+                let run =
+                    NATIVE.potrf_leaf_run(&p, a.get_mut(), Default::default(), Par::Seq, stack);
+                black_box(run.expect("positive definite"));
             }
             What::Swap(p, a, _, _) => {
                 <N as Backend<f64>>::swap_rows_run(&NATIVE, &p, a.get_mut(), trans, Par::Seq, stack)
@@ -361,59 +411,9 @@ fn prime() {
 const REPS: usize = 21;
 const TARGET: Duration = Duration::from_millis(1);
 
-/// Runs `f` below `k` more stack frames.
-#[inline(never)]
-fn deeper(k: usize, f: &mut dyn FnMut()) {
-    let pad = black_box([0u8; 16]);
-    if k == 0 {
-        f();
-    } else {
-        deeper(k - 1, f);
-    }
-    black_box(&pad);
-}
-
-/// The depth of the `i`-th block or repetition: scattered over 0..256 frames.
-fn depth(i: usize) -> usize {
-    i.wrapping_mul(157) % 256
-}
-
-/// The median time per call of a loop: `probe_v_time`'s rule.
-fn time(mut f: impl FnMut()) -> f64 {
-    let mut iters = 1u64;
-    loop {
-        let start = Instant::now();
-        for _ in 0..iters {
-            f();
-        }
-        let took = start.elapsed();
-        if took >= TARGET / 4 || iters >= 1 << 30 {
-            iters = ((TARGET.as_secs_f64() / took.as_secs_f64().max(1e-9) * iters as f64) as u64)
-                .max(1);
-            break;
-        }
-        iters *= 2;
-    }
-    median(
-        (0..REPS)
-            .map(|i| {
-                let mut ns = 0.0;
-                deeper(depth(i), &mut || {
-                    let start = Instant::now();
-                    for _ in 0..iters {
-                        f();
-                    }
-                    ns = start.elapsed().as_nanos() as f64 / iters as f64;
-                });
-                ns
-            })
-            .collect(),
-    )
-}
-
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(f64::total_cmp);
-    v[v.len() / 2]
+/// The median time per call of a loop, over loops at `REPS` stack depths.
+fn time(f: impl FnMut()) -> f64 {
+    next_probes::v::time(REPS, TARGET, f)
 }
 
 /// The mean without the slowest and fastest 5 % (interrupts).
@@ -455,12 +455,32 @@ fn shape(what: &What) -> Call {
                 ..Default::default()
             },
         ),
-        What::Trsm(_, t, x) => (
+        What::Gemmt(_, d, l, _, _) => (
+            "gemmt",
+            Shape {
+                n: d.n,
+                k: l.n,
+                rs: 1,
+                cs: d.cs,
+                ..Default::default()
+            },
+        ),
+        What::Potrf(_, a) => (
+            "potrf_leaf",
+            Shape {
+                n: a.n,
+                rs: a.rs,
+                cs: a.cs,
+                ..Default::default()
+            },
+        ),
+        What::Trsm(_, t, _, x) => (
             "trsm",
             Shape {
                 n: t.n,
                 k: x.n,
-                flag: true,
+                // LU solves with a unit triangle; LLT, whose panel is a transposed view, not
+                flag: x.rs == 1,
                 rs: x.rs,
                 cs: x.cs,
                 ..Default::default()
@@ -497,44 +517,45 @@ fn shape(what: &What) -> Call {
 }
 
 /// The recorded call alone, in a loop, on a copy of the matrix it met in the driver. What it
-/// overwrites with something else (the leaf's panel, the solve's right-hand sides) is put back
-/// before each repetition, and the time of that alone is subtracted, as in `probe_v_time`.
+/// overwrites with something else (a leaf's block or panel, the solve's right-hand sides) is put
+/// back before each repetition, and the time of that alone is subtracted, as in `probe_v_time`.
 fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer) -> f64 {
     let mut buf = Aligned::new(rec.before.len());
     buf.slice().copy_from_slice(&rec.before);
     let to = buf.addr();
-    let (what, view, cols) = match rec.what {
-        What::Gemm(p, d, l, r, al) => (
-            What::Gemm(
-                p,
-                d.moved(base, to),
-                l.moved(base, to),
-                r.moved(base, to),
-                al,
-            ),
-            d,
-            0..0,
-        ),
-        What::Trsm(p, t, x) => (
-            What::Trsm(p, t.moved(base, to), x.moved(base, to)),
-            x,
-            0..x.n,
-        ),
-        What::Swap(p, a, t, len) => (What::Swap(p, a.moved(base, to), t, len), a, 0..0),
-        What::Leaf(p, a, s, e, t, len) => (What::Leaf(p, a.moved(base, to), s, e, t, len), a, s..e),
+    let at = |v: V| v.moved(base, to);
+    // the call on the copy, and the part of a view to put back: its columns
+    let (what, back) = match rec.what {
+        What::Gemm(p, d, l, r, al) => (What::Gemm(p, at(d), at(l), at(r), al), None),
+        What::Gemmt(p, d, l, r, al) => (What::Gemmt(p, at(d), at(l), at(r), al), None),
+        What::Trsm(p, t, c, x) => (What::Trsm(p, at(t), c, at(x)), Some((x, 0..x.n))),
+        What::Potrf(p, a) => (What::Potrf(p, at(a)), Some((a, 0..a.n))),
+        What::Swap(p, a, t, len) => (What::Swap(p, at(a), t, len), None),
+        What::Leaf(p, a, s, e, t, len) => (What::Leaf(p, at(a), s, e, t, len), Some((a, s..e))),
     };
-    let first = (view.ptr - base) / 8;
+    // contiguous runs in memory: first element, length, distance and number
+    let runs = back.map(|(v, cols)| {
+        let first = (v.ptr - base) / 8 + cols.start * v.cs as usize;
+        if v.rs == 1 {
+            (first, v.m, v.cs as usize, cols.len())
+        } else {
+            assert_eq!(v.cs, 1, "a view of the driver's matrix or of its transpose");
+            (first, cols.len(), v.rs as usize, v.m)
+        }
+    });
     let mut trans = rec.trans.clone();
     let restore = || {
-        for j in cols.clone() {
-            let at = first + j * view.cs as usize;
-            // SAFETY: a column of the recorded view, inside both buffers, which do not overlap
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    rec.before.as_ptr().add(at),
-                    (to as *mut f64).add(at),
-                    view.m,
-                );
+        if let Some((first, len, step, count)) = runs {
+            for i in 0..count {
+                let at = first + i * step;
+                // SAFETY: a run of the recorded view, inside both buffers, which do not overlap
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        rec.before.as_ptr().add(at),
+                        (to as *mut f64).add(at),
+                        len,
+                    );
+                }
             }
         }
         black_box(to);
@@ -544,7 +565,7 @@ fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer) -> f64 {
         // SAFETY: the views are of `buf`, alive here and not borrowed
         unsafe { exec(&what, &mut trans, MemStack::new(mem)) };
     });
-    if cols.is_empty() {
+    if runs.is_none() {
         both
     } else {
         both - time(restore)
@@ -572,7 +593,23 @@ fn hashed(rec: &Rec, base: usize) -> Rec {
             fill(r, &|i, j| h(i, j, 12));
             fill(d, &|i, j| h(i, j, 13));
         }
-        What::Trsm(_, t, x) => {
+        What::Gemmt(_, d, l, r, _) => {
+            // the driver's two operands are one block and its transpose: one content here
+            assert_eq!(l.ptr, r.ptr);
+            fill(l, &|i, j| h(i, j, 11));
+            fill(d, &|i, j| h(i, j, 13));
+        }
+        What::Potrf(_, a) => {
+            let n = a.n as f64;
+            fill(a, &|i, j| {
+                if i == j {
+                    n + 1.0
+                } else {
+                    h(i.max(j), i.min(j), 3)
+                }
+            });
+        }
+        What::Trsm(_, t, _, x) => {
             let n = t.n as f64;
             fill(t, &|i, j| if i == j { 2.0 } else { h(i, j, 31) / n });
             fill(x, &|i, j| h(i, j, 32));
@@ -588,9 +625,10 @@ fn hashed(rec: &Rec, base: usize) -> Rec {
     out
 }
 
-fn split(n: usize, samples: usize) {
-    let src_mat: Mat<f64> = driver_input("lu", n);
-    let cs = src_mat.col_stride();
+fn split(driver: &str, n: usize, pad: usize, samples: usize) {
+    let llt = driver == "llt";
+    let src_mat: Mat<f64> = driver_input(driver, n);
+    let cs = src_mat.col_stride() + pad as isize;
     let len = cs as usize * n;
     let mut src = vec![0.0; len];
     for j in 0..n {
@@ -608,30 +646,41 @@ fn split(n: usize, samples: usize) {
         cs,
     };
     let (mut perm, mut perm_inv) = (vec![0usize; n], vec![0usize; n]);
-    let req = lu_in_place_scratch::<f64, _>(&NATIVE, n, n, cs, ParShape::Seq).caller_backed(1);
-    let mut mem = MemBuffer::new(req);
+    let req = if llt {
+        llt_in_place_scratch::<f64, _>(&NATIVE, n, cs, ParShape::Seq)
+    } else {
+        lu_in_place_scratch::<f64, _>(&NATIVE, n, n, cs, ParShape::Seq)
+    };
+    let mut mem = MemBuffer::new(req.caller_backed(1));
     let fwd = Forward {
         on: AtomicBool::new(true),
         base,
         len,
         log: Mutex::new(Vec::new()),
     };
-    macro_rules! lu {
+    macro_rules! factor {
         ($b:expr) => {
             // SAFETY: the matrix is alive and not otherwise borrowed
-            black_box(lu_in_place(
-                $b,
-                unsafe { whole.get_mut() },
-                &mut perm,
-                &mut perm_inv,
-                Par::Seq,
-                MemStack::new(&mut mem),
-            ))
+            let a = unsafe { whole.get_mut() };
+            let stack = MemStack::new(&mut mem);
+            if llt {
+                let info = llt_in_place($b, a, Default::default(), Par::Seq, stack);
+                black_box(info.expect("positive definite"));
+            } else {
+                black_box(lu_in_place(
+                    $b,
+                    a,
+                    &mut perm,
+                    &mut perm_inv,
+                    Par::Seq,
+                    stack,
+                ));
+            }
         };
     }
 
     a.slice().copy_from_slice(&src);
-    lu!(&fwd);
+    factor!(&fwd);
     fwd.on.store(false, Ordering::Relaxed);
     let log = std::mem::take(&mut *fwd.log.lock().unwrap());
     let factored = a.slice().to_vec();
@@ -644,7 +693,7 @@ fn split(n: usize, samples: usize) {
             _ => None,
         })
         .min()
-        .unwrap();
+        .unwrap_or(0);
     let calls: Vec<(What, usize, usize)> = log
         .iter()
         .map(|r| match r.what {
@@ -669,7 +718,7 @@ fn split(n: usize, samples: usize) {
     if samples == 0 {
         // the recorded shapes, to set against `calls.tsv`
         for rec in &log {
-            println!("lu\t{n}\ttop\t{}", shape(&rec.what).columns());
+            println!("{driver}\t{n}\ttop\t{}", shape(&rec.what).columns());
         }
         return;
     }
@@ -689,10 +738,10 @@ fn split(n: usize, samples: usize) {
                     let start = Instant::now();
                     match which {
                         0 => {
-                            lu!(&NATIVE);
+                            factor!(&NATIVE);
                         }
                         1 => {
-                            lu!(&fwd);
+                            factor!(&fwd);
                         }
                         _ => replay(&mut mem),
                     }
@@ -709,21 +758,28 @@ fn split(n: usize, samples: usize) {
             t[3].push(black_box(start).elapsed().as_nanos() as f64);
         }
     }
-    let plan = time(|| {
-        black_box(LuPlan::new::<f64, _>(
-            &NATIVE,
-            black_box(n),
-            n,
-            cs,
-            ParShape::Seq,
-        ));
-    });
+    let plan = if llt {
+        time(|| {
+            let n = black_box(n);
+            black_box(LltPlan::new::<f64, _>(&NATIVE, n, cs, ParShape::Seq));
+        })
+    } else {
+        time(|| {
+            let m = black_box(n);
+            black_box(LuPlan::new::<f64, _>(&NATIVE, m, n, cs, ParShape::Seq));
+        })
+    };
 
     let mut probe: HashMap<Call, f64> = HashMap::new();
     let mut on_hash: HashMap<Call, f64> = HashMap::new();
-    let mut by: Vec<(&str, usize, f64, f64, f64)> = ["lu_leaf", "swap_rows", "trsm", "gemm"]
-        .map(|p| (p, 0, 0.0, 0.0, 0.0))
-        .to_vec();
+    let primitives: &[&str] = if llt {
+        &["potrf_leaf", "trsm", "gemmt"]
+    } else {
+        &["lu_leaf", "swap_rows", "trsm", "gemm"]
+    };
+    let mut by: Vec<(&str, usize, f64, f64, f64)> =
+        primitives.iter().map(|&p| (p, 0, 0.0, 0.0, 0.0)).collect();
+    let cell = format!("\"driver\":\"{driver}\",\"n\":{n},\"cs\":{cs}");
     for rec in &log {
         let call = shape(&rec.what);
         let real = alone(rec, base, &mut mem);
@@ -743,7 +799,7 @@ fn split(n: usize, samples: usize) {
             })
         });
         println!(
-            "{{\"n\":{n},\"call\":\"{}\",\"real\":{real:.1},\"hashed\":{hash:.1},\"probe\":{o:.1}}}",
+            "{{{cell},\"call\":\"{}\",\"real\":{real:.1},\"hashed\":{hash:.1},\"probe\":{o:.1}}}",
             call.columns().replace('\t', " ")
         );
         let row = by.iter_mut().find(|r| r.0 == call.primitive).unwrap();
@@ -761,7 +817,7 @@ fn split(n: usize, samples: usize) {
         v.sort_by(f64::total_cmp);
         v[((v.len() - 1) as f64 * q).round() as usize]
     };
-    print!("{{\"n\":{n},\"blocks\":{blocks}");
+    print!("{{{cell},\"blocks\":{blocks}");
     for (name, v) in [("driver", &t[0]), ("forwarded", &t[1]), ("replay", &t[2])] {
         print!(
             ",\"{name}\":{:.1},\"{name}_lo\":{:.1},\"{name}_hi\":{:.1}",
@@ -775,20 +831,57 @@ fn split(n: usize, samples: usize) {
     );
     for (p, c, r, h, o) in by {
         println!(
-            "{{\"n\":{n},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1},\"probe\":{o:.1}}}"
+            "{{{cell},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1},\"probe\":{o:.1}}}"
         );
     }
 }
 
-fn main() {
-    let orders = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "16,24,32,48,64,96,128,192,256".to_owned());
-    let check = std::env::args().nth(2).is_some_and(|a| a == "check");
-    for n in orders.split(',') {
-        let n: usize = n.trim().parse().expect("orders: a list like 16,32");
-        // 40 to 120 blocks, each at its own stack depth
-        let samples = (24_000_000 / (n * n * n + 1)).clamp(1000, 3000);
-        split(n, if check { 0 } else { samples });
+fn main() -> ExitCode {
+    let mut drivers = vec!["llt", "lu"];
+    let mut orders = vec![16, 24, 32, 48, 64, 96, 128, 192, 256];
+    let mut pads = vec![0];
+    let mut check = false;
+    let list = |v: Option<String>| -> Option<Vec<usize>> {
+        v?.split(',').map(|x| x.trim().parse().ok()).collect()
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let ok = match arg.as_str() {
+            "--driver" => match args.next().as_deref() {
+                Some("llt") => {
+                    drivers = vec!["llt"];
+                    true
+                }
+                Some("lu") => {
+                    drivers = vec!["lu"];
+                    true
+                }
+                Some("both") => true,
+                _ => false,
+            },
+            "--orders" => list(args.next()).map(|v| orders = v).is_some() && !orders.contains(&0),
+            "--pad" => list(args.next()).map(|v| pads = v).is_some(),
+            "--check" => {
+                check = true;
+                true
+            }
+            _ => false,
+        };
+        if !ok {
+            eprintln!(
+                "usage: probe_v_split [--driver llt|lu|both] [--orders 16,32] [--pad 0,8] [--check]"
+            );
+            return ExitCode::from(2);
+        }
     }
+    for driver in drivers {
+        for &n in &orders {
+            for &pad in &pads {
+                // 40 to 120 blocks, each at its own stack depth
+                let samples = (24_000_000 / (n * n * n + 1)).clamp(1000, 3000);
+                split(driver, n, pad, if check { 0 } else { samples });
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }

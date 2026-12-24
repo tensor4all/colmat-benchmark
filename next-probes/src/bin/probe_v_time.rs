@@ -2,7 +2,9 @@
 //! built plan at the driver's shape and strides), and the time of the driver's own plan
 //! (`LltPlan::new` / `LuPlan::new`). One JSON line per distinct call on stdout.
 //!
-//! A call that overwrites its operand is timed as `restore + run` less `restore` alone.
+//! A call that overwrites its operand is timed as `restore + run` less `restore` alone. The loops
+//! of one call run at different stack depths and the median is taken over them
+//! (`next_probes::v::deeper`).
 
 use colmat_core::{NativeBackend, Par};
 use colmat_lapack::cholesky::LltPlan;
@@ -11,38 +13,14 @@ use next_probes::v::{Call, Op};
 use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const REPS: usize = 11;
 const TARGET: Duration = Duration::from_millis(2);
 
-/// The median time per call, in nanoseconds.
-fn time(mut f: impl FnMut()) -> f64 {
-    let mut iters = 1u64;
-    loop {
-        let start = Instant::now();
-        for _ in 0..iters {
-            f();
-        }
-        let took = start.elapsed();
-        if took >= TARGET / 4 || iters >= 1 << 30 {
-            iters = ((TARGET.as_secs_f64() / took.as_secs_f64().max(1e-9) * iters as f64) as u64)
-                .max(1);
-            break;
-        }
-        iters *= 2;
-    }
-    let mut per: Vec<f64> = (0..REPS)
-        .map(|_| {
-            let start = Instant::now();
-            for _ in 0..iters {
-                f();
-            }
-            start.elapsed().as_nanos() as f64 / iters as f64
-        })
-        .collect();
-    per.sort_by(f64::total_cmp);
-    per[REPS / 2]
+/// The median time per call, in nanoseconds, over loops at `REPS` stack depths.
+fn time(f: impl FnMut()) -> f64 {
+    next_probes::v::time(REPS, TARGET, f)
 }
 
 fn main() -> ExitCode {
