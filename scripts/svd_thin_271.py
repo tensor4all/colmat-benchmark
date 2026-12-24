@@ -31,6 +31,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from evo2_placement import resolve_placement  # noqa: E402
 from p100 import measure as p100_measure  # noqa: E402
 
 SUITE_ID = "svd-thin-271"
@@ -62,6 +63,8 @@ TSV_COLUMNS = [
     "scaling_max_freq_khz",
     "cpus_measured",
     "cpus_observer",
+    "placement",
+    "cpus_effective",
     "colmat_sha",
     "upstream_faer_sha",
     "harness_sha",
@@ -277,6 +280,7 @@ def run_guarded_20ms(
     log: pathlib.Path,
     *,
     harness: pathlib.Path,
+    profile: str,
     env_extra: dict[str, str] | None = None,
     pinned_csv: pathlib.Path | None = None,
     retries: int = FROZEN_PINNED_RETRIES,
@@ -287,11 +291,11 @@ def run_guarded_20ms(
     if set(cpus_l) & set(obs_l):
         raise SystemExit(f"ERROR: observer CPUs {observer_spec!r} overlap measured CPUs {cpus!r}")
 
-    p100_measure.set_affinity(obs_l)
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
-    env["PINNED_PLACEMENT"] = "declared"
+    env["PINNED_PLACEMENT"] = resolve_placement(harness, profile, env)
+    p100_measure.set_affinity(obs_l)
     env["PINNED_RETRIES"] = str(retries)
     env.setdefault("PINNED_WAIT", "30")
     env.setdefault("PINNED_EVIDENCE_DIR", str(log.parent / "failed-evidence"))
@@ -331,6 +335,7 @@ def run_guarded_20ms(
         "observer": observer_spec,
         "cmd": " ".join(shlex.quote(x) for x in cmd),
         "rc": proc.returncode,
+        **p100_measure.placement_fields(env["PINNED_PLACEMENT"], cpus_l, proc.returncode),
     })
     log.write_text(
         "=== cmd ===\n" + meta["cmd"] +
@@ -440,7 +445,7 @@ def cmd_build_verify(args) -> int:
         ]
         rc, meta = run_guarded_20ms(
             vcmd, profile_cpus[t], profile_obs[t], verify_dir / f"fbench-verify-{t}t.log",
-            harness=harness, env_extra={"FBENCH_ORDER": "f"},
+            profile=args.profile, harness=harness, env_extra={"FBENCH_ORDER": "f"},
         )
         print(f"fbench verify {t}T: rc={rc} mhz_min={meta.get('mhz_min')}", flush=True)
         if rc != 0:
@@ -492,7 +497,7 @@ def cmd_build_verify(args) -> int:
     ]
     rc, meta = run_guarded_20ms(
         pb_vcmd, profile_cpus[1], profile_obs[1], verify_dir / "pureblas-verify-1t.log",
-        harness=harness, env_extra=pb_env,
+        profile=args.profile, harness=harness, env_extra=pb_env,
     )
     print(f"pureblas verify 1T: rc={rc} mhz_min={meta.get('mhz_min')}", flush=True)
     if rc != 0:
@@ -576,7 +581,7 @@ def cmd_cell(args) -> int:
         ]
         rc, meta = run_guarded_20ms(
             fcmd, cpus_measured, cpus_observer, raw_dir / f"fbench-aa{aa}.log",
-            harness=harness, env_extra={"FBENCH_ORDER": "f"}, pinned_csv=csv_path,
+            profile=args.profile, harness=harness, env_extra={"FBENCH_ORDER": "f"}, pinned_csv=csv_path,
             retries=FROZEN_PINNED_RETRIES,
         )
         power_after = read_power_state()
@@ -602,6 +607,8 @@ def cmd_cell(args) -> int:
                     "scaling_max_freq_khz": power_after["scaling_max_freq_khz"],
                     "cpus_measured": cpus_measured,
                     "cpus_observer": cpus_observer,
+                    "placement": meta["placement"],
+                    "cpus_effective": meta["cpus_effective"],
                     "colmat_sha": prov["colmat_sha"],
                     "upstream_faer_sha": prov["upstream_faer_sha"],
                     "harness_sha": prov["harness_sha"],
@@ -651,7 +658,7 @@ def cmd_cell(args) -> int:
             ]
             rc, meta = run_guarded_20ms(
                 pb_cmd, cpus_measured, cpus_observer, raw_dir / f"pureblas-aa{aa}.log",
-                harness=harness, env_extra=pb_env, pinned_csv=pb_tsv,
+                profile=args.profile, harness=harness, env_extra=pb_env, pinned_csv=pb_tsv,
                 retries=FROZEN_PINNED_RETRIES,
             )
             pb_power_after = read_power_state()
@@ -677,6 +684,8 @@ def cmd_cell(args) -> int:
                         "scaling_max_freq_khz": pb_power_after["scaling_max_freq_khz"],
                         "cpus_measured": cpus_measured,
                         "cpus_observer": cpus_observer,
+                        "placement": meta["placement"],
+                        "cpus_effective": meta["cpus_effective"],
                         "colmat_sha": prov["colmat_sha"],
                         "upstream_faer_sha": prov["upstream_faer_sha"],
                         "harness_sha": prov["harness_sha"],
@@ -794,6 +803,7 @@ def summarize_cells(
     summary_rows: list[dict] = []
     missing_cells: list[str] = []
     guard_fails: list[str] = []
+    cells_by_placement: dict[str, set[str]] = {}
 
     for cell in grid:
         tsv_path = cells_dir / f"{cell.cell_id}.tsv"
@@ -815,6 +825,11 @@ def summarize_cells(
         boosts: set[str] = set()
         colmat_shas: set[str] = set()
         cell_guard_ok = True
+        # TSVs without the column predate p62.5, when this runner always ran `declared`.
+        placements = {p100_measure.row_placement(r) for r in crows}
+        for p in placements:
+            cells_by_placement.setdefault(p, set()).add(cell.cell_id)
+        cpu_sets = {r.get("cpus_effective") or r.get("cpus_measured") or "" for r in crows}
 
         for r in crows:
             job_ids.add(r["slurm_job_id"])
@@ -875,7 +890,10 @@ def summarize_cells(
             base = baselines_d.get((cell.dtype, cell.threads), {})
             ref_ms = base.get("pin_7b9ad9af_ms") or base.get("pre372_dcd94124_ms")
             ref_label = "baseline_7b9ad9af" if "pin_7b9ad9af_ms" in base else "baseline_dcd94124"
-            if ref_ms is not None:
+            if placements != {"declared"}:
+                # The recorded baselines were timed under `declared`: no regression verdict across modes.
+                verdict = "NOT_COMPARABLE"
+            elif ref_ms is not None:
                 ratio = colmat_ms / ref_ms
                 verdict = "PASS" if ratio <= 1.03 else "FAIL"
 
@@ -891,6 +909,8 @@ def summarize_cells(
             "dtype": cell.dtype,
             "n": cell.n,
             "threads": cell.threads,
+            "placement": ",".join(sorted(placements)),
+            "cpus_effective": ";".join(sorted(cpu_sets)),
             "colmat_ms": f"{colmat_ms:.6f}" if colmat_ms is not None else "",
             "openblas_ms": f"{openblas_ms:.6f}" if openblas_ms is not None else "",
             "pureblas_ms": f"{pureblas_ms:.6f}" if pureblas_ms is not None else "",
@@ -904,6 +924,8 @@ def summarize_cells(
             "verdict": verdict,
         })
 
+    p100_measure.require_single_placement(cells_by_placement)
+
     if out_tsv is not None:
         out_tsv.parent.mkdir(parents=True, exist_ok=True)
         cols = list(summary_rows[0].keys()) if summary_rows else []
@@ -914,12 +936,23 @@ def summarize_cells(
 
     if out_md is not None:
         out_md.parent.mkdir(parents=True, exist_ok=True)
+        recorded_splits = {
+            (int(row["threads"]), row.get("cpus_measured") or "not recorded",
+             row.get("cpus_observer") or "not recorded")
+            for row in all_rows
+        }
+        placement_desc = ",".join(sorted({p100_measure.row_placement(row) for row in all_rows}))
+        split_desc = "; ".join(
+            f"`{t}T`: measured `{measured}` / observer `{observer}`"
+            for t, measured, observer in sorted(recorded_splits)
+        ) or "not recorded"
         lines = [
             f"# `svd-thin-271` Acceptance Measurement (`colmat-rs#372` / `#271`)",
             "",
             f"- Measured `colmat-rs` revision: `{TARGET_COLMAT_SHA}`",
             f"- Profile: `{DEFAULT_PROFILE}` (AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT off, boost=0, governor=performance, 3.0 GHz cap)",
-            f"- Frozen protocol: `--prime-ms {FROZEN_PRIME_MS} --reps {FROZEN_REPS} --aa {FROZEN_AA} --statistic {FROZEN_STATISTIC}`, `PINNED_RETRIES={FROZEN_PINNED_RETRIES}`, observer pinned outside measured L3 domain (`1T`: measured `8` / observer `0-7`; `4T`: measured `0-3` / observer `8-15`; `8T`: measured `0-7` / observer `8-15`).",
+            f"- Frozen protocol: `--prime-ms {FROZEN_PRIME_MS} --reps {FROZEN_REPS} --aa {FROZEN_AA} --statistic {FROZEN_STATISTIC}`, `PINNED_RETRIES={FROZEN_PINNED_RETRIES}`, observer pinned outside measured L3 domain ({split_desc}).",
+            f"- Placement: `{placement_desc}`.",
             "- One cell per `sbatch --exclusive` job on partition `perf` (no `candidate_compare.py`).",
             "",
         ]
@@ -931,7 +964,9 @@ def summarize_cells(
         ):
             brows = [r for r in summary_rows if r["block"] == blk]
             passed = sum(1 for r in brows if r["verdict"] == "PASS")
-            lines.append(f"## {title} — {passed}/{len(brows)} PASS")
+            skipped = sum(1 for r in brows if r["verdict"] == "NOT_COMPARABLE")
+            note = f", {skipped} NOT_COMPARABLE (baseline was recorded under `declared`)" if skipped else ""
+            lines.append(f"## {title} — {passed}/{len(brows)} PASS{note}")
             lines.append("")
             lines.append("| job_id | cell_id | dtype | n | T | colmat (ms) | ref (`ref_label`) (ms) | colmat/ref | openblas (ms) | pureblas (ms) | min/med MHz | gov/boost | verdict |")
             lines.append("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")

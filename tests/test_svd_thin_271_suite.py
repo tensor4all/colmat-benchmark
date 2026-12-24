@@ -141,10 +141,50 @@ class SvdThin271SuiteTest(unittest.TestCase):
                 w.writeheader()
                 w.writerow({**row_base, "backend": "colmat", "time_ms": "0.095"})
                 w.writerow({**row_base, "backend": "lapack-openblas", "time_ms": "0.115"})
-            res = svd_thin_271.summarize_cells(cells_dir, ROOT)
+            out_md = pathlib.Path(td) / "README.md"
+            res = svd_thin_271.summarize_cells(cells_dir, ROOT, out_md=out_md)
             self.assertEqual(res["recorded"], 1)
             self.assertEqual(res["guard_fails"], [])
             self.assertEqual(res["rows"][0]["verdict"], "PASS")
+            self.assertIn(
+                "(`1T`: measured `8` / observer `0-7`)",
+                out_md.read_text(),
+            )
+
+    def _write_cell(self, cells_dir, cell_id, placement, block, dtype, n):
+        base = {
+            "block": block, "cell_id": cell_id, "slurm_job_id": "999", "host": "EVO-X2",
+            "nproc": "16", "governor": "performance", "boost": "0", "cpus_measured": "8",
+            "cpus_observer": "0-7", "placement": placement, "colmat_sha": svd_thin_271.TARGET_COLMAT_SHA,
+            "dtype": dtype, "n": str(n), "threads": "1", "mhz_min": "2960.0", "mhz_median": "2975.0",
+            "freq_verdict": "PASS", "status": "ok", "note": "",
+        }
+        with (cells_dir / f"{cell_id}.tsv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=svd_thin_271.TSV_COLUMNS, delimiter="\t")
+            w.writeheader()
+            w.writerow({**base, "backend": "colmat", "time_ms": "0.001"})
+            w.writerow({**base, "backend": "lapack-openblas", "time_ms": "0.002"})
+
+    def test_block_d_allocated_is_not_compared_with_declared_baseline(self):
+        with tempfile.TemporaryDirectory() as td:
+            cells_dir = pathlib.Path(td)
+            self._write_cell(cells_dir, "D-f64-n256-1t", "allocated", "D", "f64", 256)
+            out_md = cells_dir / "README.md"
+            row = svd_thin_271.summarize_cells(cells_dir, ROOT, out_md=out_md)["rows"][0]
+            self.assertEqual(row["verdict"], "NOT_COMPARABLE")
+            self.assertEqual(row["ratio_colmat_over_ref"], "")
+            self.assertIn("1 NOT_COMPARABLE", out_md.read_text())
+
+    def test_summarize_refuses_mixed_placement(self):
+        with tempfile.TemporaryDirectory() as td:
+            cells_dir = pathlib.Path(td)
+            # A pre-p62.5 cell (no placement) beside an allocated one.
+            self._write_cell(cells_dir, "A-f64-n32-1t", "", "A", "f64", 32)
+            self._write_cell(cells_dir, "A-f64-n64-1t", "allocated", "A", "f64", 64)
+            out_tsv = cells_dir / "summary.tsv"
+            with self.assertRaisesRegex(SystemExit, "mixed placement"):
+                svd_thin_271.summarize_cells(cells_dir, ROOT, out_tsv=out_tsv)
+            self.assertFalse(out_tsv.exists())
 
     def test_committed_svd_thin_271_records_validate_fail_closed(self):
         cells_dir = ROOT / "docs/svd-thin-271/cells"

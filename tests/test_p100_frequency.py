@@ -43,6 +43,22 @@ def accepted_stats(sampler, samples):
     return sampler.stats()
 
 
+class P100ResumePlacementTest(unittest.TestCase):
+    def test_pre_p625_cell_resumes_as_declared_without_rewriting_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = measure.CellStore(pathlib.Path(td))
+            store.save("fbench-t1-r1", {"freq_verdict": "PASS"}, [{"cell_id": "fbench-t1-r1"}])
+            path = store.dir / "fbench-t1-r1.json"
+            before = path.read_bytes()
+            run, meta, rows = measure._cell_gate(store, "fbench-t1-r1", True)
+            self.assertFalse(run)
+            self.assertEqual(meta["placement"], "declared")
+            self.assertEqual([r["placement"] for r in rows], ["declared"])
+            manifest = json.loads(store.write_manifest().read_text())
+            self.assertEqual(manifest["cells"]["fbench-t1-r1"]["placement"], "declared")
+            self.assertEqual(path.read_bytes(), before)
+
+
 class P100FrequencyVerdictTest(unittest.TestCase):
     def test_zero_active_samples_is_unmeasured_not_pass(self):
         # (a) Empty window and idle-only window are both unmeasured, never PASS.
@@ -249,12 +265,10 @@ class P100FrequencyVerdictTest(unittest.TestCase):
         low_sampler.accept_attempt()
         self.assertEqual(low_sampler.stats()["freq_verdict"], "FAIL")
 
-    def test_profile_pins_1t_off_cpu0(self):
+    def test_profile_1t_matches_allocated_cpu0(self):
         cpus, observers = measure.load_profile_thread_rows("evo2-zen5-16c-smt-off")
-        self.assertNotEqual(cpus[1], "0")
-        self.assertNotIn(0, measure.parse_cpus(cpus[1]))
-        self.assertEqual(cpus[1], "8")
-        self.assertEqual(observers[1], "0-7")
+        self.assertEqual(cpus[1], "0")
+        self.assertEqual(observers[1], "8-15")
         self.assertEqual(cpus[4], "0-3")
         self.assertEqual(cpus[8], "0-7")
         self.assertEqual(cpus[16], "0-15")
@@ -264,7 +278,7 @@ class P100FrequencyVerdictTest(unittest.TestCase):
 
         captured_envs = []
 
-        def fake_run_guarded(cmd, cpus, log, env_extra=None, harness=None, pinned_csv=None,
+        def fake_run_guarded(cmd, cpus, log, profile=None, env_extra=None, harness=None, pinned_csv=None,
                              injected_khz=None, observer_spec=None):
             captured_envs.append((cmd[1], env_extra))
             if pinned_csv is not None:

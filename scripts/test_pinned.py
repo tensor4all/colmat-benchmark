@@ -16,6 +16,7 @@ PINNED = Path(__file__).resolve().parents[1] / 'benchmarks/scripts/pinned.sh'
 FAKE = r'''
 import os
 from pathlib import Path
+import shlex
 import sys
 name = Path(sys.argv[0]).name
 root = Path(os.environ['SIM_ROOT'])
@@ -35,6 +36,15 @@ def count(kind):
     value = int(path.read_text())+1 if path.exists() else 1
     path.write_text(str(value))
     return value
+def inject_status(argv, status):
+    # Test-only injection: rewrite the status path in the guard script this shim was handed.
+    # pinned.sh itself has no hook for it.
+    if status is None:
+        return argv
+    line = 'status_file=/proc/self/status\n'
+    if sum(arg.count(line) for arg in argv) != 1:
+        raise SystemExit(f'{name}: expected exactly one guard status_file line to substitute')
+    return [arg.replace(line, f'status_file={shlex.quote(status)}\n') for arg in argv]
 if name == 'python3' and sys.argv[2:3] == ['who']:
     check_no_boundary_fd()
     print('idle_cpus: running on cpus ' + sys.argv[3] + ': FAKE-WHO ' + ' '.join(sys.argv[4:]), file=sys.stderr)
@@ -48,11 +58,26 @@ if name == 'python3':
     sys.exit(1 if bad else 0)
 if name == 'taskset':
     (root / 'taskset').write_text(' '.join(sys.argv[1:3]))
-    os.execv(sys.argv[3],sys.argv[3:])
+    argv = inject_status(sys.argv[3:], os.environ.get('SIM_STEP_STATUS'))
+    os.execv(argv[0], argv)
 if name == 'srun':
-    (root / 'srun').write_text(' '.join(a for a in sys.argv[1:] if a.startswith('--')))
-    rest = [a for a in sys.argv[1:] if not a.startswith('--')]
-    os.execv(rest[0], rest)
+    opts, rest = [], []
+    for idx, arg in enumerate(sys.argv[1:], 1):
+        if arg.startswith('--'):
+            opts.append(arg)
+        else:
+            rest = sys.argv[idx:]
+            break
+    (root / 'srun').write_text(' '.join(opts))
+    status = os.environ.get('SIM_SRUN_STATUS_FILE')
+    if status is None and 'SIM_SRUN_ALLOWED' in os.environ:
+        step_status = root / 'srun_step_status'
+        step_status.write_text(f"Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t{os.environ['SIM_SRUN_ALLOWED']}\n")
+        status = str(step_status)
+    if status is None:
+        status = os.environ.get('SIM_STEP_STATUS')
+    argv = inject_status(rest, status)
+    os.execv(argv[0], argv)
 if name == 'mktemp':
     if '-d' in sys.argv and os.environ.get('FAIL_ARCHIVE') == 'mkdir':
         sys.exit(1)
@@ -94,7 +119,7 @@ raise RuntimeError(name)
 '''
 
 
-def prepare_evidence_env(add_cleanup, status, **extra_env):
+def prepare_evidence_env(add_cleanup, status, cpus='4', **extra_env):
     """Set up fake programs and environment for pinned.sh; returns (root, local, cmd, env)."""
     tmp = tempfile.TemporaryDirectory(prefix='pinned evidence ')
     add_cleanup(tmp.cleanup)
@@ -108,19 +133,40 @@ def prepare_evidence_env(add_cleanup, status, **extra_env):
         (bindir/program).symlink_to(script)
     local = root/'node-local-tmp'
     local.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('SLURM_', 'PINNED_'))}
+    proc_status = root/'proc_status'
+    proc_status.write_text(f'Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t{cpus}\n')
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('SLURM_', 'PINNED_')) and k not in ('FBENCH_PLACEMENT', 'BENCH_CONTAINER')}
     env.update(PATH=str(bindir)+os.pathsep+os.environ['PATH'], SIM_ROOT=str(root),
            TMPDIR=str(local), PINNED_WAIT='0',
-           PINNED_IDLE_SECONDS='0', COMMAND_STATUS=str(status), **{'FAIL_CHECKS': '', 'PINNED_RETRIES': '1', **extra_env})
-    cmd = ['bash',str(PINNED),'4','--',str(bindir/'writer')]
+           PINNED_IDLE_SECONDS='0',
+           COMMAND_STATUS=str(status),
+           **{'FAIL_CHECKS': '', 'PINNED_RETRIES': '1', 'SIM_STEP_STATUS': str(proc_status), **extra_env})
+    cmd = ['bash',str(PINNED),cpus,'--',str(bindir/'writer')]
     return root, local, cmd, env
 
 
-def run_evidence(add_cleanup, status, **extra_env):
+def run_evidence(add_cleanup, status, cpus='4', **extra_env):
     """Run pinned.sh with fake programs; `add_cleanup` is a TestCase's addCleanup."""
-    root, local, cmd, env = prepare_evidence_env(add_cleanup, status, **extra_env)
+    root, local, cmd, env = prepare_evidence_env(add_cleanup, status, cpus=cpus, **extra_env)
     result = subprocess.run(cmd, env=env, text=True, capture_output=True, cwd=root)
     return root, local, result
+
+
+class PinnedUnavailableTest(unittest.TestCase):
+    def test_allocated_refuses_unpinned_fallback(self):
+        root, _, cmd, env = prepare_evidence_env(self.addCleanup, 0, SLURM_JOB_ID='1')
+        uname = root/'bin'/'uname'
+        uname.write_text('#!/bin/sh\necho Darwin\n')
+        uname.chmod(0o755)
+        for placement_env in ('PINNED_PLACEMENT', 'FBENCH_PLACEMENT'):
+            with self.subTest(placement_env=placement_env):
+                result = subprocess.run(cmd, env={**env, placement_env: 'allocated'},
+                                        text=True, capture_output=True, cwd=root)
+                self.assertEqual(result.returncode, 74, result.stderr)
+                self.assertRegex(result.stderr, r'ERROR: .*placement=allocated.*nothing measured')
+                self.assertFalse((root/'commands').exists())
+                self.assertFalse((root/'srun').exists())
 
 
 @unittest.skipUnless(sys.platform.startswith('linux') and Path('/proc/stat').exists(), 'Linux guard branch')
@@ -149,6 +195,8 @@ class PinnedTest(unittest.TestCase):
                     (bindir/program).symlink_to(script)
                 scratch = root/'scratch'
                 scratch.mkdir()
+                proc_status = root/'proc_status'
+                proc_status.write_text('Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t4\n')
                 csv = root/'effective output.csv'
                 ignored = root/'ignored.csv'
                 ignored.write_text('unchanged')
@@ -156,6 +204,7 @@ class PinnedTest(unittest.TestCase):
                            SIM_ROOT=str(root),TMPDIR=str(scratch),FAIL_CHECKS=failures,
                            REAL_CP=shutil.which('cp'),REAL_MKTEMP=shutil.which('mktemp'),
                            PINNED_RETRIES=str(retries),PINNED_WAIT='0',PINNED_IDLE_SECONDS='0',
+                           SIM_STEP_STATUS=str(proc_status),
                            PINNED_CSV='' if extra.get('NO_CSV') else str(csv),**extra)
                 cmd = ['bash',str(PINNED),'4','--',str(bindir/'writer')]
                 if not extra.get('NO_CSV'):
@@ -610,6 +659,181 @@ class PinnedTest(unittest.TestCase):
                              text=True, capture_output=True)
         self.assertEqual(bad.returncode, 64, bad.stderr)
         self.assertIn('unknown option --profile', bad.stderr)
+
+    def test_in_step_srun_affinity_mismatch_records_failed_cell_before_command_executes(self):
+        # The harness default status matches the declaration, while the fake srun gives the launched
+        # step a mismatched Cpus_allowed_list. This proves verification runs inside the actual
+        # measurement step before exec, never trusting the outer shell or a separate probe step.
+        # Consistent with #163, an affinity mismatch archives the failed cell and exits 76 so
+        # earlier measured cells in the run are kept rather than aborting the whole run.
+        for label, cpus, step_bound, expected_key, actual_key in (
+            ('job1014-1t-declared-8-bound-0', '8', '0', '8', '0'),
+            ('8t-bound-to-single-cpu', '0-7', '0', '0,1,2,3,4,5,6,7', '0'),
+        ):
+            with self.subTest(case=label):
+                shared = tempfile.TemporaryDirectory(prefix='pinned step mismatch ')
+                self.addCleanup(shared.cleanup)
+                where = Path(shared.name) / 'ev'
+                root, _, result = run_evidence(
+                    self.addCleanup,
+                    0,
+                    cpus=cpus,
+                    PINNED_PLACEMENT='allocated',
+                    SLURM_JOB_ID='1014',
+                    PINNED_EVIDENCE_DIR=str(where),
+                    PINNED_RETRIES='3',
+                    SIM_SRUN_ALLOWED=step_bound,
+                )
+                self.assertEqual(result.returncode, 76, result.stderr)
+                self.assertFalse((root / 'commands').exists(), 'benchmark must not execute on affinity mismatch')
+                self.assertEqual((root / 'checks').read_text(), '1', 'affinity mismatch must not retry or post-check')
+                (archive,) = where.glob('pinned.failed.*')
+                failure = json.loads((archive / 'failure.json').read_text())
+                self.assertEqual(failure['status'], 77)
+                self.assertEqual(failure['kind'], 'exit')
+                self.assertIn('pinned.sh: cell failed: status=77 kind=exit', result.stderr)
+                error_lines = [line for line in result.stderr.splitlines() if line.startswith('ERROR:')]
+                self.assertEqual(len(error_lines), 1, result.stderr)
+                self.assertIn(
+                    f"ERROR: pinned.sh: measurement step CPU affinity mismatch (allocated): "
+                    f"declared '{cpus}' ({expected_key}) but",
+                    error_lines[0],
+                )
+                self.assertIn(f"Cpus_allowed_list is '{step_bound}' ({actual_key})", error_lines[0])
+                self.assertIn(error_lines[0], (archive / 'command.stderr').read_text())
+
+    def test_in_step_srun_affinity_mismatch_with_b1_sends_start_stop_discard_and_exits_76(self):
+        shared = tempfile.TemporaryDirectory(prefix='pinned step b1 ')
+        self.addCleanup(shared.cleanup)
+        where = Path(shared.name) / 'ev'
+        root, result, markers = self._run_with_boundary(
+            0,
+            PINNED_PLACEMENT='allocated',
+            SLURM_JOB_ID='1014',
+            PINNED_EVIDENCE_DIR=str(where),
+            SIM_SRUN_ALLOWED='0',
+        )
+        self.assertEqual(result.returncode, 76, result.stderr)
+        self.assertEqual(markers, ['start', 'stop', 'discard'])
+        self.assertFalse((root / 'commands').exists(), 'benchmark must not execute on affinity mismatch')
+        (archive,) = where.glob('pinned.failed.*')
+        self.assertEqual(json.loads((archive / 'failure.json').read_text())['status'], 77)
+        self.assertIn("declared '4' (4)", result.stderr)
+        self.assertIn("Cpus_allowed_list is '0' (0)", result.stderr)
+
+    def test_in_step_unreadable_or_absent_cpus_allowed_list_fails_closed_before_command(self):
+        for label, mode, expected_fragment in (
+            ('missing-status-file', 'missing', 'cannot read'),
+            ('absent-field', 'absent', 'Cpus_allowed_list not found in'),
+            ('malformed-field', 'malformed', "invalid Cpus_allowed_list '0-7,foo' in"),
+        ):
+            with self.subTest(case=label):
+                shared = tempfile.TemporaryDirectory(prefix=f'pinned step {label} ')
+                self.addCleanup(shared.cleanup)
+                where = Path(shared.name) / 'ev'
+                step_status = Path(shared.name) / 'step_status'
+                if mode == 'absent':
+                    step_status.write_text('Name:\tbash\nPid:\t1234\n')
+                elif mode == 'malformed':
+                    step_status.write_text('Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t0-7,foo\n')
+                root, _, result = run_evidence(
+                    self.addCleanup,
+                    0,
+                    cpus='0-7',
+                    PINNED_PLACEMENT='allocated',
+                    SLURM_JOB_ID='1014',
+                    PINNED_EVIDENCE_DIR=str(where),
+                    SIM_SRUN_STATUS_FILE=str(step_status),
+                )
+                self.assertEqual(result.returncode, 74, result.stderr)
+                self.assertFalse((root / 'commands').exists(), 'benchmark must not execute on unreadable status')
+                self.assertFalse(where.exists(), 'unreadable status refusal must not leave a failed-cell archive')
+                error_lines = [line for line in result.stderr.splitlines() if line.startswith('ERROR:')]
+                self.assertEqual(len(error_lines), 1, result.stderr)
+                self.assertIn('ERROR: pinned.sh: measurement step CPU affinity check (allocated):', error_lines[0])
+                self.assertIn(expected_fragment, error_lines[0])
+
+    def test_in_step_declared_cpuset_clipping_records_failed_cell_before_command(self):
+        shared = tempfile.TemporaryDirectory(prefix='pinned declared clip ')
+        self.addCleanup(shared.cleanup)
+        where = Path(shared.name) / 'ev'
+        clipped_status = Path(shared.name) / 'clipped_status'
+        clipped_status.write_text('Name:\tbash\nPid:\t1234\nCpus_allowed_list:\t0-3\n')
+        root, _, result = run_evidence(
+            self.addCleanup,
+            0,
+            cpus='0-7',
+            PINNED_PLACEMENT='declared',
+            PINNED_EVIDENCE_DIR=str(where),
+            SIM_STEP_STATUS=str(clipped_status),
+        )
+        self.assertEqual(result.returncode, 76, result.stderr)
+        self.assertFalse((root / 'commands').exists(), 'benchmark must not execute when cpuset clips taskset')
+        (archive,) = where.glob('pinned.failed.*')
+        self.assertEqual(json.loads((archive / 'failure.json').read_text())['status'], 77)
+        self.assertIn(
+            "ERROR: pinned.sh: measurement step CPU affinity mismatch (declared): "
+            "declared '0-7' (0,1,2,3,4,5,6,7)",
+            result.stderr,
+        )
+        self.assertIn("Cpus_allowed_list is '0-3' (0,1,2,3)", result.stderr)
+
+    def test_in_step_affinity_accepts_canonical_equivalent_cpu_lists(self):
+        for cpus, step_bound in (('0,2,1,3', '0-3'), ('0-3', '0,1,2,3')):
+            with self.subTest(cpus=cpus, step_bound=step_bound):
+                shared = tempfile.TemporaryDirectory(prefix='pinned canonical ')
+                self.addCleanup(shared.cleanup)
+                root, _, result = run_evidence(
+                    self.addCleanup,
+                    0,
+                    cpus=cpus,
+                    PINNED_PLACEMENT='allocated',
+                    SLURM_JOB_ID='1014',
+                    PINNED_EVIDENCE_DIR=str(Path(shared.name) / 'ev'),
+                    SIM_SRUN_ALLOWED=step_bound,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / 'commands').read_text(), '1')
+                self.assertEqual((root / 'srun').read_text(), '--ntasks=1 --cpus-per-task=4 --exact')
+
+    def test_environment_cannot_redirect_the_affinity_status_file(self):
+        # Production path: shims that only launch, so the guard runs exactly as pinned.sh wrote it.
+        # Every env fixture declares a CPU set other than the real binding of this process.
+        real = os.sched_getaffinity(0)
+        real_list = ','.join(map(str, sorted(real)))
+        other = next(str(i) for i in range(len(real) + 2) if {i} != real)
+        shims = {
+            'taskset': '#!/bin/sh\nshift 2\nexec "$@"\n',
+            'srun': '#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n',
+        }
+        for placement in ('declared', 'allocated'):
+            # (declared CPUs, CPUs the env fixtures claim, expected exit)
+            for label, cpus, claimed, status in (
+                ('fixture-claims-declared-set', other, other, 76),
+                ('fixture-contradicts-real-binding', real_list, other, 0),
+            ):
+                with self.subTest(placement=placement, case=label):
+                    root, _, cmd, env = prepare_evidence_env(self.addCleanup, 0, cpus=cpus)
+                    for name, body in shims.items():
+                        shim = root / 'bin' / name
+                        shim.unlink()
+                        shim.write_text(body)
+                        shim.chmod(0o755)
+                    fixture = root / 'claimed_status'
+                    fixture.write_text(f'Name:\tbash\nCpus_allowed_list:\t{claimed}\n')
+                    csv = root / 'row.csv'
+                    env.update(PINNED_PLACEMENT=placement, SLURM_JOB_ID='1014',
+                               PINNED_EVIDENCE_DIR=str(root / 'ev'), PINNED_CSV=str(csv))
+                    env.update({key: str(fixture) for key in (
+                        'PINNED_PROC_STATUS', 'SIM_STEP_STATUS', 'SIM_SRUN_STATUS_FILE', 'status_file')})
+                    result = subprocess.run([*cmd, '--csv', str(csv)], env=env, text=True,
+                                            capture_output=True, cwd=root)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(csv.exists(), status == 0)
+                    self.assertEqual((root / 'commands').exists(), status == 0)
+                    if status:
+                        self.assertIn('but /proc/self/status Cpus_allowed_list is', result.stderr)
+                        self.assertEqual(len(list(root.glob('row.csv.failed.*'))), 1)
 
 
 if __name__ == '__main__':

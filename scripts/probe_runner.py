@@ -55,7 +55,7 @@ SCHEMA_PROBE_MANIFEST = "colmat-probe-run/1"
 # Binaries built from the standalone workspaces against the new upstreams:
 # `next-probes/` (colmat-next-rs main with #100/#101) and `b1-probe/` (t4a-private-gemm-x86 main
 # with #41/#58).
-NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2", "probe_k2", "probe_f3")
+NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2", "probe_k2", "probe_f3", "probe_k3")
 NEXT_PROBE_FEATURES = {
     "probe_f1": ["probe-counters"],
     "probe_f2": [],
@@ -63,6 +63,7 @@ NEXT_PROBE_FEATURES = {
     "probe_s2": ["tuning"],
     "probe_k2": ["tuning"],
     "probe_f3": [],
+    "probe_k3": [],
 }
 B1_PROBE_BINS = ("probe_b1",)
 
@@ -1069,7 +1070,7 @@ def build_timing_records(
             if cls == "B2":
                 flags["ld_pad"] = int(first["knob_value"])
             else:
-                flags["ld_pad"] = 0
+                flags["ld_pad"] = int(first.get("ld_pad", 0))
             if cls == "T4p" and first.get("actual_pin_strategy"):
                 flags["actual_pin_strategy"] = first["actual_pin_strategy"]
         else:
@@ -1853,9 +1854,15 @@ def _write_timing_cells_and_args(
             str(affinity_file),
         ]
 
-    if cls == "K2":
+    if cls in ("K2", "K3"):
+        def third(c: dict[str, Any]) -> int | None:
+            # K3 has no `k`; the column carries the source stride of a shape with its own.
+            if cls == "K3":
+                return c["m"] + c["ld_pad"] if c["primitive"] == "stage_rhs" else None
+            return c["k"]
+
         lines = [
-            f"{c['primitive']}\t{c['dtype']}\t{c['m']}\t{c['n']}\t{'null' if c['k'] is None else c['k']}\t{c['order']}\t{c['group']}"
+            f"{c['primitive']}\t{c['dtype']}\t{c['m']}\t{c['n']}\t{'null' if third(c) is None else third(c)}\t{c['order']}\t{c['group']}"
             for c in width_cells
         ]
         cells_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2129,7 +2136,7 @@ def run_timing_probe(
     *,
     root: pathlib.Path = ROOT,
 ) -> int:
-    """Shared timing producer execution path for `M`, `B2`, `F2`, `F3`, `K2`, `S2`, `B1`, `T1`, `T1c`, `T4p`, and `D`."""
+    """Shared timing producer execution path for `M`, `B2`, `F2`, `F3`, `K2`, `K3`, `S2`, `B1`, `T1`, `T1c`, `T4p`, and `D`."""
     default_grid = root / "benchmarks" / "probes" / default_grid_name
     ap = _make_base_parser(default_grid, f"Run {expected_class} timing probe ({bin_name})", counting=False)
     args = ap.parse_args(argv)

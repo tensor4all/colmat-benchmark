@@ -253,7 +253,8 @@ def _aggregate_sources(
                 {
                     "host_class": rec["host_class"],
                     "observed_cpus": str((rec.get("placement") or {}).get("cpus") or ""),
-                    "placement_mode": str((rec.get("placement") or {}).get("mode") or ""),
+                    "placement_mode": str((rec.get("placement") or {}).get("mode") or "")
+                    + ("+pinning-skipped" if (rec.get("placement") or {}).get("pinning") == "skipped" else ""),
                     "frequency_block": "yes" if fq["has_frequency"] else "no",
                     "freq_active_peak_min_mhz": f"{fq['min_mhz']:.2f}" if fq["min_mhz"] is not None else "",
                     "freq_active_peak_mean_mhz": f"{fq['mean_mhz']:.2f}" if fq["mean_mhz"] is not None else "",

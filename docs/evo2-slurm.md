@@ -48,6 +48,22 @@ jid=$(ssh evo2 "cd \$HOME/work/colmat-evo2/small-mkl && sbatch --parsable --chdi
 ssh evo2 "sacct -j $jid --format=JobID,Partition,State,Elapsed,ExitCode -P"
 ```
 
+To resubmit job 1014 (`colmat-w-small-openblas`), first confirm the old job has ended and
+`$HOME/work/colmat-evo2/small-openblas` is clean and checked out at the harness revision containing
+the #335 affinity fix. From the submitting host, run:
+
+```sh
+jid=$(ssh evo2 'cd "$HOME/work/colmat-evo2/small-openblas" && sbatch --parsable --job-name=colmat-w-small-openblas --chdir="$PWD" scripts/evo2/run.sbatch small openblas')
+printf 'Replacement job: %s\n' "$jid"
+```
+
+Before the build and again before recording, the job log should show the 1T row bound to CPU 0.
+The expected pre-record line is:
+
+```text
+evo2 cpu binding check (pre-record): ok placement=allocated batch=0-15 rows=1T:0 4T:0-3 8T:0-7 16T:0-15
+```
+
 Short performance iteration on `perf` (max 30 min):
 
 ```sh

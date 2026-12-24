@@ -41,6 +41,7 @@ WIRED_PRODUCERS = (
     ("B1-cache-blocking.yaml", "probe_b1.py", "probe_b1", "timing"),
     ("K2-leaf-kernels.yaml", "probe_k2.py", "probe_k2", "timing"),
     ("F3-scratch-bounds.yaml", "probe_f3.py", "probe_f3", "timing"),
+    ("K3-copy-packing.yaml", "probe_k3.py", "probe_k3", "timing"),
 )
 
 NEW_PRODUCERS = (
@@ -50,6 +51,7 @@ NEW_PRODUCERS = (
     ("probe_s2.py", "next-probes"),
     ("probe_k2.py", "next-probes"),
     ("probe_f3.py", "next-probes"),
+    ("probe_k3.py", "next-probes"),
     ("probe_b1.py", "b1-probe"),
 )
 
@@ -73,6 +75,7 @@ PRODUCER_SCRIPTS = (
     "probe_s2.py",
     "probe_k2.py",
     "probe_f3.py",
+    "probe_k3.py",
     "probe_b1.py",
 )
 
@@ -276,11 +279,14 @@ class TestWiredProbeProducers(unittest.TestCase):
     def test_k2_missing_pin_or_checkout_fails_loudly(self):
         self._assert_missing_pin_or_checkout_fails_loudly("probe_k2.py", "next-probes")
 
+    def test_k3_missing_pin_or_checkout_fails_loudly(self):
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_k3.py", "next-probes")
+
     def test_f3_missing_pin_or_checkout_fails_loudly(self):
         self._assert_missing_pin_or_checkout_fails_loudly("probe_f3.py", "next-probes")
 
     def test_timing_producers_refuse_missing_slurm_job_id(self):
-        for script in ("probe_f2.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
+        for script in ("probe_f2.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_k3.py", "probe_b1.py"):
             with self.subTest(script=script), tempfile.TemporaryDirectory(prefix="probe-noslurm-") as td:
                 proc = subprocess.run(
                     [sys.executable, str(self.checkout / "scripts" / script), "--out", str(pathlib.Path(td) / "out")],
@@ -421,7 +427,7 @@ class TestWiredProbeProducers(unittest.TestCase):
             self.assertEqual(manifest["binary"]["sha256"], probe_runner.tune_sweep.sha256_file(actual))
 
     def test_new_producers_refuse_colmat_flags_without_binary(self):
-        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_k3.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
                 for dry_run in (False, True):
                     with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
@@ -453,7 +459,7 @@ class TestWiredProbeProducers(unittest.TestCase):
                         self.assertFalse(out.exists())
 
     def test_new_producers_refuse_empty_binary_for_external_workspaces(self):
-        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_k3.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
                 for dry_run in (False, True):
                     with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(
@@ -485,7 +491,7 @@ class TestWiredProbeProducers(unittest.TestCase):
                         self.assertFalse(out.exists())
 
     def test_new_producers_refuse_binary_for_external_workspaces(self):
-        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_b1.py"):
+        for script in ("probe_f1.py", "probe_f2.py", "probe_s1.py", "probe_s2.py", "probe_k2.py", "probe_f3.py", "probe_k3.py", "probe_b1.py"):
             for flag in ("--colmat-rev", "--colmat-checkout"):
                 for dry_run in (False, True):
                     with self.subTest(script=script, flag=flag, dry_run=dry_run), tempfile.TemporaryDirectory(

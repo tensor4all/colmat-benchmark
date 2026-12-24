@@ -160,6 +160,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: The harness compiles against the committed lock
         run: cargo check -p fbench --locked
+      - name: The collaborator collector compiles against the committed lock
+        run: cargo check -p colmat-probe --locked
+      # The `index` job builds no Rust, so the tests that run the built collector skip there.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The collector turns producer rows into a bundle the importer accepts
+        # Fake producers; no timing from this runner is read.
+        run: |
+          python3 -m pip install --quiet -r requirements.txt
+          cargo build --release --locked -p colmat-probe
+          python3 -m unittest tests.test_probe_collect -v
       - name: The harness tests compile and pass (registry arm)
         # `--bins` would skip `fbench/tests/`, which is where the parent/child kill contract is
         # tested; the registry arm builds both the binary and its integration tests.

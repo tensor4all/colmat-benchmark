@@ -39,6 +39,7 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from evo2_placement import resolve_placement  # noqa: E402
 import probe_grid  # noqa: E402
 import probe_record  # noqa: E402
 import tune_sweep  # noqa: E402
@@ -983,6 +984,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if grid["producer"]["status"] != "wired":
         raise SystemExit(f"ERROR: {grid['id']} is producer-pending: {grid['producer']['needed']}")
+    if plan.get("requires_idle_gate", True):
+        # The profile decides; a contradicting ambient PINNED_PLACEMENT is refused before the build.
+        plan["placement"] = resolve_placement(ROOT, str(plan["profile"]), dict(os.environ))
 
     lock_path = ROOT / "target" / "campaign.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1043,7 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
                     inner += ["--groups", args.groups]
                 if args.candidates:
                     inner += ["--candidates", args.candidates]
-                env["PINNED_PLACEMENT"] = str(plan.get("placement") or "declared")
+                env["PINNED_PLACEMENT"] = str(plan["placement"])
                 proc = subprocess.run(
                     ["bash", str(ROOT / "benchmarks" / "scripts" / "pinned.sh"), cpus, "--", *inner],
                     env=env,
