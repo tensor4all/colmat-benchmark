@@ -153,6 +153,49 @@ def tuning_evidence():
                       '|---|---|---:|---:|---:|', *rows, ''])
 
 
+def probe_archives(root=None):
+    """Map `(suite, profile)` -> list of `(label, rel_href)` for archived probes with a README."""
+    root = pathlib.Path(root) if root is not None else toolkit.descriptor.current().root
+    archives = {}
+    for campaign_path in sorted(root.glob("data/probes/*/meta/campaign.json")):
+        try:
+            meta = json.loads(campaign_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        suite = meta.get("suite")
+        profile = meta.get("profile")
+        readme = campaign_path.parents[1] / "README.md"
+        if not suite or not profile or not readme.is_file():
+            continue
+        rel = readme.relative_to(root).as_posix()
+        archives.setdefault((suite, profile), []).append((rel, f"../{rel}"))
+    return archives
+
+
+def annotate_probe_archives(text, root=None):
+    """Link archived probe evidence on `missing` rows without hiding that no published page exists."""
+    archives = probe_archives(root)
+    if not archives:
+        return text
+    out = []
+    for line in text.splitlines(keepends=True):
+        nl = "\n" if line.endswith("\n") else ""
+        stripped = line[:-1] if nl else line
+        if stripped.startswith("| ") and stripped.endswith(" |"):
+            cols = [c.strip() for c in stripped[1:-1].split("|")]
+            if len(cols) == 9 and cols[7] == "missing" and cols[8] == "-":
+                suite = cols[0].strip("`")
+                profile = cols[1].split()[0].strip("`")
+                links = archives.get((suite, profile))
+                if links:
+                    cols[7] = "missing (no published result; probe archive)"
+                    cols[8] = ", ".join(f"[{label}]({href})" for label, href in links)
+                    out.append("| " + " | ".join(cols) + " |" + nl)
+                    continue
+        out.append(line)
+    return "".join(out)
+
+
 def render(pages, declared, references, generated, resolved=None):
     """`INDEX.md`: the toolkit's, with `sub-frozen` (#151) and the target marks (#153)."""
     current, _ = toolkit.split_pages(pages, declared, resolved if resolved is not None else references)
@@ -160,7 +203,7 @@ def render(pages, declared, references, generated, resolved=None):
     text = sub_frozen(_toolkit_render(pages, declared, references, generated, resolved), shown)
     if any(p and p.get("target_note") for p in shown):
         text = text.rstrip("\n") + "\n" + "\n".join(TARGET_NOTE) + "\n"
-    return text + tuning_evidence()
+    return annotate_probe_archives(text) + tuning_evidence()
 
 
 def render_history(pages, declared, references, generated, resolved=None):
