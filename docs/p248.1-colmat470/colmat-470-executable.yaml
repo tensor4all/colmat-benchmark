@@ -1,4 +1,4 @@
-# DRAFT: do not submit until rectangular GEMM K and actual MHz capture are confirmed.
+# Executable variant of the byte-preserved colmat-470-acceptance.yaml.
 schema_version: 1
 id: colmat-470-executable
 description: 'QL/RQ, LQ, column-pivoted QR (`qp3`) and polar (`polar_svd`, `polar_qdwh`)
@@ -33,8 +33,8 @@ family_groups:
   - gemm
 workloads:
   name: 'colmat-rs #470 acceptance executable grid'
-  description: Column-pivoted QR and collateral controls. Rectangular GEMM awaits
-    the worklog inner dimension.
+  description: Column-pivoted QR and collateral controls. The rectangular GEMM guard
+    uses M=1656, K=772, N=772.
   source: 'The fork''s own public API (`faer/src/linalg`): `ql::no_pivoting`, `rq::no_pivoting`,
     `lq::no_pivoting`, `qr::no_pivoting`, `qr::col_pivoting`, and `polar::left_polar`
     (`PolarMethod::Svd` and `PolarMethod::Qdwh`). Vendor arms call LAPACKE `_work`
