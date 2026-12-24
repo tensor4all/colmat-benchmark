@@ -51,7 +51,7 @@ NEW_PRODUCERS = (
     ("probe_s2.py", "next-probes"),
     ("probe_k2.py", "next-probes"),
     ("probe_f3.py", "next-probes"),
-    ("probe_k3.py", "next-probes"),
+    ("probe_k3.py", "k3-probe"),
     ("probe_b1.py", "b1-probe"),
 )
 
@@ -121,6 +121,9 @@ def make_fake_checkout(checkout: pathlib.Path, *, with_git: bool = False) -> pat
         'source = "git+https://example.invalid/colmat-next-rs?rev=' + "5" * 40 + '#"\n',
         encoding="utf-8",
     )
+    k3_probe = checkout / "k3-probe"
+    k3_probe.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(next_probes / "Cargo.lock", k3_probe / "Cargo.lock")
     b1_probe = checkout / "b1-probe"
     b1_probe.mkdir(parents=True, exist_ok=True)
     (b1_probe / "Cargo.lock").write_text(
@@ -280,7 +283,7 @@ class TestWiredProbeProducers(unittest.TestCase):
         self._assert_missing_pin_or_checkout_fails_loudly("probe_k2.py", "next-probes")
 
     def test_k3_missing_pin_or_checkout_fails_loudly(self):
-        self._assert_missing_pin_or_checkout_fails_loudly("probe_k3.py", "next-probes")
+        self._assert_missing_pin_or_checkout_fails_loudly("probe_k3.py", "k3-probe")
 
     def test_f3_missing_pin_or_checkout_fails_loudly(self):
         self._assert_missing_pin_or_checkout_fails_loudly("probe_f3.py", "next-probes")

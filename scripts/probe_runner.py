@@ -53,9 +53,10 @@ import tune_sweep  # noqa: E402
 SCHEMA_PROBE_MANIFEST = "colmat-probe-run/1"
 
 # Binaries built from the standalone workspaces against the new upstreams:
-# `next-probes/` (colmat-next-rs main with #100/#101) and `b1-probe/` (t4a-private-gemm-x86 main
-# with #41/#58).
-NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2", "probe_k2", "probe_f3", "probe_k3")
+# `next-probes/` (colmat-next-rs main with #100/#101), `k3-probe/` (the same colmat-next-rs, with the
+# `pack_b` hook of t4a-private-gemm-x86#61) and `b1-probe/` (t4a-private-gemm-x86 main with #41/#58).
+NEXT_PROBE_BINS = ("probe_f1", "probe_f2", "probe_s1", "probe_s2", "probe_k2", "probe_f3")
+K3_PROBE_BINS = ("probe_k3",)
 NEXT_PROBE_FEATURES = {
     "probe_f1": ["probe-counters"],
     "probe_f2": [],
@@ -63,7 +64,6 @@ NEXT_PROBE_FEATURES = {
     "probe_s2": ["tuning"],
     "probe_k2": ["tuning"],
     "probe_f3": [],
-    "probe_k3": [],
 }
 B1_PROBE_BINS = ("probe_b1",)
 
@@ -430,6 +430,7 @@ def _lock_git_rev(lock_path: pathlib.Path, package: str) -> str:
 
 EXTERNAL_PROBE_WORKSPACES = {
     **{name: ("next-probes", "colmat-core") for name in NEXT_PROBE_BINS},
+    **{name: ("k3-probe", "colmat-core") for name in K3_PROBE_BINS},
     **{name: ("b1-probe", "t4a-private-gemm-x86") for name in B1_PROBE_BINS},
 }
 
@@ -594,6 +595,20 @@ def build_probe_binary(
             bin_name,
             "next-probes",
             NEXT_PROBE_FEATURES[bin_name],
+            binary_override=binary_override,
+            target_cpu=target_cpu,
+            build_profile=build_profile,
+            root=root,
+            revisions_for=lambda lock, pin: {
+                "base": pin,
+                "candidate": _lock_git_rev(lock, "colmat-core"),
+            },
+        )
+    if bin_name in K3_PROBE_BINS:
+        return _build_external_probe(
+            bin_name,
+            "k3-probe",
+            [],
             binary_override=binary_override,
             target_cpu=target_cpu,
             build_profile=build_profile,

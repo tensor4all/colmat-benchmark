@@ -3,7 +3,8 @@
 //! Each kernel is the library's own, called through its public entry: `copy_across_layouts`
 //! (layout copy), `MatMut::copy_from_triangular_lower` (triangular copy, which picks tiles by
 //! `tile_copy_pays`) and, for RHS staging, the `MatMut::copy_from` round trip `trsm` runs into
-//! and out of its staged buffer. B packing has no callable entry and is not measured.
+//! and out of its staged buffer. B packing is `t4a-private-gemm-x86`'s own `pack_rhs`, reached
+//! through its `bench-probe` hook (x86_64 only).
 
 use colmat_core::layout::{copy_across_layouts, tile_copy_pays};
 use colmat_core::{Mat, MatMut, Par};
@@ -14,7 +15,7 @@ use next_probes::{
 use std::hint::black_box;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Elements copied per sample: a small copy is repeated so that one sample is far above the
 /// clock's resolution. The recorded sample is the time of one copy.
@@ -39,6 +40,94 @@ struct Measured {
     passed: bool,
     kernel: &'static str,
     strides: (usize, usize),
+}
+
+/// The strip width gemm packs B with for an f64 product of `rows` rows, on the x86 kernel
+/// colmat-next-rs picks on this host. gemm keeps this private (`kernel_geometry`), so it is
+/// restated here: a layout parameter, not a kernel.
+#[cfg(target_arch = "x86_64")]
+fn pack_b_width(rows: usize) -> Result<(usize, &'static str), String> {
+    use colmat_base::host::X86Kernel;
+    match colmat_base::host::info().x86_kernel() {
+        X86Kernel::Avx512 if rows <= 48 => Ok((8, "pack_rhs_nr8")),
+        X86Kernel::Avx512 | X86Kernel::Avx2 => Ok((4, "pack_rhs_nr4")),
+        X86Kernel::None => Err("pack_b needs an AVX2 or AVX-512 host".to_owned()),
+    }
+}
+
+/// Pack the `k x n` matrix `src` (element strides `rs`, `cs`) into `dst` in strips of `nr`
+/// columns and return the time the hook reports for the packing alone.
+#[cfg(target_arch = "x86_64")]
+fn pack_b(src: &[f64], dst: &mut [f64], k: usize, n: usize, nr: usize, rs: usize, cs: usize) -> Duration {
+    assert!(src.len() >= k * n && dst.len() >= k * n);
+    assert!((rs == 1 && cs == k) || (rs == n && cs == 1));
+    // SAFETY: the asserts above keep every element `(i, j)`, `i < k`, `j < n`, inside `src`; `dst`
+    // holds `k * n` elements and is a unique borrow, so it does not overlap `src`.
+    let (elapsed, _) = unsafe {
+        private_gemm_x86::bench_probe::pack_b(
+            private_gemm_x86::DType::F64,
+            k,
+            n,
+            nr,
+            dst.as_mut_ptr().cast(),
+            src.as_ptr().cast(),
+            rs as isize,
+            cs as isize,
+        )
+    };
+    elapsed
+}
+
+/// B packing of an `m`-deep, `n`-column right-hand side (`m` also stands for the product's rows).
+#[cfg(target_arch = "x86_64")]
+fn measure_pack_b(
+    m: usize,
+    n: usize,
+    order: &str,
+    timing: (u64, usize, u64, usize),
+) -> Result<Measured, String> {
+    let (prime_ms, min_samples, min_sample_ms, max_samples) = timing;
+    let reps = (ELEMS_PER_SAMPLE / (m * n)).max(1);
+    let (nr, kernel) = pack_b_width(m)?;
+    let (rs, cs) = match order {
+        "f" => (1, m),
+        "c" => (n, 1),
+        other => return Err(format!("unsupported order {other:?}")),
+    };
+    let mut src = vec![0.0f64; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            src[i * rs + j * cs] = value(i, j);
+        }
+    }
+    let mut dst = vec![-1.0f64; m * n];
+    let samples = measure_samples(prime_ms, min_samples, min_sample_ms, max_samples, || {
+        let mut total = Duration::ZERO;
+        for _ in 0..reps {
+            total += pack_b(black_box(&src), &mut dst, m, n, nr, rs, cs);
+        }
+        total / reps as u32
+    });
+    // Verified outside the timed loop, from a sentinel, so a no-op pack cannot pass. Strip `s`
+    // holds its `width` columns row by row.
+    dst.fill(-1.0);
+    pack_b(&src, &mut dst, m, n, nr, rs, cs);
+    let passed = (0..n).all(|j| {
+        let first = j - j % nr;
+        let width = (n - first).min(nr);
+        (0..m).all(|i| dst[first * m + i * width + (j - first)] == value(i, j))
+    });
+    Ok(Measured { samples, passed, kernel, strides: (rs, cs) })
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn measure_pack_b(
+    _m: usize,
+    _n: usize,
+    _order: &str,
+    _timing: (u64, usize, u64, usize),
+) -> Result<Measured, String> {
+    Err("pack_b is t4a-private-gemm-x86's packing: x86_64 only".to_owned())
 }
 
 fn measure(
@@ -69,6 +158,7 @@ fn measure(
         other => return Err(format!("unsupported order {other:?}")),
     };
     match target {
+        "pack_b" => measure_pack_b(m, n, order, timing),
         // Into the other layout.
         "layout_copy" => {
             let mut other = match order {
