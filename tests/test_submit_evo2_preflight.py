@@ -273,6 +273,22 @@ printf 'main\\n'
         """.replace("{python}", sys.executable)))
         sacct.chmod(0o755)
 
+        scontrol = self.bin / "fake-scontrol-default"
+        scontrol.write_text(textwrap.dedent("""\
+            #!{python}
+            import sys
+            args = sys.argv[1:]
+            if args[:2] == ["show", "config"]:
+                print("AccountingStorageType   = accounting_storage/slurmdbd")
+                sys.exit(0)
+            if args[:2] == ["show", "partition"] and len(args) == 3:
+                print(f"PartitionName={args[2]} MaxTime=12:00:00 State=UP")
+                sys.exit(0)
+            print(f"unexpected scontrol argv: {args!r}", file=sys.stderr)
+            sys.exit(2)
+        """.replace("{python}", sys.executable)))
+        scontrol.chmod(0o755)
+
         validator = self.bin / "fake-validator"
         validator.write_text(textwrap.dedent("""\
             #!{python}
@@ -304,6 +320,7 @@ printf 'main\\n'
         toolkit_fail.chmod(0o755)
         self.sbatch = sbatch
         self.sacct = sacct
+        self.scontrol = scontrol
         self.validator = validator
         self.toolkit_ok = toolkit_ok
         self.toolkit_fail = toolkit_fail
@@ -344,6 +361,7 @@ printf 'main\\n'
                 "accounting_args": [
                     "-j", "{job_id}", "--format=JobID,State,ExitCode", "-P", "-X", "-n",
                 ],
+                "scontrol_command": [str(self.scontrol)],
                 "poll_interval_sec": 0,
                 "smoke_timeout_sec": 5,
             },
@@ -1398,7 +1416,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                       done.stdout)
 
     def _install_fake_scontrol_and_poison_sacct(self, fixture, *, config_stdout, config_rc=0,
-                                                job_responses=None, create_smoke_run_on_poll=None):
+                                                job_responses=None, create_smoke_run_on_poll=None,
+                                                partition_stdout=None, partition_rc=0):
         """Install fake scontrol + call-logging sacct into `fixture` and wire profile.json."""
         scontrol = fixture.bin / "fake-scontrol"
         cfg_file = fixture.state / "scontrol_config.json"
@@ -1407,6 +1426,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             "config_rc": config_rc,
             "job_responses": job_responses or [],
             "create_smoke_run_on_poll": create_smoke_run_on_poll,
+            "partition_stdout": partition_stdout,
+            "partition_rc": partition_rc,
         }))
         scontrol.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
@@ -1630,6 +1651,51 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                                             "--smoke-job", "1482")
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual(str(match), fixture.validator_calls()[0]["argv"][0])
+
+    def test_submit_evo2_fails_closed_when_scontrol_unavailable_zero_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["slurm"].pop("scontrol_command", None)
+        fixture.profile.write_text(json.dumps(profile))
+        fixture.env["PATH"] = f"{fixture.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+        done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(preflight_core.EXIT_WALLTIME, done.returncode, done.stderr)
+        self.assertIn("--partition-time-limit", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_submit_evo2_fails_closed_when_partition_query_fails_or_over_limit_zero_sbatch(self):
+        cases = (
+            ("scontrol_partition_rc_1", "", 1, "scontrol show partition bench failed"),
+            ("partition_limit_exceeded", "PartitionName=bench MaxTime=00:30:00 State=UP\n", 0, "00:30:00"),
+        )
+        for label, part_out, part_rc, expected in cases:
+            with self.subTest(case=label):
+                fixture = Fixture(self)
+                fixture.create_checkouts(("small", "mkl"))
+                self._install_fake_scontrol_and_poison_sacct(
+                    fixture,
+                    config_stdout="AccountingStorageType = (null)\n",
+                    partition_stdout=part_out,
+                    partition_rc=part_rc,
+                )
+                done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
+                self.assertEqual(preflight_core.EXIT_WALLTIME, done.returncode, done.stderr)
+                self.assertIn(expected, done.stderr)
+                self.assertEqual([], fixture.sbatch_calls())
+
+    def test_submit_evo2_fails_closed_when_partition_missing_from_base_args_zero_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["sbatch"]["base_args"] = [
+            a for a in BASE_ARGS if not a.startswith("--partition=")
+        ]
+        fixture.profile.write_text(json.dumps(profile))
+        dry = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(preflight_core.EXIT_USAGE, dry.returncode, dry.stderr)
+        self.assertIn("target partition", dry.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
 
 
 if __name__ == "__main__":

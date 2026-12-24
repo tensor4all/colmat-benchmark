@@ -737,31 +737,48 @@ def check_jobs_against_partition_limit(
     walltimes: list[str],
     *,
     partition_time_limit: str | None = None,
-    query_live: bool = False,
+    query_live: bool = True,
 ) -> None:
-    """Verify every requested walltime fits within the target partition's TimeLimit."""
+    """Verify every requested walltime fits within the target partition's TimeLimit.
+
+    Fails closed when the partition cannot be resolved or when neither an offline
+    `partition_time_limit` nor a working `scontrol` query is available.
+    """
     partition = partition_from_base_args(profile)
     if not partition:
-        return
-    override = str(partition_time_limit).strip() if partition_time_limit else None
-    scontrol_cmd = None
-    if override is None:
+        fail(
+            EXIT_USAGE,
+            "cannot determine target partition from host profile sbatch.base_args; "
+            "declare --partition=<name> or -p <name>",
+        )
+    override = str(partition_time_limit).strip() if partition_time_limit is not None else ""
+    if override:
+        limit_spec = override
+    else:
         if not query_live:
-            return
+            fail(
+                EXIT_WALLTIME,
+                f"cannot verify partition {partition!r} TimeLimit without live scontrol; "
+                f"pass --partition-time-limit <SPEC> for offline use",
+            )
         scontrol_cmd = _scontrol_command(profile)
         if not scontrol_cmd:
-            return
+            fail(
+                EXIT_WALLTIME,
+                f"cannot query partition {partition!r} TimeLimit: no scontrol configured or on PATH; "
+                f"pass --partition-time-limit <SPEC> when Slurm is absent",
+            )
         try:
             limit_raw, _ = submit_guard.query_partition_timelimit(
                 partition, scontrol_cmd=scontrol_cmd
             )
         except submit_guard.GuardError as exc:
             fail(EXIT_WALLTIME, exc.message)
-        override = limit_raw
+        limit_spec = limit_raw
     for wt in walltimes:
         try:
             submit_guard.check_partition_time_limit(
-                partition, wt, partition_time_limit=override
+                partition, wt, partition_time_limit=limit_spec
             )
         except submit_guard.GuardError as exc:
             fail(EXIT_WALLTIME, exc.message)
@@ -1234,6 +1251,12 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     passthrough.extend(str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", []))
     smoke_argv = build_sbatch_argv(profile, smoke_named, passthrough)
     all_walltimes = [smoke_walltime, *(job["walltime"] for job in jobs)]
+    if not partition_from_base_args(profile):
+        fail(
+            EXIT_USAGE,
+            "cannot determine target partition from host profile sbatch.base_args; "
+            "declare --partition=<name> or -p <name>",
+        )
     if args.partition_time_limit:
         check_jobs_against_partition_limit(
             profile, all_walltimes,

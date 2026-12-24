@@ -42,6 +42,7 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import evo2_submit_guard as submit_guard  # noqa: E402
 import preflight_core as core  # noqa: E402
 
 SMOKE_WALLTIME = "00:30:00"
@@ -520,11 +521,6 @@ def run(args, profile_path=None):
         if name in os.environ:
             core.fail(core.EXIT_USAGE, f"refusing ambient {name}={os.environ[name]!r}")
     _, max_walltime_sec = validate_walltime(profile, args.walltime)
-    if args.partition_time_limit:
-        core.check_jobs_against_partition_limit(
-            profile, [SMOKE_WALLTIME, args.walltime],
-            partition_time_limit=args.partition_time_limit, query_live=False,
-        )
     vendors = core.normalize_selection(args.vendor, profile["grid"]["vendors"], "vendor")
     work_root = resolve_work_root(profile, args.work_root)
     grid_plans = {
@@ -594,6 +590,27 @@ def run(args, profile_path=None):
                      "pins": vendor_pins, "smoke": smoke,
                      "production_jobs": production_jobs})
 
+    # Enforce partition TimeLimit (live scontrol or offline override) and the one-cell-first
+    # campaign ledger gate BEFORE any sbatch call, including `sbatch --test-only`.
+    core.check_jobs_against_partition_limit(
+        profile,
+        [SMOKE_WALLTIME, args.walltime],
+        partition_time_limit=args.partition_time_limit,
+        query_live=not bool(args.partition_time_limit),
+    )
+    total_production_jobs = sum(len(j["production_jobs"]) for j in jobs)
+    jobs_tsv = args.jobs_tsv if args.jobs_tsv is not None else (work_root / "jobs.tsv")
+    try:
+        submit_guard.check_single_cell_gate(
+            total_production_jobs,
+            after_row=args.after_row,
+            allow_batch=args.allow_batch,
+            jobs_tsv=jobs_tsv,
+            init_campaign=args.init_campaign,
+        )
+    except submit_guard.GuardError as exc:
+        core.fail(exc.code, exc.message)
+
     plan = {
         "suite": suite,
         "cell": args.cell,
@@ -646,11 +663,6 @@ def run(args, profile_path=None):
     if not args.dry_run_receipt.is_file() or args.dry_run_receipt.read_text() != fingerprint:
         core.fail(core.EXIT_USAGE, f"no matching passing dry-run receipt at "
                                    f"{args.dry_run_receipt}; run with --dry-run first")
-    if not args.partition_time_limit:
-        core.check_jobs_against_partition_limit(
-            profile, [SMOKE_WALLTIME, args.walltime],
-            partition_time_limit=None, query_live=True,
-        )
 
     for job in jobs:
         job["before"] = core.list_run_yamls(job["records"])
@@ -687,6 +699,8 @@ def run(args, profile_path=None):
         for prod in job["production_jobs"]:
             job_id = core.submit_sbatch(profile, prod["named"], prod["extra"],
                                         env_overrides=prod["env"])
+            cell_label = f"{args.cell}:{job['vendor']}:{prod['threads']}t"
+            submit_guard.append_jobs_ledger(jobs_tsv, cell_label, job_id)
             print(f"production_job_id={job_id} vendor={job['vendor']} threads={prod['threads']}",
                   flush=True)
     return core.EXIT_OK
@@ -708,6 +722,16 @@ def main(argv=None, profile_path=None):
     parser.add_argument("--partition-time-limit", default=None,
                         help="offline override for the target partition's TimeLimit "
                              "(e.g. 00:30:00) when Slurm is absent")
+    parser.add_argument("--jobs-tsv", type=pathlib.Path, default=None,
+                        help="campaign ledger tracking submitted production cells "
+                             "(default: <work-root>/jobs.tsv)")
+    parser.add_argument("--init-campaign", action="store_true",
+                        help="explicitly initialize a new campaign when the ledger does not yet exist "
+                             "(first single production cell only)")
+    parser.add_argument("--after-row", type=pathlib.Path, default=None,
+                        help="path to the preceding production cell's valid row (.csv, run.yaml, .tsv, or .jsonl)")
+    parser.add_argument("--allow-batch", action="store_true",
+                        help="explicitly bypass the one-cell-first rule (prints the bypassed rule to stderr)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True)
     parser.add_argument("--poll-seconds", type=float, default=30)

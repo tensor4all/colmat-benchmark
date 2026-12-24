@@ -128,10 +128,27 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
             self.assertEqual(bad_py_proc.returncode, 8, bad_py_proc.stdout + bad_py_proc.stderr)
             self.assertFalse(log_file.exists())
 
+            # Default --dry-run without scontrol or --partition-time-limit must fail closed
+            # with zero sbatch calls (including --test-only).
+            no_limit = subprocess.run(
+                [
+                    "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
+                    "--work-dir", str(work),
+                    "--dry-run",
+                ],
+                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(no_limit.returncode, 0)
+            self.assertFalse(log_file.exists())
+
             proc = subprocess.run(
                 [
                     "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
                     "--work-dir", str(work),
+                    "--partition-time-limit", "00:30:00",
+                    "--all",
+                    "--allow-batch",
                     "--dry-run",
                 ],
                 env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},

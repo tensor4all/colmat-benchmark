@@ -105,10 +105,27 @@ class SvdThin271SuiteTest(unittest.TestCase):
             )
             fake_sbatch.chmod(0o755)
             work = td_p / "work"
+            # Default --dry-run without scontrol or --partition-time-limit must fail closed
+            # with zero sbatch calls (including --test-only).
+            no_limit = subprocess.run(
+                [
+                    "bash", str(ROOT / "scripts/evo2/submit_svd_thin_271.sh"),
+                    "--work-dir", str(work),
+                    "--dry-run",
+                ],
+                env={**dict(PATH="/usr/bin:/bin"), "SBATCH_BIN": str(fake_sbatch)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(no_limit.returncode, 0)
+            self.assertFalse(log_file.exists())
+
             proc = subprocess.run(
                 [
                     "bash", str(ROOT / "scripts/evo2/submit_svd_thin_271.sh"),
                     "--work-dir", str(work),
+                    "--partition-time-limit", "00:30:00",
+                    "--all",
+                    "--allow-batch",
                     "--dry-run",
                 ],
                 env={**dict(PATH="/usr/bin:/bin"), "SBATCH_BIN": str(fake_sbatch)},

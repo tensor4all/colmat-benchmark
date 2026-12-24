@@ -323,7 +323,8 @@ class SubmitTest(unittest.TestCase):
         self.smoke_csvs = ()
 
     def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", walltime="12:00:00",
-               threads=None, errors=(), profile_path=None):
+               threads=None, errors=(), profile_path=None, allow_batch=True,
+               scontrol_mode="ok"):
         def sbatch(profile, named, args=None, env_overrides=None):
             self.submitted.append(named["job_name"])
             self.submitted_records.append({
@@ -353,9 +354,23 @@ class SubmitTest(unittest.TestCase):
         if work_root != "DEFAULT":
             argv.extend(["--work-root", str(work_root)])
         argv.extend(["--walltime", str(walltime), "--dry-run-receipt", str(self.receipt),
-                     "--poll-seconds", "0", *extra])
+                     "--poll-seconds", "0"])
+        if allow_batch:
+            argv.append("--allow-batch")
+        argv.extend(extra)
+
         def fake_run(cmd, *a, **kw):
             if len(cmd) >= 4 and cmd[1:3] == ["show", "partition"]:
+                if scontrol_mode == "missing":
+                    raise FileNotFoundError(2, "No such file or directory", cmd[0])
+                if scontrol_mode == "error":
+                    return subprocess.CompletedProcess(
+                        cmd, 1, "", "slurm_load_partitions error: Unable to contact controller\n"
+                    )
+                if scontrol_mode == "short":
+                    return subprocess.CompletedProcess(
+                        cmd, 0, f"PartitionName={cmd[3]} MaxTime=00:30:00 State=UP\n", ""
+                    )
                 return subprocess.CompletedProcess(
                     cmd, 0, f"PartitionName={cmd[3]} MaxTime=12:00:00 State=UP\n", ""
                 )
@@ -746,6 +761,142 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual(self.submit(), M.core.EXIT_VALIDATOR)
         self.assertEqual(len(self.submitted), 1)
 
+    def test_live_partition_limit_unavailable_or_exceeded_blocks_before_test_only_sbatch(self):
+        for scontrol_mode, walltime, expected_err in (
+            ("missing", "12:00:00", "--partition-time-limit"),
+            ("error", "12:00:00", "scontrol show partition bench failed"),
+            ("short", "01:00:00", "00:30:00"),
+        ):
+            for mode in (("--dry-run",), ()):
+                with self.subTest(scontrol_mode=scontrol_mode, mode=mode):
+                    self.submitted.clear()
+                    code = self.submit(
+                        *mode, walltime=walltime, scontrol_mode=scontrol_mode,
+                    )
+                    self.assertEqual(code, M.core.EXIT_WALLTIME, self.stderr)
+                    self.assertIn(expected_err, self.stderr)
+                    self.assertEqual(self.commands, [])
+                    self.assertEqual(self.submitted, [])
+
+    def test_missing_partition_in_base_args_blocks_before_test_only_sbatch(self):
+        profile = json.loads(PROFILE_PATH.read_text())
+        profile["repo_root"] = str(ROOT)
+        profile["sbatch"]["base_args"] = [
+            a for a in profile["sbatch"]["base_args"] if not a.startswith("--partition=")
+        ]
+        custom = self.tmp / "evo2-no-partition.json"
+        custom.write_text(json.dumps(profile))
+        code = self.submit("--dry-run", profile_path=custom)
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("target partition", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
+    def test_one_cell_gate_and_campaign_ledger_enforced_before_any_sbatch(self):
+        jobs_tsv = self.work_root / "jobs.tsv"
+
+        # 1. Default multi-cell (4 thread rows) without --allow-batch is refused BEFORE sbatch --test-only.
+        code = self.submit("--dry-run", "--init-campaign", allow_batch=False)
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("4", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
+        # 2. Single cell with missing jobs.tsv and no --init-campaign is refused BEFORE sbatch --test-only.
+        code = self.submit("--dry-run", threads=("1",), allow_batch=False)
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("--init-campaign", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
+        # 3. Single cell WITH --init-campaign: dry-run tests smoke+1T only (no ledger yet);
+        #    live submit records ql-polar:mkl:1t in jobs.tsv.
+        self.assertEqual(
+            self.submit("--dry-run", "--init-campaign", threads=("1",), allow_batch=False),
+            0, self.stderr,
+        )
+        self.assertEqual(len(self.commands), 2)
+        self.assertFalse(jobs_tsv.exists())
+
+        self.assertEqual(
+            self.submit("--init-campaign", threads=("1",), allow_batch=False),
+            0, self.stderr,
+        )
+        self.assertEqual(
+            self.submitted,
+            ["colmat-evo2-smoke-ql-polar-mkl", "colmat-evo2-ql-polar-mkl-1t"],
+        )
+        self.assertTrue(jobs_tsv.is_file())
+        self.assertIn("cell\tql-polar:mkl:1t\t2\n", jobs_tsv.read_text())
+
+        # 4. Follow-up cell without --after-row is refused BEFORE sbatch --test-only.
+        for mode in (("--dry-run",), ()):
+            self.submitted.clear()
+            code = self.submit(*mode, threads=("4",), allow_batch=False)
+            self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+            self.assertIn("ql-polar:mkl:1t", self.stderr)
+            self.assertEqual(self.commands, [])
+            self.assertEqual(self.submitted, [])
+
+        # 5. Re-passing --init-campaign once jobs.tsv has a prior cell is refused BEFORE sbatch --test-only.
+        code = self.submit("--dry-run", "--init-campaign", threads=("4",), allow_batch=False)
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("refusing --init-campaign", self.stderr)
+        self.assertEqual(self.commands, [])
+
+        # 6. Wrong-cell --after-row (4t CSV or openblas run.yaml) is refused BEFORE sbatch --test-only.
+        bad_dir = self.work_root / "ql-polar-mkl" / "bad-4t"
+        bad_dir.mkdir(parents=True)
+        bad_4t_csv = bad_dir / "run0-ql-polar-square-4t.csv"
+        bad_4t_csv.write_text(
+            "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,status\n"
+            "ql-polar-square,qp3,f64,f,64,64,,1,lapack-mkl,4,0.42,ok\n"
+        )
+        code = self.submit(
+            "--dry-run", "--after-row", str(bad_4t_csv), threads=("4",), allow_batch=False,
+        )
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("expected '1'", self.stderr)
+        self.assertEqual(self.commands, [])
+
+        # 7. Valid --after-row matching preceding cell ql-polar:mkl:1t succeeds and records ql-polar:mkl:4t.
+        good_dir = self.work_root / "ql-polar-mkl" / "20261224T000000Z-j2"
+        good_dir.mkdir(parents=True)
+        good_csv = good_dir / "run0-ql-polar-square-1t.csv"
+        good_csv.write_text(
+            "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,status\n"
+            "ql-polar-square,qp3,f64,f,64,64,,1,lapack-mkl,1,0.42,ok\n"
+        )
+        good_yaml = good_dir / "run.yaml"
+        good_yaml.write_text(yaml.safe_dump({
+            "suite_id": "colmat-kernels-ql-polar",
+            "vendor": {"name": "mkl"},
+            "threads": {"counts": [1], "allocation": {"ok": True}},
+            "result_files": ["run0-ql-polar-square-1t.csv"],
+        }))
+        self.assertEqual(
+            self.submit(
+                "--dry-run", "--after-row", str(good_yaml), threads=("4",), allow_batch=False,
+            ),
+            0, self.stderr,
+        )
+        self.assertEqual(len(self.commands), 2)
+        self.submitted.clear()
+        for prev_smoke in (self.work_root / "ql-polar-mkl").glob("data/results/*/*/smoke/run.yaml"):
+            prev_smoke.unlink()
+        self.assertEqual(
+            self.submit("--after-row", str(good_yaml), threads=("4",), allow_batch=False),
+            0, self.stderr,
+        )
+        self.assertIn("cell\tql-polar:mkl:4t\t", jobs_tsv.read_text())
+
+        # 8. Losing jobs.tsv after submissions blocks follow-up --dry-run with ZERO sbatch calls.
+        jobs_tsv.unlink()
+        code = self.submit("--dry-run", threads=("8",), allow_batch=False)
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("missing campaign history", self.stderr)
+        self.assertEqual(self.commands, [])
+
 
 class RecordingPathTest(unittest.TestCase):
     """End-to-end offline tests driving real preflight_core helpers without Slurm."""
@@ -838,10 +989,16 @@ class RecordingPathTest(unittest.TestCase):
         """))
         scontrol.chmod(0o755)
 
-    def _run(self, *extra, scontrol_mode="completed", bad_smoke_row=False):
+    def _run(self, *extra, scontrol_mode="completed", bad_smoke_row=False,
+             allow_batch=True, with_scontrol=True):
+        path_val = (
+            f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+            if with_scontrol
+            else "/usr/bin:/bin"
+        )
         env_patch = {
             "HOME": str(self.tmp),
-            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "PATH": path_val,
             "TEST_SLURM_STATE": str(self.state_dir),
             "TEST_GIT_REPO": str(self.git_repo),
             "TEST_GIT_COMMIT": self.commit,
@@ -849,7 +1006,10 @@ class RecordingPathTest(unittest.TestCase):
             "TEST_BAD_SMOKE_ROW": "1" if bad_smoke_row else "0",
         }
         argv = ["--cell", "ql-polar", "--vendor", "mkl", "--walltime", "12:00:00",
-                "--dry-run-receipt", str(self.receipt), "--poll-seconds", "0", *extra]
+                "--dry-run-receipt", str(self.receipt), "--poll-seconds", "0"]
+        if allow_batch:
+            argv.append("--allow-batch")
+        argv.extend(extra)
         stdout_buf = io.StringIO()
         stderr_buf = io.StringIO()
         with mock.patch.dict(os.environ, env_patch, clear=False), \
@@ -1173,6 +1333,16 @@ class RecordingPathTest(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, M.core.EXIT_SMOKE)
         self.assertIn("mtime mismatch", ctx.exception.message)
+
+    def test_missing_scontrol_blocks_before_any_test_only_sbatch(self):
+        # Hide scontrol (and give no --partition-time-limit): must fail closed with ZERO sbatch calls.
+        code, _, err = self._run(
+            "--dry-run", "--threads", "1", "--init-campaign",
+            allow_batch=False, with_scontrol=False,
+        )
+        self.assertEqual(code, M.core.EXIT_WALLTIME, err)
+        self.assertIn("--partition-time-limit", err)
+        self.assertEqual(self._sbatch_calls(), [])
 
 
 if __name__ == "__main__":

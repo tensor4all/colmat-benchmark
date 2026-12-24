@@ -66,19 +66,38 @@ def _write_fake_sbatch(bin_dir: pathlib.Path, calls_log: pathlib.Path) -> pathli
     return script
 
 
-def _write_valid_tsv(path: pathlib.Path) -> pathlib.Path:
-    path.write_text(
-        "colmat_sha\tcell_id\tstatus\ttime_ms\tfreq_verdict\tguard_ok\n"
-        "deadbeef\tcell-1\tok\t1.234\tPASS\tTrue\n",
-        encoding="utf-8",
-    )
+def _write_valid_tsv(
+    path: pathlib.Path,
+    *,
+    cell_id: str = "cell-1",
+    slurm_job_id: str | None = None,
+) -> pathlib.Path:
+    if slurm_job_id is not None:
+        path.write_text(
+            "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\tfreq_verdict\tguard_ok\n"
+            f"deadbeef\t{cell_id}\t{slurm_job_id}\tok\t1.234\tPASS\tTrue\n",
+            encoding="utf-8",
+        )
+    else:
+        path.write_text(
+            "colmat_sha\tcell_id\tstatus\ttime_ms\tfreq_verdict\tguard_ok\n"
+            f"deadbeef\t{cell_id}\tok\t1.234\tPASS\tTrue\n",
+            encoding="utf-8",
+        )
     return path
 
 
-def _write_valid_csv(path: pathlib.Path) -> pathlib.Path:
+def _write_valid_csv(
+    path: pathlib.Path,
+    *,
+    regime: str = "ql-polar-square",
+    vendor: str = "mkl",
+    threads: str = "1",
+) -> pathlib.Path:
     path.write_text(
         "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,status\n"
-        "qp3,qp3,f64,f,64,64,,1,colmat,1,0.42,ok\n",
+        f"{regime},qp3,f64,f,64,64,,1,colmat,{threads},0.42,ok\n"
+        f"{regime},qp3,f64,f,64,64,,1,lapack-{vendor},{threads},0.45,ok\n",
         encoding="utf-8",
     )
     return path
@@ -159,6 +178,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         p1 = self._run_guard(
             "sbatch",
             "--scontrol-output", str(PERF_FIXTURE),
+            "--init-campaign",
             "--",
             "--parsable",
             "-p", "perf",
@@ -172,6 +192,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         p2 = self._run_guard(
             "sbatch",
             "--partition-time-limit", "00:30:00",
+            "--init-campaign",
             "--",
             "--parsable",
             str(self.sbatch_script),
@@ -185,6 +206,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             "check",
             "--partition", "perf",
             "--time", "00:30:00",
+            "--init-campaign",
             env_override={"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"},
         )
         self.assertNotEqual(proc.returncode, 0)
@@ -198,6 +220,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             "--partition", "bench",
             "--time", "12:00:00",
             "--scontrol-output", str(unlimited_file),
+            "--init-campaign",
         )
         self.assertEqual(ok.returncode, 0, ok.stderr)
 
@@ -206,6 +229,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             "--partition", "bench",
             "--time", "UNLIMITED",
             "--scontrol-output", str(unlimited_file),
+            "--init-campaign",
         )
         self.assertNotEqual(bad.returncode, 0)
 
@@ -215,18 +239,18 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             "--partition", "perf",
             "--time", "00:30:00",
             "--partition-time-limit", "00:30:00",
+            "--init-campaign",
             "--job-count", "2",
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("2", proc.stderr)
-        self.assertIn("--after-row", proc.stderr)
         self.assertIn("--allow-batch", proc.stderr)
 
-    def test_second_submission_refused_until_first_row_is_present_and_valid(self) -> None:
+    def test_second_submission_refused_until_preceding_cell_row_is_present_and_matches(self) -> None:
         jobs_tsv = self.tmp / "jobs.tsv"
 
-        # 1st submission (1 cell) succeeds and records itself in jobs.tsv.
-        first = self._run_guard(
+        # Missing ledger without --init-campaign is refused (not treated as zero prior jobs).
+        uninit = self._run_guard(
             "sbatch",
             "--jobs-tsv", str(jobs_tsv),
             "--cell-id", "cell-1",
@@ -234,7 +258,35 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             "--parsable",
             str(self.sbatch_script),
         )
+        self.assertNotEqual(uninit.returncode, 0)
+        self.assertIn("--init-campaign", uninit.stderr)
+        self.assertEqual(self._sbatch_calls(), [])
+
+        # 1st submission with explicit --init-campaign succeeds and records cell-1 (job 3000).
+        first = self._run_guard(
+            "sbatch",
+            "--jobs-tsv", str(jobs_tsv),
+            "--cell-id", "cell-1",
+            "--init-campaign",
+            "--",
+            "--parsable",
+            str(self.sbatch_script),
+        )
         self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(len(self._sbatch_calls()), 1)
+
+        # Re-passing --init-campaign once the ledger records a prior cell is refused.
+        reinit = self._run_guard(
+            "sbatch",
+            "--jobs-tsv", str(jobs_tsv),
+            "--cell-id", "cell-2",
+            "--init-campaign",
+            "--",
+            "--parsable",
+            str(self.sbatch_script),
+        )
+        self.assertNotEqual(reinit.returncode, 0)
+        self.assertIn("refusing --init-campaign", reinit.stderr)
         self.assertEqual(len(self._sbatch_calls()), 1)
 
         # 2nd submission with no --after-row is refused before sbatch.
@@ -265,8 +317,8 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertIn("does not exist", second_missing.stderr)
         self.assertEqual(len(self._sbatch_calls()), 1)
 
-        # 2nd submission with invalid rows (empty, header-only, failed status, bad freq_verdict,
-        # non-positive timing, failed run.yaml) is refused before sbatch.
+        # 2nd submission with invalid rows OR structurally valid rows for the wrong cell/job
+        # is refused before sbatch.
         bad_cases: list[tuple[str, str, str]] = [
             ("empty.tsv", "", "empty"),
             ("header_only.tsv", "cell_id\tstatus\ttime_ms\n", "no data rows"),
@@ -274,6 +326,9 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             ("bad_freq.tsv", "cell_id\tstatus\ttime_ms\tfreq_verdict\ncell-1\tok\t1.0\tFAIL\n", "freq_verdict"),
             ("zero_time.csv", "status,total_ms\nok,0.0\n", "non-positive"),
             ("failed_run.yaml", '{"failed_cells": ["cell-1"], "result_files": ["run0-a.csv"]}\n', "failed_cells"),
+            ("wrong_cell.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\tguard_ok\ndeadbeef\tcell-99\tok\t1.0\tTrue\n", "expected preceding cell 'cell-1'"),
+            ("wrong_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t9999\tok\t1.0\n", "expected preceding job_id '3000'"),
+            ("unrelated.csv", "regime,row,threads,total_ms,status\nqp3,colmat,1,0.42,ok\n", "no 'cell_id' column"),
         ]
         for fname, content, expected_msg in bad_cases:
             with self.subTest(bad_row=fname):
@@ -292,8 +347,8 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 self.assertIn(expected_msg, res.stderr)
                 self.assertEqual(len(self._sbatch_calls()), 1)
 
-        # 2nd submission with a valid TSV row succeeds!
-        good_tsv = _write_valid_tsv(self.tmp / "cell-1.tsv")
+        # 2nd submission with a valid TSV matching cell-1 (and job 3000) succeeds and records cell-2!
+        good_tsv = _write_valid_tsv(self.tmp / "cell-1.tsv", cell_id="cell-1", slurm_job_id="3000")
         second_ok = self._run_guard(
             "sbatch",
             "--jobs-tsv", str(jobs_tsv),
@@ -306,13 +361,49 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertEqual(second_ok.returncode, 0, second_ok.stderr)
         self.assertEqual(len(self._sbatch_calls()), 2)
 
-        # Valid CSV and valid run.yaml manifests are also accepted.
-        run_dir = self.tmp / "run1"
-        run_dir.mkdir()
-        good_csv = _write_valid_csv(run_dir / "run0-qp3-1t.csv")
+        # 3rd submission reusing cell-1.tsv when preceding cell is now cell-2 is refused!
+        stale_cell = self._run_guard(
+            "sbatch",
+            "--jobs-tsv", str(jobs_tsv),
+            "--cell-id", "cell-3",
+            "--after-row", str(good_tsv),
+            "--",
+            "--parsable",
+            str(self.sbatch_script),
+        )
+        self.assertNotEqual(stale_cell.returncode, 0)
+        self.assertIn("expected preceding cell 'cell-2'", stale_cell.stderr)
+        self.assertEqual(len(self._sbatch_calls()), 2)
+
+        # Losing jobs.tsv after submissions refuses the next single-cell invocation (zero sbatch).
+        jobs_tsv.unlink()
+        lost_ledger = self._run_guard(
+            "sbatch",
+            "--jobs-tsv", str(jobs_tsv),
+            "--cell-id", "cell-3",
+            "--",
+            "--parsable",
+            str(self.sbatch_script),
+        )
+        self.assertNotEqual(lost_ledger.returncode, 0)
+        self.assertIn("missing campaign history", lost_ledger.stderr)
+        self.assertEqual(len(self._sbatch_calls()), 2)
+
+    def test_structured_cell_matching_for_csv_and_run_yaml(self) -> None:
+        ledger = self.tmp / "suite_jobs.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t101\n", encoding="utf-8")
+
+        run_dir = self.tmp / "ql-polar-mkl" / "20261224T000000Z-j101"
+        run_dir.mkdir(parents=True)
+        good_csv = _write_valid_csv(
+            run_dir / "run0-ql-polar-square-1t.csv",
+            regime="ql-polar-square", vendor="mkl", threads="1",
+        )
         run_yaml = run_dir / "run.yaml"
         run_yaml.write_text(
-            '{"result_files": ["run0-qp3-1t.csv"], "threads": {"allocation": {"ok": true}}}\n',
+            '{"suite_id": "colmat-kernels-ql-polar", "vendor": {"name": "mkl"}, '
+            '"result_files": ["run0-ql-polar-square-1t.csv"], '
+            '"threads": {"counts": [1], "allocation": {"ok": true}}}\n',
             encoding="utf-8",
         )
         for valid_path in (good_csv, run_yaml):
@@ -322,10 +413,59 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                     "--partition", "perf",
                     "--time", "00:30:00",
                     "--partition-time-limit", "00:30:00",
-                    "--jobs-tsv", str(jobs_tsv),
+                    "--jobs-tsv", str(ledger),
                     "--after-row", str(valid_path),
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Wrong threads (4t), wrong vendor (openblas), or wrong job_id (-j999) are refused!
+        wrong_dir = self.tmp / "ql-polar-openblas" / "20261224T000000Z-j101"
+        wrong_dir.mkdir(parents=True)
+        wrong_vendor_csv = _write_valid_csv(
+            wrong_dir / "run0-ql-polar-square-1t.csv",
+            regime="ql-polar-square", vendor="openblas", threads="1",
+        )
+        wrong_threads_csv = _write_valid_csv(
+            run_dir / "run0-ql-polar-square-4t.csv",
+            regime="ql-polar-square", vendor="mkl", threads="4",
+        )
+        wrong_vendor_yaml = wrong_dir / "run.yaml"
+        wrong_vendor_yaml.write_text(
+            '{"suite_id": "colmat-kernels-ql-polar", "vendor": {"name": "openblas"}, '
+            '"result_files": ["run0-ql-polar-square-1t.csv"], '
+            '"threads": {"counts": [1], "allocation": {"ok": true}}}\n',
+            encoding="utf-8",
+        )
+        wrong_job_dir = self.tmp / "ql-polar-mkl" / "20261224T000000Z-j999"
+        wrong_job_dir.mkdir(parents=True)
+        _write_valid_csv(
+            wrong_job_dir / "run0-ql-polar-square-1t.csv",
+            regime="ql-polar-square", vendor="mkl", threads="1",
+        )
+        wrong_job_yaml = wrong_job_dir / "run.yaml"
+        wrong_job_yaml.write_text(
+            '{"suite_id": "colmat-kernels-ql-polar", "vendor": {"name": "mkl"}, '
+            '"result_files": ["run0-ql-polar-square-1t.csv"], '
+            '"threads": {"counts": [1], "allocation": {"ok": true}}}\n',
+            encoding="utf-8",
+        )
+        for bad_path, expected_err in (
+            (wrong_vendor_csv, "lapack-mkl"),
+            (wrong_threads_csv, "expected '1'"),
+            (wrong_vendor_yaml, "expected 'mkl'"),
+            (wrong_job_yaml, "expected preceding job_id '101'"),
+        ):
+            with self.subTest(bad_row=str(bad_path)):
+                res = self._run_guard(
+                    "check",
+                    "--partition", "perf",
+                    "--time", "00:30:00",
+                    "--partition-time-limit", "00:30:00",
+                    "--jobs-tsv", str(ledger),
+                    "--after-row", str(bad_path),
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected_err, res.stderr)
 
     def test_allow_batch_prints_bypassed_rule_and_still_enforces_time_limit(self) -> None:
         ok = self._run_guard(
@@ -405,6 +545,38 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             offline_profile, ["00:30:00"], partition_time_limit="00:30:00", query_live=False
         )
 
+        # Missing partition in base_args fails closed (EXIT_USAGE).
+        no_part_profile = {
+            "sbatch": {"base_args": ["--parsable", "--exclusive"]},
+            "slurm": {"scontrol_command": [str(self.fake_scontrol)]},
+        }
+        with self.assertRaises(core.PreflightError) as cm3:
+            core.check_jobs_against_partition_limit(
+                no_part_profile, ["00:30:00"], partition_time_limit="00:30:00", query_live=False
+            )
+        self.assertEqual(cm3.exception.code, core.EXIT_USAGE)
+        self.assertIn("target partition", cm3.exception.message)
+
+        # No scontrol and no offline limit fails closed (EXIT_WALLTIME).
+        no_scontrol_profile = {
+            "sbatch": {"base_args": ["--parsable", "--partition=perf", "--exclusive"]},
+            "slurm": {"accounting_command": ["/nonexistent/sacct"]},
+        }
+        with self.assertRaises(core.PreflightError) as cm4:
+            core.check_jobs_against_partition_limit(
+                no_scontrol_profile, ["00:30:00"], partition_time_limit=None, query_live=True
+            )
+        self.assertEqual(cm4.exception.code, core.EXIT_WALLTIME)
+        self.assertIn("--partition-time-limit", cm4.exception.message)
+
+        # query_live=False without offline limit also fails closed (EXIT_WALLTIME).
+        with self.assertRaises(core.PreflightError) as cm5:
+            core.check_jobs_against_partition_limit(
+                profile, ["00:30:00"], partition_time_limit=None, query_live=False
+            )
+        self.assertEqual(cm5.exception.code, core.EXIT_WALLTIME)
+        self.assertIn("--partition-time-limit", cm5.exception.message)
+
     def _find_bash4(self) -> str:
         candidates = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash"]
         for cand in candidates:
@@ -418,100 +590,181 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 return cand
         self.skipTest("Bash 4+ required for per-cell submit_*.sh integration test")
 
-    def test_submit_gemm_nano_gate_438_enforces_partition_limit_and_one_cell_first(self) -> None:
+    def test_shell_submitters_fail_closed_and_enforce_guard_end_to_end(self) -> None:
         bash_bin = self._find_bash4()
-        harness = self.tmp / "harness"
-        (harness / "scripts" / "evo2").mkdir(parents=True)
-        (harness / "scripts" / "submit").mkdir(parents=True)
-        (harness / "scripts" / "submit" / "evo2_submit_guard.py").symlink_to(GUARD)
-        (harness / "scripts" / "evo2" / "gemm_nano_gate_438.sbatch").symlink_to(
-            ROOT / "scripts" / "evo2" / "gemm_nano_gate_438.sbatch"
+        scripts_spec = (
+            (
+                "submit_gemm_nano_gate_438.sh",
+                "gemm_nano_gate_438.sbatch",
+                "gemm_nano_gate_438.py",
+                {"NANO438_SKIP_TOOLKIT_CHECK": "1"},
+            ),
+            (
+                "submit_qr_rebaseline_82.sh",
+                "qr_rebaseline_82.sbatch",
+                "qr_rebaseline_82.py",
+                {"QR82_SKIP_TOOLKIT_CHECK": "1"},
+            ),
+            (
+                "submit_svd_thin_271.sh",
+                "svd_thin_271.sbatch",
+                "svd_thin_271.py",
+                {},
+            ),
         )
-        # Tiny hermetic plan generator emitting 3 cells so this test stays Linux/macOS portable.
-        (harness / "scripts" / "gemm_nano_gate_438.py").write_text(
-            "#!/usr/bin/env python3\n"
-            "print('cell_id\\tdesc')\n"
-            "print('cell-1\\tfirst')\n"
-            "print('cell-2\\tsecond')\n"
-            "print('cell-3\\tthird')\n",
-            encoding="utf-8",
-        )
-        work_dir = self.tmp / "campaign-work"
-        submit_sh = ROOT / "scripts" / "evo2" / "submit_gemm_nano_gate_438.sh"
+        for submit_name, sbatch_name, py_name, extra_env in scripts_spec:
+            with self.subTest(script=submit_name):
+                case_dir = self.tmp / submit_name.removesuffix(".sh")
+                case_dir.mkdir()
+                calls_log = case_dir / "sbatch.calls"
+                fake_sbatch = _write_fake_sbatch(case_dir, calls_log)
 
-        def run_submit(*extra: str):
-            env = dict(os.environ)
-            env["PATH"] = f"{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
-            env["SBATCH_BIN"] = str(self.fake_sbatch)
-            env["SCONTROL_BIN"] = str(self.fake_scontrol)
-            env["NANO438_SKIP_TOOLKIT_CHECK"] = "1"
-            return subprocess.run(
-                [
-                    bash_bin,
-                    str(submit_sh),
-                    "--harness-dir", str(harness),
-                    "--work-dir", str(work_dir),
-                    "--python", sys.executable,
-                    *extra,
-                ],
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+                def sbatch_calls() -> list[str]:
+                    if not calls_log.exists():
+                        return []
+                    return [
+                        ln for ln in calls_log.read_text(encoding="utf-8").splitlines()
+                        if ln.strip()
+                    ]
 
-        # (i) --time above perf TimeLimit (00:30:00 from fake scontrol) -> refused before ANY sbatch.
-        over = run_submit("--submit", "--time", "1:00:00")
-        self.assertNotEqual(over.returncode, 0)
-        self.assertIn("1:00:00", over.stderr)
-        self.assertIn("00:30:00", over.stderr)
-        self.assertEqual(self._sbatch_calls(), [])
+                harness = case_dir / "harness"
+                (harness / "scripts" / "evo2").mkdir(parents=True)
+                (harness / "scripts" / "submit").mkdir(parents=True)
+                (harness / "scripts" / "submit" / "evo2_submit_guard.py").symlink_to(GUARD)
+                (harness / "scripts" / "evo2" / sbatch_name).symlink_to(
+                    ROOT / "scripts" / "evo2" / sbatch_name
+                )
+                (harness / "scripts" / "evo2" / "submit_guard_common.sh").symlink_to(
+                    ROOT / "scripts" / "evo2" / "submit_guard_common.sh"
+                )
+                (harness / "scripts" / py_name).write_text(
+                    "#!/usr/bin/env python3\n"
+                    "print('cell_id\\tdesc')\n"
+                    "print('cell-1\\tfirst')\n"
+                    "print('cell-2\\tsecond')\n"
+                    "print('cell-3\\tthird')\n",
+                    encoding="utf-8",
+                )
+                work_dir = case_dir / "campaign-work"
+                submit_sh = ROOT / "scripts" / "evo2" / submit_name
 
-        # (ii) --submit --all (>1 cell) without --after-row / --allow-batch -> refused before ANY sbatch.
-        batch_refused = run_submit("--submit", "--all")
-        self.assertNotEqual(batch_refused.returncode, 0)
-        self.assertIn("--after-row", batch_refused.stderr)
-        self.assertEqual(self._sbatch_calls(), [])
+                def run_submit(*extra: str, with_scontrol: bool = True):
+                    env = dict(os.environ)
+                    if with_scontrol:
+                        env["PATH"] = f"{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
+                        env["SCONTROL_BIN"] = str(self.fake_scontrol)
+                    else:
+                        env["PATH"] = "/usr/bin:/bin"
+                        env.pop("SCONTROL_BIN", None)
+                    env["SBATCH_BIN"] = str(fake_sbatch)
+                    env.update(extra_env)
+                    return subprocess.run(
+                        [
+                            bash_bin,
+                            str(submit_sh),
+                            "--harness-dir", str(harness),
+                            "--work-dir", str(work_dir),
+                            "--python", sys.executable,
+                            *extra,
+                        ],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
 
-        # Default --submit submits build-verify + ONLY 1 cell (cell-1).
-        first = run_submit("--submit")
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        live_calls_1 = [c for c in self._sbatch_calls() if "--test-only" not in c]
-        self.assertEqual(len(live_calls_1), 2)  # build-verify + cell-1
-        self.assertIn("cell-1", live_calls_1[1])
-        self.assertNotIn("cell-2", "\n".join(live_calls_1))
-        calls_after_first = len(self._sbatch_calls())
+                # (a) Default --dry-run and --submit with missing scontrol and no offline limit ->
+                #     FAIL CLOSED with ZERO sbatch calls (including --test-only).
+                for mode_flag in ("--dry-run", "--submit"):
+                    res = run_submit(mode_flag, with_scontrol=False)
+                    self.assertNotEqual(res.returncode, 0, f"{submit_name} {mode_flag} passed without scontrol")
+                    self.assertEqual(sbatch_calls(), [])
 
-        # Second submission while first row is missing -> refused before ANY sbatch.
-        second_no_row = run_submit("--submit")
-        self.assertNotEqual(second_no_row.returncode, 0)
-        self.assertIn("--after-row", second_no_row.stderr)
-        self.assertEqual(len(self._sbatch_calls()), calls_after_first)
+                # (b) --dry-run with working scontrol but missing jobs.tsv and no --init-campaign ->
+                #     FAIL CLOSED with ZERO sbatch calls.
+                no_init = run_submit("--dry-run")
+                self.assertNotEqual(no_init.returncode, 0)
+                self.assertIn("--init-campaign", no_init.stderr)
+                self.assertEqual(sbatch_calls(), [])
 
-        # Second submission with invalid first row -> refused before ANY sbatch.
-        bad_row = self.tmp / "cell-1-bad.tsv"
-        bad_row.write_text("cell_id\tstatus\ttime_ms\ncell-1\tfailed\t1.0\n", encoding="utf-8")
-        second_bad = run_submit("--submit", "--after-row", str(bad_row))
-        self.assertNotEqual(second_bad.returncode, 0)
-        self.assertIn("invalid status", second_bad.stderr)
-        self.assertEqual(len(self._sbatch_calls()), calls_after_first)
+                # (c) --dry-run --all --init-campaign (3 planned cells, no --allow-batch) ->
+                #     FAIL CLOSED with ZERO sbatch calls (real planned-cell count guarded).
+                dry_all = run_submit("--dry-run", "--all", "--init-campaign")
+                self.assertNotEqual(dry_all.returncode, 0)
+                self.assertIn("3", dry_all.stderr)
+                self.assertEqual(sbatch_calls(), [])
 
-        # Second submission with valid first row -> succeeds, reuses build-verify, submits ONLY cell-2.
-        good_row = _write_valid_tsv(self.tmp / "cell-1-ok.tsv")
-        second_ok = run_submit("--submit", "--after-row", str(good_row))
-        self.assertEqual(second_ok.returncode, 0, second_ok.stdout + second_ok.stderr)
-        live_calls_2 = [c for c in self._sbatch_calls() if "--test-only" not in c]
-        self.assertEqual(len(live_calls_2), 3)  # build-verify + cell-1 + cell-2
-        self.assertIn("cell-2", live_calls_2[2])
+                # (d) --time above perf TimeLimit (00:30:00) -> FAIL CLOSED with ZERO sbatch calls.
+                over = run_submit("--dry-run", "--init-campaign", "--time", "1:00:00")
+                self.assertNotEqual(over.returncode, 0)
+                self.assertIn("1:00:00", over.stderr)
+                self.assertIn("00:30:00", over.stderr)
+                self.assertEqual(sbatch_calls(), [])
 
-        # --allow-batch prints the bypassed rule and submits remaining cell(s) (cell-3).
-        bypass = run_submit("--submit", "--allow-batch")
-        self.assertEqual(bypass.returncode, 0, bypass.stdout + bypass.stderr)
-        self.assertIn("--allow-batch", bypass.stderr)
-        self.assertIn("one-cell-first", bypass.stderr)
-        live_calls_3 = [c for c in self._sbatch_calls() if "--test-only" not in c]
-        self.assertEqual(len(live_calls_3), 4)  # build-verify + cell-1 + cell-2 + cell-3
-        self.assertIn("cell-3", live_calls_3[3])
+                # (e) --dry-run --init-campaign -> PASSES, runs sbatch --test-only for build-verify + cell-1 ONLY,
+                #     does not create jobs.tsv.
+                dry_one = run_submit("--dry-run", "--init-campaign")
+                self.assertEqual(dry_one.returncode, 0, dry_one.stdout + dry_one.stderr)
+                self.assertEqual(len(sbatch_calls()), 2)
+                self.assertTrue(all("--test-only" in c for c in sbatch_calls()))
+                self.assertFalse((work_dir / "jobs.tsv").exists())
+
+                # (f) --submit --init-campaign -> submits build-verify + ONLY cell-1, writes jobs.tsv.
+                first = run_submit("--submit", "--init-campaign")
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                live_calls_1 = [c for c in sbatch_calls() if "--test-only" not in c]
+                self.assertEqual(len(live_calls_1), 2)  # build-verify + cell-1
+                self.assertIn("cell-1", live_calls_1[1])
+                self.assertNotIn("cell-2", "\n".join(live_calls_1))
+                calls_after_first = len(sbatch_calls())
+
+                # (g) Follow-up --dry-run AND --submit without --after-row -> ZERO new sbatch calls.
+                for mode_flag in ("--dry-run", "--submit"):
+                    res = run_submit(mode_flag)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("--after-row", res.stderr)
+                    self.assertEqual(len(sbatch_calls()), calls_after_first)
+
+                # (h) Re-passing --init-campaign once ledger exists -> ZERO new sbatch calls.
+                reinit = run_submit("--submit", "--init-campaign")
+                self.assertNotEqual(reinit.returncode, 0)
+                self.assertIn("refusing --init-campaign", reinit.stderr)
+                self.assertEqual(len(sbatch_calls()), calls_after_first)
+
+                # (i) Wrong-cell --after-row -> ZERO new sbatch calls.
+                wrong_row = _write_valid_tsv(case_dir / "cell-99.tsv", cell_id="cell-99")
+                second_wrong = run_submit("--submit", "--after-row", str(wrong_row))
+                self.assertNotEqual(second_wrong.returncode, 0)
+                self.assertIn("expected preceding cell 'cell-1'", second_wrong.stderr)
+                self.assertEqual(len(sbatch_calls()), calls_after_first)
+
+                # (j) Valid --after-row matching cell-1 -> succeeds, reuses build-verify, submits cell-2.
+                good_row = _write_valid_tsv(case_dir / "cell-1-ok.tsv", cell_id="cell-1")
+                second_ok = run_submit("--submit", "--after-row", str(good_row))
+                self.assertEqual(second_ok.returncode, 0, second_ok.stdout + second_ok.stderr)
+                live_calls_2 = [c for c in sbatch_calls() if "--test-only" not in c]
+                self.assertEqual(len(live_calls_2), 3)  # build-verify + cell-1 + cell-2
+                self.assertIn("cell-2", live_calls_2[2])
+                calls_after_second = len(sbatch_calls())
+
+                # (k) Deleting jobs.tsv (lost ledger) blocks follow-up --dry-run and --submit with ZERO new sbatch calls.
+                saved_ledger = (work_dir / "jobs.tsv").read_text(encoding="utf-8")
+                (work_dir / "jobs.tsv").unlink()
+                for mode_flag in ("--dry-run", "--submit"):
+                    lost = run_submit(mode_flag)
+                    self.assertNotEqual(lost.returncode, 0)
+                    self.assertIn("missing campaign history", lost.stderr)
+                    self.assertEqual(len(sbatch_calls()), calls_after_second)
+                (work_dir / "jobs.tsv").write_text(saved_ledger, encoding="utf-8")
+
+                # (l) --allow-batch prints bypassed rule and submits remaining cell (cell-3).
+                bypass = run_submit("--submit", "--allow-batch")
+                self.assertEqual(bypass.returncode, 0, bypass.stdout + bypass.stderr)
+                self.assertIn("--allow-batch", bypass.stderr)
+                self.assertIn("one-cell-first", bypass.stderr)
+                live_calls_3 = [c for c in sbatch_calls() if "--test-only" not in c]
+                self.assertEqual(len(live_calls_3), 4)  # build-verify + cell-1 + cell-2 + cell-3
+                self.assertIn("cell-3", live_calls_3[3])
 
 
 if __name__ == "__main__":

@@ -15,7 +15,8 @@ set -euo pipefail
 
 MODE="dry-run"
 WORK_DIR=""
-HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HARNESS_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 COLMAT_REPO=""
 UPSTREAM_REPO=""
 PROFILE="evo2-zen5-16c-smt-off"
@@ -24,14 +25,15 @@ SBATCH_BIN="${SBATCH_BIN:-sbatch}"
 PYTHON_BIN="${EVO2_PYTHON:-python3}"
 PARTITION="perf"
 WALLTIME="00:30:00"
-PARTITION_EXPLICIT=0
-TIME_EXPLICIT=0
 PARTITION_TIME_LIMIT=""
 SCONTROL_OUTPUT=""
 CELL_ARG=""
 AFTER_ROW=""
 ALLOW_BATCH=0
 SUBMIT_ALL=0
+INIT_CAMPAIGN=0
+
+source "$SCRIPT_DIR/submit_guard_common.sh"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -44,10 +46,10 @@ while [[ $# -gt 0 ]]; do
         --profile) PROFILE="$2"; shift 2 ;;
         --expected-colmat-sha) EXPECTED_COLMAT_SHA="$2"; shift 2 ;;
         --python) PYTHON_BIN="$2"; shift 2 ;;
-        --partition) PARTITION="$2"; PARTITION_EXPLICIT=1; shift 2 ;;
-        --partition=*) PARTITION="${1#--partition=}"; PARTITION_EXPLICIT=1; shift ;;
-        --time) WALLTIME="$2"; TIME_EXPLICIT=1; shift 2 ;;
-        --time=*) WALLTIME="${1#--time=}"; TIME_EXPLICIT=1; shift ;;
+        --partition) PARTITION="$2"; shift 2 ;;
+        --partition=*) PARTITION="${1#--partition=}"; shift ;;
+        --time) WALLTIME="$2"; shift 2 ;;
+        --time=*) WALLTIME="${1#--time=}"; shift ;;
         --partition-time-limit) PARTITION_TIME_LIMIT="$2"; shift 2 ;;
         --partition-time-limit=*) PARTITION_TIME_LIMIT="${1#--partition-time-limit=}"; shift ;;
         --scontrol-output) SCONTROL_OUTPUT="$2"; shift 2 ;;
@@ -58,6 +60,7 @@ while [[ $# -gt 0 ]]; do
         --after-row) AFTER_ROW="$2"; shift 2 ;;
         --after-row=*) AFTER_ROW="${1#--after-row=}"; shift ;;
         --allow-batch) ALLOW_BATCH=1; shift ;;
+        --init-campaign) INIT_CAMPAIGN=1; shift ;;
         *) echo "ERROR: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -100,53 +103,24 @@ PY
 fi
 
 # 2b. Partition TimeLimit and one-cell-first preflight BEFORE any sbatch (including --test-only).
+# Applies identically to --dry-run and --submit with the real planned-cell count and jobs.tsv.
 JOBS_TSV="$WORK_DIR/jobs.tsv"
 GUARD_SCRIPT="$HARNESS_DIR/scripts/submit/evo2_submit_guard.py"
-SUBMIT_CELLS=()
-EXISTING_BUILD_JID=""
-if [[ -f "$JOBS_TSV" ]]; then
-    EXISTING_BUILD_JID=$(awk -F'\t' '$1=="build-verify" {jid=$3} END {print jid}' "$JOBS_TSV")
-fi
+evo2_plan_cells "$JOBS_TSV" "$CELL_ARG" "$SUBMIT_ALL" "$ALLOW_BATCH" "$WORK_DIR/plan.tsv"
+evo2_run_submit_guard \
+    "$PYTHON_BIN" \
+    "$GUARD_SCRIPT" \
+    "$PARTITION" \
+    "$WALLTIME" \
+    "${#PLANNED_CELLS[@]}" \
+    "$JOBS_TSV" \
+    "$PARTITION_TIME_LIMIT" \
+    "$SCONTROL_OUTPUT" \
+    "$AFTER_ROW" \
+    "$ALLOW_BATCH" \
+    "$INIT_CAMPAIGN"
 
-if [[ "$MODE" == "submit" ]]; then
-    if [[ -n "$CELL_ARG" ]]; then
-        found_cell=0
-        for cid in "${CELL_IDS[@]}"; do
-            if [[ "$cid" == "$CELL_ARG" ]]; then
-                found_cell=1
-                break
-            fi
-        done
-        [[ $found_cell -eq 1 ]] || { echo "ERROR: unknown --cell '$CELL_ARG'" >&2; exit 2; }
-        SUBMIT_CELLS=("$CELL_ARG")
-    else
-        for cid in "${CELL_IDS[@]}"; do
-            if [[ -f "$JOBS_TSV" ]] && awk -F'\t' -v c="$cid" '$1=="cell" && $2==c {found=1} END {exit !found}' "$JOBS_TSV"; then
-                continue
-            fi
-            SUBMIT_CELLS+=("$cid")
-            if [[ $ALLOW_BATCH -eq 0 && $SUBMIT_ALL -eq 0 ]]; then
-                break
-            fi
-        done
-    fi
-    [[ ${#SUBMIT_CELLS[@]} -gt 0 ]] || { echo "ERROR: no remaining unsubmitted cells in $WORK_DIR/plan.tsv" >&2; exit 2; }
-
-    guard_args=(check --partition "$PARTITION" --time "$WALLTIME" --job-count "${#SUBMIT_CELLS[@]}" --jobs-tsv "$JOBS_TSV")
-    [[ -n "$PARTITION_TIME_LIMIT" ]] && guard_args+=(--partition-time-limit "$PARTITION_TIME_LIMIT")
-    [[ -n "$SCONTROL_OUTPUT" ]] && guard_args+=(--scontrol-output "$SCONTROL_OUTPUT")
-    [[ -n "$AFTER_ROW" ]] && guard_args+=(--after-row "$AFTER_ROW")
-    [[ $ALLOW_BATCH -eq 1 ]] && guard_args+=(--allow-batch)
-    "$PYTHON_BIN" "$GUARD_SCRIPT" "${guard_args[@]}"
-elif [[ -n "$PARTITION_TIME_LIMIT" || -n "$SCONTROL_OUTPUT" || $TIME_EXPLICIT -eq 1 || $PARTITION_EXPLICIT -eq 1 || -n "${SCONTROL_BIN:-}" ]] || command -v scontrol >/dev/null 2>&1; then
-    guard_args=(check --partition "$PARTITION" --time "$WALLTIME" --job-count 1)
-    [[ -n "$PARTITION_TIME_LIMIT" ]] && guard_args+=(--partition-time-limit "$PARTITION_TIME_LIMIT")
-    [[ -n "$SCONTROL_OUTPUT" ]] && guard_args+=(--scontrol-output "$SCONTROL_OUTPUT")
-    [[ -n "$AFTER_ROW" ]] && guard_args+=(--after-row "$AFTER_ROW")
-    "$PYTHON_BIN" "$GUARD_SCRIPT" "${guard_args[@]}"
-fi
-
-# 3. sbatch --test-only dry run for build-verify and every cell
+# 3. sbatch --test-only dry run for build-verify and every planned cell
 export_env="ALL,QR82_HARNESS_DIR=$HARNESS_DIR,QR82_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN"
 
 dry_check() {
@@ -174,11 +148,11 @@ fi
 
 dry_check "build-verify" "${bv_args[@]}"
 
-for cid in "${CELL_IDS[@]}"; do
+for cid in "${PLANNED_CELLS[@]}"; do
     dry_check "$cid" cell "$cid" --work-dir "$WORK_DIR"
 done
 
-echo "dry-run PASS: build-verify + ${#CELL_IDS[@]} cells verified with sbatch --test-only"
+echo "dry-run PASS: build-verify + ${#PLANNED_CELLS[@]} cell(s) verified with sbatch --test-only"
 
 if [[ "$MODE" == "dry-run" ]]; then
     exit 0
@@ -206,7 +180,7 @@ else
     echo "submitted build-verify: job_id=$BUILD_JID"
 fi
 
-for cid in "${SUBMIT_CELLS[@]}"; do
+for cid in "${PLANNED_CELLS[@]}"; do
     JID=$("$SBATCH_BIN" --parsable \
         --partition="$PARTITION" \
         --time="$WALLTIME" \
@@ -221,4 +195,4 @@ for cid in "${SUBMIT_CELLS[@]}"; do
     echo "submitted cell $cid: job_id=$JID (afterok:$BUILD_JID)"
 done
 
-echo "submitted ${#SUBMIT_CELLS[@]} per-cell exclusive job(s); see $JOBS_TSV"
+echo "submitted ${#PLANNED_CELLS[@]} per-cell exclusive job(s); see $JOBS_TSV"

@@ -44,6 +44,8 @@ ONE_CELL_RULE = (
 
 _TIMING_COLUMNS = ("total_ms", "time_ms", "median_ms", "median_ns", "per_item_us")
 _RUN_CSV_RE = re.compile(r"^run\d+-.*\.csv$")
+_STRUCTURED_CELL_RE = re.compile(r"^([^:\s]+):([^:\s]+):(\d+)t$")
+_RUN_DIR_JOB_RE = re.compile(r".*-j(\d+)$")
 
 # sbatch options that consume a separate argument token (subset covering evo2 scripts).
 _SBATCH_OPTS_WITH_ARG = {
@@ -229,7 +231,20 @@ def check_partition_time_limit(
     return req_sec, limit_sec
 
 
-def _validate_delimited_rows(path: pathlib.Path, delimiter: str) -> None:
+def _parse_structured_cell_id(cell_id: str) -> tuple[str, str, str] | None:
+    match = _STRUCTURED_CELL_RE.fullmatch(cell_id.strip())
+    if not match:
+        return None
+    return match.group(1), match.group(2), match.group(3)
+
+
+def _validate_delimited_rows(
+    path: pathlib.Path,
+    delimiter: str,
+    *,
+    expected_cell: str | None = None,
+    expected_job_id: str | None = None,
+) -> None:
     try:
         with path.open(encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle, delimiter=delimiter)
@@ -248,7 +263,7 @@ def _validate_delimited_rows(path: pathlib.Path, delimiter: str) -> None:
 
     has_status = "status" in fieldnames
     timing_cols = [c for c in _TIMING_COLUMNS if c in fieldnames]
-    ok_rows = 0
+    ok_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(rows, start=2):
         if None in row and row[None]:
             raise GuardError(f"--after-row {path} line {idx} has extra malformed columns")
@@ -261,7 +276,7 @@ def _validate_delimited_rows(path: pathlib.Path, delimiter: str) -> None:
                     f"--after-row {path} line {idx} has invalid status {row.get('status')!r} "
                     f"(expected 'ok')"
                 )
-        ok_rows += 1
+        ok_rows.append(row)
 
         if "freq_verdict" in fieldnames:
             verdict = (row.get("freq_verdict") or "").strip().upper()
@@ -301,11 +316,125 @@ def _validate_delimited_rows(path: pathlib.Path, delimiter: str) -> None:
                     f"in {timing_cols}"
                 )
 
-    if ok_rows == 0:
+    if not ok_rows:
         raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
 
+    if expected_cell is not None:
+        _match_delimited_rows_to_cell(
+            path,
+            fieldnames,
+            ok_rows,
+            expected_cell=expected_cell,
+            expected_job_id=expected_job_id,
+        )
 
-def _validate_run_yaml(path: pathlib.Path) -> None:
+
+def _match_delimited_rows_to_cell(
+    path: pathlib.Path,
+    fieldnames: list[str],
+    ok_rows: list[dict[str, Any]],
+    *,
+    expected_cell: str,
+    expected_job_id: str | None = None,
+) -> None:
+    if "cell_id" in fieldnames:
+        found_cells = {
+            (r.get("cell_id") or "").strip()
+            for r in ok_rows
+            if (r.get("cell_id") or "").strip()
+        }
+        if expected_cell not in found_cells:
+            raise GuardError(
+                f"--after-row {path} records cell_id(s) {sorted(found_cells)}, "
+                f"expected preceding cell {expected_cell!r}"
+            )
+        matching_rows = [
+            r for r in ok_rows if (r.get("cell_id") or "").strip() == expected_cell
+        ]
+        job_col = (
+            "slurm_job_id" if "slurm_job_id" in fieldnames
+            else ("job_id" if "job_id" in fieldnames else None)
+        )
+        if job_col and expected_job_id and expected_job_id != "unknown":
+            found_jobs = {
+                (r.get(job_col) or "").strip()
+                for r in matching_rows
+                if (r.get(job_col) or "").strip()
+            }
+            if found_jobs and expected_job_id not in found_jobs:
+                raise GuardError(
+                    f"--after-row {path} records {job_col}={sorted(found_jobs)} for cell "
+                    f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                )
+        return
+
+    parsed = _parse_structured_cell_id(expected_cell)
+    if parsed is None:
+        raise GuardError(
+            f"--after-row {path} has no 'cell_id' column and cannot be matched to "
+            f"preceding cell {expected_cell!r}"
+        )
+    cell_name, vendor_name, threads_str = parsed
+    if "threads" not in fieldnames:
+        raise GuardError(
+            f"--after-row {path} has no 'threads' column and cannot be matched to "
+            f"preceding cell {expected_cell!r}"
+        )
+    found_threads = {
+        (r.get("threads") or "").strip()
+        for r in ok_rows
+        if (r.get("threads") or "").strip()
+    }
+    if threads_str not in found_threads:
+        raise GuardError(
+            f"--after-row {path} records threads {sorted(found_threads)}, "
+            f"expected {threads_str!r} for preceding cell {expected_cell!r}"
+        )
+    resolved_str = str(path.resolve())
+    regimes = {(r.get("regime") or "").strip() for r in ok_rows if (r.get("regime") or "").strip()}
+    cell_matches = (
+        any(cell_name in reg for reg in regimes)
+        or f"{cell_name}-{vendor_name}" in resolved_str
+        or cell_name in path.name
+    )
+    if not cell_matches:
+        raise GuardError(
+            f"--after-row {path} does not identify cell {cell_name!r} "
+            f"(preceding cell {expected_cell!r})"
+        )
+    row_engines = {
+        (r.get("row") or "").strip().lower()
+        for r in ok_rows
+        if (r.get("row") or "").strip()
+    }
+    lapack_engines = {e for e in row_engines if e.startswith("lapack-")}
+    expected_lapack = f"lapack-{vendor_name.lower()}"
+    if lapack_engines:
+        if expected_lapack not in lapack_engines:
+            raise GuardError(
+                f"--after-row {path} records vendor engine(s) {sorted(lapack_engines)}, "
+                f"expected {expected_lapack!r} for preceding cell {expected_cell!r}"
+            )
+    elif f"{cell_name}-{vendor_name}" not in resolved_str:
+        raise GuardError(
+            f"--after-row {path} does not identify vendor {vendor_name!r} "
+            f"(preceding cell {expected_cell!r})"
+        )
+    if expected_job_id and expected_job_id != "unknown":
+        m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
+        if m_job and m_job.group(1) != expected_job_id:
+            raise GuardError(
+                f"--after-row {path} is from job {m_job.group(1)!r}, "
+                f"expected preceding job_id {expected_job_id!r}"
+            )
+
+
+def _validate_run_yaml(
+    path: pathlib.Path,
+    *,
+    expected_cell: str | None = None,
+    expected_job_id: str | None = None,
+) -> None:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -345,14 +474,93 @@ def _validate_run_yaml(path: pathlib.Path) -> None:
             raise GuardError(f"--after-row {path} references missing result file {csv_path}")
         _validate_delimited_rows(csv_path, ",")
 
+    if expected_cell is not None:
+        if expected_job_id and expected_job_id != "unknown":
+            m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
+            if m_job and m_job.group(1) != expected_job_id:
+                raise GuardError(
+                    f"--after-row {path} is from job {m_job.group(1)!r}, "
+                    f"expected preceding job_id {expected_job_id!r}"
+                )
+        declared_cell = str(data.get("cell_id") or "").strip()
+        if declared_cell:
+            if declared_cell != expected_cell:
+                raise GuardError(
+                    f"--after-row {path} declares cell_id={declared_cell!r}, "
+                    f"expected preceding cell {expected_cell!r}"
+                )
+            return
 
-def _validate_jsonl(path: pathlib.Path) -> None:
+        parsed = _parse_structured_cell_id(expected_cell)
+        if parsed is None:
+            raise GuardError(
+                f"--after-row {path} does not declare cell_id matching "
+                f"preceding cell {expected_cell!r}"
+            )
+        cell_name, vendor_name, threads_str = parsed
+        vendor_meta = data.get("vendor")
+        manifest_vendor = (
+            str(vendor_meta.get("name") or "").strip()
+            if isinstance(vendor_meta, dict)
+            else ""
+        )
+        if manifest_vendor != vendor_name:
+            raise GuardError(
+                f"--after-row {path} records vendor {manifest_vendor!r}, "
+                f"expected {vendor_name!r} for preceding cell {expected_cell!r}"
+            )
+        thread_counts = [
+            str(t).strip()
+            for t in ((data.get("threads") or {}).get("counts") or [])
+        ]
+        if threads_str not in thread_counts:
+            raise GuardError(
+                f"--after-row {path} records threads.counts={thread_counts}, "
+                f"expected {threads_str!r} for preceding cell {expected_cell!r}"
+            )
+        suite_id = str(data.get("suite_id") or "").strip()
+        resolved_str = str(path.resolve())
+        if cell_name not in suite_id and f"{cell_name}-{vendor_name}" not in resolved_str:
+            raise GuardError(
+                f"--after-row {path} (suite_id={suite_id!r}) does not match cell "
+                f"{cell_name!r} (preceding cell {expected_cell!r})"
+            )
+        matched_csv = False
+        last_err: GuardError | None = None
+        for name in result_files:
+            csv_path = path.parent / name
+            try:
+                _validate_delimited_rows(
+                    csv_path,
+                    ",",
+                    expected_cell=expected_cell,
+                    expected_job_id=expected_job_id,
+                )
+                matched_csv = True
+                break
+            except GuardError as exc:
+                last_err = exc
+        if not matched_csv:
+            detail = f": {last_err.message}" if last_err else ""
+            raise GuardError(
+                f"--after-row {path} has no result CSV matching preceding cell "
+                f"{expected_cell!r}{detail}"
+            )
+
+
+def _validate_jsonl(
+    path: pathlib.Path,
+    *,
+    expected_cell: str | None = None,
+    expected_job_id: str | None = None,
+) -> None:
     try:
         lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     except (OSError, UnicodeError) as exc:
         raise GuardError(f"--after-row {path} is unreadable: {exc}") from exc
     if not lines:
         raise GuardError(f"--after-row {path} contains no JSONL records")
+    records: list[dict[str, Any]] = []
     for idx, line in enumerate(lines, start=1):
         try:
             obj = json.loads(line)
@@ -363,10 +571,43 @@ def _validate_jsonl(path: pathlib.Path) -> None:
         status = str(obj.get("status", "ok")).strip().lower()
         if status in {"failed", "error", "invalid"} or obj.get("ok") is False:
             raise GuardError(f"--after-row {path} line {idx} indicates failure ({status!r})")
+        records.append(obj)
+
+    if expected_cell is not None:
+        matching = [
+            obj for obj in records
+            if str(obj.get("cell_id") or obj.get("cell") or "").strip() == expected_cell
+        ]
+        if not matching:
+            found_cells = sorted({
+                str(obj.get("cell_id") or obj.get("cell") or "").strip()
+                for obj in records
+                if obj.get("cell_id") or obj.get("cell")
+            })
+            raise GuardError(
+                f"--after-row {path} records cell_id(s) {found_cells}, "
+                f"expected preceding cell {expected_cell!r}"
+            )
+        if expected_job_id and expected_job_id != "unknown":
+            found_jobs = {
+                str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
+                for obj in matching
+                if obj.get("slurm_job_id") or obj.get("job_id")
+            }
+            if found_jobs and expected_job_id not in found_jobs:
+                raise GuardError(
+                    f"--after-row {path} records job_id(s) {sorted(found_jobs)} for cell "
+                    f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                )
 
 
-def validate_row_file(path: str | pathlib.Path) -> None:
-    """Verify that a previous cell's row artifact exists and is complete and valid."""
+def validate_row_file(
+    path: str | pathlib.Path,
+    *,
+    expected_cell: str | None = None,
+    expected_job_id: str | None = None,
+) -> None:
+    """Verify that a previous cell's row artifact exists, is valid, and matches the preceding cell."""
     p = pathlib.Path(path)
     if not p.exists():
         raise GuardError(f"--after-row file does not exist: {p}")
@@ -381,13 +622,21 @@ def validate_row_file(path: str | pathlib.Path) -> None:
 
     suffix = p.suffix.lower()
     if suffix == ".tsv":
-        _validate_delimited_rows(p, "\t")
+        _validate_delimited_rows(
+            p, "\t", expected_cell=expected_cell, expected_job_id=expected_job_id
+        )
     elif suffix == ".csv":
-        _validate_delimited_rows(p, ",")
+        _validate_delimited_rows(
+            p, ",", expected_cell=expected_cell, expected_job_id=expected_job_id
+        )
     elif suffix in {".yaml", ".yml"}:
-        _validate_run_yaml(p)
+        _validate_run_yaml(
+            p, expected_cell=expected_cell, expected_job_id=expected_job_id
+        )
     elif suffix == ".jsonl":
-        _validate_jsonl(p)
+        _validate_jsonl(
+            p, expected_cell=expected_cell, expected_job_id=expected_job_id
+        )
     else:
         raise GuardError(
             f"--after-row {p} has unsupported extension {suffix!r}; "
@@ -395,28 +644,50 @@ def validate_row_file(path: str | pathlib.Path) -> None:
         )
 
 
-def count_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> int:
-    """Count previously submitted cell jobs recorded in a `jobs.tsv` ledger."""
+def read_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> list[dict[str, str]] | None:
+    """Read previously submitted cell jobs from a `jobs.tsv` ledger.
+
+    Returns `None` when the ledger file does not exist (missing history),
+    or a list of `{"cell_id": ..., "job_id": ...}` dicts when the file exists.
+    """
     p = pathlib.Path(jobs_tsv)
+    if not p.exists():
+        return None
     if not p.is_file():
-        return 0
-    count = 0
+        raise GuardError(f"jobs ledger path is not a regular file: {p}")
     try:
         lines = p.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
         raise GuardError(f"cannot read jobs ledger {p}: {exc}") from exc
-    for raw in lines:
+    entries: list[dict[str, str]] = []
+    for idx, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        fields = line.split("\t")
-        first = fields[0].strip().lower()
+        fields = [f.strip() for f in raw.split("\t")]
+        first = fields[0].lower()
         if first in {"step", "cell_id", "job_id"}:
             continue
         if first == "build-verify":
             continue
-        count += 1
-    return count
+        if len(fields) >= 2 and first == "cell":
+            cell_id = fields[1]
+            job_id = fields[2] if len(fields) >= 3 else ""
+        elif len(fields) >= 2:
+            cell_id = fields[0]
+            job_id = fields[1]
+        else:
+            raise GuardError(f"malformed row in jobs ledger {p} line {idx}: {raw!r}")
+        if not cell_id:
+            raise GuardError(f"missing cell_id in jobs ledger {p} line {idx}: {raw!r}")
+        entries.append({"cell_id": cell_id, "job_id": job_id})
+    return entries
+
+
+def count_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> int:
+    """Count previously submitted cell jobs recorded in an existing `jobs.tsv` ledger."""
+    entries = read_prior_cell_jobs(jobs_tsv)
+    return 0 if entries is None else len(entries)
 
 
 def check_single_cell_gate(
@@ -426,26 +697,62 @@ def check_single_cell_gate(
     allow_batch: bool = False,
     prior_jobs: int = 0,
     jobs_tsv: str | pathlib.Path | None = None,
+    init_campaign: bool = False,
+    expected_cell: str | None = None,
     stream: Any = None,
 ) -> None:
-    """Enforce the one-cell-first rule before submitting more than one job."""
+    """Enforce the one-cell-first rule, campaign history presence, and preceding-cell matching."""
     if job_count < 1:
         raise GuardError(f"job_count must be >= 1 (got {job_count})")
     if prior_jobs < 0:
         raise GuardError(f"prior_jobs must be >= 0 (got {prior_jobs})")
 
-    ledger_prior = count_prior_cell_jobs(jobs_tsv) if jobs_tsv is not None else 0
+    row_provided = after_row is not None and str(after_row).strip() != ""
+    prior_entries: list[dict[str, str]] | None = None
+    preceding_cell = expected_cell.strip() if expected_cell and expected_cell.strip() else None
+    preceding_job_id: str | None = None
+    history_missing = False
+
+    if jobs_tsv is not None:
+        prior_entries = read_prior_cell_jobs(jobs_tsv)
+        if prior_entries is None:
+            history_missing = True
+            ledger_prior = 0
+        else:
+            ledger_prior = len(prior_entries)
+            if prior_entries:
+                if preceding_cell is None:
+                    preceding_cell = prior_entries[-1]["cell_id"]
+                preceding_job_id = prior_entries[-1].get("job_id") or None
+    else:
+        ledger_prior = 0
+        if prior_jobs == 0:
+            history_missing = True
+
     effective_prior = max(prior_jobs, ledger_prior)
 
-    row_provided = after_row is not None and str(after_row).strip() != ""
-    if row_provided:
-        validate_row_file(after_row)
+    if init_campaign and effective_prior > 0:
+        detail = (
+            f"ledger {jobs_tsv} already records {effective_prior} prior cell job(s)"
+            if jobs_tsv is not None
+            else f"prior_jobs={effective_prior}"
+        )
+        if preceding_cell:
+            detail += f" (last cell: {preceding_cell!r})"
+        raise GuardError(
+            f"refusing --init-campaign: {detail}; pass --after-row <path> for the preceding cell"
+        )
 
-    if job_count <= 1 and effective_prior == 0:
-        return
-
     if row_provided:
-        return
+        if effective_prior > 0 and preceding_cell is None:
+            raise GuardError(
+                "cannot match --after-row to the preceding cell without --jobs-tsv or --expected-cell"
+            )
+        validate_row_file(
+            after_row,
+            expected_cell=preceding_cell,
+            expected_job_id=preceding_job_id,
+        )
 
     if allow_batch:
         out = sys.stderr if stream is None else stream
@@ -455,15 +762,36 @@ def check_single_cell_gate(
         )
         return
 
-    if effective_prior > 0:
+    if history_missing:
+        if not init_campaign:
+            where = f"campaign ledger {jobs_tsv} does not exist" if jobs_tsv is not None else "no --jobs-tsv campaign ledger provided"
+            raise GuardError(
+                f"refusing submission with missing campaign history ({where}); "
+                f"pass --init-campaign to start a new campaign (first cell only), "
+                f"restore the ledger and pass --after-row <path>, or pass --allow-batch to bypass"
+            )
+        if job_count <= 1:
+            return
         raise GuardError(
-            f"refusing submission after {effective_prior} prior cell job(s) without a valid "
-            f"--after-row <path> ({ONE_CELL_RULE}; pass --after-row <path> or --allow-batch)"
+            f"refusing to submit {job_count} cell jobs during --init-campaign (default is 1 job; "
+            f"{ONE_CELL_RULE}; submit 1 cell first, or pass --allow-batch to bypass)"
         )
+
+    if effective_prior == 0:
+        if job_count <= 1:
+            return
+        raise GuardError(
+            f"refusing to submit {job_count} cell jobs at once before the first cell is recorded "
+            f"(default is 1 job; {ONE_CELL_RULE}; submit 1 cell first, or pass --allow-batch to bypass)"
+        )
+
+    if row_provided:
+        return
+
+    cell_hint = f" for preceding cell {preceding_cell!r}" if preceding_cell else ""
     raise GuardError(
-        f"refusing to submit {job_count} cell jobs at once (default is 1 job; "
-        f"{ONE_CELL_RULE}; pass --after-row <path> after the first cell finishes, "
-        f"or --allow-batch to bypass)"
+        f"refusing submission after {effective_prior} prior cell job(s) without a valid "
+        f"--after-row <path>{cell_hint} ({ONE_CELL_RULE}; pass --after-row <path> or --allow-batch)"
     )
 
 
@@ -570,13 +898,17 @@ def extract_sbatch_partition_and_time(
     return partition, walltime, script_path
 
 
-def _append_jobs_ledger(jobs_tsv: pathlib.Path, cell_id: str, job_id: str) -> None:
+def append_jobs_ledger(jobs_tsv: pathlib.Path, cell_id: str, job_id: str) -> None:
+    jobs_tsv = pathlib.Path(jobs_tsv)
     jobs_tsv.parent.mkdir(parents=True, exist_ok=True)
     need_header = not jobs_tsv.exists() or jobs_tsv.stat().st_size == 0
     with jobs_tsv.open("a", encoding="utf-8") as handle:
         if need_header:
             handle.write("step\tcell_id\tjob_id\n")
         handle.write(f"cell\t{cell_id}\t{job_id}\n")
+
+
+_append_jobs_ledger = append_jobs_ledger
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -593,6 +925,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         allow_batch=args.allow_batch,
         prior_jobs=args.prior_jobs,
         jobs_tsv=args.jobs_tsv,
+        init_campaign=args.init_campaign,
+        expected_cell=args.expected_cell,
     )
     return EXIT_OK
 
@@ -631,6 +965,8 @@ def _cmd_sbatch(args: argparse.Namespace) -> int:
         allow_batch=args.allow_batch,
         prior_jobs=args.prior_jobs,
         jobs_tsv=args.jobs_tsv,
+        init_campaign=args.init_campaign,
+        expected_cell=args.expected_cell,
     )
 
     sbatch_bin = args.sbatch_bin or os.environ.get("SBATCH_BIN") or "sbatch"
@@ -654,7 +990,7 @@ def _cmd_sbatch(args: argparse.Namespace) -> int:
         first_line = next((ln.strip() for ln in result.stdout.splitlines() if ln.strip()), "")
         job_id = first_line.split(";", 1)[0].strip() if first_line else "unknown"
         cell_id = args.cell_id or (script_path.name if script_path else "cell")
-        _append_jobs_ledger(args.jobs_tsv, cell_id, job_id)
+        append_jobs_ledger(args.jobs_tsv, cell_id, job_id)
     return EXIT_OK
 
 
@@ -697,6 +1033,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Path to the previous cell's completed, valid row (.tsv, .csv, run.yaml, or .jsonl)",
     )
     p_check.add_argument(
+        "--expected-cell", default=None,
+        help="Preceding cell_id that --after-row must match (default: last cell in --jobs-tsv)",
+    )
+    p_check.add_argument(
+        "--init-campaign", action="store_true",
+        help="Explicitly initialize a new campaign (required when --jobs-tsv does not yet exist; first cell only)",
+    )
+    p_check.add_argument(
         "--allow-batch", action="store_true",
         help="Explicitly bypass the one-cell-first rule (prints the bypassed rule to stderr)",
     )
@@ -720,6 +1064,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_sb.add_argument(
         "--after-row", type=pathlib.Path, default=None,
         help="Path to the previous cell's completed, valid row (.tsv, .csv, run.yaml, or .jsonl)",
+    )
+    p_sb.add_argument(
+        "--expected-cell", default=None,
+        help="Preceding cell_id that --after-row must match (default: last cell in --jobs-tsv)",
+    )
+    p_sb.add_argument(
+        "--init-campaign", action="store_true",
+        help="Explicitly initialize a new campaign (required when --jobs-tsv does not yet exist; first cell only)",
     )
     p_sb.add_argument(
         "--allow-batch", action="store_true",
