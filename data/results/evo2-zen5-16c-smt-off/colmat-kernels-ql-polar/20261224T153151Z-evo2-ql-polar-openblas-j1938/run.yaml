@@ -1,0 +1,543 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: colmat-kernels-ql-polar
+suite_file: benchmarks/suites/colmat-kernels-ql-polar.yaml
+suite_sha256: 17f1d57092e56e6538f9bf687c7eab873e0b1c3a233a3730115f1c6c62093a69
+timestamp: '2026-12-24T15:42:18.107937Z'
+command: /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/ql-polar-openblas/scripts/record_run.py
+  evo2-zen5-16c-smt-off colmat-kernels-ql-polar --vendor openblas --checkout /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/ql-polar-openblas/extern/colmat
+  --upstream /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/ql-polar-openblas/extern/upstream-faer
+  --label evo2-ql-polar-openblas-j1938 --reps 5 --aa 3 --prime-ms 250 --threads 8
+  --no-publish
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 7b9ad9af145a9ee61eff22def10fdc9453562398
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/extern/colmat
+  version: 0.35.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: faer-v0.24.4
+  dirty: false
+  measured_path: /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/extern/upstream-faer
+vendor:
+  name: openblas
+  linkage: static
+  version: 0.3.32
+  config: OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+  corename: Cooperlake
+  parallel: pthread
+  procs: 8
+  build_env: OPENBLAS_DYNAMIC_ARCH=1 FC=/usr/bin/x86_64-linux-gnu-gfortran-13 LD_LIBRARY_PATH=/usr/lib://usr/lib
+    rpath=/usr/lib://usr/lib vendor_trsyl3=no
+harness:
+  commit: 9195095374351ab8e59557f14838cf0ddbc9f60d
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: null
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+toolkit:
+  commit: ec01be2a6729722109f117e8b645999f044fb1a8
+  dirty: false
+  measured_path: /home/shinaoka/work/colmat-evo2-p213.5/toolkit
+binary:
+  path: /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/ql-polar-openblas/target/faer-rev/7b9ad9af145a-openblas/release/fbench
+  sha256: a8a9fbfc7bd5fbb4dddf4f041e9d6157944c5f19ff80eb44c3c903ab44973a54
+verification_files:
+- verify-ql-polar-square-8t.csv
+- verify-ql-polar-tall-8t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 8
+  cpu_sets:
+    '8': 0-7
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '8':
+        placement: allocated
+        declared: 0-7
+        recorded: 0-7
+        recorded_count: 8
+        nodes: '8'
+        cells: 8
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 1.0
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 16
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 2000000
+      median: 2970357.5
+      mean: 2955649.382
+    below_floor_cells:
+    - cell: run0-ql-polar-square-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 4
+      sample_count: 92
+      freq_khz:
+        min: 2000000
+        median: 2971561.5
+        mean: 2955731.764
+    - cell: run0-ql-polar-tall-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 1
+      sample_count: 87
+      freq_khz:
+        min: 2000000
+        median: 2968880.0
+        mean: 2963790.312
+    - cell: run1-ql-polar-square-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 4
+      sample_count: 92
+      freq_khz:
+        min: 2000000
+        median: 2967179.0
+        mean: 2934011.249
+    - cell: run1-ql-polar-tall-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 87
+      freq_khz:
+        min: 2000000
+        median: 2970609.5
+        mean: 2966612.717
+    - cell: run2-ql-polar-square-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 92
+      freq_khz:
+        min: 2000000
+        median: 2971591.5
+        mean: 2958773.209
+    - cell: run2-ql-polar-tall-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 3
+      sample_count: 87
+      freq_khz:
+        min: 2000000
+        median: 2971025.5
+        mean: 2956036.345
+    rows:
+      '8':
+        cpus: 0-7
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-ql-polar-square-8t.freq.csv
+        - run0-ql-polar-tall-8t.freq.csv
+        - run1-ql-polar-square-8t.freq.csv
+        - run1-ql-polar-tall-8t.freq.csv
+        - run2-ql-polar-square-8t.freq.csv
+        - run2-ql-polar-tall-8t.freq.csv
+        cell_measurements:
+        - sample_file: run0-ql-polar-square-8t.freq.csv
+          cell: run0-ql-polar-square-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2971561.5
+            mean: 2955731.764
+          temp_max_c: 46.375
+          sample_count: 92
+          frequency_below_floor: true
+          below_floor_count: 4
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-ql-polar-tall-8t.freq.csv
+          cell: run0-ql-polar-tall-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2968880.0
+            mean: 2963790.312
+          temp_max_c: 45.625
+          sample_count: 87
+          frequency_below_floor: true
+          below_floor_count: 1
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-ql-polar-square-8t.freq.csv
+          cell: run1-ql-polar-square-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2967179.0
+            mean: 2934011.249
+          temp_max_c: 48.0
+          sample_count: 92
+          frequency_below_floor: true
+          below_floor_count: 4
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-ql-polar-tall-8t.freq.csv
+          cell: run1-ql-polar-tall-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2970609.5
+            mean: 2966612.717
+          temp_max_c: 46.5
+          sample_count: 87
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-ql-polar-square-8t.freq.csv
+          cell: run2-ql-polar-square-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2971591.5
+            mean: 2958773.209
+          temp_max_c: 49.0
+          sample_count: 92
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-ql-polar-tall-8t.freq.csv
+          cell: run2-ql-polar-tall-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2971025.5
+            mean: 2956036.345
+          temp_max_c: 47.25
+          sample_count: 87
+          frequency_below_floor: true
+          below_floor_count: 3
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script:
+          path: /home/shinaoka/work/colmat-evo2-ql-polar-p14.23/ql-polar-openblas/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 6
+        freq_khz:
+          min: 2000000
+          median: 2970357.5
+          mean: 2955649.382
+        temp_max_c: 49.0
+        sample_count: 537
+        status: below_min_freq
+        problems:
+        - 'run0-ql-polar-square-8t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run0-ql-polar-tall-8t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run1-ql-polar-square-8t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run1-ql-polar-tall-8t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run2-ql-polar-square-8t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        - 'run2-ql-polar-tall-8t.freq.csv: the measured CPUs fell to 2000000 kHz,
+          below the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 16
+  observer:
+    affinity: 8-15
+    free_cpus: 8-15
+    source: os.sched_getaffinity(0) in the recording process
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 8
+  sibling_aware: true
+  logs:
+  - run0-ql-polar-square-8t.guard
+  - run0-ql-polar-tall-8t.guard
+  - run1-ql-polar-square-8t.guard
+  - run1-ql-polar-tall-8t.guard
+  - run2-ql-polar-square-8t.guard
+  - run2-ql-polar-tall-8t.guard
+  - verify-ql-polar-square-8t.guard
+  - verify-ql-polar-tall-8t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: openblas
+  version: 0.3.32
+  commit: null
+  path: null
+  note: linked static, kernel dispatched to Cooperlake, config OpenBLAS 0.3.32 DYNAMIC_ARCH
+    NO_AFFINITY Cooperlake MAX_THREADS=16
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-ql-polar-square-8t.csv
+- run0-ql-polar-tall-8t.csv
+- run1-ql-polar-square-8t.csv
+- run1-ql-polar-tall-8t.csv
+- run2-ql-polar-square-8t.csv
+- run2-ql-polar-tall-8t.csv
+run_spec:
+  populations:
+  - regime: ql-polar-square
+    families:
+    - qr
+    - ql
+    - lq
+    - rq
+    - qp3
+    - polar_svd
+    - polar_qdwh
+    n:
+    - '64'
+    - '128'
+    - '256'
+    - '512'
+    batch:
+    - 1
+    skipped:
+    - lq/128
+    - lq/256
+    - lq/512
+    - lq/64
+    - polar_qdwh/128
+    - polar_qdwh/256
+    - polar_qdwh/512
+    - polar_qdwh/64
+    - polar_svd/128
+    - polar_svd/256
+    - polar_svd/512
+    - polar_svd/64
+    - ql/128
+    - ql/256
+    - ql/512
+    - ql/64
+    - qp3/128
+    - qp3/256
+    - qp3/512
+    - qp3/64
+    - qr/128
+    - qr/256
+    - qr/512
+    - qr/64
+    - rq/128
+    - rq/256
+    - rq/512
+    - rq/64
+  - regime: ql-polar-tall
+    families:
+    - qr
+    - ql
+    - lq
+    - rq
+    - qp3
+    - polar_svd
+    - polar_qdwh
+    n:
+    - 256x128
+    - 512x256
+    - 1024x64
+    - 1024x256
+    batch:
+    - 1
+    skipped:
+    - lq/1024x256
+    - lq/1024x64
+    - lq/256x128
+    - lq/512x256
+    - polar_qdwh/1024x256
+    - polar_qdwh/1024x64
+    - polar_qdwh/256x128
+    - polar_qdwh/512x256
+    - polar_svd/1024x256
+    - polar_svd/1024x64
+    - polar_svd/256x128
+    - polar_svd/512x256
+    - ql/1024x256
+    - ql/1024x64
+    - ql/256x128
+    - ql/512x256
+    - qp3/1024x256
+    - qp3/1024x64
+    - qp3/256x128
+    - qp3/512x256
+    - qr/1024x256
+    - qr/1024x64
+    - qr/256x128
+    - qr/512x256
+    - rq/1024x256
+    - rq/1024x64
+    - rq/256x128
+    - rq/512x256
+  dtypes:
+  - f64
+  - c64
+  order:
+  - c
+  - f
+  engines:
+  - colmat
+  - faer
+  - lapack-openblas
+  aa: 3
+  covers_declared_suite: false
