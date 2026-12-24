@@ -128,7 +128,8 @@ next-probes/target/release/probe_v_split --check                           # not
 It records the driver's calls on a forwarding backend and replays them, in the driver's order and
 on its matrix, without the driver. Per driver, order and column stride it prints the driver's time,
 the replay's, and the sum of the calls timed alone: on the operands and pivots they have in the
-driver (`real`), on hashed ones (`hashed`), and as `probe_v_time` times them (`probe`). `--pad`
+driver (`real`), on hashed ones (`hashed`), on hashed ones with each operand in a copy of its own
+(`apart`), and as `probe_v_time` times them (`probe`). `--pad`
 adds elements to the column stride, to tell a cost of the call from one of a power-of-two stride.
 `--check` compares the replay with the driver bit by bit and prints the calls as `calls.tsv` has them.
 

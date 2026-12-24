@@ -1,6 +1,6 @@
 //! Class V (#272): where the residual of the LLT and LU drivers goes (`f64`, one thread,
 //! `driver-bench`'s input). The driver runs on a backend that forwards to `NativeBackend` and
-//! records its calls; five times are then compared, in ns:
+//! records its calls; six times are then compared, in ns:
 //!
 //! - `driver`: `llt_in_place` or `lu_in_place` on the plain `NativeBackend`;
 //! - `replay`: the recorded kernel calls alone, in the driver's order, on the driver's matrix,
@@ -8,11 +8,14 @@
 //! - `real`: the sum of the calls timed one by one in a loop, on the operands and pivots they
 //!   have in the driver;
 //! - `hashed`: the same sum on hashed operands and pivots, through the same code as `real`;
+//! - `apart`: as `hashed`, with every operand of a call in a copy of the matrix of its own,
+//!   where the driver has them in one matrix (LLT's product even reads one block twice);
 //! - `probe`: the same sum as `probe_v_time` times it (`next_probes::v::Op`, the prediction).
 //!
 //! `driver - replay` is the driver's own time (plans, pivots, recursion), `replay - real` what a
 //! call costs more inside the sequence than alone, `real - hashed` the error of the operands,
-//! `hashed - probe` that of the probe's own copy of the code. `forwarded` is a control: the
+//! `hashed - apart` that of their place in memory, `apart - probe` that of the probe's own copy of
+//! the code and of its smaller buffers. `forwarded` is a control: the
 //! driver on the forwarding backend with recording off.
 //!
 //! `driver`, `forwarded` and `replay` are one call per sample, in rotating blocks, with the
@@ -519,16 +522,22 @@ fn shape(what: &What) -> Call {
 /// The recorded call alone, in a loop, on a copy of the matrix it met in the driver. What it
 /// overwrites with something else (a leaf's block or panel, the solve's right-hand sides) is put
 /// back before each repetition, and the time of that alone is subtracted, as in `probe_v_time`.
-fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer) -> f64 {
-    let mut buf = Aligned::new(rec.before.len());
-    buf.slice().copy_from_slice(&rec.before);
-    let to = buf.addr();
+///
+/// With `apart`, the operands it only reads are in copies of their own.
+fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer, apart: bool) -> f64 {
+    let mut bufs = [(); 3].map(|()| Aligned::new(rec.before.len()));
+    for buf in &mut bufs {
+        buf.slice().copy_from_slice(&rec.before);
+    }
+    let [to, second, third] = bufs.each_mut().map(Aligned::addr);
     let at = |v: V| v.moved(base, to);
+    let lhs = |v: V| v.moved(base, if apart { second } else { to });
+    let rhs = |v: V| v.moved(base, if apart { third } else { to });
     // the call on the copy, and the part of a view to put back: its columns
     let (what, back) = match rec.what {
-        What::Gemm(p, d, l, r, al) => (What::Gemm(p, at(d), at(l), at(r), al), None),
-        What::Gemmt(p, d, l, r, al) => (What::Gemmt(p, at(d), at(l), at(r), al), None),
-        What::Trsm(p, t, c, x) => (What::Trsm(p, at(t), c, at(x)), Some((x, 0..x.n))),
+        What::Gemm(p, d, l, r, al) => (What::Gemm(p, at(d), lhs(l), rhs(r), al), None),
+        What::Gemmt(p, d, l, r, al) => (What::Gemmt(p, at(d), lhs(l), rhs(r), al), None),
+        What::Trsm(p, t, c, x) => (What::Trsm(p, lhs(t), c, at(x)), Some((x, 0..x.n))),
         What::Potrf(p, a) => (What::Potrf(p, at(a)), Some((a, 0..a.n))),
         What::Swap(p, a, t, len) => (What::Swap(p, at(a), t, len), None),
         What::Leaf(p, a, s, e, t, len) => (What::Leaf(p, at(a), s, e, t, len), Some((a, s..e))),
@@ -562,7 +571,7 @@ fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer) -> f64 {
     };
     let both = time(|| {
         restore();
-        // SAFETY: the views are of `buf`, alive here and not borrowed
+        // SAFETY: the views are of `bufs`, alive here and not borrowed
         unsafe { exec(&what, &mut trans, MemStack::new(mem)) };
     });
     if runs.is_none() {
@@ -771,21 +780,23 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
     };
 
     let mut probe: HashMap<Call, f64> = HashMap::new();
-    let mut on_hash: HashMap<Call, f64> = HashMap::new();
+    let mut on_hash: HashMap<Call, (f64, f64)> = HashMap::new();
     let primitives: &[&str] = if llt {
         &["potrf_leaf", "trsm", "gemmt"]
     } else {
         &["lu_leaf", "swap_rows", "trsm", "gemm"]
     };
-    let mut by: Vec<(&str, usize, f64, f64, f64)> =
-        primitives.iter().map(|&p| (p, 0, 0.0, 0.0, 0.0)).collect();
+    let mut by: Vec<(&str, usize, [f64; 4])> =
+        primitives.iter().map(|&p| (p, 0, [0.0; 4])).collect();
     let cell = format!("\"driver\":\"{driver}\",\"n\":{n},\"cs\":{cs}");
     for rec in &log {
         let call = shape(&rec.what);
-        let real = alone(rec, base, &mut mem);
-        let hash = *on_hash
-            .entry(call.clone())
-            .or_insert_with(|| alone(&hashed(rec, base), base, &mut mem));
+        let real = alone(rec, base, &mut mem, false);
+        let (hash, apart) = *on_hash.entry(call.clone()).or_insert_with(|| {
+            let rec = hashed(rec, base);
+            let hash = alone(&rec, base, &mut mem, false);
+            (hash, alone(&rec, base, &mut mem, true))
+        });
         let o = *probe.entry(call.clone()).or_insert_with(|| {
             let mut op = Op::new(&call).unwrap();
             let both = time(|| {
@@ -799,18 +810,16 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
             })
         });
         println!(
-            "{{{cell},\"call\":\"{}\",\"real\":{real:.1},\"hashed\":{hash:.1},\"probe\":{o:.1}}}",
+            "{{{cell},\"call\":\"{}\",\"real\":{real:.1},\"hashed\":{hash:.1},\"apart\":{apart:.1},\"probe\":{o:.1}}}",
             call.columns().replace('\t', " ")
         );
         let row = by.iter_mut().find(|r| r.0 == call.primitive).unwrap();
         row.1 += 1;
-        row.2 += real;
-        row.3 += hash;
-        row.4 += o;
+        for (sum, ns) in row.2.iter_mut().zip([real, hash, apart, o]) {
+            *sum += ns;
+        }
     }
-    let real: f64 = by.iter().map(|r| r.2).sum();
-    let hash: f64 = by.iter().map(|r| r.3).sum();
-    let probe: f64 = by.iter().map(|r| r.4).sum();
+    let [real, hash, apart, probe] = [0, 1, 2, 3].map(|i| by.iter().map(|r| r.2[i]).sum::<f64>());
     let clock = mean(&t[3]);
     let at = |v: &[f64], q: f64| {
         let mut v = v.to_vec();
@@ -827,11 +836,11 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
         );
     }
     println!(
-        ",\"clock\":{clock:.1},\"plan\":{plan:.1},\"real\":{real:.1},\"hashed\":{hash:.1},\"probe\":{probe:.1}}}"
+        ",\"clock\":{clock:.1},\"plan\":{plan:.1},\"real\":{real:.1},\"hashed\":{hash:.1},\"apart\":{apart:.1},\"probe\":{probe:.1}}}"
     );
-    for (p, c, r, h, o) in by {
+    for (p, c, [r, h, a, o]) in by {
         println!(
-            "{{{cell},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1},\"probe\":{o:.1}}}"
+            "{{{cell},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1},\"apart\":{a:.1},\"probe\":{o:.1}}}"
         );
     }
 }
