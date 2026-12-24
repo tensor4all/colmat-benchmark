@@ -358,6 +358,7 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         scontrol_timelimit: str | None = None,
         scontrol_rc: int = 0,
         placement: str | None = None,
+        evidence_leaf_symlink: bool = False,
     ) -> tuple[subprocess.CompletedProcess, Path, Path]:
         tmp = tempfile.TemporaryDirectory(prefix="evo2-sbatch-test-")
         self.addCleanup(tmp.cleanup)
@@ -375,6 +376,12 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
             mutate_during_record=mutate_during_record,
             placement=placement,
         )
+        if evidence_leaf_symlink:
+            outside = root / "outside-evidence"
+            outside.mkdir()
+            evidence_root = checkout / "failed-evidence"
+            evidence_root.mkdir()
+            (evidence_root / "4242").symlink_to(outside, target_is_directory=True)
         if script == P269_T1_SBATCH:
             p269_dir = checkout / "scripts" / "evo2" / "p269"
             p269_dir.mkdir()
@@ -1355,6 +1362,16 @@ class Evo2SbatchOfflineTest(unittest.TestCase):
         self.assertTrue((state_ok / "record.json").exists())
 
     # ---- Happy paths: placement, nproc, evidence dir, per-cell checkout, AOCL, spool ----
+
+    def test_per_job_evidence_symlink_to_outside_is_refused(self):
+        # Stop the unfixed runner at nproc, before any build or recorder runs.
+        result, _, checkout = self._run_sbatch(
+            RUN_SBATCH, ["small", "mkl"], nproc_val="invalid", evidence_leaf_symlink=True,
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("per-job evidence directory must not be a symlink", result.stderr)
+        self.assertIn(str(checkout / "failed-evidence" / "4242"), result.stderr)
+        self.assertEqual(list((checkout.parents[1] / "outside-evidence").iterdir()), [])
 
     def test_happy_path_small_mkl_from_slurm_spool(self):
         # The fake scontrol succeeds and reports the template's own `#SBATCH -t`: reading the job's

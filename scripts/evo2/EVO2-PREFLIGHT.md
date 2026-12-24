@@ -1,6 +1,8 @@
 # evo2 preflight and submission gate
 
-`scripts/submit/submit-evo2` is the only entry point that submits evo2 measurements. It passes
+`scripts/submit/submit-evo2` and `scripts/submit/submit-evo2-new-suite` are the two entry points
+that submit evo2 measurements (`submit-evo2` for suites with prior records and `sacct` accounting;
+`submit-evo2-new-suite` for a new suite with no recorded run yet, see below). `submit-evo2` passes
 the evo2 host profile (`scripts/submit/hosts/evo2.json`) to the shared core
 `scripts/submit/preflight_core.py`; no benchmark code lives in the core or calls Slurm itself.
 The same core takes an ohtaka host profile with a different grid, library pin list, sbatch argv,
@@ -79,6 +81,66 @@ profile's list). There is no cell option: the smoke cell is selected mechanicall
 definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>` and one
 `production_job_id=<id>` per production job; progress goes to stderr. A walltime shortage prints
 `split_plan ...` lines to stdout and stops before any `sbatch`.
+
+## A suite with no recorded run
+
+`grid.suites_order` lists `colmat-kernels-ql-polar`, so `submit-evo2 --suite all` includes it. Until
+it has a recorded run for each selected vendor, that invocation stops at the walltime estimate
+before any `sbatch`; name the recorded suites (`--suite colmat-kernels,colmat-kernels-large`)
+instead.
+
+`submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite
+declared in `scripts/submit/hosts/evo2.json` (such as `colmat-kernels-ql-polar` / cell `ql-polar`)
+use:
+
+```sh
+scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl \
+  --walltime 12:00:00 --dry-run-receipt <file> --dry-run
+scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl \
+  --walltime 12:00:00 --dry-run-receipt <file>
+```
+
+- `--walltime` is a stated, enforced per-job ceiling: any invalid duration or value above the host
+  profile's `walltime.max_sec` (`12:00:00` / `43200` s) is refused with exit `2` before any
+  `sbatch --test-only` or submission.
+- `--threads` is optional (comma-separated, repeated, or `all`; defaults to every thread row
+  declared by the suite for `evo2-zen5-16c-smt-off`, e.g. `1,4,8,16` for `ql-polar`). Unknown
+  thread counts fail closed with exit `2` before any `sbatch`.
+- `--work-root` is optional: it defaults to the profile's `sbatch.work_root`
+  (`$HOME/work/colmat-evo2`) and refuses any path outside a campaign directory under `$HOME/work/`.
+- Production submission emits **one `--exclusive` job per `(vendor, threads)` pair**, named
+  `colmat-evo2-<cell>-<vendor>-<T>t`, passing `-- --threads <T> --no-publish` explicitly and
+  binding the recorder to that thread row's declared observer CPUs (`EVO2_RECORDER_TASKSET=8-15`
+  for 1/4/8T, unset for 16T).
+- `--dry-run` runs `sbatch --test-only` on every smoke line and every `(vendor, threads)`
+  production line, prints `dry_run_plan` (pins and walltime ceiling) plus one `dry_run` line per
+  `(vendor, threads)` job with the exact measurement CSVs it writes, and writes a receipt
+  independent of `--vendor` and `--threads` order.
+- After smoke submission, each smoke is judged with `scontrol show job`, the job's own completion
+  receipt (`<checkout>/target/evo2-completion/<job id>`), and the shared validator. `common.sh`
+  writes `job_id`, `started_epoch`, `finished_epoch`, `run=<relpath>`, and one
+  `csv=<relpath> sha256=<hex> mtime=<sec>` line per measurement CSV freshly created inside that
+  job's own new run directory (never reusing pre-existing partial CSVs such as leftover files from
+  a timed-out job). If Slurm already purged the finished job past `MinJobAge`, the matching
+  receipt is still required: a valid `run.yaml` alone is insufficient.
+- `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be unset (even an explicitly empty value is
+  refused with exit `2` before any `sbatch`) for this entry point, and each checkout's resolved
+  `data/results` and default `failed-evidence` paths must stay inside the campaign work-root, so
+  results and evidence are not mirrored or written outside the campaign directory.
+
+Per-thread production plan for `colmat-kernels-ql-polar` (`cell=ql-polar`, profile
+`evo2-zen5-16c-smt-off`, `--aa 3`, per-job `--time <= 12:00:00`, pinned baseline
+`pins/colmat.rev` = `7b9ad9af145a9ee61eff22def10fdc9453562398`,
+`pins/upstream-faer.rev` = `0539947ffb757a739d7e703a7d2fa0c792a909c1`,
+toolkit = `ec01be2a6729722109f117e8b645999f044fb1a8`; 4 jobs per vendor arm, 12 across
+`mkl,openblas,aocl`):
+
+| threads | observer (`EVO2_RECORDER_TASKSET`) | job name (`<vendor>` in `mkl,openblas,aocl`) | passthrough | measurement CSVs written per job (6 each) |
+| ---: | --- | --- | --- | --- |
+| `1` | `8-15` | `colmat-evo2-ql-polar-<vendor>-1t` | `--threads 1 --no-publish` | `run{0,1,2}-{ql-polar-square,ql-polar-tall}-1t.csv` |
+| `4` | `8-15` | `colmat-evo2-ql-polar-<vendor>-4t` | `--threads 4 --no-publish` | `run{0,1,2}-{ql-polar-square,ql-polar-tall}-4t.csv` |
+| `8` | `8-15` | `colmat-evo2-ql-polar-<vendor>-8t` | `--threads 8 --no-publish` | `run{0,1,2}-{ql-polar-square,ql-polar-tall}-8t.csv` |
+| `16` | _(unset)_ | `colmat-evo2-ql-polar-<vendor>-16t` | `--threads 16 --no-publish` | `run{0,1,2}-{ql-polar-square,ql-polar-tall}-16t.csv` |
 
 ## Order of the automatic checks
 

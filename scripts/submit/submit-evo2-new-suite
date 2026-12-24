@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""evo2 submission for a suite that has no recorded run yet (colmat-benchmark#84).
+
+`submit-evo2` estimates walltime from an earlier run and judges its smoke job with `sacct`. A new
+suite has no run, and evo2 has Slurm accounting disabled. This entry point keeps the same pin,
+toolkit, host-profile allowlist and validator checks and replaces those two steps:
+
+1. `--dry-run`: the checks, then `sbatch --test-only` of every smoke and per-thread production
+   command line. A pass writes a receipt (independent of `--vendor` and `--threads` order) and
+   prints the per-thread plan (pins, thread count, walltime, and expected CSVs). Nothing is
+   submitted.
+2. Without it: refuses unless the receipt matches, submits one short smoke job per vendor, waits
+   for each with `scontrol show job`, validates each smoke run, and only then submits one
+   exclusive production job per `(vendor, threads)` pair, passing `--threads <T> --no-publish`
+   explicitly. The per-job walltime is stated by the caller and capped at the host profile's
+   12-hour ceiling (`walltime.max_sec`, `12:00:00`).
+
+A smoke (or split production) run counts only if its job left a completion receipt
+(`<checkout>/target/evo2-completion/<job_id>`, written by `scripts/evo2/common.sh` after the
+end-of-run check passed) naming that run and the measurement CSVs freshly created during that job.
+This also holds when Slurm already purged the finished job past `MinJobAge`: a `run.yaml` alone
+never allows production, and pre-existing partial CSVs (such as leftover files from a timed-out
+job like job 1015) are never accepted as written by a new job.
+
+Checkouts default to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and must stay
+inside a campaign directory under `$HOME/work/`. The real path of each checkout's `data/results`
+and `failed-evidence` must stay inside that campaign directory too. That one rule (inside the
+campaign directory, not necessarily inside the checkout) applies both before submission and when a
+job's receipt is verified. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be
+unset (even an empty value is refused) whatever they point to.
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import preflight_core as core  # noqa: E402
+
+SMOKE_WALLTIME = "00:30:00"
+MAX_WALLTIME_SEC = 43200  # 12:00:00 ceiling on evo2 bench partition
+# Every family and every thread row (so every declared CPU set is checked), on the smallest shape.
+SMOKE_FILTERS_BY_SUITE = {
+    "colmat-kernels-ql-polar": [
+        "--no-publish", "--regimes", "ql-polar-square", "--shapes", "64",
+        "--dtypes", "f64", "--layout", "f",
+    ],
+}
+WAITING = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "REQUEUED",
+           "RESIZING", "REQUEUE_HOLD", "POWER_UP_NODE"}
+PURGED = "PURGED"
+# sbatch exports the submitter's environment, and the runner mirrors run directories and failed-cell
+# evidence to these paths, so either one could put results outside the campaign. Refused on this
+# route only: `submit-evo2` and direct sbatch keep the documented `/bench-ram` use.
+REFUSED_OUTPUT_ENV = ("EVO2_OUTPUT_ROOT", "PINNED_EVIDENCE_DIR")
+_RUN_CSV_RE = re.compile(r"^run\d+-.*\.csv$")
+_CSV_LINE_RE = re.compile(r"^csv=(\S+)\s+sha256=([0-9a-f]{64})\s+mtime=([0-9]+)$")
+
+
+def parse_slurm_walltime_sec(raw):
+    """Parse Slurm duration string into positive integer seconds; fail with EXIT_USAGE otherwise."""
+    text = str(raw or "").strip()
+    if not text:
+        core.fail(core.EXIT_USAGE, "walltime is empty")
+    if text.upper() in {"UNLIMITED", "INFINITE", "NOT_SET", "PARTITION_LIMIT"}:
+        core.fail(core.EXIT_USAGE, f"walltime {raw!r} is not a bounded Slurm duration")
+    patterns = (
+        (r"^(\d+)$", lambda m: int(m[1]) * 60),
+        (r"^(\d+):(\d{1,2})$", lambda m: (
+            int(m[1]) * 60 + int(m[2]) if int(m[2]) < 60 else -1)),
+        (r"^(\d+):(\d{1,2}):(\d{1,2})$", lambda m: (
+            int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3])
+            if int(m[2]) < 60 and int(m[3]) < 60 else -1)),
+        (r"^(\d+)-(\d{1,2})$", lambda m: (
+            int(m[1]) * 86400 + int(m[2]) * 3600 if int(m[2]) < 24 else -1)),
+        (r"^(\d+)-(\d{1,2}):(\d{1,2})$", lambda m: (
+            int(m[1]) * 86400 + int(m[2]) * 3600 + int(m[3]) * 60
+            if int(m[2]) < 24 and int(m[3]) < 60 else -1)),
+        (r"^(\d+)-(\d{1,2}):(\d{1,2}):(\d{1,2})$", lambda m: (
+            int(m[1]) * 86400 + int(m[2]) * 3600 + int(m[3]) * 60 + int(m[4])
+            if int(m[2]) < 24 and int(m[3]) < 60 and int(m[4]) < 60 else -1)),
+    )
+    for pattern, compute in patterns:
+        match = re.fullmatch(pattern, text)
+        if match:
+            total = compute(match)
+            if total > 0:
+                return total
+            break
+    core.fail(core.EXIT_USAGE, f"invalid walltime {raw!r}; expected positive Slurm duration "
+                               f"(e.g. HH:MM:SS)")
+
+
+def validate_walltime(profile, raw_walltime):
+    """Enforce a positive per-job walltime within the profile's max_sec (<= 12:00:00)."""
+    sec = parse_slurm_walltime_sec(raw_walltime)
+    profile_max = (profile.get("walltime") or {}).get("max_sec", MAX_WALLTIME_SEC)
+    try:
+        max_sec = int(profile_max)
+    except (TypeError, ValueError):
+        core.fail(core.EXIT_USAGE, f"invalid host profile walltime.max_sec: {profile_max!r}")
+    if max_sec <= 0:
+        core.fail(core.EXIT_USAGE, f"host profile walltime.max_sec must be positive: {max_sec}")
+    ceiling = min(max_sec, MAX_WALLTIME_SEC)
+    if sec > ceiling:
+        core.fail(core.EXIT_USAGE,
+                  f"per-job walltime {raw_walltime!r} ({sec}s) exceeds the "
+                  f"{core.format_duration(ceiling)} ({ceiling}s) ceiling")
+    return sec, ceiling
+
+
+def resolve_cell_suite(profile, cell):
+    allowed_cells = (profile.get("sbatch") or {}).get("allowed_cells") or []
+    if not allowed_cells or cell not in allowed_cells:
+        core.fail(core.EXIT_USAGE, f"invalid cell {cell!r}; allowed: {allowed_cells}")
+    grid_cfg = profile.get("grid") or {}
+    suites_cfg = grid_cfg.get("suites") or {}
+    matches = [
+        suite_id for suite_id, meta in suites_cfg.items()
+        if isinstance(meta, dict) and meta.get("cell") == cell
+    ]
+    if len(matches) != 1:
+        core.fail(core.EXIT_USAGE,
+                  f"host profile grid.suites must map cell {cell!r} to one suite "
+                  f"(found {matches})")
+    suite = matches[0]
+    if suite not in SMOKE_FILTERS_BY_SUITE:
+        core.fail(core.EXIT_USAGE,
+                  f"no new-suite smoke filter configured for suite {suite!r} (cell {cell!r})")
+    return suite, list(SMOKE_FILTERS_BY_SUITE[suite])
+
+
+def resolve_suite_grid_plan(profile, repo_root, suite, target, vendor, threads_arg):
+    """Return (selected_threads, regimes, aa) validated against the suite and host profile."""
+    suite_meta = dict((profile.get("grid") or {}).get("suites", {}).get(suite) or {})
+    suite_meta.setdefault("suite", suite)
+    grid = core.suite_grid(repo_root, suite_meta, target, vendor)
+    declared_threads = sorted({c["threads"] for c in grid["candidates"]}, key=int)
+    if not declared_threads:
+        core.fail(core.EXIT_USAGE, f"suite {suite!r} declares no thread counts for {target!r}")
+    if threads_arg:
+        selected = core.normalize_selection(threads_arg, declared_threads, "threads")
+    else:
+        selected = list(declared_threads)
+    selected_threads = sorted(selected, key=int)
+    regimes = list(dict.fromkeys(
+        c["regime"] for c in sorted(grid["candidates"], key=lambda c: c["sort_key"][2])
+    ))
+    timing = (profile.get("walltime") or {}).get("production_timing") or {}
+    aa = int(timing.get("aa", 3))
+    return selected_threads, regimes, aa
+
+
+def expected_csvs_for_thread(regimes, threads, aa=3):
+    return [f"run{repeat}-{regime}-{threads}t.csv"
+            for repeat in range(aa) for regime in regimes]
+
+
+def resolve_work_root(profile, work_root_arg):
+    home_raw = os.environ.get("HOME", "").strip()
+    if not home_raw:
+        core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
+    allowed_root = (pathlib.Path(home_raw).expanduser() / "work").resolve()
+    raw = str(work_root_arg) if work_root_arg is not None else (profile.get("sbatch") or {}).get("work_root", "")
+    expanded = core.expand_env(raw).strip()
+    if not expanded:
+        core.fail(core.EXIT_USAGE, "work-root is empty (pass --work-root or set sbatch.work_root)")
+    work_root = pathlib.Path(expanded).resolve()
+    if work_root == allowed_root or not work_root.is_relative_to(allowed_root):
+        core.fail(core.EXIT_USAGE,
+                  f"work-root {work_root} must be a campaign directory under {allowed_root}/ "
+                  f"(e.g. $HOME/work/colmat-evo2)")
+    return work_root
+
+
+def require_inside(path, work_root, what):
+    real = path.resolve()
+    if not real.is_relative_to(work_root):
+        core.fail(core.EXIT_USAGE,
+                  f"{what} {path} resolves to {real}, outside work-root {work_root}")
+    return real
+
+
+def check_evidence_destinations(root, work_root):
+    try:
+        real_root = require_inside(root, work_root, "evidence directory")
+        try:
+            children = list(real_root.iterdir())
+        except FileNotFoundError:
+            return
+        # Slurm assigns the ID after submission, so reject unsafe existing job destinations.
+        for child in children:
+            if not re.fullmatch(r"[0-9]+", child.name):
+                continue
+            if child.is_symlink():
+                core.fail(core.EXIT_USAGE, f"per-job evidence directory must not be a symlink: {child}")
+            if not child.is_dir():
+                core.fail(core.EXIT_USAGE, f"per-job evidence path is not a directory: {child}")
+            if child.resolve(strict=True) != child:
+                core.fail(core.EXIT_USAGE, f"per-job evidence directory {child} resolves outside evidence root {real_root}")
+    except (OSError, RuntimeError) as exc:
+        core.fail(core.EXIT_USAGE, f"cannot check evidence directory {root}: {exc}")
+
+
+def _sha256_file(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def parse_completion_receipt(job_id, checkout):
+    """Parse `<checkout>/target/evo2-completion/<job_id>`; fails closed on any mismatch."""
+    checkout = pathlib.Path(checkout).resolve()
+    receipt = checkout / "target" / "evo2-completion" / str(job_id)
+    try:
+        lines = receipt.read_text().splitlines()
+    except OSError as exc:
+        core.fail(core.EXIT_SMOKE,
+                  f"job {job_id}: normal completion not confirmed, no completion receipt "
+                  f"at {receipt} ({exc.strerror}); discard any run it wrote")
+    if lines[:1] != [f"job_id={job_id}"]:
+        core.fail(core.EXIT_SMOKE,
+                  f"job {job_id}: completion receipt {receipt} does not name this job")
+    runs = []
+    csvs = []
+    started_epoch = None
+    finished_epoch = None
+    for line in lines[1:]:
+        if line.startswith("run="):
+            runs.append(line[len("run="):])
+        elif line.startswith("started_epoch="):
+            try:
+                started_epoch = int(line[len("started_epoch="):])
+            except ValueError:
+                core.fail(core.EXIT_SMOKE,
+                          f"job {job_id}: malformed started_epoch in {receipt}: {line!r}")
+        elif line.startswith("finished_epoch="):
+            try:
+                finished_epoch = int(line[len("finished_epoch="):])
+            except ValueError:
+                core.fail(core.EXIT_SMOKE,
+                          f"job {job_id}: malformed finished_epoch in {receipt}: {line!r}")
+        elif line.startswith("csv="):
+            match = _CSV_LINE_RE.fullmatch(line)
+            if not match:
+                core.fail(core.EXIT_SMOKE,
+                          f"job {job_id}: malformed csv provenance line in {receipt}: {line!r}")
+            csv_path = (checkout / match[1]).resolve()
+            csvs.append({
+                "relpath": match[1],
+                "path": csv_path,
+                "name": csv_path.name,
+                "sha256": match[2],
+                "mtime": int(match[3]),
+            })
+        elif line.strip():
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: unexpected line in completion receipt {receipt}: {line!r}")
+    if len(runs) != 1:
+        core.fail(core.EXIT_SMOKE,
+                  f"job {job_id}: completion receipt {receipt} does not name this job "
+                  f"and exactly one run")
+    if started_epoch is not None and finished_epoch is not None and finished_epoch < started_epoch:
+        core.fail(core.EXIT_SMOKE,
+                  f"job {job_id}: completion receipt {receipt} has finished_epoch "
+                  f"({finished_epoch}) < started_epoch ({started_epoch})")
+    return {
+        "job_id": str(job_id),
+        "receipt": receipt,
+        "run_yaml": (checkout / runs[0]).resolve(),
+        "started_epoch": started_epoch,
+        "finished_epoch": finished_epoch,
+        "csvs": csvs,
+    }
+
+
+def verify_job_provenance(job_id, checkout, work_root, *, expected_csvs=None,
+                          forbidden_dirs=(), require_csvs=True):
+    """Verify a completed job's receipt, run.yaml, and fresh CSV ownership (no reused rows)."""
+    checkout = pathlib.Path(checkout).resolve()
+    work_root = pathlib.Path(work_root).resolve()
+    forbidden = [pathlib.Path(p).resolve() for p in forbidden_dirs]
+    parsed = parse_completion_receipt(job_id, checkout)
+    run_yaml = parsed["run_yaml"]
+    require_inside(run_yaml, work_root, f"job {job_id} run.yaml")
+    if not run_yaml.is_file():
+        core.fail(core.EXIT_SMOKE,
+                  f"job {job_id}: completion receipt names missing run.yaml {run_yaml}")
+    run_dir = run_yaml.parent.resolve()
+    for bad_dir in forbidden:
+        if run_dir == bad_dir or run_dir.is_relative_to(bad_dir):
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: run directory {run_dir} reuses forbidden prior directory {bad_dir}")
+
+    manifest = core.load_yaml(run_yaml, f"job {job_id} manifest {run_yaml}")
+    manifest_csvs = [
+        str(name) for name in (manifest.get("result_files") or [])
+        if _RUN_CSV_RE.fullmatch(str(name)) and not str(name).endswith(".freq.csv")
+    ]
+    started = parsed["started_epoch"]
+    finished = parsed["finished_epoch"]
+    if require_csvs and (started is None or finished is None):
+        core.fail(core.EXIT_SMOKE,
+                  f"job {job_id}: completion receipt {parsed['receipt']} is missing "
+                  f"started_epoch/finished_epoch")
+
+    recorded_by_name = {}
+    for entry in parsed["csvs"]:
+        csv_path = entry["path"]
+        require_inside(csv_path, work_root, f"job {job_id} csv {entry['relpath']}")
+        if csv_path.parent.resolve() != run_dir:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: csv {csv_path} is outside this job's run directory {run_dir}")
+        for bad_dir in forbidden:
+            if csv_path.is_relative_to(bad_dir):
+                core.fail(core.EXIT_SMOKE,
+                          f"job {job_id}: csv {csv_path} reuses forbidden prior directory {bad_dir}")
+        if not csv_path.is_file():
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: receipt names missing csv {csv_path}")
+        if started is not None and entry["mtime"] < started:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: csv {csv_path} mtime ({entry['mtime']}) predates "
+                      f"job start ({started}); possible reuse of stale partial rows")
+        if finished is not None and entry["mtime"] > finished + 1:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: csv {csv_path} mtime ({entry['mtime']}) postdates "
+                      f"job finish ({finished})")
+        actual_sha = _sha256_file(csv_path)
+        if actual_sha != entry["sha256"]:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: csv {csv_path} sha256 mismatch "
+                      f"(receipt {entry['sha256']}, disk {actual_sha})")
+        disk_mtime = int(csv_path.stat().st_mtime)
+        if disk_mtime != entry["mtime"]:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: csv {csv_path} mtime mismatch "
+                      f"(receipt {entry['mtime']}, disk {disk_mtime}); "
+                      f"the file was replaced or touched after the job")
+        if entry["name"] in recorded_by_name:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: duplicate csv {entry['name']} in completion receipt")
+        recorded_by_name[entry["name"]] = entry
+
+    if manifest_csvs or require_csvs:
+        missing_in_receipt = sorted(set(manifest_csvs) - set(recorded_by_name))
+        if missing_in_receipt:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: manifest {run_yaml} names CSV(s) not written fresh by "
+                      f"this job's receipt: {missing_in_receipt}")
+        extra_in_receipt = sorted(set(recorded_by_name) - set(manifest_csvs))
+        if extra_in_receipt:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: completion receipt names CSV(s) absent from manifest "
+                      f"{run_yaml}: {extra_in_receipt}")
+
+    if expected_csvs is not None:
+        expected_set = set(expected_csvs)
+        actual_set = set(recorded_by_name)
+        missing = sorted(expected_set - actual_set)
+        if missing:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: missing expected fresh CSV(s): {missing}")
+        extra = sorted(actual_set - expected_set)
+        if extra:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: unexpected CSV(s) written: {extra}")
+
+    return {
+        "job_id": str(job_id),
+        "run_yaml": str(run_yaml),
+        "run_dir": str(run_dir),
+        "started_epoch": started,
+        "finished_epoch": finished,
+        "csvs": [recorded_by_name[name] for name in sorted(recorded_by_name)],
+    }
+
+
+def verify_split_provenance(checkout, work_root, job_specs, *, forbidden_dirs=()):
+    """Verify a multi-job split run wrote all expected CSVs fresh with distinct run dirs and zero reuse.
+
+    `job_specs` is an iterable of `(job_id, expected_csv_names)`.
+    """
+    seen_dirs = {}
+    seen_csv_paths = {}
+    all_expected = []
+    all_actual = []
+    per_job = []
+    for job_id, expected_csvs in job_specs:
+        info = verify_job_provenance(
+            job_id, checkout, work_root,
+            expected_csvs=expected_csvs,
+            forbidden_dirs=forbidden_dirs,
+            require_csvs=True,
+        )
+        run_dir = info["run_dir"]
+        if run_dir in seen_dirs:
+            core.fail(core.EXIT_SMOKE,
+                      f"job {job_id}: shares run directory {run_dir} with job {seen_dirs[run_dir]}")
+        seen_dirs[run_dir] = str(job_id)
+        for entry in info["csvs"]:
+            key = str(entry["path"])
+            if key in seen_csv_paths:
+                core.fail(core.EXIT_SMOKE,
+                          f"job {job_id}: csv {key} already claimed by job {seen_csv_paths[key]}")
+            seen_csv_paths[key] = str(job_id)
+            all_actual.append(entry["name"])
+        all_expected.extend(expected_csvs)
+        per_job.append(info)
+    if sorted(all_actual) != sorted(all_expected):
+        core.fail(core.EXIT_SMOKE,
+                  f"split provenance CSV mismatch: expected {len(all_expected)}, got {len(all_actual)}")
+    return {"jobs": per_job, "total_csvs": len(all_actual)}
+
+
+def completed_smoke_run(job_id, checkout, work_root=None):
+    """The run.yaml named by the job's completion receipt; fails closed without fresh provenance."""
+    if work_root is None:
+        work_root = pathlib.Path(checkout).resolve()
+    parsed = parse_completion_receipt(job_id, checkout)
+    run_yaml = parsed["run_yaml"]
+    require_inside(run_yaml, work_root, "smoke record")
+    if run_yaml.is_file():
+        manifest = core.load_yaml(run_yaml, f"smoke manifest {run_yaml}")
+        has_result_csvs = any(
+            _RUN_CSV_RE.fullmatch(str(name)) and not str(name).endswith(".freq.csv")
+            for name in (manifest.get("result_files") or [])
+        )
+        if has_result_csvs or parsed["csvs"]:
+            verify_job_provenance(
+                job_id, checkout, work_root,
+                require_csvs=has_result_csvs,
+            )
+    return run_yaml
+
+
+def test_only(profile, named, extra=None):
+    argv, cwd = core.build_sbatch_argv(profile, named, extra)
+    argv = [a for a in argv if a != "--parsable"]
+    argv.insert(1, "--test-only")
+    try:
+        result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+    except OSError as exc:
+        core.fail(core.EXIT_SUBMIT, f"cannot run sbatch --test-only: {exc}")
+    if result.returncode != 0:
+        core.fail(core.EXIT_SUBMIT, f"sbatch --test-only failed (rc={result.returncode}): "
+                                    f"{' '.join(argv)}\n{result.stderr.strip()}")
+    return argv
+
+
+def job_state(job_id):
+    try:
+        result = subprocess.run(["scontrol", "show", "job", "-o", job_id], text=True,
+                                capture_output=True)
+    except OSError as exc:
+        core.fail(core.EXIT_SMOKE, f"cannot run scontrol show job {job_id}: {exc}")
+    if result.returncode != 0:
+        combined = f"{result.stderr}\n{result.stdout}".strip()
+        if "invalid job id specified" in combined.lower():
+            return PURGED, ""
+        core.fail(core.EXIT_SMOKE, f"scontrol show job {job_id} failed (rc={result.returncode}): "
+                                   f"{combined}")
+    fields = dict(t.split("=", 1) for t in result.stdout.split() if "=" in t)
+    return fields.get("JobState", ""), fields.get("ExitCode", "")
+
+
+def wait_for_smoke(job_id, interval, timeout):
+    started = time.monotonic()
+    while True:
+        state, exitcode = job_state(job_id)
+        if state not in WAITING:
+            break
+        if time.monotonic() - started >= timeout:
+            core.fail(core.EXIT_SMOKE, f"smoke job {job_id} still {state} after {timeout:.0f}s")
+        if interval > 0:
+            time.sleep(interval)
+    if state == PURGED:
+        return PURGED
+    if state != "COMPLETED" or exitcode != "0:0":
+        core.fail(core.EXIT_SMOKE, f"smoke job {job_id} ended {state!r} (exit {exitcode!r})")
+    return "COMPLETED"
+
+
+def check_smoke_manifest_clean(job_id, run_yaml):
+    manifest = core.load_yaml(run_yaml, f"smoke manifest {run_yaml}")
+    if manifest.get("failed_cells"):
+        core.fail(core.EXIT_VALIDATOR,
+                  f"smoke job {job_id} recorded failed_cells in {run_yaml}")
+    alloc = (manifest.get("threads") or {}).get("allocation")
+    if isinstance(alloc, dict) and alloc.get("ok") is False:
+        core.fail(core.EXIT_VALIDATOR,
+                  f"smoke job {job_id} recorded threads.allocation.ok=false in {run_yaml}")
+
+
+def run(args, profile_path=None):
+    if profile_path is None:
+        profile_path = pathlib.Path(
+            os.environ.get("EVO2_SUBMIT_PROFILE", HERE / "hosts" / "evo2.json"))
+    profile_path = pathlib.Path(profile_path).resolve()
+    try:
+        profile = json.loads(profile_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        core.fail(core.EXIT_USAGE, f"cannot read host profile {profile_path}: {exc}")
+    repo_root = core.resolve_path(profile.get("repo_root", "."), profile_path.parent)
+    target = profile["target_profile"]
+    if len(args.cell) != 1:
+        core.fail(core.EXIT_USAGE,
+                  f"--cell must be given exactly once (got {', '.join(map(repr, args.cell))})")
+    args.cell = args.cell[0]
+    suite, smoke_filters = resolve_cell_suite(profile, args.cell)
+    for name in (profile.get("sbatch") or {}).get("refuse_env") or []:
+        if os.environ.get(name):
+            core.fail(core.EXIT_USAGE, f"refusing ambient {name}={os.environ[name]!r}")
+    for name in REFUSED_OUTPUT_ENV:
+        if name in os.environ:
+            core.fail(core.EXIT_USAGE, f"refusing ambient {name}={os.environ[name]!r}")
+    _, max_walltime_sec = validate_walltime(profile, args.walltime)
+    vendors = core.normalize_selection(args.vendor, profile["grid"]["vendors"], "vendor")
+    work_root = resolve_work_root(profile, args.work_root)
+    grid_plans = {
+        vendor: resolve_suite_grid_plan(
+            profile, repo_root, suite, target, vendor, args.threads
+        )
+        for vendor in vendors
+    }
+
+    base_pins = core.check_pins(profile, repo_root)
+    interpreter, placement = core.check_toolkit_import(profile, repo_root)
+    base_env = {"EVO2_PYTHON": interpreter}
+    observer_env = (profile.get("smoke") or {}).get("observer_env")
+    sb = profile["sbatch"]
+    prefix = sb.get("job_name_prefix", "colmat-evo2")
+    checkout_tpl = sb.get("checkout_template", "{work_root}/{cell}-{vendor}")
+
+    jobs = []
+    for vendor in vendors:
+        selected_threads, regimes, aa = grid_plans[vendor]
+        checkout_path = pathlib.Path(
+            core.expand_env(checkout_tpl).format(
+                work_root=str(work_root), cell=args.cell, vendor=vendor)
+        ).resolve()
+        if not checkout_path.is_relative_to(work_root):
+            core.fail(core.EXIT_USAGE,
+                      f"job checkout {checkout_path} escapes work-root {work_root}")
+        if not checkout_path.is_dir():
+            core.fail(core.EXIT_USAGE, f"job checkout directory does not exist: {checkout_path}")
+        checkout = str(checkout_path)
+        history = (profile.get("record_dir") or {}).get("history", "data/results")
+        records = pathlib.Path(profile["record_dir"]["job_template"].format(
+            checkout=checkout, target_profile=target, suite=suite))
+        require_inside(checkout_path / history, work_root, "results directory")
+        require_inside(records, work_root, "record directory")
+        check_evidence_destinations(checkout_path / "failed-evidence", work_root)
+        where = {"repo_root": str(repo_root), "checkout": checkout, "cell": args.cell,
+                 "vendor": vendor, "suite": suite}
+        vendor_pins = [
+            core.check_one_pin(check, repo_root, where)
+            for check in (profile.get("library") or {}).get("job_pin_checks") or []
+        ]
+        smoke = {"cell": args.cell, "vendor": vendor, "suite": suite, "checkout": checkout,
+                 "script": sb["script"], "walltime": SMOKE_WALLTIME,
+                 "job_name": f"{prefix}-smoke-{args.cell}-{vendor}"}
+        production_jobs = []
+        for threads in selected_threads:
+            prod_env = dict(base_env)
+            if observer_env:
+                observer = core.smoke_observer_cpus(profile, repo_root, target, threads)
+                if observer:
+                    prod_env[str(observer_env)] = observer
+            prod_named = {
+                "cell": args.cell, "vendor": vendor, "suite": suite, "checkout": checkout,
+                "script": sb["script"], "walltime": args.walltime,
+                "job_name": f"{prefix}-{args.cell}-{vendor}-{threads}t",
+            }
+            prod_extra = ["--threads", str(threads), "--no-publish"]
+            production_jobs.append({
+                "threads": str(threads),
+                "named": prod_named,
+                "extra": prod_extra,
+                "env": prod_env,
+                "expected_csvs": expected_csvs_for_thread(regimes, threads, aa),
+            })
+        jobs.append({"vendor": vendor, "checkout": checkout, "records": records,
+                     "pins": vendor_pins, "smoke": smoke,
+                     "production_jobs": production_jobs})
+
+    plan = {
+        "suite": suite,
+        "cell": args.cell,
+        "target_profile": target,
+        "walltime": args.walltime,
+        "max_walltime_sec": max_walltime_sec,
+        "base_pins": base_pins,
+        "placement": placement,
+        "env": base_env,
+        "smoke_filters": smoke_filters,
+        "vendors": {
+            j["vendor"]: {
+                "pins": j["pins"],
+                "smoke": test_only(profile, j["smoke"], smoke_filters),
+                "production": {
+                    p["threads"]: {
+                        "argv": test_only(profile, p["named"], p["extra"]),
+                        "env": p["env"],
+                        "expected_csvs": p["expected_csvs"],
+                    }
+                    for p in j["production_jobs"]
+                },
+            }
+            for j in jobs
+        },
+    }
+    fingerprint = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() + "\n"
+    if args.dry_run:
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=args.dry_run_receipt.parent,
+                                             delete=False) as handle:
+                temp = pathlib.Path(handle.name)
+                handle.write(fingerprint)
+            temp.replace(args.dry_run_receipt)
+        except OSError as exc:
+            core.fail(core.EXIT_USAGE, f"cannot write dry-run receipt {args.dry_run_receipt}: {exc}")
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+        print(f"dry_run_plan suite={suite} cell={args.cell} walltime={args.walltime} "
+              f"max_walltime={core.format_duration(max_walltime_sec)} "
+              f"pins={','.join(base_pins)}")
+        for job in jobs:
+            for prod in job["production_jobs"]:
+                print(f"dry_run suite={suite} vendor={job['vendor']} threads={prod['threads']} "
+                      f"walltime={args.walltime} job_name={prod['named']['job_name']} "
+                      f"writes={','.join(prod['expected_csvs'])}")
+        return core.EXIT_OK
+    if not args.dry_run_receipt.is_file() or args.dry_run_receipt.read_text() != fingerprint:
+        core.fail(core.EXIT_USAGE, f"no matching passing dry-run receipt at "
+                                   f"{args.dry_run_receipt}; run with --dry-run first")
+
+    for job in jobs:
+        job["before"] = core.list_run_yamls(job["records"])
+        job["smoke_id"] = core.submit_sbatch(profile, job["smoke"], smoke_filters,
+                                             env_overrides=base_env)
+        print(f"smoke_job_id={job['smoke_id']} vendor={job['vendor']}", flush=True)
+    for job in jobs:
+        outcome = wait_for_smoke(job["smoke_id"], args.poll_seconds, args.smoke_timeout_seconds)
+        new = core.list_run_yamls(job["records"]) - job["before"]
+        if not new:
+            if outcome == PURGED:
+                core.fail(core.EXIT_SMOKE,
+                          f"smoke job {job['smoke_id']} was purged from scontrol and wrote no "
+                          f"run.yaml under {job['records']}")
+            core.fail(core.EXIT_VALIDATOR,
+                      f"smoke job {job['smoke_id']} wrote no run.yaml under {job['records']}")
+        smoke_run = completed_smoke_run(job["smoke_id"], job["checkout"], work_root=work_root)
+        require_inside(smoke_run, work_root, "smoke record")
+        if str(smoke_run) not in new:
+            core.fail(core.EXIT_SMOKE,
+                      f"smoke job {job['smoke_id']}: completion receipt names {smoke_run}, "
+                      f"which is not a new run under {job['records']}")
+        if outcome == PURGED:
+            print(f"smoke job {job['smoke_id']} was purged from scontrol; completion receipt "
+                  f"names {smoke_run}", file=sys.stderr)
+        errors = core.validate_record(profile, repo_root, profile_path.parent, smoke_run)
+        if errors:
+            core.fail(core.EXIT_VALIDATOR, f"smoke job {job['smoke_id']} failed the validator: "
+                                           f"{errors[0]}")
+        check_smoke_manifest_clean(job["smoke_id"], smoke_run)
+    # Production only after every smoke passed: one exclusive job per (vendor, threads),
+    # with explicit --threads <T> --no-publish and per-row observer pin.
+    for job in jobs:
+        for prod in job["production_jobs"]:
+            job_id = core.submit_sbatch(profile, prod["named"], prod["extra"],
+                                        env_overrides=prod["env"])
+            print(f"production_job_id={job_id} vendor={job['vendor']} threads={prod['threads']}",
+                  flush=True)
+    return core.EXIT_OK
+
+
+def main(argv=None, profile_path=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--cell", action="append", required=True,
+                        help="one cell; repeating the option is refused")
+    parser.add_argument("--vendor", action="append", required=True)
+    parser.add_argument("--threads", action="append", default=None,
+                        help="thread count(s) to submit (comma-separated, repeated, or 'all'; "
+                             "default: all declared thread rows for the suite/profile)")
+    parser.add_argument("--work-root", default=None,
+                        help="parent directory of per-cell checkouts "
+                             "(default: profile sbatch.work_root; must be under $HOME/work/)")
+    parser.add_argument("--walltime", required=True,
+                        help="per-job production time limit (Slurm duration, <= 12:00:00)")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--dry-run-receipt", type=pathlib.Path, required=True)
+    parser.add_argument("--poll-seconds", type=float, default=30)
+    parser.add_argument("--smoke-timeout-seconds", type=float, default=86400)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        return run(args, profile_path=profile_path)
+    except core.PreflightError as exc:
+        print(f"ERROR: {exc.message}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

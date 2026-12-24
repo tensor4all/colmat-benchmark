@@ -1160,6 +1160,28 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("threads=4 regimes=linalg-small,gemm-small", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
+    def test_legacy_suite_all_refuses_unrecorded_ql_polar_before_any_sbatch(self):
+        real_profile = json.loads((ROOT / "scripts/submit/hosts/evo2.json").read_text())
+        self.assertIn("colmat-kernels-ql-polar", real_profile["grid"]["suites_order"])
+        self.assertIn("colmat-kernels-ql-polar", real_profile["grid"]["suites"])
+        fixture = Fixture(self)
+        profile = json.loads(fixture.profile.read_text())
+        profile["grid"]["suites_order"] = real_profile["grid"]["suites_order"]
+        profile["grid"]["suites"] = real_profile["grid"]["suites"]
+        # The fixture's suite YAML does not declare the real default regimes.
+        for meta in profile["grid"]["suites"].values():
+            meta.pop("default_regimes", None)
+        profile["sbatch"]["allowed_cells"] = real_profile["sbatch"]["allowed_cells"]
+        fixture.profile.write_text(json.dumps(profile))
+        ql_yaml = fixture.repo / "benchmarks" / "suites" / "colmat-kernels-ql-polar.yaml"
+        ql_yaml.write_text(SUITE_YAML.format(suite_id="colmat-kernels-ql-polar",
+                                             threads=fixture.threads))
+        fixture.create_checkouts(("small", "mkl"), ("large", "mkl"))
+        done = fixture.submit("--suite", "all", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(preflight_core.EXIT_WALLTIME, done.returncode, done.stderr)
+        self.assertIn("cannot estimate walltime for suite=colmat-kernels-ql-polar", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_leftover_estimate_reports_each_thread_count_and_size(self):
         with tempfile.TemporaryDirectory() as tmp:
             header = "row,total_ms,status\n"

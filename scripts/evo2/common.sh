@@ -3,7 +3,7 @@
 # Sourced by scripts/evo2/run.sbatch and scripts/evo2/perf.sbatch.
 #
 # Design contract:
-#   - One cell (small|large, mkl|openblas|aocl) per job; multi-cell requests fail closed (exit 2).
+#   - One cell (small|large|ql-polar, mkl|openblas|aocl) per job; multi-cell requests fail closed (exit 2).
 #   - Requires SLURM_JOB_ID; refuses runs outside Slurm (exit 2).
 #   - Enforces the 30-minute walltime ceiling for partition `perf` (exit 2).
 #   - Verifies host CPU (Ryzen AI MAX+ 395, matched case-insensitively because the live host prints
@@ -173,7 +173,7 @@ evo2_parse_args() {
                 [[ -n "$EVO2_CLI_TIME" ]] || evo2_die "--time requires a non-empty Slurm duration value"
                 ;;
             -*)
-                evo2_die "unknown option '$tok'; usage: <run|perf>.sbatch [--time SPEC] <small|large> <mkl|openblas|aocl> [-- <record_run flags>]"
+                evo2_die "unknown option '$tok'; usage: <run|perf>.sbatch [--time SPEC] <small|large|ql-polar> <mkl|openblas|aocl> [-- <record_run flags>]"
                 ;;
             *)
                 pos+=("$tok")
@@ -182,7 +182,7 @@ evo2_parse_args() {
     done
 
     if [[ ${#pos[@]} -lt 2 ]]; then
-        evo2_die "expected exactly 2 positional arguments: <small|large> <mkl|openblas|aocl> (got ${#pos[@]})"
+        evo2_die "expected exactly 2 positional arguments: <small|large|ql-polar> <mkl|openblas|aocl> (got ${#pos[@]})"
     fi
     if [[ ${#pos[@]} -gt 2 ]]; then
         evo2_die "one cell per job: refusing ${#pos[@]} positional arguments (${pos[*]}); submit one Slurm job per (cell, vendor)"
@@ -194,7 +194,8 @@ evo2_parse_args() {
     case "$EVO2_CELL" in
         small) EVO2_SUITE="colmat-kernels" ;;
         large) EVO2_SUITE="colmat-kernels-large" ;;
-        *) evo2_die "invalid cell '$EVO2_CELL': must be exactly one of 'small' or 'large' (multi-cell specifications are refused)" ;;
+        ql-polar) EVO2_SUITE="colmat-kernels-ql-polar" ;;
+        *) evo2_die "invalid cell '$EVO2_CELL': must be exactly one of 'small', 'large' or 'ql-polar' (multi-cell specifications are refused)" ;;
     esac
 
     case "$EVO2_VENDOR" in
@@ -213,7 +214,7 @@ evo2_parse_args() {
                 --checkout|--checkout=*|--upstream|--upstream=*)
                     evo2_die "cannot pass $tok after '--': checkout paths are managed per cell by the wrapper (campaign.lock isolation)"
                     ;;
-                colmat-kernels|colmat-kernels-large|faer-kernels*)
+                colmat-kernels|colmat-kernels-large|colmat-kernels-ql-polar|faer-kernels*)
                     evo2_die "cannot pass suite token '$tok' after '--': suite is fixed to '$EVO2_SUITE' (one cell per job)"
                     ;;
                 --no-publish|--allow-sub-frozen|--allow-dirty|--dry-run|--skip-verify)
@@ -818,6 +819,66 @@ evo2_extra_has_flag() {
     return 1
 }
 
+# run.yaml files under one suite's record directory, one absolute path per line.
+evo2_list_run_yamls() {
+    local suite_dir=$1
+    [[ -d "$suite_dir" ]] || return 0
+    find "$suite_dir/" -name run.yaml | sed 's://*:/:g' | LC_ALL=C sort
+}
+
+# Measurement run*.csv files under one suite's record directory (excluding *.freq.csv sidecars),
+# one absolute path per line.
+evo2_list_run_csvs() {
+    local suite_dir=$1
+    [[ -d "$suite_dir" ]] || return 0
+    find "$suite_dir/" -type f -name 'run*.csv' ! -name '*.freq.csv' | sed 's://*:/:g' | LC_ALL=C sort
+}
+
+# Completion receipt keyed by the job id: line `job_id=<id>`, `started_epoch=<sec>`,
+# `finished_epoch=<sec>`, one `run=<checkout-relative run.yaml>` per record this job wrote,
+# and one `csv=<checkout-relative run*.csv> sha256=<hex> mtime=<sec>` per measurement CSV
+# freshly created during this job inside one of its own new run directories (never reusing
+# pre-existing partial CSVs such as those left by a timed-out job). Call it only after the
+# end-of-run power check passed: submit-evo2-new-suite takes a missing receipt as "this job did
+# not complete normally".
+evo2_write_completion_receipt() {
+    local checkout=$1 suite_dir=$2 before=$3 csvs_before=${4:-} started_epoch=${5:-0}
+    local receipt_dir="$checkout/target/evo2-completion" after csvs_after finished_epoch tmp run csv_path run_dir digest mtime owned
+    local -a new_runs=()
+    after=$(evo2_list_run_yamls "$suite_dir") || evo2_die "cannot list run.yaml under $suite_dir"
+    csvs_after=$(evo2_list_run_csvs "$suite_dir") || evo2_die "cannot list run*.csv under $suite_dir"
+    finished_epoch=$(date +%s)
+    mkdir -p "$receipt_dir" || evo2_die "cannot create $receipt_dir"
+    tmp=$(mktemp "$receipt_dir/.tmp.XXXXXX") || evo2_die "cannot create a receipt under $receipt_dir"
+    {
+        printf 'job_id=%s\n' "$SLURM_JOB_ID"
+        printf 'started_epoch=%s\n' "$started_epoch"
+        printf 'finished_epoch=%s\n' "$finished_epoch"
+        while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            new_runs+=("$run")
+            printf 'run=%s\n' "${run#"$checkout"/}"
+        done < <(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))
+        while IFS= read -r csv_path; do
+            [[ -n "$csv_path" ]] || continue
+            owned=0
+            for run in ${new_runs[@]+"${new_runs[@]}"}; do
+                run_dir=$(dirname "$run")
+                if [[ "$csv_path" == "$run_dir/"* ]]; then
+                    owned=1
+                    break
+                fi
+            done
+            [[ $owned -eq 1 ]] || continue
+            digest=$(sha256sum "$csv_path" | awk '{print $1}') || evo2_die "cannot hash $csv_path"
+            mtime=$(stat -c '%Y' "$csv_path") || evo2_die "cannot stat $csv_path"
+            [[ -n "$digest" && -n "$mtime" ]] || evo2_die "cannot record provenance for $csv_path"
+            printf 'csv=%s sha256=%s mtime=%s\n' "${csv_path#"$checkout"/}" "$digest" "$mtime"
+        done < <(LC_ALL=C comm -13 <(printf '%s\n' "$csvs_before") <(printf '%s\n' "$csvs_after"))
+    } > "$tmp" || evo2_die "cannot write $tmp"
+    mv -f "$tmp" "$receipt_dir/$SLURM_JOB_ID" || evo2_die "cannot publish the completion receipt"
+}
+
 evo2_run_job() {
     local mode=$1
     shift
@@ -853,6 +914,8 @@ evo2_run_job() {
     local checkout
     checkout=$(evo2_resolve_checkout "$EVO2_CELL" "$EVO2_VENDOR")
     cd "$checkout" || evo2_die "cannot cd to checkout $checkout"
+    # A receipt left under a reused job id must not vouch for this job.
+    rm -f "$checkout/target/evo2-completion/$SLURM_JOB_ID" || evo2_die "cannot remove a stale completion receipt"
 
     # Placement: read from the profile this job records under, so the wrapper never holds a second
     # copy of it (an ambient contradiction is refused here, before the build).
@@ -890,6 +953,16 @@ evo2_run_job() {
         export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$default_evidence_root}"
     else
         export PINNED_EVIDENCE_DIR="${PINNED_EVIDENCE_DIR:-$default_evidence_root/$SLURM_JOB_ID}"
+    fi
+    local evidence_leaf=${PINNED_EVIDENCE_DIR%/}
+    [[ ! -L "$evidence_leaf" ]] || evo2_die "per-job evidence directory must not be a symlink: $evidence_leaf"
+    [[ ! -e "$evidence_leaf" || -d "$evidence_leaf" ]] || evo2_die "per-job evidence path is not a directory: $evidence_leaf"
+    if [[ "$PINNED_EVIDENCE_DIR" == "$default_evidence_root/$SLURM_JOB_ID" ]]; then
+        local evidence_root_real evidence_leaf_real
+        evidence_root_real=$(realpath -m -- "$default_evidence_root") || evo2_die "cannot resolve evidence root: $default_evidence_root"
+        evidence_leaf_real=$(realpath -m -- "$evidence_leaf") || evo2_die "cannot resolve per-job evidence directory: $evidence_leaf"
+        [[ "$evidence_leaf_real" == "${evidence_root_real%/}/$SLURM_JOB_ID" ]] ||
+            evo2_die "per-job evidence directory $evidence_leaf resolves outside evidence root $evidence_root_real"
     fi
     mkdir -p "$PINNED_EVIDENCE_DIR" || evo2_die "cannot create PINNED_EVIDENCE_DIR=$PINNED_EVIDENCE_DIR"
 
@@ -986,6 +1059,9 @@ evo2_run_job() {
     if [[ -n "${EVO2_RECORDER_TASKSET:-}" ]]; then
         recorder_prefix=(taskset -c "$EVO2_RECORDER_TASKSET")
     fi
+    local suite_records="$checkout/data/results/$profile/$EVO2_SUITE" runs_before csvs_before
+    runs_before=$(evo2_list_run_yamls "$suite_records") || evo2_die "cannot list run.yaml under $suite_records"
+    csvs_before=$(evo2_list_run_csvs "$suite_records") || evo2_die "cannot list run*.csv under $suite_records"
     t0=$(date +%s)
     if [[ -n "${EVO2_OUTPUT_ROOT:-}" ]]; then
         mkdir -p "${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID" || evo2_die "cannot create ${EVO2_OUTPUT_ROOT%/}/$SLURM_JOB_ID"
@@ -1016,6 +1092,10 @@ evo2_run_job() {
     if ! (evo2_check_power_state "$host_root" "post"); then
         echo "ERROR: post-measurement power drift detected after record_run.py (job=$SLURM_JOB_ID); discard any run directory written under $checkout/data/results/ before committing or publishing" >&2
         exit 2
+    fi
+
+    if [[ $rc -eq 0 ]]; then
+        evo2_write_completion_receipt "$checkout" "$suite_records" "$runs_before" "$csvs_before" "$t0"
     fi
 
     exit "$rc"
