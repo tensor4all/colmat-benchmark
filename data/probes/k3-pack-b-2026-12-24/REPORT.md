@@ -1,7 +1,7 @@
 # K3 `pack_b` on evo2 (#340)
 
-**Status: submitted, no records yet.** Jobs are queued; this page has no measurements until their
-records are added here.
+**Status: complete.** All six jobs exited `0:0`; all 12 single-threaded records are in
+[`records/K3-copy-packing.jsonl`](records/K3-copy-packing.jsonl).
 
 The other 28 K3 cells are recorded in `../k3-copy-packing-2026-12-23/`.
 
@@ -21,9 +21,13 @@ sbatch -p perf -t 00:30:00 --chdir=<checkout> scripts/evo2/probe.sbatch K3-copy-
 
 with `EVO2_PROBE_WORK_ROOT` set to a directory outside any checkout. Each job writes
 `K3-copy-packing-job-<id>/records.jsonl` there and validates it against the record schema and the
-grid. To finish: check that all 6 jobs exited 0, concatenate the 12 records into
-`records/K3-copy-packing.jsonl` here, and replace this status with the host, frequency and
-foreign-load facts of the runs.
+grid. The file here concatenates the six outputs byte for byte.
+
+The job manifests record `EVO-X2` (AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT and
+boost off, performance governor, 3000000 kHz scaling cap). The 1T runs used CPU `0`
+with observer CPUs `8-15`. All 30 guard logs report CPU `0` idle before and after on
+attempt 1. Every row passed the active-core frequency check against the recorded
+2850000 kHz floor; the per-row readings are in the JSONL.
 
 ## Reading `pack_b`
 
