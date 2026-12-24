@@ -33,8 +33,10 @@ attempt 1. Every row passed the active-core frequency check against the recorded
 
 - A shape `MxN` is an M-deep, N-column B. The strip width is the one gemm uses for an M-row product
   (8 for M <= 48 on AVX-512, else 4), recorded as `kernel`.
-- The time is the sum of what the `bench-probe` hook reports for each call. It includes about one
-  clock read per call, which matters for the 16x16 panel.
+- The published median is taken over per-sample mean times per packed panel: the producer divides
+  the sum of the `bench-probe` hook timings by the number of calls in each sample (256 for 16x16;
+  see [`k3-probe/src/main.rs:101–107`](../../../k3-probe/src/main.rs#L101-L107)). The timing includes
+  about one clock read per call, which matters for the 16x16 panel.
 - gemm does not pack B in every call, so this is a cost per packed panel, not per product.
 - The code is `pack_rhs` of `t4a-private-gemm-x86` at `92948239` (unreleased). That function is the
   same source as in the 0.1.34 release colmat-next-rs locks.
