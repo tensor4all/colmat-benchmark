@@ -288,7 +288,7 @@ class CellTest(unittest.TestCase):
 
     def test_evo2_profile_declares_ql_polar_suite_and_allowed_cell(self):
         profile = json.loads(PROFILE_PATH.read_text())
-        self.assertNotIn("colmat-kernels-ql-polar", profile["grid"]["suites_order"])
+        self.assertIn("colmat-kernels-ql-polar", profile["grid"]["suites_order"])
         meta = profile["grid"]["suites"].get("colmat-kernels-ql-polar")
         self.assertIsInstance(meta, dict)
         self.assertEqual(meta["cell"], "ql-polar")

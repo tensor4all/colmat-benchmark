@@ -84,6 +84,11 @@ definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>`
 
 ## A suite with no recorded run
 
+`grid.suites_order` lists `colmat-kernels-ql-polar`, so `submit-evo2 --suite all` includes it. Until
+it has a recorded run for each selected vendor, that invocation stops at the walltime estimate
+before any `sbatch`; name the recorded suites (`--suite colmat-kernels,colmat-kernels-large`)
+instead.
+
 `submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite
 declared in `scripts/submit/hosts/evo2.json` (such as `colmat-kernels-ql-polar` / cell `ql-polar`)
 use:
