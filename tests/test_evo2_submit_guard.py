@@ -328,6 +328,8 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             ("failed_run.yaml", '{"failed_cells": ["cell-1"], "result_files": ["run0-a.csv"]}\n', "failed_cells"),
             ("wrong_cell.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\tguard_ok\ndeadbeef\tcell-99\tok\t1.0\tTrue\n", "expected preceding cell 'cell-1'"),
             ("wrong_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t9999\tok\t1.0\n", "expected preceding job_id '3000'"),
+            ("blank_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t\tok\t1.0\n", "expected preceding job_id '3000'"),
+            ("truncated.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\ndeadbeef\tcell-1\n", "truncated"),
             ("unrelated.csv", "regime,row,threads,total_ms,status\nqp3,colmat,1,0.42,ok\n", "no 'cell_id' column"),
         ]
         for fname, content, expected_msg in bad_cases:
@@ -375,7 +377,8 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertIn("expected preceding cell 'cell-2'", stale_cell.stderr)
         self.assertEqual(len(self._sbatch_calls()), 2)
 
-        # Losing jobs.tsv after submissions refuses the next single-cell invocation (zero sbatch).
+        # Losing jobs.tsv (or an empty 0-byte ledger) after submissions refuses the next
+        # single-cell invocation (zero sbatch).
         jobs_tsv.unlink()
         lost_ledger = self._run_guard(
             "sbatch",
@@ -387,6 +390,19 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         )
         self.assertNotEqual(lost_ledger.returncode, 0)
         self.assertIn("missing campaign history", lost_ledger.stderr)
+        self.assertEqual(len(self._sbatch_calls()), 2)
+
+        jobs_tsv.write_text("", encoding="utf-8")
+        empty_ledger = self._run_guard(
+            "sbatch",
+            "--jobs-tsv", str(jobs_tsv),
+            "--cell-id", "cell-3",
+            "--",
+            "--parsable",
+            str(self.sbatch_script),
+        )
+        self.assertNotEqual(empty_ledger.returncode, 0)
+        self.assertIn("missing campaign history", empty_ledger.stderr)
         self.assertEqual(len(self._sbatch_calls()), 2)
 
     def test_structured_cell_matching_for_csv_and_run_yaml(self) -> None:
@@ -449,11 +465,26 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             '"threads": {"counts": [1], "allocation": {"ok": true}}}\n',
             encoding="utf-8",
         )
+        unattributed_dir = self.tmp / "ql-polar-mkl" / "smoke"
+        unattributed_dir.mkdir(parents=True)
+        unattributed_csv = _write_valid_csv(
+            unattributed_dir / "run0-ql-polar-square-1t.csv",
+            regime="ql-polar-square", vendor="mkl", threads="1",
+        )
+        unattributed_yaml = unattributed_dir / "run.yaml"
+        unattributed_yaml.write_text(
+            '{"suite_id": "colmat-kernels-ql-polar", "vendor": {"name": "mkl"}, '
+            '"result_files": ["run0-ql-polar-square-1t.csv"], '
+            '"threads": {"counts": [1], "allocation": {"ok": true}}}\n',
+            encoding="utf-8",
+        )
         for bad_path, expected_err in (
             (wrong_vendor_csv, "lapack-mkl"),
             (wrong_threads_csv, "expected '1'"),
             (wrong_vendor_yaml, "expected 'mkl'"),
             (wrong_job_yaml, "expected preceding job_id '101'"),
+            (unattributed_csv, "does not identify preceding job_id '101'"),
+            (unattributed_yaml, "does not identify preceding job_id '101'"),
         ):
             with self.subTest(bad_row=str(bad_path)):
                 res = self._run_guard(

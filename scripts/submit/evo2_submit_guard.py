@@ -267,6 +267,8 @@ def _validate_delimited_rows(
     for idx, row in enumerate(rows, start=2):
         if None in row and row[None]:
             raise GuardError(f"--after-row {path} line {idx} has extra malformed columns")
+        if any(v is None for k, v in row.items() if k is not None):
+            raise GuardError(f"--after-row {path} line {idx} is truncated (missing columns)")
         status = (row.get("status") or "").strip().lower() if has_status else "ok"
         if has_status:
             if status == "skipped":
@@ -361,7 +363,7 @@ def _match_delimited_rows_to_cell(
                 for r in matching_rows
                 if (r.get(job_col) or "").strip()
             }
-            if found_jobs and expected_job_id not in found_jobs:
+            if expected_job_id not in found_jobs:
                 raise GuardError(
                     f"--after-row {path} records {job_col}={sorted(found_jobs)} for cell "
                     f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
@@ -422,7 +424,12 @@ def _match_delimited_rows_to_cell(
         )
     if expected_job_id and expected_job_id != "unknown":
         m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
-        if m_job and m_job.group(1) != expected_job_id:
+        if not m_job:
+            raise GuardError(
+                f"--after-row {path} parent directory {path.parent.name!r} does not identify "
+                f"preceding job_id {expected_job_id!r} (expected '*-j{expected_job_id}')"
+            )
+        if m_job.group(1) != expected_job_id:
             raise GuardError(
                 f"--after-row {path} is from job {m_job.group(1)!r}, "
                 f"expected preceding job_id {expected_job_id!r}"
@@ -475,8 +482,20 @@ def _validate_run_yaml(
         _validate_delimited_rows(csv_path, ",")
 
     if expected_cell is not None:
+        declared_job = ""
+        m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
         if expected_job_id and expected_job_id != "unknown":
-            m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
+            declared_job = str(data.get("slurm_job_id") or data.get("job_id") or "").strip()
+            if not declared_job and not m_job:
+                raise GuardError(
+                    f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
+                    f"(expected parent directory ending with '-j{expected_job_id}' or slurm_job_id field)"
+                )
+            if declared_job and declared_job != expected_job_id:
+                raise GuardError(
+                    f"--after-row {path} records job_id {declared_job!r}, "
+                    f"expected preceding job_id {expected_job_id!r}"
+                )
             if m_job and m_job.group(1) != expected_job_id:
                 raise GuardError(
                     f"--after-row {path} is from job {m_job.group(1)!r}, "
@@ -525,6 +544,7 @@ def _validate_run_yaml(
                 f"--after-row {path} (suite_id={suite_id!r}) does not match cell "
                 f"{cell_name!r} (preceding cell {expected_cell!r})"
             )
+        csv_expected_job_id = None if (declared_job and not m_job) else expected_job_id
         matched_csv = False
         last_err: GuardError | None = None
         for name in result_files:
@@ -534,7 +554,7 @@ def _validate_run_yaml(
                     csv_path,
                     ",",
                     expected_cell=expected_cell,
-                    expected_job_id=expected_job_id,
+                    expected_job_id=csv_expected_job_id,
                 )
                 matched_csv = True
                 break
@@ -589,16 +609,20 @@ def _validate_jsonl(
                 f"expected preceding cell {expected_cell!r}"
             )
         if expected_job_id and expected_job_id != "unknown":
-            found_jobs = {
-                str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
-                for obj in matching
-                if obj.get("slurm_job_id") or obj.get("job_id")
-            }
-            if found_jobs and expected_job_id not in found_jobs:
-                raise GuardError(
-                    f"--after-row {path} records job_id(s) {sorted(found_jobs)} for cell "
-                    f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
-                )
+            has_job_field = any(
+                "slurm_job_id" in obj or "job_id" in obj for obj in matching
+            )
+            if has_job_field:
+                found_jobs = {
+                    str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
+                    for obj in matching
+                    if str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
+                }
+                if expected_job_id not in found_jobs:
+                    raise GuardError(
+                        f"--after-row {path} records job_id(s) {sorted(found_jobs)} for cell "
+                        f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                    )
 
 
 def validate_row_file(
@@ -656,9 +680,12 @@ def read_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> list[dict[str, str]] |
     if not p.is_file():
         raise GuardError(f"jobs ledger path is not a regular file: {p}")
     try:
-        lines = p.read_text(encoding="utf-8").splitlines()
+        raw_text = p.read_text(encoding="utf-8")
     except OSError as exc:
         raise GuardError(f"cannot read jobs ledger {p}: {exc}") from exc
+    if not raw_text.strip():
+        return None
+    lines = raw_text.splitlines()
     entries: list[dict[str, str]] = []
     for idx, raw in enumerate(lines, start=1):
         line = raw.strip()
