@@ -4,6 +4,7 @@ Every Slurm command (`sbatch`, `sacct`) and the validator hook are local fakes i
 a temporary directory.  No Slurm daemon, allocation, network or real measurement
 record is touched.
 """
+import csv
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -724,6 +726,69 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(64 * preflight_core.scaling_work("1024"),
                          preflight_core.scaling_work("4096"))
 
+    def test_bootstrap_estimator_ratios_for_cubic_and_rectangular_doubling(self):
+        """Assert estimate_from_records scales linalg-big, linalg-boundary, 2D and GEMM exactly."""
+        cases = (
+            ("linalg-big", "lu", "2048", "4096", 8.0),
+            ("linalg-boundary", "lu", "255", "513", (513 ** 3) / (255 ** 3)),
+            ("linalg-rect", "qr", "256x128", "512x256", 8.0),
+            ("linalg-rect", "qr", "256x128", "256x256", 4.0),
+            ("linalg-rect", "qr", "256x128", "384x192", 3.375),
+            ("linalg-rect", "qr", "256x192", "384x256", (384 * 256 * 256) / (256 * 192 * 192)),
+            ("gemm-huge", "gemm", "1024x1024x1024", "2048x2048x2048", 8.0),
+        )
+        for regime, family, donor_shape, target_shape, expected_ratio in cases:
+            with self.subTest(regime=regime, donor=donor_shape, target=target_shape):
+                with tempfile.TemporaryDirectory(prefix="evo2-ratio-test-") as tmp:
+                    root = Path(tmp)
+                    run_dir = root / "history" / PROFILE_NAME / "colmat-kernels-large" / "donor"
+                    run_dir.mkdir(parents=True)
+                    engines = ["colmat", "faer", "lapack-mkl"]
+                    (run_dir / "run.yaml").write_text(json.dumps({
+                        "target_profile": PROFILE_NAME,
+                        "suite_id": "colmat-kernels-large",
+                        "vendor": {"name": "mkl"},
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "threads": {"counts": [4]},
+                        "run_spec": {
+                            "aa": 3, "dtypes": ["f64"], "order": ["c"],
+                            "engines": engines,
+                            "populations": [{"regime": regime, "families": [family],
+                                             "n": [donor_shape], "batch": [1]}],
+                        },
+                        "result_files": ["run0-cells.csv"],
+                    }))
+                    parts = donor_shape.split("x")
+                    if len(parts) == 1:
+                        m, n, k = parts[0], parts[0], ""
+                    elif len(parts) == 2:
+                        m, n, k = parts[0], parts[1], ""
+                    else:
+                        m, k, n = parts[0], parts[1], parts[2]
+                    rows = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
+                    rows += [f"{regime},{family},f64,c,{m},{n},{k},{engine},4,100.0,ok"
+                             for engine in engines]
+                    (run_dir / "run0-cells.csv").write_text("\n".join(rows) + "\n")
+                    profile = {
+                        "target_profile": PROFILE_NAME,
+                        "record_dir": {"history": "history"},
+                        "walltime": {"production_timing": {"aa": 3, "reps": 5, "prime_ms": 250}},
+                    }
+                    grid = [
+                        {"regime": regime, "family": family, "shape": s,
+                         "dtype": "f64", "order": "c", "threads": "4"}
+                        for s in (donor_shape, target_shape)
+                    ]
+                    cells, _ = preflight_core.estimate_from_records(
+                        profile, root, "colmat-kernels-large", "mkl", grid, engines)
+                    by_shape = {c["shape"]: c for c in cells}
+                    self.assertFalse(by_shape[donor_shape].get("imputed"))
+                    self.assertTrue(by_shape[target_shape].get("imputed"))
+                    donor_sec = by_shape[donor_shape]["seconds"]
+                    target_sec = by_shape[target_shape]["seconds"]
+                    self.assertEqual(donor_sec * expected_ratio, target_sec)
+                    self.assertEqual(expected_ratio, target_sec / donor_sec)
+
     def test_bootstrap_scales_a_square_linalg_donor_by_the_cube(self):
         fixture = Fixture(self, total_ms=1000.0,
                           walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
@@ -746,37 +811,169 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             [line.rsplit("=", 1)[1] for line in done.stdout.splitlines()
              if line.startswith("dry_run suite=")])
 
-    def _add_partial_record(self, fixture, name, shapes, status):
+    def _add_partial_record(self, fixture, name, shapes, status, *, pops=None):
         run_dir = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / name
         run_dir.mkdir(parents=True)
+        populations = pops or [("linalg-small", "lu", shapes)]
         (run_dir / "run.yaml").write_text(json.dumps({
             "target_profile": PROFILE_NAME, "suite_id": "colmat-kernels",
             "vendor": {"name": "mkl"}, "timestamp": name,
             "threads": {"counts": [1, 4]},
             "run_spec": {"aa": 3, "dtypes": ["f64", "c64"], "order": ["c", "f"],
                          "engines": ["colmat", "faer", "lapack-mkl"],
-                         "populations": [{"regime": "linalg-small", "families": ["lu"],
-                                          "n": shapes, "batch": [1]}]},
+                         "populations": [
+                             {"regime": regime, "families": [family], "n": ns, "batch": [1]}
+                             for regime, family, ns in populations
+                         ]},
             "result_files": ["run0-cells.csv"],
         }))
         rows = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
-        rows += [f"linalg-small,lu,{dtype},{order},{n},{n},,{engine},{threads},1.0,{status}"
-                 for n in shapes for dtype in ("f64", "c64") for order in ("c", "f")
-                 for threads in (1, 4) for engine in ("colmat", "faer", "lapack-mkl")]
+        for regime, family, ns in populations:
+            for shape in ns:
+                parts = shape.split("x")
+                if len(parts) == 3:
+                    m, k, n = parts
+                else:
+                    m, n, k = shape, shape, ""
+                rows += [
+                    f"{regime},{family},{dtype},{order},{m},{n},{k},{engine},{threads},1.0,{status}"
+                    for dtype in ("f64", "c64") for order in ("c", "f")
+                    for threads in (1, 4) for engine in ("colmat", "faer", "lapack-mkl")
+                ]
         (run_dir / "run0-cells.csv").write_text("\n".join(rows) + "\n")
+        return run_dir / "run.yaml"
 
-    def test_only_one_partial_record_is_tried(self):
+    def test_partial_records_walk_past_unusable_and_missing_donor_candidates(self):
+        # 1. A failed wider record is skipped in favour of the next usable partial record.
         fixture = Fixture(self, history_rows=0)
         fixture.create_checkouts(("small", "mkl"))
-        # The wider record has failed rows; a usable narrower one must not be tried after it.
-        self._add_partial_record(fixture, "20260102-narrow", ["32"], "ok")
+        usable = self._add_partial_record(fixture, "20260102-narrow", ["32"], "ok")
         self._add_partial_record(fixture, "20260101-wide", ["32", "128"], "failed")
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
                               "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={usable}",
+                      done.stdout)
+
+        # 2. On a coverage tie (16 missing each), the newer partial lacking a gemm-small donor
+        #    is skipped in favour of the older partial that covers both regimes.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        self._add_partial_record(
+            fixture, "20260103-linalg-only", [], "ok",
+            pops=[("linalg-small", "lu", ["32", "128"])],
+        )
+        both = self._add_partial_record(
+            fixture, "20260102-both-regimes", [], "ok",
+            pops=[("linalg-small", "lu", ["32"]), ("gemm-small", "gemm", ["32x32x32"])],
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={both} "
+                      "imputed=16 of 32", done.stdout)
+
+        # 3. Also walk past a strictly wider partial record that lacks a donor (more covered units,
+        #    fewer missing units) to a narrower partial that has donors for every missing unit.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        # Add a third linalg shape so linalg-only covers 24/40 (16 missing) while both-regimes
+        # covers 16/40 (24 missing).
+        suite = fixture.repo / "benchmarks" / "suites" / "colmat-kernels.yaml"
+        suite.write_text(suite.read_text().replace('n: ["128", "32"]', 'n: ["256", "128", "32"]'))
+        self._add_partial_record(
+            fixture, "20260101-wider-no-gemm", [], "ok",
+            pops=[("linalg-small", "lu", ["32", "128", "256"])],
+        )
+        narrower_both = self._add_partial_record(
+            fixture, "20260102-narrower-both", [], "ok",
+            pops=[("linalg-small", "lu", ["32"]), ("gemm-small", "gemm", ["32x32x32"])],
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={narrower_both} "
+                      "imputed=24 of 40", done.stdout)
+
+        # 4. Fails with EXIT_WALLTIME only when NO partial record can serve as a donor.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        first = self._add_partial_record(
+            fixture, "20260103-linalg-a", [], "ok",
+            pops=[("linalg-small", "lu", ["32", "128"])],
+        )
+        self._add_partial_record(
+            fixture, "20260102-linalg-b", [], "ok",
+            pops=[("linalg-small", "lu", ["32"])],
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
         self.assertEqual(4, done.returncode, done.stderr)
-        self.assertIn("20260101-wide", done.stderr)
-        self.assertIn("status 'failed'", done.stderr)
-        self.assertNotIn("20260102-narrow", done.stdout + done.stderr)
+        self.assertIn(str(first), done.stderr)
+        self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_unreadable_csv_falls_back_to_lower_ranked_record_or_exits_4(self):
+        # 1. Invalid UTF-8 in the highest-ranked record falls back to a usable lower-ranked record.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        bad_utf8 = self._add_partial_record(fixture, "20260103-bad-utf8", ["32", "128"], "ok")
+        bad_utf8.with_name("run0-cells.csv").write_bytes(b"regime,family\n\xff\xfe\x80\n")
+        usable = self._add_partial_record(fixture, "20260102-usable", ["32"], "ok")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={usable}",
+                      done.stdout)
+        self.assertEqual([], fixture.sbatch_calls())
+
+        # 2. Invalid UTF-8 with no usable lower-ranked record exits 4 with the highest-ranked
+        #    candidate's decode failure reason (never an unhandled traceback).
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        bad_utf8 = self._add_partial_record(fixture, "20260103-bad-utf8", ["32", "128"], "ok")
+        bad_utf8.with_name("run0-cells.csv").write_bytes(b"regime,family\n\xff\xfe\x80\n")
+        self._add_partial_record(fixture, "20260102-failed", ["32"], "failed")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(4, done.returncode, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn(str(bad_utf8), done.stderr)
+        self.assertIn("cannot read CSV run0-cells.csv", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+        # 3. csv.Error (field exceeding csv.field_size_limit) and OSError during CSV read
+        #    are treated as candidate read failures and fall back to a usable record.
+        fixture = Fixture(self, history_rows=0)
+        bad_csv = self._add_partial_record(fixture, "20260104-bad-csv", ["32", "128"], "ok")
+        bad_csv.with_name("run0-cells.csv").write_bytes(
+            b"regime,family\n" + b"a" * (csv.field_size_limit() + 1) + b"\n"
+        )
+        profile = json.loads(fixture.profile.read_text())
+        grid = preflight_core.suite_grid(
+            fixture.repo, profile["grid"]["suites"]["colmat-kernels"], PROFILE_NAME, "mkl",
+        )
+        selected = [c for c in grid["candidates"] if c["regime"] == "linalg-small"]
+        with self.assertRaises(preflight_core.PreflightError) as raised:
+            preflight_core.estimate_from_records(
+                profile, fixture.repo, "colmat-kernels", "mkl", selected, grid["engines"],
+            )
+        self.assertEqual(preflight_core.EXIT_WALLTIME, raised.exception.code)
+        self.assertIn(f"{bad_csv}: cannot read CSV run0-cells.csv", raised.exception.message)
+
+        bad_io = self._add_partial_record(fixture, "20260103-io-err", ["32", "128"], "ok")
+        bad_io_csv = bad_io.with_name("run0-cells.csv")
+        usable = self._add_partial_record(fixture, "20260102-usable", ["32"], "ok")
+        real_open = Path.open
+
+        def failing_open(path_self, *args, **kwargs):
+            if path_self == bad_io_csv:
+                raise PermissionError("simulated permission denied")
+            return real_open(path_self, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", failing_open):
+            cells, evidence = preflight_core.estimate_from_records(
+                profile, fixture.repo, "colmat-kernels", "mkl", selected, grid["engines"],
+            )
+        self.assertTrue(cells)
+        self.assertEqual(str(usable), evidence[0])
 
     def test_newer_partial_record_falls_back_to_complete_record(self):
         fixture = Fixture(self)

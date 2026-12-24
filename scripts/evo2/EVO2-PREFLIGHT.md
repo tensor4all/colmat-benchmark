@@ -46,21 +46,31 @@ Verified excluded grid unit counts for `colmat-kernels-large`:
 ## What the preflight needs
 
 - A recorded run under `record_dir.history` (default `data/results`) for the same target profile,
-  suite and vendor, with every production engine for that vendor and `run0-*.csv` files.
-- Preferably one record whose declaration covers every selected (regime, family, shape, dtype,
-  order, thread count) unit.
-- Otherwise, one partial record. Only the one with the most coverage (newest on a tie) is tried: if
-  it is unusable the preflight refuses and does not move on to another partial record. Each missing
-  unit needs a measured donor in that record with the same regime, family and dtype. A donor from
-  another regime is never used.
+  suite and vendor, with every production engine for that vendor and run CSV result files
+  (`run0-*.csv` when present, falling back to other `runN-*.csv` files when no `run0-*.csv` exists).
+- Preferably a record whose declaration covers every selected (regime, family, shape, dtype,
+  order, thread count) unit; complete records are tried first, newest first.
+- Otherwise, partial records are walked in coverage order (fewest missing selected units first,
+  newest first on ties) until one is usable and supplies a measured donor in the same record with
+  the same regime, family and dtype for every missing unit. A donor from another regime is never
+  used, and preflight refuses only when no candidate record succeeds (reporting only the
+  highest-ranked candidate's failure reason).
 
 Among those, donors with the unit's thread count and order are preferred, then donors with its
 thread count, then any. A missing unit takes the slowest donor's time, multiplied by the ratio of
 operation counts when the unit is larger (never scaled down): `d^3` for a square shape `d`,
 `M*N*min(M,N)` for `MxN`, `M*K*N` for a `gemm` triple. A donor on more threads than the unit is also
 multiplied by the thread ratio. Skipped rows carry no time, so a regime, family and dtype whose
-measured units were all skipped has no donor. The line `bootstrap_estimate ... imputed=N of M`
-reports the imputation, and an over-limit refusal says when it rests on imputed units.
+measured units were all skipped has no donor. Whenever any unit is imputed for a `(suite, vendor)`
+pair, preflight prints to stdout (in both `--dry-run` and live submission, and before any
+`split_plan` lines on walltime shortage):
+
+```text
+bootstrap_estimate suite=<suite> vendor=<vendor> source=<run.yaml> imputed=<N> of <M> walltime=<HH:MM:SS>
+```
+
+where `walltime` is the longest per-thread-row estimate for that pair; an over-limit refusal also
+states when it rests on imputed units.
 
 An imputed time is a bound for refusing, not a prediction: extrapolating from a small shape by the
 cube can be several times too high.
@@ -72,15 +82,23 @@ Exit `4` means nothing was submitted, including the smoke. The message says whic
 | message | meaning | what to do |
 | --- | --- | --- |
 | `no recorded run ... matches` | no history for this profile, suite and vendor | record one |
-| `no measured donor for (...)` | the record has no timing in that regime for the named unit | leave the regime out, or record it |
-| `no usable record covers the production grid; newest: ...` | the records tried lack an engine, row or CSV, or hold a failed row | fix or re-record the named record |
-| `alone requires` or `split plan printed` | the estimate exceeds the partition maximum | select fewer regimes; split submission is not implemented |
+| `no usable record covers the production grid; best candidate: ... has no measured donor for (...)` | no candidate record succeeded; reports only the highest-ranked candidate's failure (its first missing timed same-regime donor unit, affected unit counts, and that skipped rows carry no time; lower-ranked candidates may have failed for other reasons and are not listed) | leave the regime out, or record it |
+| `no usable record covers the production grid; best candidate: ...` | no candidate record succeeded; reports only the highest-ranked candidate's failure (e.g. missing engine, row, or missing/unreadable CSV, or a failed/invalid timing row; lower-ranked candidates' failures are not listed) | fix or re-record the named record |
+| `alone requires` | a single cell alone exceeds the partition maximum (exits `4` and prints no `split_plan` lines; notes when it rests on a bootstrap estimate) | leave the cell/regime out, or record it if imputed |
+| `split plan printed` | a thread row's combined estimate exceeds the partition maximum while every individual cell fits (prints `split_plan ...` lines to stdout after any `bootstrap_estimate ...` lines and exits `4`; notes when bootstrap estimates are included) | select fewer regimes; split submission is not implemented |
 
 `--suite` and `--vendor` are required (comma-separated or repeated; `all` expands the host
 profile's list). There is no cell option: the smoke cell is selected mechanically from the grid
-definition. On success stdout is exactly the parseable lines `smoke_job_id=<id>` and one
-`production_job_id=<id>` per production job; progress goes to stderr. A walltime shortage prints
-`split_plan ...` lines to stdout and stops before any `sbatch`.
+definition. When bootstrap imputation is used for any `(suite, vendor)`, stdout first prints one
+`bootstrap_estimate suite=<suite> vendor=<vendor> source=<run.yaml> imputed=<N> of <M> walltime=<HH:MM:SS>`
+line per bootstrapped pair (in `--dry-run`, on submission success, and before any `split_plan` lines
+or over-cap refusal). On live submission success stdout then prints the parseable lines
+`smoke_job_id=<id>` and one `production_job_id=<id>` per production job (progress goes to stderr).
+On `--dry-run` success stdout prints `dry_run smoke=<cell> walltime=<HH:MM:SS>` and one
+`dry_run suite=...` line per production job. When a thread row exceeds the partition maximum and
+every individual cell fits, preflight prints `split_plan ...` lines to stdout (after any
+`bootstrap_estimate ...` lines) and exits `4` before any `sbatch`; when a single cell alone exceeds
+the cap, preflight exits `4` with `alone requires` and prints no `split_plan` lines.
 
 ## A suite with no recorded run
 
@@ -168,8 +186,9 @@ later job in the chain pending.
 
 The dry run prints the estimated `--time` for each job. Preflight sums the model for the selected
 regimes in that thread row before applying overhead, safety factor, and rounding once. It reads
-one history record (see [What the preflight needs](#what-the-preflight-needs)), using its `run0`
-CSVs to model the production repeats; it does not join separate records.
+one history record (see [What the preflight needs](#what-the-preflight-needs)), using its `run0-*.csv`
+files (or falling back to other `runN-*.csv` files when no `run0-*.csv` exists) to model the
+production repeats; it does not join separate records.
 
 Every split job records with `--no-publish`: its run covers part of the declaration, and published
 by itself it would take the page path of the run before it. **Nothing in this repository yet joins
@@ -187,15 +206,19 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 
 | # | check | what the script does automatically | failure exit |
 | --- | --- | --- | --- |
-| 0 | CLI arguments | requires `--suite` and `--vendor`; refuses unknown suites/vendors | `2` |
-| 1 | pin reachability | checks the harness HEAD, `pins/colmat.rev`, `pins/upstream-faer.rev`, and the toolkit commit in `requirements.txt`. For each checkout use its GitHub `origin` (for the upstream baseline, the GitHub materialization made by `scripts/setup_extern_deps.sh`); for the toolkit use the URL in `requirements.txt`. Read the default branch with `gh api repos/<owner>/<repo> --jq .default_branch`, explicitly `git fetch --no-tags <url> <branch>`, check the resolved pin's type with `git cat-file -t`, then run `git merge-base --is-ancestor <pin> FETCH_HEAD`. Each job checkout must pass the same reachability checks and match the harness and library pins. A feature-branch-only commit or unrecognized origin fails closed. | `3` |
-| 1a | `campaign_toolkit` import / placement gate | runs the placement-resolution probe (`campaign_toolkit.descriptor` + `allocation.PLACEMENTS`) under the target interpreter before any sbatch; an interpreter that cannot import the toolkit or resolve placement stops the run; the exact interpreter path is exported as `EVO2_PYTHON` to both smoke and production (launch the preflight from the environment installed from `requirements.txt`)  | `8` |
-| 1b | host profile / job fields | requires metadata (`cell`, grid file) and every named sbatch field (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`); refuses unknown cells/vendors | `2` |
-| 2 | walltime estimate | reads a recorded run matching profile / suite / vendor under `record_dir.history` (one whose declared grid covers the selected grid, else one partial record with same-regime donors), aggregates the `run0-*.csv` rows into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), and checks the partition maximum. A missing or unusable record, a missing donor or insufficient headroom stops before any `sbatch` | `4` |
-| 3 | smoke cell selection | from the suite YAML grid declaration, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square families `n^2`) then threads then declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), and passes its filters (`--regimes --families --shapes --dtypes --threads --layout --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production, with the short smoke walltime. The recorder's observer CPUs are derived from the profile's `thread_rows` in `benchmarks/profiles.yaml` and passed as `EVO2_RECORDER_TASKSET` (1T smoke recorder pinned to CPUs 8-15); `scripts/evo2/common.sh` applies that pin only to the recorder. The recorder shim checks `--layout` against the suite, requires `--no-publish`, sets `FBENCH_ORDER` to that single layout, and records it as the run's `run_spec.order` (with `covers_declared_suite: false`), so the declared grid is the one the verification census ran | `2` |
-| 4 | smoke accounting verdict | submits the smoke job (or reuses an existing `--smoke-job <id>`), inspects `scontrol show config` for `AccountingStorageType`: when accounting storage is disabled (`(null)` / `none` / `accounting_storage/none`), reads `JobState` and `ExitCode` from `scontrol show job -o <id>` (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `5` |
-| 5 | smoke output validation | requires exactly one `run.yaml` under the smoke checkout's record directory in a directory ending with `-j<smoke_id>` (new for a freshly submitted job; existing output is allowed for `--smoke-job`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
-| 6 | production submission | one job per suite, vendor and thread count (above); submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints only the smoke and production job id lines on success | `7` |
+| 0 | CLI arguments & ambient environment | loads the host profile, requires `--suite`, `--vendor`, and `--dry-run-receipt`, refuses unknown suites/vendors or invalid `--smoke-job` ids, and refuses ambient checkout/path overrides listed in `sbatch.refuse_env` | `2` |
+| 1 | campaign pin reachability | checks the harness `HEAD`, `pins/colmat.rev`, `pins/upstream-faer.rev`, and the toolkit commit in `requirements.txt`. For each checkout uses its GitHub `origin` (for the upstream baseline, the GitHub materialization made by `scripts/setup_extern_deps.sh`); for the toolkit uses the URL in `requirements.txt`. Reads the default branch with `gh api repos/<owner>/<repo> --jq .default_branch`, explicitly runs `git fetch --no-tags <url> <branch>`, checks the resolved pin's type with `git cat-file -t`, then runs `git merge-base --is-ancestor <pin> FETCH_HEAD`. A feature-branch-only commit or unrecognized origin fails closed. | `3` |
+| 2 | `campaign_toolkit` import / placement gate | runs the placement-resolution probe (`campaign_toolkit.descriptor` + `allocation.PLACEMENTS`) under the target interpreter before any per-job checks or `sbatch`; an interpreter that cannot import the toolkit or resolve placement stops the run; the exact interpreter path is exported as `EVO2_PYTHON` to both smoke and production (launch the preflight from the environment installed from `requirements.txt`) | `8` |
+| 3 | host profile, suite grid & regimes | requires `sbatch.script`, `sbatch.work_root`, and each selected suite's metadata (`cell`, grid `file`, and valid `default_regimes` list if declared); rejects unknown cells, loads the suite YAML grid, and verifies that every requested or default regime is declared by the suite | `2` |
+| 4 | per-job checkout pin reachability | checks each selected `(suite, vendor)` job checkout against `library.job_pin_checks` using the same reachability check as step 1 and verifying that it matches the harness `HEAD` and library/upstream pins | `3` |
+| 5 | walltime estimate | reads recorded runs matching profile / suite / vendor under `record_dir.history`: tries complete records newest-first, else walks partial records by fewest missing selected units first (newest first on ties) until one is usable and supplies same-regime donors for every missing unit; aggregates `run0-*.csv` rows (falling back to other `runN-*.csv` files when no `run0-*.csv` exists) into selectable grid units using the production timing budget (`safety/fixed/round_up` and `production_timing`), prints `bootstrap_estimate ...` to stdout when imputation is used, and checks the partition maximum. No usable record or no candidate with donors stops with only the highest-ranked candidate's failure reason; a cell that alone exceeds the cap exits `4` with `alone requires` and prints no `split_plan` lines; an oversized thread row whose cells fit individually prints `split_plan ...` lines and exits `4`. Stops before any `sbatch` | `4` |
+| 6 | production observer CPUs, sbatch arguments & checkouts | resolves each production thread row's observer CPUs (`EVO2_RECORDER_TASKSET`) from `benchmarks/profiles.yaml`, validates every production job's named sbatch fields (`cell`, `vendor`, `suite`, `checkout`, `walltime`, `script`, `job_name`), allowed cells/vendors, and `--exclusive` in `sbatch.base_args`, and requires every job checkout directory to exist | `2` |
+| 7 | smoke cell selection & smoke arguments | from the selected suite YAML grid declarations, evaluates every `(regime, family, shape n, dtype, order, threads)` cell, sorts by work (`m*n*k`; square non-`gemm` families `n^2`) then threads then job/declaration order, takes the literal minimum (no hard-coded cell id; no CLI cell option), validates its layout (`c`/`f`), passes its filters (`--layout --regimes --families --shapes --dtypes --threads --no-publish`) to the **same** `scripts/evo2/run.sbatch` command builder used for production with the short smoke walltime, checks `record_dir.job_template`, and derives the smoke recorder's observer CPUs from `benchmarks/profiles.yaml` (`EVO2_RECORDER_TASKSET`; 1T smoke recorder pinned to CPUs 8-15 on evo2, applied only to the recorder by `scripts/evo2/common.sh`). The recorder shim checks `--layout` against the suite, requires `--no-publish`, sets `FBENCH_ORDER` to that single layout, and records it as the run's `run_spec.order` (with `covers_declared_suite: false`), so the declared grid is the one the verification census ran | `2` |
+| 8 | dry-run receipt | hashes the full preflight state and per-job production sbatch argvs. In `--dry-run`, writes `--dry-run-receipt`, prints `dry_run smoke=...` and `dry_run suite=...` lines, and exits `0` without calling Slurm. In live submission, requires every production job to have a matching line in `--dry-run-receipt` before probing Slurm or calling `sbatch` (and re-checks each job's line immediately before submitting it) | `2` |
+| 9 | Slurm accounting storage probe | before smoke `sbatch` (or `--smoke-job` polling), inspects `scontrol show config` for `AccountingStorageType` to choose between `scontrol show job -o <id>` (when disabled: `(null)` / `none` / `accounting_storage/none`) and `sacct`. Fails closed before `sbatch` if `scontrol show config` fails or omits `AccountingStorageType` | `5` |
+| 10 | smoke submission & accounting verdict | submits the smoke job (or reuses `--smoke-job <id>` without calling `sbatch`), then judges it with the backend chosen in step 9: reads `JobState` and `ExitCode` from `scontrol show job -o <id>` when accounting storage is disabled (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `7` (`sbatch`) / `5` (accounting) |
+| 11 | smoke output validation | requires exactly one `run.yaml` under the smoke checkout's record directory in a directory ending with `-j<smoke_id>` (new for a freshly submitted job; existing output is allowed for `--smoke-job`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
+| 12 | production submission | one job per suite, vendor and thread count (above); re-checks each job's dry-run receipt line immediately before submitting; submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterok:<previous production job id>` at `sbatch` time. Prints `smoke_job_id=<id>` and one `production_job_id=<id>` per production job on success (preceded by any `bootstrap_estimate ...` lines already emitted in step 5 when a partial record was bootstrapped) | `7` (`sbatch`) / `2` (receipt) |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
 `COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
@@ -223,9 +246,14 @@ checkout directory to exist before calling `sbatch` (fail-closed `2`).
 
 ## Walltime estimate and split plan
 
-A record whose declared `run_spec` covers every selected grid unit is preferred, so a newer partial
-smoke record does not replace it. Each selected unit that the record declares must have rows in
-its `run0-*.csv` files. Unselected units need rows only to qualify as donors. Rows are aggregated by selectable grid unit `(regime, family, shape, dtype, order, threads)` before
+Records whose declared `run_spec` covers every selected grid unit are tried first (newest first),
+so a newer partial smoke record does not replace a usable complete record. If no complete record is
+usable, partial records are walked from fewest missing selected units to most (newest first on
+ties) until one is usable and supplies same-regime donors for every missing unit, printing a
+`bootstrap_estimate ...` line to stdout. Each selected unit that the record declares must have rows
+in the selected run CSV files (`run0-*.csv` when present, falling back to other `runN-*.csv` files
+when no `run0-*.csv` exists). Unselected units need rows only to qualify as donors. Rows are
+aggregated by selectable grid unit `(regime, family, shape, dtype, order, threads)` before
 splitting, and the production timing budget is used:
 
 ```text
@@ -235,9 +263,12 @@ required     = round_up(fixed_overhead_sec + safety_factor * sum(unit_seconds), 
 ```
 
 Defaults in `scripts/submit/hosts/evo2.json`: `safety_factor=2.0`, `fixed_overhead_sec=3600`,
-`round_up_sec=300`, `max_sec=43200` (12 h), `smoke_sec=3600`. If `required > max_sec` the script
-greedily chunks the ordered grid units into jobs that fit and prints one line per chunk with the
-full boundary identity:
+`round_up_sec=300`, `max_sec=43200` (12 h), `smoke_sec=3600`. If `required > max_sec`, preflight
+first checks every individual cell in the oversized thread row: a cell that alone exceeds `max_sec`
+exits `4` immediately with `alone requires` (naming its identity, required time, bootstrap-estimate
+note if imputed, and cap) and prints no `split_plan` lines. Otherwise, the script greedily chunks
+the ordered grid units into jobs that fit, prints one line per chunk with the full boundary
+identity:
 
 ```text
 split_plan suite=<suite> vendor=<vendor> job=<n> cells=<n> imputed=<n> walltime=<HH:MM:SS> keep=<JSON array> defer=<JSON array>
@@ -245,8 +276,7 @@ split_plan suite=<suite> vendor=<vendor> job=<n> cells=<n> imputed=<n> walltime=
 
 and exits `4` without submitting. `keep` lists the exact cells in this chunk (including
 all-skipped cells at zero estimated cost); `defer` lists the cells still to assign after it.
-A cell that alone exceeds the cap is refused with its identity, required time, and cap, without
-emitting a chunk. The other exit `4` cases are listed under
+The other exit `4` cases are listed under
 [What a refusal means](#what-a-refusal-means).
 
 Plans are diagnostic only. Split-chunk submission with distinct job, log, and result paths
@@ -262,11 +292,11 @@ toolkit pin. The rows are fixture evidence only.
 
 | code | meaning |
 | --- | --- |
-| `0` | smoke passed validation and all production jobs were submitted |
+| `0` | `--dry-run`: static preflight passed and the dry-run receipt was written without calling Slurm; live submission: smoke passed validation and all production jobs were submitted |
 | `2` | usage / missing required argument / missing or mismatched dry-run receipt / invalid host profile or grid |
 | `3` | harness or pin is not a commit reachable from the freshly fetched default branch, or its repository/default branch cannot be verified |
-| `4` | walltime cannot be estimated from records, or exceeds the partition maximum (split plan printed) |
-| `5` | smoke job failed accounting (`FAILED`, timeout, non-zero exit, accounting error) |
+| `4` | walltime cannot be estimated from records, a single cell alone exceeds the partition maximum (exits with `alone requires` and prints no `split_plan` lines), or a thread row exceeds the partition maximum (`split_plan` lines printed) |
+| `5` | Slurm accounting storage probe failed before smoke `sbatch`, or smoke job failed accounting (`FAILED`, timeout, non-zero exit, accounting error) |
 | `6` | smoke job COMPLETED but produced no new run or its output failed the validator |
 | `7` | `sbatch` failed or returned no/invalid job id |
 | `8` | campaign_toolkit import / placement-resolution gate failed under the target interpreter |
@@ -305,8 +335,10 @@ directory (no real Slurm, no allocation, no network):
 | `test_default_regimes_must_be_declared_by_the_suite` | a default that is not a list, or names an undeclared regime -> exit `2` |
 | `test_evo2_large_default_leaves_out_only_the_adoption_tiers` | the real profile and suite: only `linalg-big` and `gemm-huge` are outside the default |
 | `test_scaling_work_is_cubic_for_every_shape_form` | operation counts for square, rectangular and `gemm` shapes |
+| `test_bootstrap_estimator_ratios_for_cubic_and_rectangular_doubling` | exact estimator ratios for `linalg-big` `2048 -> 4096` (`8x`), `linalg-boundary` `255 -> 513` (`(513^3)/(255^3)`), rectangular `m*n*min(m,n)` (`256x128 -> 512x256` at `8x`, `256x128 -> 256x256` at `4x`, `256x128 -> 384x192` at `3.375x`, and `256x192 -> 384x256` at `8/3`), and GEMM `1024^3 -> 2048^3` (`8x`) |
 | `test_bootstrap_scales_a_square_linalg_donor_by_the_cube` | a 32 -> 128 imputation is scaled 64 times |
-| `test_only_one_partial_record_is_tried` | the best partial record fails -> exit `4`; a second usable partial is not tried |
+| `test_partial_records_walk_past_unusable_and_missing_donor_candidates` | walks past a failed record or a wider partial missing a regime donor to the next usable partial record; fails with `EXIT_WALLTIME` only when no partial record can serve as a donor |
+| `test_unreadable_csv_falls_back_to_lower_ranked_record_or_exits_4` | invalid UTF-8 / unreadable CSV in a higher-ranked record falls back to a usable lower-ranked record, or exits `4` with the highest-ranked failure reason and no traceback when none is usable |
 | `test_single_imputed_cell_over_limit_says_it_is_an_estimate` | an imputed cell over the cap is named as a bootstrap estimate |
 | `test_donor_matches_threads_and_order_before_falling_back` | donor preference by thread count and order; thread-ratio slowdown |
 | `test_all_skipped_donor_group_is_refused_with_the_reason` | only skipped donors -> exit `4` with the reason |
