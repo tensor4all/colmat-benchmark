@@ -1,0 +1,82 @@
+description: f64 column-major GEMM immediately above the old volume gate
+engines_doc:
+  colmat:
+    caveat: The fork crate is `colmat` (`[lib] name = "colmat"`); the upstream baseline
+      is `faer` (`faer_upstream = { package = "faer" }`).
+    identity: the fork revision in this run's manifest (`library.commit`), measured
+      at `eaa613cc0d7001742d7e2ae053f2e42dcc994712` for colmat-rs#438 without moving
+      `pins/colmat.rev`
+    provider: colmat
+    summary: 'The measured library: the tensor4all fork (`colmat`, `[lib] name = "colmat"`)
+      at the checkout the harness linked by path.'
+  faer:
+    caveat: Same crate-name and feature-unification caveat as `colmat`.
+    identity: the upstream revision in this run's manifest (`upstream.commit`), pinned
+      by `pins/upstream-faer.rev`
+    provider: faer
+    summary: Upstream `faer` at the tag the fork is based on, in the same binary as
+      the fork row. The baseline that says whether a fork change moved the number.
+family_groups:
+  gemm:
+  - gemm
+id: p247-tall-tiny
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+optional_profiles:
+- evo2-zen5-16c-smt-off
+required_profiles: []
+runs:
+- cpu_sets:
+    evo2-zen5-16c-smt-off:
+    - '0'
+  dtypes:
+  - f64
+  engines:
+  - colmat
+  order:
+  - f
+  populations:
+  - batch:
+    - 1
+    groups:
+    - gemm
+    n:
+    - 1025x2x2
+    - 683x3x2
+    - 513x4x2
+    - 683x2x3
+    - 456x3x3
+    - 342x4x3
+    - 513x2x4
+    - 342x3x4
+    - 257x4x4
+    regime: tall-tiny
+  threads:
+  - 1
+schema_version: 1
+stale_after: 20
+workloads:
+  description: Direct `linalg::matmul::matmul` (`Accum::Replace`, `alpha = 1.0`, `Par::Seq`)
+    calls into one `colmat-rs` revision and its upstream `faer` baseline, `f64`, column-major
+    (`f`) order, one thread (`width 1`), across Family A (`k=n=2`, `m = 256, 1024,
+    1025, 4096`) and Family B (`k=2, n=3`, `m = 256, 682, 683, 1024, 1025, 4096`)
+    spanning both sides of `m*n*k <= 16^3` (`4096`). Each shape is paired with a `next-probes/src/bin/probe_s1.rs`
+    counting run that records the observed `GemmPath` route.
+  known_blind_spots:
+  - Measures `colmat` and upstream `faer` inside `fbench` (`--vendor none`) on `f64`
+    column-major 1T (`Par::Seq`) only; `f32`/`c32`/`c64`, row-major, and multi-thread
+    shapes are outside this focused grid.
+  - '`next-probes/src/bin/probe_s1.rs` counts `GemmPath` routes via `trace-plans`
+    on `colmat-next-rs` (rev pinned in `next-probes/Cargo.toml`); it counts and does
+    not time. Timings come exclusively from `fbench` linked against `colmat-rs`.'
+  - 'Not part of the per-PR gate: a candidate pair is gated on `colmat-kernels` only
+    (docs/timing-policy.md).'
+  name: colmat f64 tall-thin GEMM nano_gemm gate grid (colmat-rs#438), with upstream
+    faer
+  source: The fork's own public API (`faer/src/linalg/matmul/mod.rs`, `linalg::matmul::matmul`)
+    on prepared buffers (`Accum::Replace`, `alpha = 1.0`, `Par::Seq`). Inputs are
+    seeded from the case, so `verify` and `run` measure the same matrices.
