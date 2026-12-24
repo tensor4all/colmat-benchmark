@@ -2,8 +2,8 @@
 # Dry-run and per-cell Slurm submitter for suite `gemm-nano-gate-438` on evo2.
 #
 # Usage:
-#   bash scripts/evo2/submit_gemm_nano_gate_438.sh --work-dir ~/work/p127.2-nano-gemm --dry-run
-#   bash scripts/evo2/submit_gemm_nano_gate_438.sh --work-dir ~/work/p127.2-nano-gemm --submit
+#   bash scripts/evo2/submit_gemm_nano_gate_438.sh --work-dir "$HOME/work/p127.2-nano-gemm" --dry-run
+#   bash scripts/evo2/submit_gemm_nano_gate_438.sh --work-dir "$HOME/work/p127.2-nano-gemm" --submit
 #
 # Enforces:
 #   - Work directory is outside any worker slot (`*/projects/workers/*`)

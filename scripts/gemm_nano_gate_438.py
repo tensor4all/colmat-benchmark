@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import dataclass
+from decimal import Decimal
 
 import yaml
 
@@ -95,6 +96,9 @@ TSV_COLUMNS = [
     "mhz_min",
     "mhz_median",
     "mhz_max",
+    "khz_min",
+    "khz_median",
+    "khz_max",
     "freq_source",
     "active_samples",
     "idle_samples",
@@ -126,6 +130,9 @@ SUMMARY_COLUMNS = [
     "mhz_min",
     "mhz_median",
     "mhz_max",
+    "khz_min",
+    "khz_median",
+    "khz_max",
     "governor",
     "boost",
     "nproc",
@@ -157,6 +164,16 @@ class CellSpec:
     @property
     def expected_gate(self) -> str:
         return "nano_gemm" if self.volume <= NANO_GEMM_THRESHOLD else "general"
+
+
+def mhz_to_khz_str(mhz_val) -> str:
+    """Convert a recorded MHz value to an exact kHz string without float drift."""
+    if mhz_val is None or str(mhz_val).strip() == "":
+        return ""
+    khz = Decimal(str(mhz_val).strip()) * Decimal(1000)
+    if khz == khz.to_integral_value():
+        return str(int(khz))
+    return format(khz.normalize(), "f")
 
 
 def parse_mxkxn(shape_str: str) -> tuple[int, int, int]:
@@ -806,6 +823,9 @@ def cmd_cell(args) -> int:
                     "mhz_min": meta.get("mhz_min"),
                     "mhz_median": meta.get("mhz_median"),
                     "mhz_max": meta.get("mhz_max"),
+                    "khz_min": mhz_to_khz_str(meta.get("mhz_min")),
+                    "khz_median": mhz_to_khz_str(meta.get("mhz_median")),
+                    "khz_max": mhz_to_khz_str(meta.get("mhz_max")),
                     "freq_source": meta.get("freq_source"),
                     "active_samples": meta.get("active_samples"),
                     "idle_samples": meta.get("idle_samples"),
@@ -905,6 +925,10 @@ def summarize_cells(cells_dir: pathlib.Path, harness: pathlib.Path) -> dict:
         f_best = min(faer_ns) if faer_ns else None
         ratio = (c_best / f_best) if (f_best and f_best > 0) else None
 
+        mhz_min_str = f"{min(mhz_mins):.3f}" if mhz_mins else ""
+        mhz_med_str = f"{statistics.median(mhz_meds):.3f}" if mhz_meds else ""
+        mhz_max_str = f"{max(mhz_maxs):.3f}" if mhz_maxs else ""
+
         summary_rows.append({
             "colmat_sha": r0["colmat_sha"],
             "family_group": cell.family_group,
@@ -925,9 +949,12 @@ def summarize_cells(cells_dir: pathlib.Path, harness: pathlib.Path) -> dict:
             "faer_best_ns_per_call": f"{f_best:.3f}" if f_best is not None else "",
             "faer_best_ns_per_row": f"{f_best / cell.m:.6f}" if f_best is not None else "",
             "colmat_over_faer": f"{ratio:.4f}" if ratio is not None else "",
-            "mhz_min": f"{min(mhz_mins):.3f}" if mhz_mins else "",
-            "mhz_median": f"{statistics.median(mhz_meds):.3f}" if mhz_meds else "",
-            "mhz_max": f"{max(mhz_maxs):.3f}" if mhz_maxs else "",
+            "mhz_min": mhz_min_str,
+            "mhz_median": mhz_med_str,
+            "mhz_max": mhz_max_str,
+            "khz_min": mhz_to_khz_str(mhz_min_str),
+            "khz_median": mhz_to_khz_str(mhz_med_str),
+            "khz_max": mhz_to_khz_str(mhz_max_str),
             "governor": r0["governor"],
             "boost": r0["boost"],
             "nproc": r0["nproc"],
@@ -962,16 +989,17 @@ def render_markdown(res: dict, prov: dict | None, campaign_path: str) -> str:
         "",
         "## Per-cell timings and observed routes",
         "",
-        "| colmat_sha | job_id | host | family | m | k | n | vol | expected_gate | probe_s1_route | colmat best ns/call | colmat best ns/row | colmat med ns/row | faer best ns/row | colmat/faer | MHz min/med/max | guard |",
-        "|---|---:|---|---|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---|---|",
+        "| colmat_sha | job_id | host | family | m | k | n | vol | expected_gate | probe_s1_route | colmat best ns/call | colmat best ns/row | colmat med ns/row | faer best ns/row | colmat/faer | MHz min/med/max | kHz min/med/max | guard |",
+        "|---|---:|---|---|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---|---|---|",
     ]
     for r in res["rows"]:
         mhz_str = f"{r['mhz_min']} / {r['mhz_median']} / {r['mhz_max']}"
+        khz_str = f"{r['khz_min']} / {r['khz_median']} / {r['khz_max']}"
         lines.append(
             f"| `{r['colmat_sha']}` | `{r['slurm_job_id']}` | `{r['host']}` | `{r['family_group']}` "
             f"| {r['m']} | {r['k']} | {r['n']} | {r['volume']} | `{r['expected_gate']}` | `{r['probe_s1_route']}` "
             f"| `{r['colmat_best_ns_per_call']}` | `{r['colmat_best_ns_per_row']}` | `{r['colmat_median_ns_per_row']}` "
-            f"| `{r['faer_best_ns_per_row']}` | `{r['colmat_over_faer']}` | `{mhz_str}` | `{r['guard_ok']}` |"
+            f"| `{r['faer_best_ns_per_row']}` | `{r['colmat_over_faer']}` | `{mhz_str}` | `{khz_str}` | `{r['guard_ok']}` |"
         )
     if res["missing_cells"]:
         lines.extend(["", f"Missing cells ({len(res['missing_cells'])}): " + ", ".join(f"`{c}`" for c in res["missing_cells"])])
@@ -1037,7 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sum.add_argument("--provenance", default=None)
     p_sum.add_argument("--out-tsv", default=None)
     p_sum.add_argument("--out-md", default=None)
-    p_sum.add_argument("--campaign-path", default="~/work/p127.2-nano-gemm")
+    p_sum.add_argument("--campaign-path", default="<home>/work/p127.2-nano-gemm")
 
     args = ap.parse_args(argv)
     if args.cmd == "plan":

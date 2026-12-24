@@ -1,9 +1,13 @@
 """Contract tests for suite `gemm-nano-gate-438` (colmat-rs#438)."""
 import csv
+from decimal import Decimal
+import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 
 import yaml
@@ -141,7 +145,7 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
             bad = subprocess.run(
                 [
                     "bash", str(ROOT / "scripts/evo2/submit_gemm_nano_gate_438.sh"),
-                    "--work-dir", "/home/shinaoka/projects/workers/evo-w1/out",
+                    "--work-dir", str(td_p / "projects/workers/evo-w1/out"),
                     "--dry-run",
                 ],
                 env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
@@ -193,6 +197,7 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
                 "probe_s1_routes_json": '{"nano_gemm":1}', "threads": "1",
                 "aa_repeat": "1", "prime_ms": "250", "reps": "25", "statistic": "best",
                 "mhz_min": "2975.0", "mhz_median": "2985.0", "mhz_max": "2995.0",
+                "khz_min": "2975000", "khz_median": "2985000", "khz_max": "2995000",
                 "freq_source": "scaling_cur_freq", "active_samples": "20", "idle_samples": "0",
                 "freq_verdict": "PASS", "status": "ok", "note": "",
             }
@@ -206,6 +211,82 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
             self.assertEqual(res["guard_fails"], [])
             self.assertEqual(res["rows"][0]["colmat_sha"], gemm_nano_gate_438.TARGET_COLMAT_SHA)
             self.assertEqual(res["rows"][0]["probe_s1_route"], "nano_gemm")
+            self.assertEqual(res["rows"][0]["khz_min"], "2975000")
+            self.assertEqual(res["rows"][0]["khz_median"], "2985000")
+            self.assertEqual(res["rows"][0]["khz_max"], "2995000")
+
+    def test_archive_has_no_private_paths_and_emits_exact_khz_columns(self):
+        archive = ROOT / "data/probes/p127.2-nano-gemm-438"
+        self.assertTrue(archive.is_dir())
+        private_re = re.compile("/" "home/|~" "/work/")
+        for path in sorted(archive.rglob("*")):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                private_re.search(text),
+                f"private path found in {path.relative_to(ROOT)}",
+            )
+            if path.suffix == ".json":
+                json.loads(text)
+
+        self.assertIsNone(
+            private_re.search(pathlib.Path(__file__).read_text(encoding="utf-8")),
+            "private path found in test_gemm_nano_gate_438_suite.py",
+        )
+
+        tsv_files = [archive / "summary.tsv", *sorted((archive / "cells").glob("*.tsv"))]
+        self.assertEqual(len(tsv_files), 11)
+        for tsv in tsv_files:
+            with tsv.open(newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f, delimiter="\t")
+                fields = reader.fieldnames or []
+                for col in ("mhz_min", "mhz_median", "mhz_max", "khz_min", "khz_median", "khz_max"):
+                    self.assertIn(col, fields, f"{tsv.name} missing {col}")
+                rows = list(reader)
+                self.assertGreater(len(rows), 0)
+                for row in rows:
+                    for stat in ("min", "median", "max"):
+                        expected_khz = Decimal(row[f"mhz_{stat}"]) * Decimal(1000)
+                        self.assertEqual(
+                            Decimal(row[f"khz_{stat}"]),
+                            expected_khz,
+                            f"{tsv.name}: khz_{stat} != mhz_{stat} * 1000",
+                        )
+
+    def test_index_links_probe_archive_while_keeping_missing_status(self):
+        index_text = (ROOT / "result/INDEX.md").read_text(encoding="utf-8")
+        expected_row = (
+            "| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | "
+            "missing (no published result; probe archive) | "
+            "[data/probes/p127.2-nano-gemm-438/README.md](../data/probes/p127.2-nano-gemm-438/README.md) |"
+        )
+        self.assertIn(expected_row, index_text)
+
+        # Verify scripts/gen_index.py's annotate_probe_archives produces the exact same row.
+        raw_row = "| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |\n"
+        injected = False
+        if "campaign_toolkit" not in sys.modules:
+            try:
+                import campaign_toolkit  # noqa: F401
+            except ImportError:
+                fake_pkg = types.ModuleType("campaign_toolkit")
+                fake_gi = types.ModuleType("campaign_toolkit.gen_index")
+                for attr in ("collect", "_row", "render", "render_history"):
+                    setattr(fake_gi, attr, lambda *a, **kw: None)
+                fake_pkg.gen_index = fake_gi
+                sys.modules["campaign_toolkit"] = fake_pkg
+                sys.modules["campaign_toolkit.gen_index"] = fake_gi
+                injected = True
+        try:
+            import gen_index  # noqa: E402
+            rendered = gen_index.annotate_probe_archives(raw_row, root=ROOT)
+            self.assertEqual(rendered, expected_row + "\n")
+        finally:
+            if injected:
+                sys.modules.pop("gen_index", None)
+                sys.modules.pop("campaign_toolkit.gen_index", None)
+                sys.modules.pop("campaign_toolkit", None)
 
 
 if __name__ == "__main__":
