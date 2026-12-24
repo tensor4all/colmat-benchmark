@@ -402,6 +402,19 @@ class SubmitTest(unittest.TestCase):
                 self.assertEqual(self.commands, [])
                 self.assertEqual(self.submitted, [])
 
+    def test_repeated_cell_is_refused_before_any_sbatch(self):
+        # `submit` already passes `--cell ql-polar`; argparse must not let a later one win.
+        for mode in (("--dry-run",), ()):
+            for repeat in (("--cell", "ql-polar"), ("--cell", "small"), ("--cell=large",),
+                           ("--cel", "ql-polar")):
+                with self.subTest(mode=mode, repeat=repeat):
+                    code = self.submit(*repeat, *mode)
+                    self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+                    self.assertIn("--cell must be given exactly once", self.stderr)
+                    self.assertEqual(self.commands, [])
+                    self.assertEqual(self.submitted, [])
+                    self.assertFalse(self.receipt.exists())
+
     def test_cell_outside_profile_allowed_cells_is_refused(self):
         profile = json.loads(PROFILE_PATH.read_text())
         profile["repo_root"] = str(ROOT)

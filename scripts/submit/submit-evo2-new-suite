@@ -508,6 +508,10 @@ def run(args, profile_path=None):
         core.fail(core.EXIT_USAGE, f"cannot read host profile {profile_path}: {exc}")
     repo_root = core.resolve_path(profile.get("repo_root", "."), profile_path.parent)
     target = profile["target_profile"]
+    if len(args.cell) != 1:
+        core.fail(core.EXIT_USAGE,
+                  f"--cell must be given exactly once (got {', '.join(map(repr, args.cell))})")
+    args.cell = args.cell[0]
     suite, smoke_filters = resolve_cell_suite(profile, args.cell)
     for name in (profile.get("sbatch") or {}).get("refuse_env") or []:
         if os.environ.get(name):
@@ -680,7 +684,8 @@ def run(args, profile_path=None):
 
 def main(argv=None, profile_path=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--cell", required=True)
+    parser.add_argument("--cell", action="append", required=True,
+                        help="one cell; repeating the option is refused")
     parser.add_argument("--vendor", action="append", required=True)
     parser.add_argument("--threads", action="append", default=None,
                         help="thread count(s) to submit (comma-separated, repeated, or 'all'; "
