@@ -4,6 +4,7 @@ Every Slurm command (`sbatch`, `sacct`) and the validator hook are local fakes i
 a temporary directory.  No Slurm daemon, allocation, network or real measurement
 record is touched.
 """
+import csv
 import json
 import os
 from pathlib import Path
@@ -938,18 +939,28 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("cannot read CSV run0-cells.csv", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
-        # 3. OSError and csv.Error (NUL byte) during CSV read also fall back to a usable record.
+        # 3. csv.Error (field exceeding csv.field_size_limit) and OSError during CSV read
+        #    are treated as candidate read failures and fall back to a usable record.
         fixture = Fixture(self, history_rows=0)
-        bad_nul = self._add_partial_record(fixture, "20260104-nul-csv", ["32", "128"], "ok")
-        bad_nul.with_name("run0-cells.csv").write_bytes(b"regime,family\n\x00bad\n")
-        bad_io = self._add_partial_record(fixture, "20260103-io-err", ["32", "128"], "ok")
-        bad_io_csv = bad_io.with_name("run0-cells.csv")
-        usable = self._add_partial_record(fixture, "20260102-usable", ["32"], "ok")
+        bad_csv = self._add_partial_record(fixture, "20260104-bad-csv", ["32", "128"], "ok")
+        bad_csv.with_name("run0-cells.csv").write_bytes(
+            b"regime,family\n" + b"a" * (csv.field_size_limit() + 1) + b"\n"
+        )
         profile = json.loads(fixture.profile.read_text())
         grid = preflight_core.suite_grid(
             fixture.repo, profile["grid"]["suites"]["colmat-kernels"], PROFILE_NAME, "mkl",
         )
         selected = [c for c in grid["candidates"] if c["regime"] == "linalg-small"]
+        with self.assertRaises(preflight_core.PreflightError) as raised:
+            preflight_core.estimate_from_records(
+                profile, fixture.repo, "colmat-kernels", "mkl", selected, grid["engines"],
+            )
+        self.assertEqual(preflight_core.EXIT_WALLTIME, raised.exception.code)
+        self.assertIn(f"{bad_csv}: cannot read CSV run0-cells.csv", raised.exception.message)
+
+        bad_io = self._add_partial_record(fixture, "20260103-io-err", ["32", "128"], "ok")
+        bad_io_csv = bad_io.with_name("run0-cells.csv")
+        usable = self._add_partial_record(fixture, "20260102-usable", ["32"], "ok")
         real_open = Path.open
 
         def failing_open(path_self, *args, **kwargs):
