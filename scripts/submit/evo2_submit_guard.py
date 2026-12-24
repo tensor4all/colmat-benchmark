@@ -362,17 +362,35 @@ def _match_delimited_rows_to_cell(
             "slurm_job_id" if "slurm_job_id" in fieldnames
             else ("job_id" if "job_id" in fieldnames else None)
         )
-        if job_col and expected_job_id and expected_job_id != "unknown":
-            found_jobs = {
-                (r.get(job_col) or "").strip()
-                for r in matching_rows
-                if (r.get(job_col) or "").strip()
-            }
-            if expected_job_id not in found_jobs:
-                raise GuardError(
-                    f"--after-row {path} records {job_col}={sorted(found_jobs)} for cell "
-                    f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
-                )
+        if expected_job_id and expected_job_id != "unknown":
+            m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
+            if job_col:
+                found_jobs = {
+                    (r.get(job_col) or "").strip()
+                    for r in matching_rows
+                    if (r.get(job_col) or "").strip()
+                }
+                if expected_job_id not in found_jobs:
+                    raise GuardError(
+                        f"--after-row {path} records {job_col}={sorted(found_jobs)} for cell "
+                        f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                    )
+                if m_job and m_job.group(1) != expected_job_id:
+                    raise GuardError(
+                        f"--after-row {path} is from job {m_job.group(1)!r}, "
+                        f"expected preceding job_id {expected_job_id!r}"
+                    )
+            else:
+                if not m_job:
+                    raise GuardError(
+                        f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
+                        f"(expected 'slurm_job_id'/'job_id' column or parent directory ending with '-j{expected_job_id}')"
+                    )
+                if m_job.group(1) != expected_job_id:
+                    raise GuardError(
+                        f"--after-row {path} is from job {m_job.group(1)!r}, "
+                        f"expected preceding job_id {expected_job_id!r}"
+                    )
         return
 
     parsed = _parse_structured_cell_id(expected_cell)
@@ -617,6 +635,7 @@ def _validate_jsonl(
             has_job_field = any(
                 "slurm_job_id" in obj or "job_id" in obj for obj in matching
             )
+            m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
             if has_job_field:
                 found_jobs = {
                     str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
@@ -627,6 +646,22 @@ def _validate_jsonl(
                     raise GuardError(
                         f"--after-row {path} records job_id(s) {sorted(found_jobs)} for cell "
                         f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                    )
+                if m_job and m_job.group(1) != expected_job_id:
+                    raise GuardError(
+                        f"--after-row {path} is from job {m_job.group(1)!r}, "
+                        f"expected preceding job_id {expected_job_id!r}"
+                    )
+            else:
+                if not m_job:
+                    raise GuardError(
+                        f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
+                        f"(expected 'slurm_job_id'/'job_id' field or parent directory ending with '-j{expected_job_id}')"
+                    )
+                if m_job.group(1) != expected_job_id:
+                    raise GuardError(
+                        f"--after-row {path} is from job {m_job.group(1)!r}, "
+                        f"expected preceding job_id {expected_job_id!r}"
                     )
 
 
@@ -676,8 +711,9 @@ def validate_row_file(
 def read_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> list[dict[str, str]] | None:
     """Read previously submitted cell jobs from a `jobs.tsv` ledger.
 
-    Returns `None` when the ledger file does not exist (missing history),
-    or a list of `{"cell_id": ..., "job_id": ...}` dicts when the file exists.
+    Returns `None` when the ledger file does not exist or records no cell entries
+    (missing/empty history), or a non-empty list of `{"cell_id": ..., "job_id": ...}`
+    dicts otherwise.
     """
     p = pathlib.Path(jobs_tsv)
     if not p.exists():
@@ -713,7 +749,7 @@ def read_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> list[dict[str, str]] |
         if not cell_id:
             raise GuardError(f"missing cell_id in jobs ledger {p} line {idx}: {raw!r}")
         entries.append({"cell_id": cell_id, "job_id": job_id})
-    return entries
+    return entries or None
 
 
 def count_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> int:
@@ -747,15 +783,14 @@ def check_single_cell_gate(
 
     if jobs_tsv is not None:
         prior_entries = read_prior_cell_jobs(jobs_tsv)
-        if prior_entries is None:
+        if not prior_entries:
             history_missing = True
             ledger_prior = 0
         else:
             ledger_prior = len(prior_entries)
-            if prior_entries:
-                if preceding_cell is None:
-                    preceding_cell = prior_entries[-1]["cell_id"]
-                preceding_job_id = prior_entries[-1].get("job_id") or None
+            if preceding_cell is None:
+                preceding_cell = prior_entries[-1]["cell_id"]
+            preceding_job_id = prior_entries[-1].get("job_id") or None
     else:
         ledger_prior = 0
         if prior_jobs == 0:
@@ -796,7 +831,12 @@ def check_single_cell_gate(
 
     if history_missing:
         if not init_campaign:
-            where = f"campaign ledger {jobs_tsv} does not exist" if jobs_tsv is not None else "no --jobs-tsv campaign ledger provided"
+            if jobs_tsv is None:
+                where = "no --jobs-tsv campaign ledger provided"
+            elif not pathlib.Path(jobs_tsv).exists():
+                where = f"campaign ledger {jobs_tsv} does not exist"
+            else:
+                where = f"campaign ledger {jobs_tsv} has no prior cell entries"
             raise GuardError(
                 f"refusing submission with missing campaign history ({where}); "
                 f"pass --init-campaign to start a new campaign (first cell only), "

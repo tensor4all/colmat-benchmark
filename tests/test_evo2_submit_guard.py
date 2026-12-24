@@ -330,6 +330,10 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             ("wrong_cell.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\tguard_ok\ndeadbeef\tcell-99\tok\t1.0\tTrue\n", "expected preceding cell 'cell-1'"),
             ("wrong_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t9999\tok\t1.0\n", "expected preceding job_id '3000'"),
             ("blank_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t\tok\t1.0\n", "expected preceding job_id '3000'"),
+            ("no_job_col.csv", "cell_id,status,time_ms\ncell-1,ok,1.0\n", "does not identify preceding job_id '3000'"),
+            ("no_job_col.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\ndeadbeef\tcell-1\tok\t1.0\n", "does not identify preceding job_id '3000'"),
+            ("no_job_field.jsonl", '{"cell_id": "cell-1", "status": "ok", "time_ms": 1.0}\n', "does not identify preceding job_id '3000'"),
+            ("wrong_job_field.jsonl", '{"cell_id": "cell-1", "slurm_job_id": "9999", "status": "ok"}\n', "expected preceding job_id '3000'"),
             ("truncated.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\ndeadbeef\tcell-1\n", "truncated"),
             ("extra_cols.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\n\t\t\t\tEXTRA\n", "extra malformed columns"),
             ("unrelated.csv", "regime,row,threads,total_ms,status\nqp3,colmat,1,0.42,ok\n", "no 'cell_id' column"),
@@ -422,6 +426,106 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertFalse(test_only_ledger.exists())
         self.assertEqual(len(self._sbatch_calls()), 3)
         self.assertIn("--test-only", self._sbatch_calls()[-1])
+
+    def test_preceding_job_attribution_required_for_csv_and_jsonl(self) -> None:
+        ledger = self.tmp / "attr_jobs.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tcell-1\t3000\n", encoding="utf-8")
+
+        def run_check(row_path: pathlib.Path):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(ledger),
+                "--after-row", str(row_path),
+            )
+
+        # (a) CSV row with right cell_id and no job-ID column (and no -j3000 dir) does NOT unlock.
+        unattr_csv = self.tmp / "stale_cell1.csv"
+        unattr_csv.write_text("cell_id,status,time_ms\ncell-1,ok,1.23\n", encoding="utf-8")
+        res_csv_no_job = run_check(unattr_csv)
+        self.assertNotEqual(res_csv_no_job.returncode, 0)
+        self.assertIn("does not identify preceding job_id '3000'", res_csv_no_job.stderr)
+
+        # (b) JSONL row with right cell_id and no job-ID field (and no -j3000 dir) does NOT unlock.
+        unattr_jsonl = self.tmp / "stale_cell1.jsonl"
+        unattr_jsonl.write_text('{"cell_id": "cell-1", "status": "ok", "time_ms": 1.23}\n', encoding="utf-8")
+        res_jsonl_no_job = run_check(unattr_jsonl)
+        self.assertNotEqual(res_jsonl_no_job.returncode, 0)
+        self.assertIn("does not identify preceding job_id '3000'", res_jsonl_no_job.stderr)
+
+        # (c) Matching job id in CSV or JSONL (slurm_job_id or job_id), or structured -j3000 dir, DOES unlock.
+        ok_csv_slurm = self.tmp / "ok_slurm.csv"
+        ok_csv_slurm.write_text("cell_id,slurm_job_id,status,time_ms\ncell-1,3000,ok,1.23\n", encoding="utf-8")
+        ok_csv_job = self.tmp / "ok_job.csv"
+        ok_csv_job.write_text("cell_id,job_id,status,time_ms\ncell-1,3000,ok,1.23\n", encoding="utf-8")
+        ok_jsonl_slurm = self.tmp / "ok_slurm.jsonl"
+        ok_jsonl_slurm.write_text('{"cell_id": "cell-1", "slurm_job_id": "3000", "status": "ok"}\n', encoding="utf-8")
+        ok_jsonl_job = self.tmp / "ok_job.jsonl"
+        ok_jsonl_job.write_text('{"cell_id": "cell-1", "job_id": 3000, "status": "ok"}\n', encoding="utf-8")
+        job_dir = self.tmp / "20261224T000000Z-j3000"
+        job_dir.mkdir()
+        ok_dir_csv = job_dir / "cell-1.csv"
+        ok_dir_csv.write_text("cell_id,status,time_ms\ncell-1,ok,1.23\n", encoding="utf-8")
+        ok_dir_jsonl = job_dir / "cell-1.jsonl"
+        ok_dir_jsonl.write_text('{"cell_id": "cell-1", "status": "ok"}\n', encoding="utf-8")
+        for ok_path in (ok_csv_slurm, ok_csv_job, ok_jsonl_slurm, ok_jsonl_job, ok_dir_csv, ok_dir_jsonl):
+            with self.subTest(attributed_row=ok_path.name):
+                res = run_check(ok_path)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Conflicting -j9999 parent directory is refused even when the row carries cell_id / job_id.
+        wrong_dir = self.tmp / "20261224T000000Z-j9999"
+        wrong_dir.mkdir()
+        conflict_csv = wrong_dir / "conflict.csv"
+        conflict_csv.write_text("cell_id,slurm_job_id,status,time_ms\ncell-1,3000,ok,1.23\n", encoding="utf-8")
+        conflict_jsonl = wrong_dir / "conflict.jsonl"
+        conflict_jsonl.write_text('{"cell_id": "cell-1", "slurm_job_id": "3000", "status": "ok"}\n', encoding="utf-8")
+        for bad_path in (conflict_csv, conflict_jsonl):
+            with self.subTest(conflicting_dir=bad_path.name):
+                res = run_check(bad_path)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("expected preceding job_id '3000'", res.stderr)
+
+    def test_header_only_ledger_treated_as_empty_history(self) -> None:
+        cases = (
+            ("header_only", "step\tcell_id\tjob_id\n"),
+            ("header_and_comments", "# campaign ledger\nstep\tcell_id\tjob_id\n\n"),
+            ("header_and_build_verify_only", "step\tcell_id\tjob_id\nbuild-verify\tbuild-verify\t2999\n"),
+        )
+        for label, content in cases:
+            with self.subTest(ledger_case=label):
+                ledger = self.tmp / f"{label}_jobs.tsv"
+                ledger.write_text(content, encoding="utf-8")
+                self.assertIsNone(guard.read_prior_cell_jobs(ledger))
+
+                before_calls = len(self._sbatch_calls())
+                refused = self._run_guard(
+                    "sbatch",
+                    "--jobs-tsv", str(ledger),
+                    "--cell-id", "cell-1",
+                    "--",
+                    "--parsable",
+                    str(self.sbatch_script),
+                )
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("missing campaign history", refused.stderr)
+                self.assertIn("--init-campaign", refused.stderr)
+                self.assertEqual(len(self._sbatch_calls()), before_calls)
+
+                # Explicit --init-campaign permits the first cell, same as a missing ledger.
+                allowed = self._run_guard(
+                    "sbatch",
+                    "--jobs-tsv", str(ledger),
+                    "--cell-id", "cell-1",
+                    "--init-campaign",
+                    "--",
+                    "--parsable",
+                    str(self.sbatch_script),
+                )
+                self.assertEqual(allowed.returncode, 0, allowed.stderr)
+                self.assertEqual(len(self._sbatch_calls()), before_calls + 1)
 
     def test_structured_cell_matching_for_csv_and_run_yaml(self) -> None:
         ledger = self.tmp / "suite_jobs.tsv"
@@ -797,15 +901,28 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 self.assertIn("refusing --init-campaign", reinit.stderr)
                 self.assertEqual(len(sbatch_calls()), calls_after_first)
 
-                # (i) Wrong-cell --after-row -> ZERO new sbatch calls.
-                wrong_row = _write_valid_tsv(case_dir / "cell-99.tsv", cell_id="cell-99")
+                # (i) Wrong-cell and unattributed --after-row -> ZERO new sbatch calls.
+                cell1_entries = guard.read_prior_cell_jobs(work_dir / "jobs.tsv")
+                self.assertIsNotNone(cell1_entries)
+                cell1_jid = cell1_entries[-1]["job_id"]
+                wrong_row = _write_valid_tsv(
+                    case_dir / "cell-99.tsv", cell_id="cell-99", slurm_job_id=cell1_jid
+                )
                 second_wrong = run_submit("--submit", "--after-row", str(wrong_row))
                 self.assertNotEqual(second_wrong.returncode, 0)
                 self.assertIn("expected preceding cell 'cell-1'", second_wrong.stderr)
                 self.assertEqual(len(sbatch_calls()), calls_after_first)
 
-                # (j) Valid --after-row matching cell-1 -> succeeds, reuses build-verify, submits cell-2.
-                good_row = _write_valid_tsv(case_dir / "cell-1-ok.tsv", cell_id="cell-1")
+                unattr_row = _write_valid_tsv(case_dir / "cell-1-no-job.tsv", cell_id="cell-1")
+                second_unattr = run_submit("--submit", "--after-row", str(unattr_row))
+                self.assertNotEqual(second_unattr.returncode, 0)
+                self.assertIn(f"does not identify preceding job_id {cell1_jid!r}", second_unattr.stderr)
+                self.assertEqual(len(sbatch_calls()), calls_after_first)
+
+                # (j) Valid --after-row matching cell-1 AND its job_id -> succeeds, reuses build-verify, submits cell-2.
+                good_row = _write_valid_tsv(
+                    case_dir / "cell-1-ok.tsv", cell_id="cell-1", slurm_job_id=cell1_jid
+                )
                 second_ok = run_submit("--submit", "--after-row", str(good_row))
                 self.assertEqual(second_ok.returncode, 0, second_ok.stdout + second_ok.stderr)
                 live_calls_2 = [c for c in sbatch_calls() if "--test-only" not in c]

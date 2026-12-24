@@ -4,6 +4,8 @@ from decimal import Decimal
 import json
 import pathlib
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -128,6 +130,19 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
             self.assertEqual(bad_py_proc.returncode, 8, bad_py_proc.stdout + bad_py_proc.stderr)
             self.assertFalse(log_file.exists())
 
+            no_scontrol_bin = td_p / "bin-no-scontrol"
+            no_scontrol_bin.mkdir()
+            for tool in ("awk", "bash", "cat", "dirname", "env", "mkdir", "rm", "sed", "sh", "tr"):
+                src = shutil.which(tool)
+                if src:
+                    (no_scontrol_bin / tool).symlink_to(src)
+            (no_scontrol_bin / "python3").write_text(
+                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            (no_scontrol_bin / "python3").chmod(0o755)
+            self.assertIsNone(shutil.which("scontrol", path=str(no_scontrol_bin)))
+
             # Default --dry-run without scontrol or --partition-time-limit must fail closed
             # with zero sbatch calls (including --test-only).
             no_limit = subprocess.run(
@@ -136,10 +151,11 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
                     "--work-dir", str(work),
                     "--dry-run",
                 ],
-                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
+                env={"PATH": str(no_scontrol_bin), "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
                 capture_output=True, text=True, check=False,
             )
             self.assertNotEqual(no_limit.returncode, 0)
+            self.assertIn("--partition-time-limit", no_limit.stderr)
             self.assertFalse(log_file.exists())
 
             proc = subprocess.run(
@@ -151,7 +167,7 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
                     "--allow-batch",
                     "--dry-run",
                 ],
-                env={"PATH": "/usr/bin:/bin", "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
+                env={"PATH": str(no_scontrol_bin), "SBATCH_BIN": str(fake_sbatch), "NANO438_SKIP_TOOLKIT_CHECK": "1"},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

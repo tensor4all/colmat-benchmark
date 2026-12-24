@@ -8,6 +8,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1658,7 +1659,15 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         profile = json.loads(fixture.profile.read_text())
         profile["slurm"].pop("scontrol_command", None)
         fixture.profile.write_text(json.dumps(profile))
-        fixture.env["PATH"] = f"{fixture.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+        no_scontrol_bin = fixture.root / "bin-no-scontrol"
+        no_scontrol_bin.mkdir()
+        for tool in ("bash", "env", "git", "sh"):
+            src = shutil.which(tool)
+            if src:
+                (no_scontrol_bin / tool).symlink_to(src)
+        fixture.env["PATH"] = f"{fixture.bin}{os.pathsep}{no_scontrol_bin}"
+        fixture.env.pop("SCONTROL_BIN", None)
+        self.assertIsNone(shutil.which("scontrol", path=fixture.env["PATH"]))
         done = fixture.submit_after_dry_run("--suite", "colmat-kernels", "--vendor", "mkl")
         self.assertEqual(preflight_core.EXIT_WALLTIME, done.returncode, done.stderr)
         self.assertIn("--partition-time-limit", done.stderr)
