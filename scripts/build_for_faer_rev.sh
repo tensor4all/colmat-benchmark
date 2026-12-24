@@ -78,7 +78,13 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --checkout) FORK_DIR="${2:?--checkout needs a path}"; shift 2 ;;
         --upstream) UPSTREAM_DIR="${2:?--upstream needs a path}"; shift 2 ;;
-        --vendor) VENDOR="${2:?--vendor needs a name}"; shift 2 ;;
+        # campaign_toolkit/record_run.py:495-497 (at pin ec01be2a) expands `{vendor}` in
+        # benchmarks/campaign.yaml:32 to "" when a suite declares no vendor arm; map empty to none.
+        --vendor)
+            if [[ $# -lt 2 ]]; then echo "ERROR: --vendor needs a name" >&2; exit 2; fi
+            VENDOR="${2:-none}"
+            shift 2
+            ;;
         --out) OUT_FILE="${2:?--out needs a file}"; shift 2 ;;
         --bin) BINS+=("${2:?--bin needs a name}"); shift 2 ;;
         --profile) PROFILE="${2:?--profile needs a name}"; shift 2 ;;
