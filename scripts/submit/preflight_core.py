@@ -416,24 +416,28 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                             f"{target_profile}/{suite}/{vendor}")
     ranked = [(path, manifest, expected_units - record_grid_units(manifest))
               for path, manifest in candidates]
-    complete = [record for record in ranked if not record[2]]
-    # matching_runs is newest-first, so min keeps the newest on coverage ties.
-    last_reason = "no record covers the production grid"
-    for run_yaml, manifest, missing_spec in complete or [min(ranked, key=lambda r: len(r[2]))]:
+    # matching_runs is newest-first and sorted() is stable, so complete records
+    # (0 missing units) come first newest-first, followed by partial records by
+    # fewest missing units first, newest-first on ties.
+    ordered = sorted(ranked, key=lambda r: len(r[2]))
+    best_reason = ""
+    for run_yaml, manifest, missing_spec in ordered:
         spec = manifest.get("run_spec") or {}
         measured_units = expected_units - missing_spec
         if expected_engines:
             missing_engines = set(expected_engines) - set(spec.get("engines") or [])
             if missing_engines:
-                last_reason = (f"{run_yaml} does not cover the production engine(s) "
-                               f"{sorted(missing_engines)}")
+                best_reason = best_reason or (
+                    f"{run_yaml} does not cover the production engine(s) "
+                    f"{sorted(missing_engines)}"
+                )
                 continue
         result_files = [str(n) for n in (manifest.get("result_files") or [])]
         run_files = [n for n in result_files if re.match(r"^run\d+-.*\.csv$", n)]
         run0_files = [n for n in run_files if n.startswith("run0-")]
         selected = run0_files or run_files
         if not selected:
-            last_reason = f"{run_yaml} names no run CSV result files"
+            best_reason = best_reason or f"{run_yaml} names no run CSV result files"
             continue
         policy = manifest.get("timing_policy") or {}
         production_timing = (profile.get("walltime") or {}).get("production_timing") or {}
@@ -487,19 +491,23 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                 if error:
                     break
         if error:
-            last_reason = error
+            best_reason = best_reason or error
             continue
         if expected_engines:
             missing_cells = {(unit, engine) for unit in measured_units
                              for engine in expected_engines} - seen_cells
             if missing_cells:
-                last_reason = (f"{run_yaml} has no CSV row for {len(missing_cells)} "
-                               f"grid-unit/engine cell(s), e.g. {sorted(missing_cells)[0]}")
+                best_reason = best_reason or (
+                    f"{run_yaml} has no CSV row for {len(missing_cells)} "
+                    f"grid-unit/engine cell(s), e.g. {sorted(missing_cells)[0]}"
+                )
                 continue
         missing_units = measured_units - seen_units
         if missing_units:
-            last_reason = (f"{run_yaml} has no CSV row for {len(missing_units)} "
-                           f"grid unit(s), e.g. {sorted(missing_units)[0]}")
+            best_reason = best_reason or (
+                f"{run_yaml} has no CSV row for {len(missing_units)} "
+                f"grid unit(s), e.g. {sorted(missing_units)[0]}"
+            )
             continue
         if missing_spec:
             donors = {}
@@ -517,10 +525,12 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                 affected = f"{count} affected unit(s)"
                 if count < len(expected_units):
                     affected += f" ({count} of {len(expected_units)} selected units)"
-                fail(EXIT_WALLTIME, f"cannot bootstrap walltime for suite={suite} "
-                                    f"vendor={vendor} from {run_yaml}: no measured donor "
-                                    f"for {min(missing_donors)} ({affected}; no timed unit with "
-                                    f"the same regime, family and dtype; skipped rows carry no time)")
+                best_reason = best_reason or (
+                    f"{run_yaml} has no measured donor for {min(missing_donors)} "
+                    f"({affected}; no timed unit with the same regime, family and dtype; "
+                    f"skipped rows carry no time)"
+                )
+                continue
             for unit in sorted(missing_spec):
                 regime, family, shape, dtype, order, threads = unit
                 pool = donors[(regime, family, dtype)]
@@ -539,7 +549,7 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
                 seq += 1
         cells = [cell for unit, cell in units.items() if unit in expected_units]
         if not cells or sum(c["seconds"] for c in cells) <= 0:
-            last_reason = f"{run_yaml} has no positive timed rows for the grid"
+            best_reason = best_reason or f"{run_yaml} has no positive timed rows for the grid"
             continue
         order: dict[str, int] = {}
         for candidate in grid_candidates:
@@ -551,8 +561,10 @@ def estimate_from_records(profile: dict, repo_root: pathlib.Path, suite: str, ve
         if missing_spec:
             evidence.append("bootstrap:" + json.dumps(sorted(missing_spec)))
         return cells, evidence
+    reason = best_reason or "no record covers the production grid"
     fail(EXIT_WALLTIME, f"cannot estimate walltime for suite={suite} vendor={vendor}: "
-                        f"no usable record covers the production grid; newest: {last_reason}")
+                        f"no usable record covers the production grid; "
+                        f"best candidate: {reason}")
 
 
 def required_walltime_sec(profile: dict, raw_cell_seconds: float) -> int:

@@ -724,6 +724,65 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(64 * preflight_core.scaling_work("1024"),
                          preflight_core.scaling_work("4096"))
 
+    def test_bootstrap_estimator_ratios_for_cubic_and_rectangular_doubling(self):
+        """Assert estimate_from_records scales linalg-big, linalg-boundary, 2D and GEMM accurately."""
+        cases = (
+            ("linalg-big", "lu", "2048", "4096", (4096 / 2048) ** 3),
+            ("linalg-boundary", "lu", "255", "513", (513 / 255) ** 3),
+            ("linalg-rect", "qr", "256x128", "512x256", (512 * 256 * 256) / (256 * 128 * 128)),
+            ("linalg-rect", "qr", "256x128", "256x256", (256 * 256 * 256) / (256 * 128 * 128)),
+            ("gemm-huge", "gemm", "1024x1024x1024", "2048x2048x2048", 8.0),
+        )
+        for regime, family, donor_shape, target_shape, expected_ratio in cases:
+            with self.subTest(regime=regime, donor=donor_shape, target=target_shape):
+                with tempfile.TemporaryDirectory(prefix="evo2-ratio-test-") as tmp:
+                    root = Path(tmp)
+                    run_dir = root / "history" / PROFILE_NAME / "colmat-kernels-large" / "donor"
+                    run_dir.mkdir(parents=True)
+                    engines = ["colmat", "faer", "lapack-mkl"]
+                    (run_dir / "run.yaml").write_text(json.dumps({
+                        "target_profile": PROFILE_NAME,
+                        "suite_id": "colmat-kernels-large",
+                        "vendor": {"name": "mkl"},
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "threads": {"counts": [4]},
+                        "run_spec": {
+                            "aa": 3, "dtypes": ["f64"], "order": ["c"],
+                            "engines": engines,
+                            "populations": [{"regime": regime, "families": [family],
+                                             "n": [donor_shape], "batch": [1]}],
+                        },
+                        "result_files": ["run0-cells.csv"],
+                    }))
+                    parts = donor_shape.split("x")
+                    if len(parts) == 1:
+                        m, n, k = parts[0], parts[0], ""
+                    elif len(parts) == 2:
+                        m, n, k = parts[0], parts[1], ""
+                    else:
+                        m, k, n = parts[0], parts[1], parts[2]
+                    rows = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
+                    rows += [f"{regime},{family},f64,c,{m},{n},{k},{engine},4,100.0,ok"
+                             for engine in engines]
+                    (run_dir / "run0-cells.csv").write_text("\n".join(rows) + "\n")
+                    profile = {
+                        "target_profile": PROFILE_NAME,
+                        "record_dir": {"history": "history"},
+                        "walltime": {"production_timing": {"aa": 3, "reps": 5, "prime_ms": 250}},
+                    }
+                    grid = [
+                        {"regime": regime, "family": family, "shape": s,
+                         "dtype": "f64", "order": "c", "threads": "4"}
+                        for s in (donor_shape, target_shape)
+                    ]
+                    cells, _ = preflight_core.estimate_from_records(
+                        profile, root, "colmat-kernels-large", "mkl", grid, engines)
+                    by_shape = {c["shape"]: c for c in cells}
+                    self.assertFalse(by_shape[donor_shape].get("imputed"))
+                    self.assertTrue(by_shape[target_shape].get("imputed"))
+                    ratio = by_shape[target_shape]["seconds"] / by_shape[donor_shape]["seconds"]
+                    self.assertAlmostEqual(expected_ratio, ratio, places=9)
+
     def test_bootstrap_scales_a_square_linalg_donor_by_the_cube(self):
         fixture = Fixture(self, total_ms=1000.0,
                           walltime={"fixed_overhead_sec": 0, "round_up_sec": 1,
@@ -746,37 +805,104 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             [line.rsplit("=", 1)[1] for line in done.stdout.splitlines()
              if line.startswith("dry_run suite=")])
 
-    def _add_partial_record(self, fixture, name, shapes, status):
+    def _add_partial_record(self, fixture, name, shapes, status, *, pops=None):
         run_dir = fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" / name
         run_dir.mkdir(parents=True)
+        populations = pops or [("linalg-small", "lu", shapes)]
         (run_dir / "run.yaml").write_text(json.dumps({
             "target_profile": PROFILE_NAME, "suite_id": "colmat-kernels",
             "vendor": {"name": "mkl"}, "timestamp": name,
             "threads": {"counts": [1, 4]},
             "run_spec": {"aa": 3, "dtypes": ["f64", "c64"], "order": ["c", "f"],
                          "engines": ["colmat", "faer", "lapack-mkl"],
-                         "populations": [{"regime": "linalg-small", "families": ["lu"],
-                                          "n": shapes, "batch": [1]}]},
+                         "populations": [
+                             {"regime": regime, "families": [family], "n": ns, "batch": [1]}
+                             for regime, family, ns in populations
+                         ]},
             "result_files": ["run0-cells.csv"],
         }))
         rows = ["regime,family,dtype,order,m,n,k,row,threads,total_ms,status"]
-        rows += [f"linalg-small,lu,{dtype},{order},{n},{n},,{engine},{threads},1.0,{status}"
-                 for n in shapes for dtype in ("f64", "c64") for order in ("c", "f")
-                 for threads in (1, 4) for engine in ("colmat", "faer", "lapack-mkl")]
+        for regime, family, ns in populations:
+            for shape in ns:
+                parts = shape.split("x")
+                if len(parts) == 3:
+                    m, k, n = parts
+                else:
+                    m, n, k = shape, shape, ""
+                rows += [
+                    f"{regime},{family},{dtype},{order},{m},{n},{k},{engine},{threads},1.0,{status}"
+                    for dtype in ("f64", "c64") for order in ("c", "f")
+                    for threads in (1, 4) for engine in ("colmat", "faer", "lapack-mkl")
+                ]
         (run_dir / "run0-cells.csv").write_text("\n".join(rows) + "\n")
+        return run_dir / "run.yaml"
 
-    def test_only_one_partial_record_is_tried(self):
+    def test_partial_records_walk_past_unusable_and_missing_donor_candidates(self):
+        # 1. A failed wider record is skipped in favour of the next usable partial record.
         fixture = Fixture(self, history_rows=0)
         fixture.create_checkouts(("small", "mkl"))
-        # The wider record has failed rows; a usable narrower one must not be tried after it.
-        self._add_partial_record(fixture, "20260102-narrow", ["32"], "ok")
+        usable = self._add_partial_record(fixture, "20260102-narrow", ["32"], "ok")
         self._add_partial_record(fixture, "20260101-wide", ["32", "128"], "failed")
         done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
                               "--regimes", "linalg-small", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={usable}",
+                      done.stdout)
+
+        # 2. On a coverage tie (16 missing each), the newer partial lacking a gemm-small donor
+        #    is skipped in favour of the older partial that covers both regimes.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        self._add_partial_record(
+            fixture, "20260103-linalg-only", [], "ok",
+            pops=[("linalg-small", "lu", ["32", "128"])],
+        )
+        both = self._add_partial_record(
+            fixture, "20260102-both-regimes", [], "ok",
+            pops=[("linalg-small", "lu", ["32"]), ("gemm-small", "gemm", ["32x32x32"])],
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={both} "
+                      "imputed=16 of 32", done.stdout)
+
+        # 3. Also walk past a strictly wider partial record that lacks a donor (more covered units,
+        #    fewer missing units) to a narrower partial that has donors for every missing unit.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        # Add a third linalg shape so linalg-only covers 24/40 (16 missing) while both-regimes
+        # covers 16/40 (24 missing).
+        suite = fixture.repo / "benchmarks" / "suites" / "colmat-kernels.yaml"
+        suite.write_text(suite.read_text().replace('n: ["128", "32"]', 'n: ["256", "128", "32"]'))
+        self._add_partial_record(
+            fixture, "20260101-wider-no-gemm", [], "ok",
+            pops=[("linalg-small", "lu", ["32", "128", "256"])],
+        )
+        narrower_both = self._add_partial_record(
+            fixture, "20260102-narrower-both", [], "ok",
+            pops=[("linalg-small", "lu", ["32"]), ("gemm-small", "gemm", ["32x32x32"])],
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"bootstrap_estimate suite=colmat-kernels vendor=mkl source={narrower_both} "
+                      "imputed=24 of 40", done.stdout)
+
+        # 4. Fails with EXIT_WALLTIME only when NO partial record can serve as a donor.
+        fixture = Fixture(self, history_rows=0)
+        fixture.create_checkouts(("small", "mkl"))
+        first = self._add_partial_record(
+            fixture, "20260103-linalg-a", [], "ok",
+            pops=[("linalg-small", "lu", ["32", "128"])],
+        )
+        self._add_partial_record(
+            fixture, "20260102-linalg-b", [], "ok",
+            pops=[("linalg-small", "lu", ["32"])],
+        )
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
         self.assertEqual(4, done.returncode, done.stderr)
-        self.assertIn("20260101-wide", done.stderr)
-        self.assertIn("status 'failed'", done.stderr)
-        self.assertNotIn("20260102-narrow", done.stdout + done.stderr)
+        self.assertIn(str(first), done.stderr)
+        self.assertIn("no measured donor for ('gemm-small', 'gemm', '32x32x32'", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
 
     def test_newer_partial_record_falls_back_to_complete_record(self):
         fixture = Fixture(self)
