@@ -34,6 +34,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from evo2_placement import resolve_placement  # noqa: E402
 from p100 import measure as p100_measure  # noqa: E402
 
 SUITE_ID = "gemm-nano-gate-438"
@@ -363,6 +364,7 @@ def run_guarded_20ms(
     log: pathlib.Path,
     *,
     harness: pathlib.Path,
+    profile: str = DEFAULT_PROFILE,
     env_extra: dict[str, str] | None = None,
     pinned_csv: pathlib.Path | None = None,
     retries: int = FROZEN_PINNED_RETRIES,
@@ -373,11 +375,11 @@ def run_guarded_20ms(
     if set(cpus_l) & set(obs_l):
         raise SystemExit(f"ERROR: observer CPUs {observer_spec!r} overlap measured CPUs {cpus!r}")
 
-    p100_measure.set_affinity(obs_l)
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
-    env["PINNED_PLACEMENT"] = "declared"
+    env["PINNED_PLACEMENT"] = resolve_placement(harness, profile, env)
+    p100_measure.set_affinity(obs_l)
     env["PINNED_RETRIES"] = str(retries)
     env.setdefault("PINNED_WAIT", "30")
     env.setdefault("PINNED_EVIDENCE_DIR", str(log.parent / "failed-evidence"))
@@ -417,6 +419,7 @@ def run_guarded_20ms(
         "observer": observer_spec,
         "cmd": " ".join(shlex.quote(x) for x in cmd),
         "rc": proc.returncode,
+        **p100_measure.placement_fields(env["PINNED_PLACEMENT"], cpus_l, proc.returncode),
     })
     log.write_text(
         "=== cmd ===\n" + meta["cmd"] +
@@ -622,7 +625,7 @@ def cmd_build_verify(args) -> int:
     ]
     rc, meta = run_guarded_20ms(
         vcmd, profile_cpus[1], profile_obs[1], verify_dir / "fbench-verify-1t.log",
-        harness=harness, env_extra={"FBENCH_ORDER": "f", "FBENCH_PROFILE": args.profile},
+        harness=harness, profile=args.profile, env_extra={"FBENCH_ORDER": "f", "FBENCH_PROFILE": args.profile},
     )
     print(f"fbench verify 1T: rc={rc} mhz_min={meta.get('mhz_min')}", flush=True)
     if rc != 0:
@@ -738,6 +741,7 @@ def cmd_cell(args) -> int:
         rc, meta = run_guarded_20ms(
             fcmd, cpus_measured, cpus_observer, raw_dir / f"fbench-aa{aa}.log",
             harness=harness,
+            profile=args.profile,
             env_extra={"FBENCH_ORDER": cell.order, "FBENCH_PROFILE": args.profile},
             pinned_csv=csv_path,
             retries=FROZEN_PINNED_RETRIES,
