@@ -327,14 +327,13 @@ def _validate_delimited_rows(
                     f"in {timing_cols}"
                 )
 
-    if not ok_rows:
-        raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
-
+    # Attribute ALL rows (including status=skipped) before filtering skipped rows out.
     if expected_cell is not None:
         _match_delimited_rows_to_cell(
             path,
             fieldnames,
-            ok_rows,
+            rows,
+            ok_rows=ok_rows,
             expected_cell=expected_cell,
             expected_job_id=expected_job_id,
             job_attributed_externally=job_attributed_externally,
@@ -343,11 +342,14 @@ def _validate_delimited_rows(
         _validate_delimited_job_attribution(
             path,
             fieldnames,
-            ok_rows,
+            rows,
             expected_cell="<manifest>",
             expected_job_id=expected_job_id,
             job_attributed_externally=job_attributed_externally,
         )
+
+    if not ok_rows:
+        raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
 
 
 def _extract_mapping_job_ids(mapping: dict[str, Any]) -> tuple[bool, set[str]]:
@@ -425,18 +427,19 @@ def _validate_delimited_job_attribution(
             )
         return
 
-    if not m_job and not job_attributed_externally:
+    if not job_attributed_externally:
         raise GuardError(
             f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
-            f"(expected 'slurm_job_id'/'job_id' column or parent directory ending with '-j{expected_job_id}')"
+            f"(every matching row must provide a 'slurm_job_id' or 'job_id' column value)"
         )
 
 
 def _match_delimited_rows_to_cell(
     path: pathlib.Path,
     fieldnames: list[str],
-    ok_rows: list[dict[str, Any]],
+    all_rows: list[dict[str, Any]],
     *,
+    ok_rows: list[dict[str, Any]],
     expected_cell: str,
     expected_job_id: str | None = None,
     job_attributed_externally: bool = False,
@@ -444,7 +447,7 @@ def _match_delimited_rows_to_cell(
     if "cell_id" in fieldnames:
         found_cells = {
             (r.get("cell_id") or "").strip()
-            for r in ok_rows
+            for r in all_rows
             if (r.get("cell_id") or "").strip()
         }
         if expected_cell not in found_cells:
@@ -453,7 +456,7 @@ def _match_delimited_rows_to_cell(
                 f"expected preceding cell {expected_cell!r}"
             )
         matching_rows = [
-            r for r in ok_rows if (r.get("cell_id") or "").strip() == expected_cell
+            r for r in all_rows if (r.get("cell_id") or "").strip() == expected_cell
         ]
         _validate_delimited_job_attribution(
             path,
@@ -463,6 +466,18 @@ def _match_delimited_rows_to_cell(
             expected_job_id=expected_job_id,
             job_attributed_externally=job_attributed_externally,
         )
+        if not ok_rows:
+            raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
+        found_ok_cells = {
+            (r.get("cell_id") or "").strip()
+            for r in ok_rows
+            if (r.get("cell_id") or "").strip()
+        }
+        if expected_cell not in found_ok_cells:
+            raise GuardError(
+                f"--after-row {path} contains no 'ok' measurement rows for preceding cell "
+                f"{expected_cell!r}"
+            )
         return
 
     parsed = _parse_structured_cell_id(expected_cell)
@@ -479,7 +494,7 @@ def _match_delimited_rows_to_cell(
         )
     found_threads = {
         (r.get("threads") or "").strip()
-        for r in ok_rows
+        for r in all_rows
         if (r.get("threads") or "").strip()
     }
     if threads_str not in found_threads:
@@ -488,7 +503,11 @@ def _match_delimited_rows_to_cell(
             f"expected {threads_str!r} for preceding cell {expected_cell!r}"
         )
     resolved_str = str(path.resolve())
-    regimes = {(r.get("regime") or "").strip() for r in ok_rows if (r.get("regime") or "").strip()}
+    regimes = {
+        (r.get("regime") or "").strip()
+        for r in all_rows
+        if (r.get("regime") or "").strip()
+    }
     cell_matches = (
         any(cell_name in reg for reg in regimes)
         or f"{cell_name}-{vendor_name}" in resolved_str
@@ -501,7 +520,7 @@ def _match_delimited_rows_to_cell(
         )
     row_engines = {
         (r.get("row") or "").strip().lower()
-        for r in ok_rows
+        for r in all_rows
         if (r.get("row") or "").strip()
     }
     lapack_engines = {e for e in row_engines if e.startswith("lapack-")}
@@ -518,7 +537,7 @@ def _match_delimited_rows_to_cell(
             f"(preceding cell {expected_cell!r})"
         )
     matching_rows = [
-        r for r in ok_rows
+        r for r in all_rows
         if (r.get("threads") or "").strip() == threads_str
     ]
     if "regime" in fieldnames:
@@ -534,9 +553,21 @@ def _match_delimited_rows_to_cell(
         matching_rows,
         expected_cell=expected_cell,
         expected_job_id=expected_job_id,
-        all_rows=ok_rows,
+        all_rows=all_rows,
         job_attributed_externally=job_attributed_externally,
     )
+    if not ok_rows:
+        raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
+    found_ok_threads = {
+        (r.get("threads") or "").strip()
+        for r in ok_rows
+        if (r.get("threads") or "").strip()
+    }
+    if threads_str not in found_ok_threads:
+        raise GuardError(
+            f"--after-row {path} contains no 'ok' measurement rows for threads "
+            f"{threads_str!r} (preceding cell {expected_cell!r})"
+        )
 
 
 def _validate_run_yaml(
@@ -663,7 +694,7 @@ def _validate_run_yaml(
                 f"--after-row {path} (suite_id={suite_id!r}) does not match cell "
                 f"{cell_name!r} (preceding cell {expected_cell!r})"
             )
-        csv_external_job_attr = bool(declared_job and not m_job)
+        csv_external_job_attr = bool(declared_job or m_job)
         matched_csv = False
         last_err: GuardError | None = None
         for name in result_files:
@@ -754,18 +785,16 @@ def _validate_jsonl(
                     f"--after-row {path} records conflicting job_id(s) {sorted(conflicting_jobs)} "
                     f"for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
                 )
-            if has_any_job_field:
-                if missing_count:
-                    raise GuardError(
-                        f"--after-row {path} has {missing_count} matching record(s) missing "
-                        f"job_id for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
-                    )
-            else:
-                if not m_job:
-                    raise GuardError(
-                        f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
-                        f"(expected 'slurm_job_id'/'job_id' field or parent directory ending with '-j{expected_job_id}')"
-                    )
+            if not has_any_job_field:
+                raise GuardError(
+                    f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
+                    f"(every matching record must provide a 'slurm_job_id' or 'job_id' field)"
+                )
+            if missing_count:
+                raise GuardError(
+                    f"--after-row {path} has {missing_count} matching record(s) missing "
+                    f"job_id for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                )
 
 
 def validate_row_file(
@@ -1177,10 +1206,44 @@ def _cmd_sbatch(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="evo2_submit_guard.py",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Preflight guard for evo2 Slurm submissions (partition TimeLimit + one-cell-first). "
             "Ledgers with no cell entries (missing, empty, header-only, comment-only, or "
             "build-verify-only) are treated as uninitialized history and require --init-campaign."
+        ),
+        epilog=(
+            "Verification commands:\n"
+            "  1. 6-suite pinned-toolkit run (Linux):\n"
+            "     python3 -m venv /tmp/colmat-bench-venv\n"
+            "     /tmp/colmat-bench-venv/bin/python -m pip install -r requirements.txt\n"
+            "     /tmp/colmat-bench-venv/bin/python -m unittest \\\n"
+            "       tests.test_evo2_submit_guard \\\n"
+            "       tests.test_gemm_nano_gate_438_suite \\\n"
+            "       tests.test_qr_rebaseline_82 \\\n"
+            "       tests.test_submit_evo2_new_suite \\\n"
+            "       tests.test_submit_evo2_preflight \\\n"
+            "       tests.test_svd_thin_271_suite\n"
+            "\n"
+            "  2. 4-suite system-Python run (no pinned campaign-toolkit required; Linux):\n"
+            "     python3 -m unittest \\\n"
+            "       tests.test_evo2_submit_guard \\\n"
+            "       tests.test_gemm_nano_gate_438_suite \\\n"
+            "       tests.test_qr_rebaseline_82 \\\n"
+            "       tests.test_svd_thin_271_suite\n"
+            "\n"
+            "Platform note (Linux-only vs. macOS):\n"
+            "  - tests.test_gemm_nano_gate_438_suite, tests.test_qr_rebaseline_82, and\n"
+            "    tests.test_svd_thin_271_suite are Linux-only because they import\n"
+            "    scripts/p100/measure.py, which calls os.sched_getaffinity(0) at module\n"
+            "    import time (AttributeError on macOS where os.sched_getaffinity does not\n"
+            "    exist).\n"
+            "  - tests.test_submit_evo2_new_suite and tests.test_submit_evo2_preflight also\n"
+            "    depend on GNU `realpath -m` (via scripts/evo2/common.sh) and fail on stock\n"
+            "    macOS BSD realpath with `realpath: illegal option -- m` unless GNU\n"
+            "    coreutils realpath is on PATH.\n"
+            "  - Full 6-suite verification requires Linux (or GitHub Actions CI on\n"
+            "    ubuntu-latest)."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)

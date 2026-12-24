@@ -455,7 +455,8 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertNotEqual(res_jsonl_no_job.returncode, 0)
         self.assertIn("does not identify preceding job_id '3000'", res_jsonl_no_job.stderr)
 
-        # (c) Matching job id in CSV or JSONL (slurm_job_id or job_id), or structured -j3000 dir, DOES unlock.
+        # (c) Matching row-level job id in CSV or JSONL (slurm_job_id or job_id) DOES unlock,
+        # while a matching -j3000 parent directory alone without row-level job_id is REFUSED.
         ok_csv_slurm = self.tmp / "ok_slurm.csv"
         ok_csv_slurm.write_text("cell_id,slurm_job_id,status,time_ms\ncell-1,3000,ok,1.23\n", encoding="utf-8")
         ok_csv_job = self.tmp / "ok_job.csv"
@@ -466,14 +467,24 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         ok_jsonl_job.write_text('{"cell_id": "cell-1", "job_id": 3000, "status": "ok"}\n', encoding="utf-8")
         job_dir = self.tmp / "20261224T000000Z-j3000"
         job_dir.mkdir()
-        ok_dir_csv = job_dir / "cell-1.csv"
-        ok_dir_csv.write_text("cell_id,status,time_ms\ncell-1,ok,1.23\n", encoding="utf-8")
-        ok_dir_jsonl = job_dir / "cell-1.jsonl"
-        ok_dir_jsonl.write_text('{"cell_id": "cell-1", "status": "ok"}\n', encoding="utf-8")
+        ok_dir_csv = job_dir / "cell-1-with-job.csv"
+        ok_dir_csv.write_text("cell_id,job_id,status,time_ms\ncell-1,3000,ok,1.23\n", encoding="utf-8")
+        ok_dir_jsonl = job_dir / "cell-1-with-job.jsonl"
+        ok_dir_jsonl.write_text('{"cell_id": "cell-1", "job_id": "3000", "status": "ok"}\n', encoding="utf-8")
         for ok_path in (ok_csv_slurm, ok_csv_job, ok_jsonl_slurm, ok_jsonl_job, ok_dir_csv, ok_dir_jsonl):
             with self.subTest(attributed_row=ok_path.name):
                 res = run_check(ok_path)
                 self.assertEqual(res.returncode, 0, res.stderr)
+
+        no_job_dir_csv = job_dir / "cell-1.csv"
+        no_job_dir_csv.write_text("cell_id,status,time_ms\ncell-1,ok,1.23\n", encoding="utf-8")
+        no_job_dir_jsonl = job_dir / "cell-1.jsonl"
+        no_job_dir_jsonl.write_text('{"cell_id": "cell-1", "status": "ok"}\n', encoding="utf-8")
+        for bad_path in (no_job_dir_csv, no_job_dir_jsonl):
+            with self.subTest(dir_only_no_row_job=bad_path.name):
+                res = run_check(bad_path)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("does not identify preceding job_id '3000'", res.stderr)
 
         # Conflicting -j9999 parent directory is refused even when the row carries cell_id / job_id.
         wrong_dir = self.tmp / "20261224T000000Z-j9999"
@@ -700,6 +711,232 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         ok = run_check(good_csv)
         self.assertEqual(ok.returncode, 0, ok.stderr)
 
+    def test_run_dir_without_row_job_id_rejected_for_csv_tsv_jsonl(self) -> None:
+        ledger = self.tmp / "dir_no_row_job.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tcell-1\t123\n", encoding="utf-8")
+        structured_ledger = self.tmp / "dir_no_row_job_structured.tsv"
+        structured_ledger.write_text(
+            "step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8"
+        )
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+
+        def run_check(row_path: pathlib.Path, *, use_ledger: pathlib.Path = ledger):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(use_ledger),
+                "--after-row", str(row_path),
+                env_override=scontrol_free_env,
+            )
+
+        run_dir = self.tmp / "run-j123"
+        run_dir.mkdir()
+        no_job_cases: list[tuple[pathlib.Path, str, pathlib.Path]] = [
+            (
+                run_dir / "no_job.csv",
+                "cell_id,status,time_ms\ncell-1,ok,1.0\n",
+                ledger,
+            ),
+            (
+                run_dir / "no_job.tsv",
+                "cell_id\tstatus\ttime_ms\ncell-1\tok\t1.0\n",
+                ledger,
+            ),
+            (
+                run_dir / "no_job.jsonl",
+                '{"cell_id": "cell-1", "status": "ok", "time_ms": 1.0}\n',
+                ledger,
+            ),
+        ]
+        structured_dir = self.tmp / "ql-polar-mkl" / "run-j123"
+        structured_dir.mkdir(parents=True)
+        no_job_cases.append(
+            (
+                structured_dir / "run0-ql-polar-square-1t.csv",
+                "regime,row,threads,total_ms,status\n"
+                "ql-polar-square,colmat,1,0.42,ok\n"
+                "ql-polar-square,lapack-mkl,1,0.45,ok\n",
+                structured_ledger,
+            )
+        )
+        for path, content, use_ledger in no_job_cases:
+            with self.subTest(no_row_job_under_run_j123=path.name):
+                path.write_text(content, encoding="utf-8")
+                res = run_check(path, use_ledger=use_ledger)
+                self.assertNotEqual(res.returncode, 0, f"{path.name} unexpectedly passed")
+                self.assertIn("does not identify preceding job_id '123'", res.stderr)
+
+        # Positive controls: matching row-level job_id=123 under run-j123 passes.
+        good_cases: list[tuple[pathlib.Path, str, pathlib.Path]] = [
+            (
+                run_dir / "with_job.csv",
+                "cell_id,job_id,status,time_ms\ncell-1,123,ok,1.0\n",
+                ledger,
+            ),
+            (
+                run_dir / "with_job.tsv",
+                "cell_id\tslurm_job_id\tstatus\ttime_ms\ncell-1\t123\tok\t1.0\n",
+                ledger,
+            ),
+            (
+                run_dir / "with_job.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok", "time_ms": 1.0}\n',
+                ledger,
+            ),
+            (
+                structured_dir / "run0-ql-polar-with-job.csv",
+                "regime,row,threads,total_ms,status,job_id\n"
+                "ql-polar-square,colmat,1,0.42,ok,123\n"
+                "ql-polar-square,lapack-mkl,1,0.45,ok,123\n",
+                structured_ledger,
+            ),
+        ]
+        for path, content, use_ledger in good_cases:
+            with self.subTest(with_row_job_under_run_j123=path.name):
+                path.write_text(content, encoding="utf-8")
+                res = run_check(path, use_ledger=use_ledger)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_skipped_rows_attributed_before_filtering_for_csv_and_tsv(self) -> None:
+        ledger = self.tmp / "skipped_attr.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tcell-1\t123\n", encoding="utf-8")
+        structured_ledger = self.tmp / "skipped_attr_structured.tsv"
+        structured_ledger.write_text(
+            "step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8"
+        )
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+
+        def run_check(row_path: pathlib.Path, *, use_ledger: pathlib.Path = ledger):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(use_ledger),
+                "--after-row", str(row_path),
+                env_override=scontrol_free_env,
+            )
+
+        structured_dir = self.tmp / "ql-polar-mkl" / "skip-j123"
+        structured_dir.mkdir(parents=True)
+        bad_cases: list[tuple[pathlib.Path, str, str, str, pathlib.Path]] = [
+            (
+                self.tmp / "ok_123_skipped_999.csv",
+                "cell_id,job_id,status,time_ms\n"
+                "cell-1,123,ok,1.0\n"
+                "cell-1,999,skipped,\n",
+                "999",
+                "expected preceding job_id '123'",
+                ledger,
+            ),
+            (
+                self.tmp / "ok_123_skipped_999.tsv",
+                "cell_id\tjob_id\tstatus\ttime_ms\n"
+                "cell-1\t123\tok\t1.0\n"
+                "cell-1\t999\tskipped\t\n",
+                "999",
+                "expected preceding job_id '123'",
+                ledger,
+            ),
+            (
+                self.tmp / "ok_123_skipped_blank.csv",
+                "cell_id,job_id,status,time_ms\n"
+                "cell-1,123,ok,1.0\n"
+                "cell-1,,skipped,\n",
+                "missing",
+                "expected preceding job_id '123'",
+                ledger,
+            ),
+            (
+                self.tmp / "ok_123_skipped_blank.tsv",
+                "cell_id\tslurm_job_id\tstatus\ttime_ms\n"
+                "cell-1\t123\tok\t1.0\n"
+                "cell-1\t\tskipped\t\n",
+                "missing",
+                "expected preceding job_id '123'",
+                ledger,
+            ),
+            (
+                self.tmp / "only_skipped_999.csv",
+                "cell_id,job_id,status,time_ms\n"
+                "cell-1,999,skipped,\n",
+                "999",
+                "expected preceding job_id '123'",
+                ledger,
+            ),
+            (
+                self.tmp / "other_cell_ok_target_skipped.csv",
+                "cell_id,job_id,status,time_ms\n"
+                "cell-0,100,ok,0.9\n"
+                "cell-1,123,skipped,\n",
+                "no 'ok' measurement rows",
+                "cell-1",
+                ledger,
+            ),
+            (
+                structured_dir / "run0-ql-polar-skipped-999.csv",
+                "regime,row,threads,total_ms,status,job_id\n"
+                "ql-polar-square,colmat,1,0.42,ok,123\n"
+                "ql-polar-square,lapack-mkl,1,,skipped,999\n",
+                "999",
+                "expected preceding job_id '123'",
+                structured_ledger,
+            ),
+        ]
+        for path, content, err1, err2, use_ledger in bad_cases:
+            with self.subTest(skipped_case=path.name):
+                path.write_text(content, encoding="utf-8")
+                res = run_check(path, use_ledger=use_ledger)
+                self.assertNotEqual(res.returncode, 0, f"{path.name} unexpectedly passed")
+                self.assertIn(err1, res.stderr)
+                self.assertIn(err2, res.stderr)
+
+        # Positive controls: ok row + skipped row both attributed to job 123 pass.
+        good_csv = self.tmp / "ok_and_skipped_123.csv"
+        good_csv.write_text(
+            "cell_id,job_id,status,time_ms\n"
+            "cell-1,123,ok,1.0\n"
+            "cell-1,123,skipped,\n",
+            encoding="utf-8",
+        )
+        good_tsv = self.tmp / "ok_and_skipped_123.tsv"
+        good_tsv.write_text(
+            "cell_id\tslurm_job_id\tstatus\ttime_ms\n"
+            "cell-1\t123\tok\t1.0\n"
+            "cell-1\t123\tskipped\t\n",
+            encoding="utf-8",
+        )
+        for path in (good_csv, good_tsv):
+            with self.subTest(skipped_ok_case=path.name):
+                res = run_check(path)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_help_documents_verification_commands_and_platform_notes(self) -> None:
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+        res = self._run_guard("--help", env_override=scontrol_free_env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+        expected_snippets = (
+            "python3 -m venv /tmp/colmat-bench-venv",
+            "/tmp/colmat-bench-venv/bin/python -m pip install -r requirements.txt",
+            "/tmp/colmat-bench-venv/bin/python -m unittest",
+            "tests.test_evo2_submit_guard",
+            "tests.test_gemm_nano_gate_438_suite",
+            "tests.test_qr_rebaseline_82",
+            "tests.test_submit_evo2_new_suite",
+            "tests.test_submit_evo2_preflight",
+            "tests.test_svd_thin_271_suite",
+            "python3 -m unittest",
+            "os.sched_getaffinity",
+            "scripts/p100/measure.py",
+            "realpath -m",
+        )
+        for snippet in expected_snippets:
+            with self.subTest(help_snippet=snippet):
+                self.assertIn(snippet, out)
+
     def test_header_only_ledger_treated_as_empty_history(self) -> None:
         cases = (
             ("header_only", "step\tcell_id\tjob_id\n"),
@@ -745,9 +982,16 @@ class Evo2SubmitGuardTest(unittest.TestCase):
 
         run_dir = self.tmp / "ql-polar-mkl" / "20261224T000000Z-j101"
         run_dir.mkdir(parents=True)
-        good_csv = _write_valid_csv(
+        run_csv = _write_valid_csv(
             run_dir / "run0-ql-polar-square-1t.csv",
             regime="ql-polar-square", vendor="mkl", threads="1",
+        )
+        good_direct_csv = run_dir / "run0-ql-polar-square-1t-attributed.csv"
+        good_direct_csv.write_text(
+            "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,status,job_id\n"
+            "ql-polar-square,qp3,f64,f,64,64,,1,colmat,1,0.42,ok,101\n"
+            "ql-polar-square,qp3,f64,f,64,64,,1,lapack-mkl,1,0.45,ok,101\n",
+            encoding="utf-8",
         )
         run_yaml = run_dir / "run.yaml"
         run_yaml.write_text(
@@ -756,7 +1000,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             '"threads": {"counts": [1], "allocation": {"ok": true}}}\n',
             encoding="utf-8",
         )
-        for valid_path in (good_csv, run_yaml):
+        for valid_path in (good_direct_csv, run_yaml):
             with self.subTest(valid_row=valid_path.name):
                 res = self._run_guard(
                     "check",
@@ -767,6 +1011,18 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                     "--after-row", str(valid_path),
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Direct CSV without a row-level job_id column is refused even under -j101.
+        direct_no_job = self._run_guard(
+            "check",
+            "--partition", "perf",
+            "--time", "00:30:00",
+            "--partition-time-limit", "00:30:00",
+            "--jobs-tsv", str(ledger),
+            "--after-row", str(run_csv),
+        )
+        self.assertNotEqual(direct_no_job.returncode, 0)
+        self.assertIn("does not identify preceding job_id '101'", direct_no_job.stderr)
 
         # Wrong threads (4t), wrong vendor (openblas), or wrong job_id (-j999) are refused!
         wrong_dir = self.tmp / "ql-polar-openblas" / "20261224T000000Z-j101"
