@@ -725,12 +725,14 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                          preflight_core.scaling_work("4096"))
 
     def test_bootstrap_estimator_ratios_for_cubic_and_rectangular_doubling(self):
-        """Assert estimate_from_records scales linalg-big, linalg-boundary, 2D and GEMM accurately."""
+        """Assert estimate_from_records scales linalg-big, linalg-boundary, 2D and GEMM exactly."""
         cases = (
-            ("linalg-big", "lu", "2048", "4096", (4096 / 2048) ** 3),
-            ("linalg-boundary", "lu", "255", "513", (513 / 255) ** 3),
-            ("linalg-rect", "qr", "256x128", "512x256", (512 * 256 * 256) / (256 * 128 * 128)),
-            ("linalg-rect", "qr", "256x128", "256x256", (256 * 256 * 256) / (256 * 128 * 128)),
+            ("linalg-big", "lu", "2048", "4096", 8.0),
+            ("linalg-boundary", "lu", "255", "513", (513 ** 3) / (255 ** 3)),
+            ("linalg-rect", "qr", "256x128", "512x256", 8.0),
+            ("linalg-rect", "qr", "256x128", "256x256", 4.0),
+            ("linalg-rect", "qr", "256x128", "384x192", 3.375),
+            ("linalg-rect", "qr", "256x192", "384x256", (384 * 256 * 256) / (256 * 192 * 192)),
             ("gemm-huge", "gemm", "1024x1024x1024", "2048x2048x2048", 8.0),
         )
         for regime, family, donor_shape, target_shape, expected_ratio in cases:
@@ -780,8 +782,10 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
                     by_shape = {c["shape"]: c for c in cells}
                     self.assertFalse(by_shape[donor_shape].get("imputed"))
                     self.assertTrue(by_shape[target_shape].get("imputed"))
-                    ratio = by_shape[target_shape]["seconds"] / by_shape[donor_shape]["seconds"]
-                    self.assertAlmostEqual(expected_ratio, ratio, places=9)
+                    donor_sec = by_shape[donor_shape]["seconds"]
+                    target_sec = by_shape[target_shape]["seconds"]
+                    self.assertEqual(donor_sec * expected_ratio, target_sec)
+                    self.assertEqual(expected_ratio, target_sec / donor_sec)
 
     def test_bootstrap_scales_a_square_linalg_donor_by_the_cube(self):
         fixture = Fixture(self, total_ms=1000.0,
