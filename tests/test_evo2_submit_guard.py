@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -330,6 +331,7 @@ class Evo2SubmitGuardTest(unittest.TestCase):
             ("wrong_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t9999\tok\t1.0\n", "expected preceding job_id '3000'"),
             ("blank_job.tsv", "colmat_sha\tcell_id\tslurm_job_id\tstatus\ttime_ms\ndeadbeef\tcell-1\t\tok\t1.0\n", "expected preceding job_id '3000'"),
             ("truncated.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\ndeadbeef\tcell-1\n", "truncated"),
+            ("extra_cols.tsv", "colmat_sha\tcell_id\tstatus\ttime_ms\n\t\t\t\tEXTRA\n", "extra malformed columns"),
             ("unrelated.csv", "regime,row,threads,total_ms,status\nqp3,colmat,1,0.42,ok\n", "no 'cell_id' column"),
         ]
         for fname, content, expected_msg in bad_cases:
@@ -404,6 +406,22 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertNotEqual(empty_ledger.returncode, 0)
         self.assertIn("missing campaign history", empty_ledger.stderr)
         self.assertEqual(len(self._sbatch_calls()), 2)
+
+        # --test-only through `sbatch` wrapper checks the guard without recording a job in jobs.tsv.
+        test_only_ledger = self.tmp / "test_only_jobs.tsv"
+        test_only_res = self._run_guard(
+            "sbatch",
+            "--jobs-tsv", str(test_only_ledger),
+            "--cell-id", "cell-1",
+            "--init-campaign",
+            "--",
+            "--test-only",
+            str(self.sbatch_script),
+        )
+        self.assertEqual(test_only_res.returncode, 0, test_only_res.stderr)
+        self.assertFalse(test_only_ledger.exists())
+        self.assertEqual(len(self._sbatch_calls()), 3)
+        self.assertIn("--test-only", self._sbatch_calls()[-1])
 
     def test_structured_cell_matching_for_csv_and_run_yaml(self) -> None:
         ledger = self.tmp / "suite_jobs.tsv"
@@ -621,6 +639,20 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 return cand
         self.skipTest("Bash 4+ required for per-cell submit_*.sh integration test")
 
+    def _path_without_scontrol(self, scratch_dir: pathlib.Path) -> str:
+        base_path = "/usr/bin:/bin"
+        if shutil.which("scontrol", path=base_path) is None:
+            return base_path
+        clean_bin = scratch_dir / "no-scontrol-bin"
+        clean_bin.mkdir(exist_ok=True)
+        for tool in ("awk", "bash", "cat", "dirname", "env", "mkdir", "python3", "rm", "sed", "sh", "tr"):
+            src = shutil.which(tool, path=base_path)
+            if src:
+                dst = clean_bin / tool
+                if not dst.exists():
+                    dst.symlink_to(src)
+        return str(clean_bin)
+
     def test_shell_submitters_fail_closed_and_enforce_guard_end_to_end(self) -> None:
         bash_bin = self._find_bash4()
         scripts_spec = (
@@ -679,13 +711,15 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 work_dir = case_dir / "campaign-work"
                 submit_sh = ROOT / "scripts" / "evo2" / submit_name
 
+                no_scontrol_path = self._path_without_scontrol(case_dir)
+
                 def run_submit(*extra: str, with_scontrol: bool = True):
                     env = dict(os.environ)
                     if with_scontrol:
                         env["PATH"] = f"{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
                         env["SCONTROL_BIN"] = str(self.fake_scontrol)
                     else:
-                        env["PATH"] = "/usr/bin:/bin"
+                        env["PATH"] = no_scontrol_path
                         env.pop("SCONTROL_BIN", None)
                     env["SBATCH_BIN"] = str(fake_sbatch)
                     env.update(extra_env)
@@ -704,11 +738,12 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                         check=False,
                     )
 
-                # (a) Default --dry-run and --submit with missing scontrol and no offline limit ->
-                #     FAIL CLOSED with ZERO sbatch calls (including --test-only).
-                for mode_flag in ("--dry-run", "--submit"):
-                    res = run_submit(mode_flag, with_scontrol=False)
-                    self.assertNotEqual(res.returncode, 0, f"{submit_name} {mode_flag} passed without scontrol")
+                # (a) Default --dry-run, --submit, and --init-campaign with missing scontrol and
+                #     no offline limit -> FAIL CLOSED with ZERO sbatch calls (including --test-only).
+                for extra_flags in (("--dry-run",), ("--submit",), ("--dry-run", "--init-campaign")):
+                    res = run_submit(*extra_flags, with_scontrol=False)
+                    self.assertNotEqual(res.returncode, 0, f"{submit_name} {extra_flags} passed without scontrol")
+                    self.assertIn("--partition-time-limit", res.stderr)
                     self.assertEqual(sbatch_calls(), [])
 
                 # (b) --dry-run with working scontrol but missing jobs.tsv and no --init-campaign ->

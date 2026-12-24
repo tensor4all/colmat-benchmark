@@ -253,7 +253,12 @@ def _validate_delimited_rows(
                 raise GuardError(f"--after-row {path} has no header row")
             rows = [
                 row for row in reader
-                if any((v or "").strip() for v in row.values())
+                if any(
+                    any((item or "").strip() for item in v)
+                    if isinstance(v, list)
+                    else (v or "").strip()
+                    for v in row.values()
+                )
             ]
     except (OSError, UnicodeError, csv.Error) as exc:
         raise GuardError(f"--after-row {path} is unreadable: {exc}") from exc
@@ -1013,9 +1018,13 @@ def _cmd_sbatch(args: argparse.Namespace) -> int:
     if result.returncode != 0:
         return result.returncode
 
-    if args.jobs_tsv is not None:
+    if args.jobs_tsv is not None and "--test-only" not in sbatch_args:
         first_line = next((ln.strip() for ln in result.stdout.splitlines() if ln.strip()), "")
-        job_id = first_line.split(";", 1)[0].strip() if first_line else "unknown"
+        m_sub = re.fullmatch(r"Submitted batch job\s+(\S+)", first_line)
+        if m_sub:
+            job_id = m_sub.group(1).split(";", 1)[0].strip()
+        else:
+            job_id = first_line.split(";", 1)[0].strip() if first_line else "unknown"
         cell_id = args.cell_id or (script_path.name if script_path else "cell")
         append_jobs_ledger(args.jobs_tsv, cell_id, job_id)
     return EXIT_OK

@@ -991,11 +991,15 @@ class RecordingPathTest(unittest.TestCase):
 
     def _run(self, *extra, scontrol_mode="completed", bad_smoke_row=False,
              allow_batch=True, with_scontrol=True):
-        path_val = (
-            f"{self.bin}{os.pathsep}{os.environ['PATH']}"
-            if with_scontrol
-            else "/usr/bin:/bin"
-        )
+        if with_scontrol:
+            path_val = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        else:
+            no_scontrol_bin = self.tmp / "bin-no-scontrol"
+            no_scontrol_bin.mkdir(exist_ok=True)
+            sbatch_link = no_scontrol_bin / "sbatch"
+            if not sbatch_link.exists():
+                sbatch_link.symlink_to(self.bin / "sbatch")
+            path_val = str(no_scontrol_bin)
         env_patch = {
             "HOME": str(self.tmp),
             "PATH": path_val,
