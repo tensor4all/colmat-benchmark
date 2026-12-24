@@ -2,7 +2,7 @@
 //! `driver-bench`'s input). The driver runs on a backend that forwards to `NativeBackend` and
 //! records its calls; six times are then compared, in ns:
 //!
-//! - `driver`: `llt_in_place` or `lu_in_place` on the plain `NativeBackend`;
+//! - `whole`: `llt_in_place` or `lu_in_place` on the plain `NativeBackend`;
 //! - `replay`: the recorded kernel calls alone, in the driver's order, on the driver's matrix,
 //!   with built plans and no clock between them;
 //! - `real`: the sum of the calls timed one by one in a loop, on the operands and pivots they
@@ -12,13 +12,13 @@
 //!   where the driver has them in one matrix (LLT's product even reads one block twice);
 //! - `probe`: the same sum as `probe_v_time` times it (`next_probes::v::Op`, the prediction).
 //!
-//! `driver - replay` is the driver's own time (plans, pivots, recursion), `replay - real` what a
+//! `whole - replay` is the driver's own time (plans, pivots, recursion), `replay - real` what a
 //! call costs more inside the sequence than alone, `real - hashed` the error of the operands,
 //! `hashed - apart` that of their place in memory, `apart - probe` that of the probe's own copy of
 //! the code and of its smaller buffers. `forwarded` is a control: the
 //! driver on the forwarding backend with recording off.
 //!
-//! `driver`, `forwarded` and `replay` are one call per sample, in rotating blocks, with the
+//! `whole`, `forwarded` and `replay` are one call per sample, in rotating blocks, with the
 //! input copied back outside the timed region, as in `driver-bench`; a block gives its mean,
 //! since the clock may tick in 41.7 ns.
 //!
@@ -827,7 +827,7 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
         v[((v.len() - 1) as f64 * q).round() as usize]
     };
     print!("{{{cell},\"blocks\":{blocks}");
-    for (name, v) in [("driver", &t[0]), ("forwarded", &t[1]), ("replay", &t[2])] {
+    for (name, v) in [("whole", &t[0]), ("forwarded", &t[1]), ("replay", &t[2])] {
         print!(
             ",\"{name}\":{:.1},\"{name}_lo\":{:.1},\"{name}_hi\":{:.1}",
             at(v, 0.5),
