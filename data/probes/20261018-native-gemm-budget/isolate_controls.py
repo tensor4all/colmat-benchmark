@@ -133,6 +133,7 @@ def run(agent_pid):
 
     def guard():
         rr.require_observer_off_measured_cpus(pins)
+        rr.require_quiet_ancestors(pins)
         assert Path(f'/proc/{agent_pid}/comm').read_text().strip() == 'pi'
         affinities = {p.name: sorted(os.sched_getaffinity(int(p.name)))
                       for p in Path(f'/proc/{agent_pid}/task').iterdir()}

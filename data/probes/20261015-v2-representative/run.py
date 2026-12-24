@@ -54,7 +54,9 @@ def main():
     args = parser.parse_args()
     if (HERE / 'metadata.json').exists():
         raise RuntimeError('control attempt already exists; preserve its metadata and logs')
-    record_run.require_observer_off_measured_cpus({str(n): cpus for n, cpus in CPU.items()})
+    cpu_sets = {str(n): cpus for n, cpus in CPU.items()}
+    record_run.require_observer_off_measured_cpus(cpu_sets)
+    record_run.require_quiet_ancestors(cpu_sets)
     suite = yaml.safe_load((ROOT / 'benchmarks/suites/faer-kernels.yaml').read_text())
     env = dict(os.environ)
     for key in descriptor.current().vendor_env:
