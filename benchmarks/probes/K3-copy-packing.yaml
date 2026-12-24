@@ -9,17 +9,12 @@ producer:
   entrypoint: scripts/probe_k3.py
 description: >-
   Layout copy, tiled triangular copy and RHS staging of colmat-next-rs on one thread, each called
-  through the library's public copy entry points.
+  through the library's public copy entry points, and the B packing of its gemm
+  (t4a-private-gemm-x86 `pack_rhs`, through the `bench-probe` hook of tensor4all/t4a-private-gemm-x86#61;
+  x86_64 only). For `pack_b` a shape is an m-deep, n-column B, with the strip width gemm uses for an
+  m-row product.
 target:
-  primitives: [layout_copy, tri_copy, stage_rhs]
-# Primitives of K3 that have no callable entry at the measured revision, with the missing hook.
-unreached:
-  - primitive: pack_b
-    missing_hook: >-
-      t4a-private-gemm-x86 `pack_rhs` is private; it runs only inside `gemm_*`. Needed: a public
-      (bench-only) entry that packs one B block with the kernel `gemm` itself selects.
-    upstream_repo: tensor4all/t4a-private-gemm-x86
-    upstream_issue: tensor4all/t4a-private-gemm-x86#61
+  primitives: [layout_copy, tri_copy, stage_rhs, pack_b]
 dtypes: [f64]
 knob: kernel_variant
 held_fixed:

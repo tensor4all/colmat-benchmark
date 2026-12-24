@@ -1,0 +1,32 @@
+[package]
+name = "k3-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The K3 producer (#340), a workspace of its own because of the last patch below: `pack_b` needs
+# the benchmark-only hook of t4a-private-gemm-x86#61, merged but not yet released. Two copies of
+# that crate cannot be linked (its kernels have fixed symbol names), and patching `next-probes`
+# would change the gemm under every probe there. No K3 copy kernel calls gemm, and `pack_rhs` is
+# the same source at this revision and at the 0.1.34 that colmat-next-rs locks.
+[dependencies]
+next-probes = { path = "../next-probes" }
+colmat-core = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false, features = ["std"] }
+colmat-base = { git = "https://github.com/tensor4all/colmat-next-rs", rev = "00e48c9575e272853510a1635369df6f6c271ddd", default-features = false, features = ["std"] }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+t4a-private-gemm-x86 = { version = "=0.1.34", features = ["bench-probe"] }
+
+[patch.crates-io]
+t4a-gemm = { git = "https://github.com/tensor4all/t4a-gemm", rev = "39c8a8e7b32981baf820dd5ba50d24aa4448bf45" }
+t4a-gemm-common = { git = "https://github.com/tensor4all/t4a-gemm", rev = "39c8a8e7b32981baf820dd5ba50d24aa4448bf45" }
+t4a-private-gemm-x86 = { git = "https://github.com/tensor4all/t4a-private-gemm-x86", rev = "92948239fe67fc8fce7efc176ec7b7baa8981f61" }
+
+[[bin]]
+name = "probe_k3"
+path = "src/main.rs"
+
+[profile.release]
+debug = false
+
+[workspace]
