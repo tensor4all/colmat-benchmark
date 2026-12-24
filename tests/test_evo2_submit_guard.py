@@ -488,6 +488,218 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("expected preceding job_id '3000'", res.stderr)
 
+    def test_csv_mixed_or_missing_job_id_rows_rejected(self) -> None:
+        ledger = self.tmp / "csv_attr_jobs.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tcell-1\t123\n", encoding="utf-8")
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+
+        def run_check(row_path: pathlib.Path):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(ledger),
+                "--after-row", str(row_path),
+                env_override=scontrol_free_env,
+            )
+
+        run_dir = self.tmp / "run-j123"
+        run_dir.mkdir()
+        bad_cases: list[tuple[pathlib.Path, str, str]] = [
+            (
+                self.tmp / "mixed_jobs.csv",
+                "cell_id,job_id,status,time_ms\ncell-1,123,ok,1.0\ncell-1,999,ok,1.1\n",
+                "999",
+            ),
+            (
+                self.tmp / "missing_job_row.csv",
+                "cell_id,job_id,status,time_ms\ncell-1,123,ok,1.0\ncell-1,,ok,1.1\n",
+                "missing",
+            ),
+            (
+                self.tmp / "dual_col_conflict.csv",
+                "cell_id,slurm_job_id,job_id,status,time_ms\ncell-1,123,999,ok,1.0\n",
+                "999",
+            ),
+            (
+                run_dir / "mixed_jobs_in_j123.csv",
+                "cell_id,job_id,status,time_ms\ncell-1,123,ok,1.0\ncell-1,999,ok,1.1\n",
+                "999",
+            ),
+            (
+                run_dir / "missing_job_in_j123.csv",
+                "cell_id,job_id,status,time_ms\ncell-1,123,ok,1.0\ncell-1,,ok,1.1\n",
+                "missing",
+            ),
+        ]
+        for path, content, expected_err in bad_cases:
+            with self.subTest(csv_case=path.name):
+                path.write_text(content, encoding="utf-8")
+                res = run_check(path)
+                self.assertNotEqual(res.returncode, 0, f"{path.name} unexpectedly passed")
+                self.assertIn(expected_err, res.stderr)
+                self.assertIn("expected preceding job_id '123'", res.stderr)
+
+        # Positive control: every matching row for cell-1 carries job 123 (prior cell-0 row allowed).
+        good_csv = self.tmp / "all_matching_123.csv"
+        good_csv.write_text(
+            "cell_id,job_id,status,time_ms\n"
+            "cell-0,100,ok,0.9\n"
+            "cell-1,123,ok,1.0\n"
+            "cell-1,123,ok,1.1\n",
+            encoding="utf-8",
+        )
+        ok = run_check(good_csv)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_jsonl_mixed_or_missing_job_id_rows_rejected(self) -> None:
+        ledger = self.tmp / "jsonl_attr_jobs.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tcell-1\t123\n", encoding="utf-8")
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+
+        def run_check(row_path: pathlib.Path):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(ledger),
+                "--after-row", str(row_path),
+                env_override=scontrol_free_env,
+            )
+
+        run_dir = self.tmp / "jsonl-j123"
+        run_dir.mkdir()
+        bad_cases: list[tuple[pathlib.Path, str, str]] = [
+            (
+                self.tmp / "mixed_jobs.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok"}\n'
+                '{"cell_id": "cell-1", "job_id": "999", "status": "ok"}\n',
+                "999",
+            ),
+            (
+                self.tmp / "missing_job_key.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok"}\n'
+                '{"cell_id": "cell-1", "status": "ok"}\n',
+                "missing",
+            ),
+            (
+                self.tmp / "blank_job_val.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok"}\n'
+                '{"cell_id": "cell-1", "job_id": "", "status": "ok"}\n',
+                "missing",
+            ),
+            (
+                self.tmp / "null_job_val.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok"}\n'
+                '{"cell_id": "cell-1", "job_id": null, "status": "ok"}\n',
+                "missing",
+            ),
+            (
+                self.tmp / "dual_key_conflict.jsonl",
+                '{"cell_id": "cell-1", "slurm_job_id": "123", "job_id": "999", "status": "ok"}\n',
+                "999",
+            ),
+            (
+                run_dir / "mixed_in_j123.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok"}\n'
+                '{"cell_id": "cell-1", "job_id": "999", "status": "ok"}\n',
+                "999",
+            ),
+            (
+                run_dir / "missing_in_j123.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok"}\n'
+                '{"cell_id": "cell-1", "status": "ok"}\n',
+                "missing",
+            ),
+        ]
+        for path, content, expected_err in bad_cases:
+            with self.subTest(jsonl_case=path.name):
+                path.write_text(content, encoding="utf-8")
+                res = run_check(path)
+                self.assertNotEqual(res.returncode, 0, f"{path.name} unexpectedly passed")
+                self.assertIn(expected_err, res.stderr)
+                self.assertIn("expected preceding job_id '123'", res.stderr)
+
+        # Positive control: every matching record for cell-1 carries job 123 (prior cell-0 allowed).
+        good_jsonl = self.tmp / "all_matching_123.jsonl"
+        good_jsonl.write_text(
+            '{"cell_id": "cell-0", "job_id": "100", "status": "ok"}\n'
+            '{"cell_id": "cell-1", "slurm_job_id": "123", "status": "ok"}\n'
+            '{"cell_id": "cell-1", "job_id": 123, "status": "ok"}\n',
+            encoding="utf-8",
+        )
+        ok = run_check(good_jsonl)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_structured_csv_without_cell_id_rejects_conflicting_or_missing_row_job_id(self) -> None:
+        ledger = self.tmp / "structured_job_conflict.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8")
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+
+        run_dir = self.tmp / "ql-polar-mkl" / "run-j123"
+        run_dir.mkdir(parents=True)
+
+        def run_check(row_path: pathlib.Path):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(ledger),
+                "--after-row", str(row_path),
+                env_override=scontrol_free_env,
+            )
+
+        bad_cases: list[tuple[str, str, str]] = [
+            (
+                "run0-ql-polar-only-999.csv",
+                "regime,row,threads,total_ms,status,job_id\n"
+                "ql-polar-square,lapack-mkl,1,0.45,ok,999\n",
+                "999",
+            ),
+            (
+                "run0-ql-polar-slurm-999.csv",
+                "regime,row,threads,total_ms,status,slurm_job_id\n"
+                "ql-polar-square,lapack-mkl,1,0.45,ok,999\n",
+                "999",
+            ),
+            (
+                "run0-ql-polar-mixed-123-999.csv",
+                "regime,row,threads,total_ms,status,job_id\n"
+                "ql-polar-square,colmat,1,0.42,ok,123\n"
+                "ql-polar-square,lapack-mkl,1,0.45,ok,999\n",
+                "999",
+            ),
+            (
+                "run0-ql-polar-missing-job.csv",
+                "regime,row,threads,total_ms,status,job_id\n"
+                "ql-polar-square,colmat,1,0.42,ok,123\n"
+                "ql-polar-square,lapack-mkl,1,0.45,ok,\n",
+                "missing",
+            ),
+        ]
+        for fname, content, expected_err in bad_cases:
+            with self.subTest(structured_csv=fname):
+                p = run_dir / fname
+                p.write_text(content, encoding="utf-8")
+                res = run_check(p)
+                self.assertNotEqual(res.returncode, 0, f"{fname} unexpectedly passed")
+                self.assertIn(expected_err, res.stderr)
+                self.assertIn("expected preceding job_id '123'", res.stderr)
+
+        # Positive control: structured CSV under run-j123 where every row has job_id=123 passes.
+        good_csv = run_dir / "run0-ql-polar-all-123.csv"
+        good_csv.write_text(
+            "regime,row,threads,total_ms,status,job_id\n"
+            "ql-polar-square,colmat,1,0.42,ok,123\n"
+            "ql-polar-square,lapack-mkl,1,0.45,ok,123\n",
+            encoding="utf-8",
+        )
+        ok = run_check(good_csv)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
     def test_header_only_ledger_treated_as_empty_history(self) -> None:
         cases = (
             ("header_only", "step\tcell_id\tjob_id\n"),

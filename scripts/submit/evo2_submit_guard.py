@@ -10,6 +10,9 @@ Enforces two rules before any `sbatch` call:
      unless `--after-row <path>` points to a present, complete, valid row from
      the previous cell, or `--allow-batch` is explicitly passed (printing the
      rule it bypasses).
+     A new campaign requires explicit `--init-campaign` (first cell only)
+     whenever `--jobs-tsv` is missing or records no prior cell entries —
+     including empty, header-only, comment-only, or build-verify-only ledgers.
 
 Usable both as an importable Python module and as a standalone CLI:
   scripts/submit/evo2_submit_guard.py check --partition perf --time 00:30:00 ...
@@ -244,6 +247,7 @@ def _validate_delimited_rows(
     *,
     expected_cell: str | None = None,
     expected_job_id: str | None = None,
+    job_attributed_externally: bool = False,
 ) -> None:
     try:
         with path.open(encoding="utf-8", newline="") as handle:
@@ -333,6 +337,98 @@ def _validate_delimited_rows(
             ok_rows,
             expected_cell=expected_cell,
             expected_job_id=expected_job_id,
+            job_attributed_externally=job_attributed_externally,
+        )
+    elif expected_job_id is not None:
+        _validate_delimited_job_attribution(
+            path,
+            fieldnames,
+            ok_rows,
+            expected_cell="<manifest>",
+            expected_job_id=expected_job_id,
+            job_attributed_externally=job_attributed_externally,
+        )
+
+
+def _extract_mapping_job_ids(mapping: dict[str, Any]) -> tuple[bool, set[str]]:
+    """Return `(has_job_key, non_empty_job_id_strings)` from a dict-like record."""
+    has_key = False
+    values: set[str] = set()
+    for key in ("slurm_job_id", "job_id"):
+        if key in mapping:
+            has_key = True
+            raw = mapping[key]
+            if raw is None or isinstance(raw, bool):
+                continue
+            text = str(raw).strip()
+            if text:
+                values.add(text)
+    return has_key, values
+
+
+def _validate_delimited_job_attribution(
+    path: pathlib.Path,
+    fieldnames: list[str],
+    matching_rows: list[dict[str, Any]],
+    *,
+    expected_cell: str,
+    expected_job_id: str | None,
+    all_rows: list[dict[str, Any]] | None = None,
+    job_attributed_externally: bool = False,
+) -> None:
+    if not expected_job_id or expected_job_id == "unknown":
+        return
+
+    m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
+    if m_job and m_job.group(1) != expected_job_id:
+        raise GuardError(
+            f"--after-row {path} is from job {m_job.group(1)!r}, "
+            f"expected preceding job_id {expected_job_id!r}"
+        )
+
+    job_cols = [c for c in ("slurm_job_id", "job_id") if c in fieldnames]
+    if job_cols:
+        col_label = "/".join(job_cols)
+        conflicting_jobs: set[str] = set()
+        missing_count = 0
+        for row in matching_rows:
+            row_jobs = {
+                (row.get(col) or "").strip()
+                for col in job_cols
+                if (row.get(col) or "").strip()
+            }
+            if not row_jobs:
+                missing_count += 1
+                continue
+            bad = row_jobs - {expected_job_id}
+            if bad:
+                conflicting_jobs.update(bad)
+        if all_rows is not None:
+            for row in all_rows:
+                row_jobs = {
+                    (row.get(col) or "").strip()
+                    for col in job_cols
+                    if (row.get(col) or "").strip()
+                }
+                bad = row_jobs - {expected_job_id}
+                if bad:
+                    conflicting_jobs.update(bad)
+        if conflicting_jobs:
+            raise GuardError(
+                f"--after-row {path} records conflicting {col_label}={sorted(conflicting_jobs)} "
+                f"for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+            )
+        if missing_count:
+            raise GuardError(
+                f"--after-row {path} has {missing_count} matching row(s) missing {col_label} "
+                f"for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+            )
+        return
+
+    if not m_job and not job_attributed_externally:
+        raise GuardError(
+            f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
+            f"(expected 'slurm_job_id'/'job_id' column or parent directory ending with '-j{expected_job_id}')"
         )
 
 
@@ -343,6 +439,7 @@ def _match_delimited_rows_to_cell(
     *,
     expected_cell: str,
     expected_job_id: str | None = None,
+    job_attributed_externally: bool = False,
 ) -> None:
     if "cell_id" in fieldnames:
         found_cells = {
@@ -358,39 +455,14 @@ def _match_delimited_rows_to_cell(
         matching_rows = [
             r for r in ok_rows if (r.get("cell_id") or "").strip() == expected_cell
         ]
-        job_col = (
-            "slurm_job_id" if "slurm_job_id" in fieldnames
-            else ("job_id" if "job_id" in fieldnames else None)
+        _validate_delimited_job_attribution(
+            path,
+            fieldnames,
+            matching_rows,
+            expected_cell=expected_cell,
+            expected_job_id=expected_job_id,
+            job_attributed_externally=job_attributed_externally,
         )
-        if expected_job_id and expected_job_id != "unknown":
-            m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
-            if job_col:
-                found_jobs = {
-                    (r.get(job_col) or "").strip()
-                    for r in matching_rows
-                    if (r.get(job_col) or "").strip()
-                }
-                if expected_job_id not in found_jobs:
-                    raise GuardError(
-                        f"--after-row {path} records {job_col}={sorted(found_jobs)} for cell "
-                        f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
-                    )
-                if m_job and m_job.group(1) != expected_job_id:
-                    raise GuardError(
-                        f"--after-row {path} is from job {m_job.group(1)!r}, "
-                        f"expected preceding job_id {expected_job_id!r}"
-                    )
-            else:
-                if not m_job:
-                    raise GuardError(
-                        f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
-                        f"(expected 'slurm_job_id'/'job_id' column or parent directory ending with '-j{expected_job_id}')"
-                    )
-                if m_job.group(1) != expected_job_id:
-                    raise GuardError(
-                        f"--after-row {path} is from job {m_job.group(1)!r}, "
-                        f"expected preceding job_id {expected_job_id!r}"
-                    )
         return
 
     parsed = _parse_structured_cell_id(expected_cell)
@@ -445,18 +517,26 @@ def _match_delimited_rows_to_cell(
             f"--after-row {path} does not identify vendor {vendor_name!r} "
             f"(preceding cell {expected_cell!r})"
         )
-    if expected_job_id and expected_job_id != "unknown":
-        m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
-        if not m_job:
-            raise GuardError(
-                f"--after-row {path} parent directory {path.parent.name!r} does not identify "
-                f"preceding job_id {expected_job_id!r} (expected '*-j{expected_job_id}')"
-            )
-        if m_job.group(1) != expected_job_id:
-            raise GuardError(
-                f"--after-row {path} is from job {m_job.group(1)!r}, "
-                f"expected preceding job_id {expected_job_id!r}"
-            )
+    matching_rows = [
+        r for r in ok_rows
+        if (r.get("threads") or "").strip() == threads_str
+    ]
+    if "regime" in fieldnames:
+        regime_matching = [
+            r for r in matching_rows
+            if cell_name in (r.get("regime") or "").strip()
+        ]
+        if regime_matching:
+            matching_rows = regime_matching
+    _validate_delimited_job_attribution(
+        path,
+        fieldnames,
+        matching_rows,
+        expected_cell=expected_cell,
+        expected_job_id=expected_job_id,
+        all_rows=ok_rows,
+        job_attributed_externally=job_attributed_externally,
+    )
 
 
 def _validate_run_yaml(
@@ -508,21 +588,29 @@ def _validate_run_yaml(
         declared_job = ""
         m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
         if expected_job_id and expected_job_id != "unknown":
-            declared_job = str(data.get("slurm_job_id") or data.get("job_id") or "").strip()
-            if not declared_job and not m_job:
-                raise GuardError(
-                    f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
-                    f"(expected parent directory ending with '-j{expected_job_id}' or slurm_job_id field)"
-                )
-            if declared_job and declared_job != expected_job_id:
-                raise GuardError(
-                    f"--after-row {path} records job_id {declared_job!r}, "
-                    f"expected preceding job_id {expected_job_id!r}"
-                )
+            has_yaml_job, yaml_jobs = _extract_mapping_job_ids(data)
             if m_job and m_job.group(1) != expected_job_id:
                 raise GuardError(
                     f"--after-row {path} is from job {m_job.group(1)!r}, "
                     f"expected preceding job_id {expected_job_id!r}"
+                )
+            if has_yaml_job:
+                conflicting = yaml_jobs - {expected_job_id}
+                if conflicting:
+                    raise GuardError(
+                        f"--after-row {path} records conflicting job_id {sorted(conflicting)}, "
+                        f"expected preceding job_id {expected_job_id!r}"
+                    )
+                if not yaml_jobs:
+                    raise GuardError(
+                        f"--after-row {path} has empty slurm_job_id/job_id field, "
+                        f"expected preceding job_id {expected_job_id!r}"
+                    )
+                declared_job = expected_job_id
+            elif not m_job:
+                raise GuardError(
+                    f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
+                    f"(expected parent directory ending with '-j{expected_job_id}' or slurm_job_id field)"
                 )
         declared_cell = str(data.get("cell_id") or "").strip()
         if declared_cell:
@@ -531,6 +619,14 @@ def _validate_run_yaml(
                     f"--after-row {path} declares cell_id={declared_cell!r}, "
                     f"expected preceding cell {expected_cell!r}"
                 )
+            if expected_job_id and expected_job_id != "unknown":
+                for name in result_files:
+                    _validate_delimited_rows(
+                        path.parent / name,
+                        ",",
+                        expected_job_id=expected_job_id,
+                        job_attributed_externally=True,
+                    )
             return
 
         parsed = _parse_structured_cell_id(expected_cell)
@@ -567,7 +663,7 @@ def _validate_run_yaml(
                 f"--after-row {path} (suite_id={suite_id!r}) does not match cell "
                 f"{cell_name!r} (preceding cell {expected_cell!r})"
             )
-        csv_expected_job_id = None if (declared_job and not m_job) else expected_job_id
+        csv_external_job_attr = bool(declared_job and not m_job)
         matched_csv = False
         last_err: GuardError | None = None
         for name in result_files:
@@ -577,7 +673,8 @@ def _validate_run_yaml(
                     csv_path,
                     ",",
                     expected_cell=expected_cell,
-                    expected_job_id=csv_expected_job_id,
+                    expected_job_id=expected_job_id,
+                    job_attributed_externally=csv_external_job_attr,
                 )
                 matched_csv = True
                 break
@@ -632,36 +729,42 @@ def _validate_jsonl(
                 f"expected preceding cell {expected_cell!r}"
             )
         if expected_job_id and expected_job_id != "unknown":
-            has_job_field = any(
-                "slurm_job_id" in obj or "job_id" in obj for obj in matching
-            )
             m_job = _RUN_DIR_JOB_RE.fullmatch(path.parent.name)
-            if has_job_field:
-                found_jobs = {
-                    str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
-                    for obj in matching
-                    if str(obj.get("slurm_job_id") or obj.get("job_id") or "").strip()
-                }
-                if expected_job_id not in found_jobs:
+            if m_job and m_job.group(1) != expected_job_id:
+                raise GuardError(
+                    f"--after-row {path} is from job {m_job.group(1)!r}, "
+                    f"expected preceding job_id {expected_job_id!r}"
+                )
+            has_any_job_field = False
+            conflicting_jobs: set[str] = set()
+            missing_count = 0
+            for obj in matching:
+                has_key, row_jobs = _extract_mapping_job_ids(obj)
+                if has_key:
+                    has_any_job_field = True
+                if not row_jobs:
+                    missing_count += 1
+                    continue
+                bad = row_jobs - {expected_job_id}
+                if bad:
+                    conflicting_jobs.update(bad)
+
+            if conflicting_jobs:
+                raise GuardError(
+                    f"--after-row {path} records conflicting job_id(s) {sorted(conflicting_jobs)} "
+                    f"for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
+                )
+            if has_any_job_field:
+                if missing_count:
                     raise GuardError(
-                        f"--after-row {path} records job_id(s) {sorted(found_jobs)} for cell "
-                        f"{expected_cell!r}, expected preceding job_id {expected_job_id!r}"
-                    )
-                if m_job and m_job.group(1) != expected_job_id:
-                    raise GuardError(
-                        f"--after-row {path} is from job {m_job.group(1)!r}, "
-                        f"expected preceding job_id {expected_job_id!r}"
+                        f"--after-row {path} has {missing_count} matching record(s) missing "
+                        f"job_id for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
                     )
             else:
                 if not m_job:
                     raise GuardError(
                         f"--after-row {path} does not identify preceding job_id {expected_job_id!r} "
                         f"(expected 'slurm_job_id'/'job_id' field or parent directory ending with '-j{expected_job_id}')"
-                    )
-                if m_job.group(1) != expected_job_id:
-                    raise GuardError(
-                        f"--after-row {path} is from job {m_job.group(1)!r}, "
-                        f"expected preceding job_id {expected_job_id!r}"
                     )
 
 
@@ -712,8 +815,9 @@ def read_prior_cell_jobs(jobs_tsv: str | pathlib.Path) -> list[dict[str, str]] |
     """Read previously submitted cell jobs from a `jobs.tsv` ledger.
 
     Returns `None` when the ledger file does not exist or records no cell entries
-    (missing/empty history), or a non-empty list of `{"cell_id": ..., "job_id": ...}`
-    dicts otherwise.
+    (including empty, header-only, comment-only, and build-verify-only ledgers,
+    all of which represent an uninitialized campaign requiring `--init-campaign`),
+    or a non-empty list of `{"cell_id": ..., "job_id": ...}` dicts otherwise.
     """
     p = pathlib.Path(jobs_tsv)
     if not p.exists():
@@ -1073,7 +1177,11 @@ def _cmd_sbatch(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="evo2_submit_guard.py",
-        description="Preflight guard for evo2 Slurm submissions (partition TimeLimit + one-cell-first).",
+        description=(
+            "Preflight guard for evo2 Slurm submissions (partition TimeLimit + one-cell-first). "
+            "Ledgers with no cell entries (missing, empty, header-only, comment-only, or "
+            "build-verify-only) are treated as uninitialized history and require --init-campaign."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1114,7 +1222,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p_check.add_argument(
         "--init-campaign", action="store_true",
-        help="Explicitly initialize a new campaign (required when --jobs-tsv does not yet exist; first cell only)",
+        help=(
+            "Explicitly initialize a new campaign (first cell only; required when "
+            "--jobs-tsv is missing or records no prior cell entries, including empty, "
+            "header-only, comment-only, and build-verify-only ledgers)"
+        ),
     )
     p_check.add_argument(
         "--allow-batch", action="store_true",
@@ -1147,7 +1259,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p_sb.add_argument(
         "--init-campaign", action="store_true",
-        help="Explicitly initialize a new campaign (required when --jobs-tsv does not yet exist; first cell only)",
+        help=(
+            "Explicitly initialize a new campaign (first cell only; required when "
+            "--jobs-tsv is missing or records no prior cell entries, including empty, "
+            "header-only, comment-only, and build-verify-only ledgers)"
+        ),
     )
     p_sb.add_argument(
         "--allow-batch", action="store_true",
