@@ -42,6 +42,10 @@ MSR_MPERF = 0xE8
 MSR_MASK = (1 << 64) - 1
 ORIG_AFFINITY = sorted(os.sched_getaffinity(0))
 ALLOC_NPROC = len(ORIG_AFFINITY)
+QUIET_HOST_LOADAVG_TARGET = 0.35
+QUIET_HOST_LOADAVG_HARD_LIMIT = 0.50
+QUIET_HOST_MAX_WAIT_S = 600
+QUIET_HOST_POLL_S = 10
 
 
 def load_profile_thread_rows(profile_name: str = DEFAULT_PROFILE,
@@ -81,6 +85,40 @@ def set_affinity(cpus: list[int] | None) -> None:
 
 def nproc_now() -> int:
     return ALLOC_NPROC
+
+
+def _read_loadavg_1m() -> float:
+    try:
+        return float(pathlib.Path("/proc/loadavg").read_text().split()[0])
+    except (OSError, ValueError, IndexError) as exc:
+        raise SystemExit(f"quiet-host wait failed: cannot read 1-minute loadavg from /proc/loadavg: {exc}")
+
+
+def _wait_quiet_host(*, target: float = QUIET_HOST_LOADAVG_TARGET,
+                     hard_limit: float = QUIET_HOST_LOADAVG_HARD_LIMIT,
+                     max_wait_s: float = QUIET_HOST_MAX_WAIT_S,
+                     poll_s: float = QUIET_HOST_POLL_S) -> tuple[float, float]:
+    """Wait for a quiet host; return (loadavg_1m, seconds waited)."""
+    start = time.monotonic()
+    while True:
+        load = _read_loadavg_1m()
+        waited = time.monotonic() - start
+        if load <= target:
+            return load, waited
+        if waited >= max_wait_s:
+            raise SystemExit(
+                f"quiet-host wait failed: loadavg_1m={load:.2f} exceeds limit {target:.2f} "
+                f"(hard ceiling {hard_limit:.2f}) after {waited:.0f}s"
+            )
+        time.sleep(min(poll_s, max_wait_s - waited))
+
+
+def _git_rev(path: pathlib.Path) -> str:
+    try:
+        return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"],
+                                       text=True).strip()
+    except Exception:
+        return "unknown"
 
 
 def read_freq_khz(cpus: list[int], cpu_root: pathlib.Path | None = None) -> dict[str, int]:
@@ -676,6 +714,8 @@ def cmd_colmat_llt_281(a) -> int:
     env = os.environ.copy()
     env["CARGO_BUILD_JOBS"] = str(nproc_now())
     build_log = out / "build.log"
+    wait_started = time.monotonic()
+    _wait_quiet_host()  # top of the cell, before any build
     with FreqSampler(parse_cpus(profile_cpus[min(int(x) for x in a.threads.split(","))])) as fs:
         proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
                                "--features", "bench-internals", "--example", "llt_route_bench"],
@@ -684,7 +724,11 @@ def cmd_colmat_llt_281(a) -> int:
     build_log.write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
     if proc.returncode != 0:
         raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
+    loadavg, _ = _wait_quiet_host()  # after the build, even when cargo is a no-op
+    print(f"quiet-host wait: loadavg_1m={loadavg:.2f} after {time.monotonic() - wait_started:.0f}s", flush=True)
     rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    harness_rev = _git_rev(ROOT)
+    print(f"llt_route_bench rev-first: harness={harness_rev} colmat={rev}", flush=True)
     binp = repo / "target/release/examples/llt_route_bench"
     rows = []
     for t in [int(x) for x in a.threads.split(",")]:
@@ -711,7 +755,7 @@ def cmd_colmat_llt_281(a) -> int:
                 for line in text.splitlines():
                     if not line.startswith("route "):
                         continue
-                    d = {"repo_rev": rev, "cell_id": cid, "line": line,
+                    d = {"repo_rev": rev, "harness_rev": harness_rev, "cell_id": cid, "line": line,
                          "threads_req": t, "cpus": cpus, "nproc": meta["nproc"],
                          "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0",
                          **_cell_row_fields(meta)}
@@ -721,9 +765,9 @@ def cmd_colmat_llt_281(a) -> int:
             store.save(cid, meta, cell_rows)
             store.summary(cid, meta, "run")
             rows.extend(cell_rows)
-    write_json(out / "rows.json", {"rev": rev, "build": bmeta, "rows": rows})
+    write_json(out / "rows.json", {"rev": rev, "harness_rev": harness_rev, "build": bmeta, "rows": rows})
     write_rows_csv(out / "rows.csv", rows)
-    store.write_manifest({"job": "colmat-llt-281", "repo_rev": rev})
+    store.write_manifest({"job": "colmat-llt-281", "repo_rev": rev, "harness_rev": harness_rev})
     fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
     unmeasured = [r for r in rows if r.get("freq_verdict") == "UNMEASURED"]
     print(f"done rows={len(rows)} fail_rows={len(fails)} unmeasured_rows={len(unmeasured)}", flush=True)
