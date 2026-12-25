@@ -320,5 +320,113 @@ class P100FrequencyVerdictTest(unittest.TestCase):
             ])
 
 
+class P100LLT281ResumeTest(unittest.TestCase):
+    REPO = "1" * 40
+    HARNESS = "2" * 40
+
+    class _FakeFreqSampler:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def stats(self):
+            return {"freq_verdict": "PASS"}
+
+    def _run_resume(self, saved_cells):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            out = pathlib.Path(td) / "out"
+            store = measure.CellStore(out)
+            for cid, (meta, rows) in saved_cells.items():
+                store.save(cid, meta, rows)
+            args = SimpleNamespace(
+                repo=pathlib.Path(td) / "repo", out=str(out),
+                profile="evo2-zen5-16c-smt-off", threads="1",
+                n="512", bs="32", reps=1, warmup=1,
+                only_fail=False, resume=True, order=None,
+            )
+            build_proc = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with mock.patch.object(measure, "_wait_quiet_host", return_value=(0.10, 0.0)), \
+                 mock.patch.object(measure, "_git_rev", return_value=self.HARNESS), \
+                 mock.patch.object(measure, "FreqSampler", self._FakeFreqSampler), \
+                 mock.patch.object(measure.subprocess, "run", return_value=build_proc), \
+                 mock.patch.object(measure.subprocess, "check_output",
+                                   return_value=self.REPO + "\n"), \
+                 mock.patch.object(measure, "run_guarded",
+                                   side_effect=AssertionError("unexpected measurement")):
+                rc = measure.cmd_colmat_llt_281(args)
+            manifest = json.loads((out / "manifest.json").read_text())
+            rows = json.loads((out / "rows.json").read_text())
+            return rc, manifest, rows
+
+    def test_resume_reuses_matching_check_and_route_cells(self):
+        saved = {
+            "llt-check-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                              "harness_rev": self.HARNESS}, []),
+            "llt-route-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                              "harness_rev": self.HARNESS},
+                             [{"cell_id": "llt-route-t1", "repo_rev": self.REPO,
+                               "harness_rev": self.HARNESS,
+                               "freq_verdict": "PASS"}]),
+        }
+        rc, manifest, rows = self._run_resume(saved)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(rows["rows"]), 1)
+        self.assertEqual(manifest["cells"]["llt-check-t1"]["repo_rev"], self.REPO)
+        self.assertEqual(manifest["cells"]["llt-check-t1"]["harness_rev"], self.HARNESS)
+        self.assertEqual(manifest["cells"]["llt-route-t1"]["repo_rev"], self.REPO)
+
+    def test_resume_reuses_old_row_only_provenance(self):
+        saved = {
+            "llt-check-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                              "harness_rev": self.HARNESS}, []),
+            "llt-route-t1": ({"freq_verdict": "PASS"},
+                             [{"cell_id": "llt-route-t1", "repo_rev": self.REPO,
+                               "harness_rev": self.HARNESS}]),
+        }
+        rc, _, rows = self._run_resume(saved)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(rows["rows"]), 1)
+
+    def test_resume_rejects_repo_or_harness_revision_mismatch(self):
+        cases = {
+            "check meta repo_rev": {
+                "llt-check-t1": ({"freq_verdict": "PASS", "repo_rev": "f" * 40,
+                                  "harness_rev": self.HARNESS}, []),
+                "llt-route-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                                  "harness_rev": self.HARNESS}, []),
+            },
+            "route row repo_rev": {
+                "llt-check-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                                  "harness_rev": self.HARNESS}, []),
+                "llt-route-t1": ({"freq_verdict": "PASS"},
+                                 [{"cell_id": "llt-route-t1", "repo_rev": "e" * 40,
+                                   "harness_rev": self.HARNESS}]),
+            },
+            "check meta harness_rev": {
+                "llt-check-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                                  "harness_rev": "d" * 40}, []),
+                "llt-route-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                                  "harness_rev": self.HARNESS}, []),
+            },
+            "check without provenance": {
+                "llt-check-t1": ({"freq_verdict": "PASS"}, []),
+                "llt-route-t1": ({"freq_verdict": "PASS", "repo_rev": self.REPO,
+                                  "harness_rev": self.HARNESS}, []),
+            },
+        }
+        for name, saved in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaisesRegex(SystemExit, "refusing to reuse saved cell"):
+                    self._run_resume(saved)
+
+
 if __name__ == "__main__":
     unittest.main()

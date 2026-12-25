@@ -49,7 +49,7 @@ QUIET_HOST_POLL_S = 10
 LLT281_BUILD_ENV_SCRUB = (
     "BENCH_BUILD_PROFILE", "FBENCH_FORK_EXTRA_FEATURES", "FBENCH_OPENBLAS_SYSTEM",
     "FBENCH_TARGET_CPU", "FBENCH_TARGET_FEATURES", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
-    "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET",
+    "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN",
 )
 
 
@@ -122,8 +122,12 @@ def _wait_quiet_host(*, deadline: float | None = None, started: float | None = N
 
 def _git_rev(path: pathlib.Path) -> str:
     try:
-        return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"],
-                                       text=True).strip()
+        rev = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"],
+                                      text=True).strip()
+        dirty = subprocess.check_output(
+            ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"],
+            text=True).strip()
+        return f"{rev}-dirty" if dirty else rev
     except Exception as exc:
         raise SystemExit(f"cannot resolve harness revision in {path}: {exc}")
 
@@ -541,6 +545,8 @@ class CellStore:
                 "freq_threshold_khz": meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
                 "freq_verdict": meta.get("freq_verdict", "UNMEASURED"),
                 "freq_active_samples_khz": meta.get("freq_active_samples_khz", []),
+                "repo_rev": meta.get("repo_rev"),
+                "harness_rev": meta.get("harness_rev"),
                 "rows": len(data.get("rows", [])),
             }
         payload = {"schema": "p100-measure-manifest/1", **(extra or {}), "cells": cells}
@@ -572,6 +578,37 @@ def _cell_gate(store: CellStore, cell_id: str, only_fail: bool) -> tuple[bool, d
     if meta.get("freq_verdict") == "PASS":
         return False, meta, rows
     return True, meta, rows
+
+
+def _saved_cell_revs(meta: dict, rows: list[dict]) -> tuple[str | None, str | None]:
+    """Return the (repo_rev, harness_rev) recorded for a saved cell.
+
+    Newer cells carry both revisions in their metadata (covering cells with no rows,
+    such as `llt-check-*`); older cells recorded them only on rows.
+    """
+    repo_rev = meta.get("repo_rev")
+    harness_rev = meta.get("harness_rev")
+    for row in rows:
+        if repo_rev is None:
+            repo_rev = row.get("repo_rev")
+        if harness_rev is None:
+            harness_rev = row.get("harness_rev")
+    return repo_rev, harness_rev
+
+
+def _require_saved_cell_provenance(cell_id: str, meta: dict, rows: list[dict],
+                                   repo_rev: str, harness_rev: str) -> None:
+    """Fail closed unless a saved cell matches both current revisions.
+
+    The match is exact: a README-only harness commit changes HEAD and rejects reuse.
+    """
+    saved_repo, saved_harness = _saved_cell_revs(meta, rows)
+    if saved_repo != repo_rev or saved_harness != harness_rev:
+        raise SystemExit(
+            f"refusing to reuse saved cell {cell_id}: recorded repo_rev={saved_repo!r} "
+            f"harness_rev={saved_harness!r} != current repo_rev={repo_rev!r} "
+            f"harness_rev={harness_rev!r}"
+        )
 
 
 def write_rows_csv(path: pathlib.Path, rows: list[dict]) -> None:
@@ -723,14 +760,15 @@ def cmd_colmat_llt_281(a) -> int:
     for var in LLT281_BUILD_ENV_SCRUB:
         env.pop(var, None)
     build_log = out / "build.log"
-    wait_started = time.monotonic()
-    quiet_deadline = wait_started + QUIET_HOST_MAX_WAIT_S
     quiet_waited = 0.0
     quiet_load = None
 
     def wait_quiet() -> None:
         nonlocal quiet_waited, quiet_load
-        load, waited = _wait_quiet_host(deadline=quiet_deadline, started=wait_started)
+        remaining = max(0.0, QUIET_HOST_MAX_WAIT_S - quiet_waited)
+        now = time.monotonic()
+        # Count only waiting time; build and measurement time do not consume the budget.
+        load, waited = _wait_quiet_host(max_wait_s=remaining, started=now - quiet_waited)
         quiet_load = load
         quiet_waited += waited
 
@@ -758,13 +796,8 @@ def cmd_colmat_llt_281(a) -> int:
                 cid = f"llt-{kind}-t{t}"
                 run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
                 if not run:
-                    if kind == "route":
-                        for row in saved_rows:
-                            if row.get("harness_rev") != harness_rev:
-                                raise SystemExit(
-                                    f"refusing to reuse saved cell {cid}: harness_rev "
-                                    f"{row.get('harness_rev')!r} != current {harness_rev}"
-                                )
+                    _require_saved_cell_provenance(cid, saved_meta or {}, saved_rows,
+                                                   rev, harness_rev)
                     store.summary(cid, saved_meta, "skip")
                     if kind == "route":
                         rows.extend(saved_rows)
@@ -773,9 +806,10 @@ def cmd_colmat_llt_281(a) -> int:
                 cmd = [str(binp), kind, str(t), *extra]
                 log = out / f"{kind}-t{t}.log"
                 rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
-                write_json(out / f"{kind}-t{t}.json", meta)
                 if rc != 0:
                     raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
+                meta = {**meta, "repo_rev": rev, "harness_rev": harness_rev}
+                write_json(out / f"{kind}-t{t}.json", meta)
                 cell_rows: list[dict] = []
                 if kind == "route":
                     text = log.read_text()
