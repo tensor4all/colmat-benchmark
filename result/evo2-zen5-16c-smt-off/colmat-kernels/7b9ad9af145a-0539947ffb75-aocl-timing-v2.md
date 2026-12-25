@@ -1,5 +1,7 @@
 <!-- generated from data/results/evo2-zen5-16c-smt-off/colmat-kernels/20261211T092729Z-7b9ad9af-small-aocl/report.md by scripts/publish_report.py; the report below is the source of truth -->
 
+> faer workers were not pinned; to be measured again.
+
 # `colmat-kernels` on `evo2-zen5-16c-smt-off`
 
 ## Summary

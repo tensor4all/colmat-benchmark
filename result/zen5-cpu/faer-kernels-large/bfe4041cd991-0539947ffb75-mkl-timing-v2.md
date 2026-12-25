@@ -1,5 +1,7 @@
 <!-- generated from data/results/zen5-cpu/faer-kernels-large/20261016T070748Z-baseline-v2-large-1024-mkl/report.md by scripts/publish_report.py; the report below is the source of truth -->
 
+> faer workers were not pinned; to be measured again.
+
 # `faer-kernels-large` on `zen5-cpu`
 
 ## Summary
