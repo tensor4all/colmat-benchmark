@@ -203,6 +203,20 @@ class BuildTargetRuleTest(unittest.TestCase):
             self.assertIn('colmat-benchmark#153', done.stderr)
             self.assertFalse(out_file.exists(), 'a refused build wrote a build record')
 
+    def test_the_build_script_reads_an_empty_vendor_as_none(self):
+        # The recorder passes `--vendor ''` for a suite with no vendor arm. The missing interpreter
+        # stops the script right after its arguments are accepted, before anything is built.
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, 'FBENCH_PYTHON': 'definitely-no-such-python3', 'BENCH_VENDOR': ''}
+            base = ['bash', str(BUILD_SCRIPT), '--checkout', f'{tmp}/fork',
+                    '--upstream', f'{tmp}/upstream', '--out', f'{tmp}/pin.env']
+            for extra, accepted in ((['--vendor', ''], True), (['--vendor'], False), ([], False)):
+                with self.subTest(extra=extra):
+                    done = subprocess.run(base + extra, capture_output=True, text=True, env=env)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertEqual('definitely-no-such-python3' in done.stderr, accepted,
+                                     done.stderr)
+
     def test_the_build_script_names_the_interpreter_when_pyyaml_is_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_py = pathlib.Path(tmp) / 'no-yaml-python'
