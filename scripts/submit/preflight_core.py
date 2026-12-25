@@ -1720,6 +1720,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     )
     parser.add_argument("--suite", action="append", required=True,
                         help="suite id, comma separated, or 'all'")
+    parser.add_argument("--skip-suite", action="append", choices=allowed_suites, default=[],
+                        help="exclude a suite id from the selection (repeatable)")
     parser.add_argument("--vendor", action="append", required=True,
                         help="vendor arm, comma separated, or 'all'")
     parser.add_argument("--regimes", default=None,
@@ -1744,7 +1746,10 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
     if args.min_queued < 1:
         fail(EXIT_USAGE, f"--min-queued must be >= 1, got {args.min_queued}")
-    suites = normalize_selection(args.suite, allowed_suites, "suite")
+    suites = [suite for suite in normalize_selection(args.suite, allowed_suites, "suite")
+              if suite not in args.skip_suite]
+    if not suites:
+        fail(EXIT_USAGE, "--skip-suite leaves no suites selected")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
 
     # Refuse ambient checkout/path overrides that would make the job run another tree than
