@@ -211,6 +211,7 @@ fn run_sampled_on(
     pin: impl Fn(&[usize]) -> Result<(), String> + Sync,
     read_freq: impl Fn(&[usize]) -> Vec<(usize, u64)> + Sync,
 ) -> Result<(String, Vec<(usize, u64)>), String> {
+    // Refuse single-L3 allocations rather than let the sampler compete for the measured cache.
     if others.is_empty() {
         return Err("frequency sampler has no CPUs outside the measured shared-cache domains".into());
     }

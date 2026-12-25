@@ -72,7 +72,14 @@ for i, arg in enumerate(sys.argv):
 """
 
 _FAKE_PRODUCER = """
-import json, sys
+import json, os, sys
+
+def boundary(event):
+    if os.getenv("COLMAT_PROBE_FREQ_SCOPE") == "1":
+        print("colmat-frequency:" + event, flush=True)
+        if sys.stdin.readline().strip() != "ok":
+            sys.exit("frequency boundary was not acknowledged")
+
 opts = dict(zip(sys.argv[1::2], sys.argv[2::2]))
 rows = []
 for line in open(opts["--cells-file"]):
@@ -92,8 +99,11 @@ for line in open(opts["--cells-file"]):
     dtype = cell[1] if len(cell) == 7 else "f64"
     m, n, k = (None if v == "null" else int(v) for v in cell[-5:-2])
     for candidate in opts["--candidates"].split(","):
+        boundary("start")
+        samples = [424242] * int(opts["--samples"])
+        boundary("stop")
         rows.append({
-            "candidate": candidate.split(":")[0], "passed": True, "samples_ns": [424242] * int(opts["--samples"]),
+            "candidate": candidate.split(":")[0], "passed": True, "samples_ns": samples,
             "primitive": primitive, "dtype": dtype, "m": m, "n": n, "k": k,
             "strides": {"a": [1, m]}, "row_stride": 1, "col_stride": m,
             "layout_class": "col-major", "order": "f", "group": cell[-1],
@@ -107,6 +117,15 @@ with open(opts["--out"], "w") as out:
 def _write_executable(path: pathlib.Path, body: str) -> None:
     path.write_text(f"#!{sys.executable} -I\n{body}", encoding="utf-8")
     path.chmod(0o755)
+
+
+def _fake_cargo_env(directory: pathlib.Path) -> dict[str, str]:
+    _write_executable(directory / "cargo", _FAKE_CARGO)
+    for name in ("probe_f1", "probe_f2", "probe_k2", "probe_s2", "probe_v", "probe_b1"):
+        _write_executable(directory / name, _FAKE_PRODUCER)
+    env = {**os.environ, "CARGO": str(directory / "cargo")}
+    env.pop("COLMAT_PROBE_FREQ_SCOPE", None)
+    return env
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -436,22 +455,41 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         self.assertEqual(table3["decision"], "no-change")
         self.assertTrue(any("self-check" in r for r in table3["blocked_reasons"]))
 
-    def test_collect_turns_producer_rows_into_bundle_records(self):
-        """`collect` runs the producers it built and their rows reach the bundle. The colmat-rs
-        cells of the `core` set are really measured (their values are not looked at)."""
+    def _collect_fake_core(self, directory, *, split_l3):
         exe = _built_collector()
         if exe is None:
             self.skipTest("colmat-probe binary not built; run cargo build --release -p colmat-probe first")
+        cpus = sorted(os.sched_getaffinity(0))
+        if split_l3 and len(cpus) < 2:
+            self.skipTest("two allowed CPUs are required for separate measured and sampler domains")
+        midpoint = len(cpus) // 2
+        topology = directory / "topology.json"
+        topology.write_text(json.dumps({
+            "allowed_cpus": cpus,
+            "sockets": [cpus],
+            "l3_domains": [cpus[:midpoint], cpus[midpoint:]] if split_l3 else [cpus],
+            "cores": [[cpu] for cpu in cpus],
+        }), encoding="utf-8")
+        return subprocess.run(
+            [str(exe), "collect", "--sets", "core", "--topology", str(topology),
+             "--out", str(directory / "out"), "--bundle", str(directory / "bundle.tar.zst")],
+            capture_output=True, text=True, cwd=str(ROOT), env=_fake_cargo_env(directory),
+        )
+
+    def test_collect_refuses_frequency_sampling_on_single_l3(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = pathlib.Path(td)
+            proc = self._collect_fake_core(directory, split_l3=False)
+            self.assertNotEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("frequency sampler has no CPUs outside the measured shared-cache domains", proc.stderr)
+            self.assertFalse((directory / "bundle.tar.zst").exists())
+
+    def test_collect_turns_producer_rows_into_bundle_records(self):
+        """Producer rows reach the bundle; in-process timing values are not checked."""
         with tempfile.TemporaryDirectory() as td:
             fake = pathlib.Path(td)
-            _write_executable(fake / "cargo", _FAKE_CARGO)
-            for name in ("probe_f1", "probe_f2", "probe_k2", "probe_s2", "probe_v", "probe_b1"):
-                _write_executable(fake / name, _FAKE_PRODUCER)
             bundle_path = fake / "bundle.tar.zst"
-            proc = subprocess.run(
-                [str(exe), "collect", "--sets", "core", "--out", str(fake / "out"), "--bundle", str(bundle_path)],
-                capture_output=True, text=True, cwd=str(ROOT), env={**os.environ, "CARGO": str(fake / "cargo")},
-            )
+            proc = self._collect_fake_core(fake, split_l3=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             bundle, records, grids, _raw = probe_import.validate_bundle(bundle_path)
             digest = hashlib.sha256((fake / "probe_f2").read_bytes()).hexdigest()
@@ -483,12 +521,19 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             if name.startswith("grids/"):
                 grid = json.loads(body.decode("utf-8"))
                 grids[grid["id"]] = grid
+        fake = tempfile.TemporaryDirectory()
+        self.addCleanup(fake.cleanup)
+        directory = pathlib.Path(fake.name)
+        env = _fake_cargo_env(directory)
         plan = subprocess.run(
-            [str(exe), "collect", "--plan", "--sets", "core"],
-            capture_output=True, text=True, cwd=str(ROOT),
+            [str(exe), "collect", "--plan", "--sets", "core,tables", "--out", str(directory / "plan")],
+            capture_output=True, text=True, cwd=str(ROOT), env=env,
         )
         self.assertEqual(plan.returncode, 0, plan.stderr)
-        identity = json.loads(plan.stdout)["execution_identity"]
+        plan_data = json.loads(plan.stdout)
+        tables = next(row for row in plan_data["sets"] if row["set"] == "tables")
+        self.assertEqual(len(tables["forced_s2"]), 24)
+        identity = plan_data["execution_identity"]
         # Re-stamp the fixture records with the current execution identity (as a real interrupted
         # run of this binary would have recorded them).
         for r in core_recs:
@@ -516,7 +561,7 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             bundle_path = pathlib.Path(td) / "resumed.tar.zst"
             proc = subprocess.run(
                 [str(exe), "collect", "--sets", "core", "--resume", "--out", str(out), "--bundle", str(bundle_path)],
-                capture_output=True, text=True, cwd=str(ROOT),
+                capture_output=True, text=True, cwd=str(ROOT), env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("resumed set core", proc.stderr)
@@ -539,7 +584,7 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             }), encoding="utf-8")
             bad_proc = subprocess.run(
                 [str(exe), "collect", "--sets", "core", "--resume", "--out", str(bad), "--bundle", str(pathlib.Path(td) / "bad.tar.zst")],
-                capture_output=True, text=True, cwd=str(ROOT),
+                capture_output=True, text=True, cwd=str(ROOT), env=env,
             )
             self.assertNotEqual(bad_proc.returncode, 0)
             self.assertIn("resume execution identity mismatch", bad_proc.stderr)
