@@ -839,6 +839,7 @@ def submit_sbatch(profile: dict, named: dict,
     if observer_env:
         env.pop(str(observer_env), None)
     env.update(env_overrides or {})
+    env.pop("SBATCH_DEPENDENCY", None)
     env["EVO2_WALLTIME_ESTIMATE"] = str(named["walltime"])
     try:
         result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
@@ -999,7 +1000,9 @@ def scontrol_status(profile: dict, scontrol_cmd: list[str], job_id: str) -> tupl
     return _parse_scontrol_job_line(result.stdout, job_id)
 
 
-def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | None]:
+def accounting_status(
+    profile: dict, job_id: str, *, include_reason: bool = False,
+) -> tuple[str | None, str | None, str | None]:
     slurm = profile.get("slurm") or {}
     command = slurm.get("accounting_command", "sacct")
     args = slurm.get("accounting_args") or [
@@ -1008,6 +1011,8 @@ def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | Non
     placeholders = {"job_id": job_id}
     argv = command_list(command, placeholders)
     argv.extend(command_list(args, placeholders))
+    if include_reason:
+        argv.append("--format=JobID,State,ExitCode,Reason%40")
     try:
         result = subprocess.run(argv, text=True, capture_output=True)
     except OSError as exc:
@@ -1018,8 +1023,9 @@ def accounting_status(profile: dict, job_id: str) -> tuple[str | None, str | Non
     for line in result.stdout.splitlines():
         fields = [f.strip() for f in line.strip().split("|")]
         if len(fields) >= 3 and fields[0] == job_id:
-            return fields[1].upper(), fields[2]
-    return None, None
+            reason = fields[3] if len(fields) >= 4 else None
+            return fields[1].upper(), fields[2], reason or None
+    return None, None, None
 
 
 def judge_smoke(profile: dict, job_id: str,
@@ -1038,7 +1044,7 @@ def judge_smoke(profile: dict, job_id: str,
             assert scontrol_cmd is not None
             state, exitcode = scontrol_status(profile, scontrol_cmd, job_id)
         else:
-            state, exitcode = accounting_status(profile, job_id)
+            state, exitcode, _ = accounting_status(profile, job_id)
         if state in waiting or (not use_scontrol and state is None and exitcode is None):
             if time.monotonic() - started >= timeout:
                 fail(EXIT_SMOKE, f"smoke job {job_id} did not finish within {int(timeout)}s "
@@ -1109,12 +1115,12 @@ def query_job_state(
             return "MISSING", None, f"scontrol show job -o returned no row for job {job_id}"
         return parsed[0], parsed[1], parsed[2]
     try:
-        state, exitcode = accounting_status(profile, job_id)
+        state, exitcode, reason = accounting_status(profile, job_id, include_reason=True)
     except PreflightError as exc:
         return "MISSING", None, exc.message
     if not state:
         return "MISSING", None, f"no accounting row for job {job_id}"
-    return state, exitcode, None
+    return state, exitcode, reason
 
 
 def _slurm_state_is_active(slurm_state: str | None, slurm_reason: str | None = None) -> bool:
@@ -1369,6 +1375,7 @@ def wait_and_reconcile_chain(
     record_path: pathlib.Path | None = None,
     timeout_sec: float | None = None,
     poll_interval_sec: float | None = None,
+    refill: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Poll submitted production jobs until every one reaches a terminal verdict.
 
@@ -1397,16 +1404,6 @@ def wait_and_reconcile_chain(
             idx for idx, cell in enumerate(cells)
             if cell.get("job_id") and cell.get("status") in {CELL_STATUS_QUEUED, CELL_STATUS_RUNNING}
         ]
-        if not active_indices:
-            final = build_chain_record(
-                cells,
-                smoke_job_id=record.get("smoke_job_id"),
-                min_queued=min_queued,
-            )
-            if record_path is not None:
-                write_chain_record(record_path, final)
-            return final
-
         changed = False
         for idx in active_indices:
             cell = cells[idx]
@@ -1456,6 +1453,14 @@ def wait_and_reconcile_chain(
             smoke_job_id=record.get("smoke_job_id"),
             min_queued=min_queued,
         )
+        submitted = False
+        if refill is not None and any(c["status"] == CELL_STATUS_UNSUBMITTED for c in cells):
+            accepted_before = sum(bool(c.get("job_id")) for c in cells)
+            updated = refill(current)
+            cells = updated["cells"]
+            changed |= updated != current
+            current = updated
+            submitted = sum(bool(c.get("job_id")) for c in cells) > accepted_before
         if changed and record_path is not None:
             write_chain_record(record_path, current)
 
@@ -1481,7 +1486,8 @@ def wait_and_reconcile_chain(
                 f"production chain did not reach a terminal verdict within {int(timeout)}s: "
                 f"{pending_desc}{where}",
             )
-        if interval > 0:
+        # Verify a fresh batch immediately rather than assuming sbatch left it queued.
+        if interval > 0 and not submitted:
             time.sleep(interval)
 
 
@@ -1495,6 +1501,7 @@ def top_up_chain(
     row_checker: Callable[[dict[str, Any]], bool | None] | None = None,
     record_path: pathlib.Path | None = None,
     validator_fn: Callable[[dict[str, Any]], None] | None = None,
+    refresh: bool = True,
 ) -> dict[str, Any]:
     """Maintain at least `min_queued` valid cells queued while unsubmitted work remains.
 
@@ -1506,8 +1513,8 @@ def top_up_chain(
         fail(EXIT_USAGE, f"min_queued must be >= 1, got {min_queued}")
     updated = reconcile_chain_record(
         profile, record, backend=backend, row_checker=row_checker, record_path=None
-    )
-    cells = updated["cells"]
+    ) if refresh else record
+    cells = [dict(c) for c in updated["cells"]]
     # Attach new submissions only to the last still-active Slurm job; completed/purged
     # predecessors must not be passed as a Slurm dependency.
     last_active_id: str | None = None
@@ -2230,56 +2237,17 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         if rdir not in before_by_dir:
             before_by_dir[rdir] = list_run_yamls(rdir)
 
-    previous_id: str | None = None
-    for entry in cell_entries:
-        job = entry["job"]
-        if not entry["valid"]:
-            rec = entry["record"]
-            print(f"not_run suite={job['suite']} vendor={job['vendor']} "
-                  f"threads={job['threads']} regimes={job.get('regimes', '')} "
-                  f"reason={rec['reason']}",
-                  file=sys.stderr, flush=True)
-            continue
-        try:
-            require_dry_run(job, entry["fingerprint"])
-            named = dict(job["named"])
-            # Production rows are independent; serialize with afterany (never afterok).
-            dependency = chain_dependency(previous_id)
-            if dependency:
-                named["dependency"] = dependency
-            job_id = submit_sbatch(profile, named, job["extra"], env_overrides=job["env"])
-        except PreflightError as exc:
-            mark_refused(entry, exc)
-            print(f"not_run suite={job['suite']} vendor={job['vendor']} "
-                  f"threads={job['threads']} regimes={job.get('regimes', '')} "
-                  f"reason={exc.message}",
-                  file=sys.stderr, flush=True)
-            continue
-        previous_id = job_id
-        job["job_id"] = job_id
-        entry["record"]["job_id"] = job_id
-        entry["record"]["dependency"] = dependency
-        entry["record"]["status"] = CELL_STATUS_QUEUED
-        entry["record"]["slurm_state"] = "PENDING"
-        entry["record"]["reason"] = None
-        print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
-              f"threads={job['threads']} regimes={job['regimes']} job={job_id} "
-              f"dependency={dependency} walltime={job['walltime']}",
-              file=sys.stderr, flush=True)
-
+    planned_jobs = {e["record"]["cell_id"]: e["job"] for e in valid_entries}
+    fingerprints = {e["job"]["named"]["job_name"]: e["fingerprint"] for e in valid_entries}
     run_record_path = _write_record_if_requested(cell_entries, smoke_job_id=smoke_id, force=True)
-    queued_count = sum(1 for e in cell_entries if e["record"]["status"] == CELL_STATUS_QUEUED)
-    if queued_count < required_min_queued:
-        where = f" (run record: {run_record_path})" if run_record_path else ""
-        fail(
-            EXIT_SUBMIT,
-            f"only {queued_count} valid cell(s) queued; overnight chain requires at least "
-            f"{required_min_queued} valid queued cells{where}",
+
+    def _refill(record: dict[str, Any]) -> dict[str, Any]:
+        return top_up_chain(
+            profile, record, planned_jobs, min_queued=required_min_queued,
+            validator_fn=lambda job: require_dry_run(job, fingerprints[job["named"]["job_name"]]),
+            refresh=False,
         )
 
-    # 5b. Reconcile every submitted production job to a terminal Slurm verdict using the
-    # backend already selected in step 4 (`scontrol show job -o` or `sacct`) and verify
-    # row presence in each job's record `run.yaml`.
     initial_record = build_chain_record(
         [e["record"] for e in cell_entries],
         smoke_job_id=smoke_id,
@@ -2304,7 +2272,13 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
         backend=smoke_backend,
         row_checker=_check_production_row,
         record_path=run_record_path,
+        refill=_refill,
     )
+    accepted = sum(bool(rec["job_id"]) for rec in final_record["cells"])
+    if accepted < required_min_queued:
+        where = f" (run record: {run_record_path})" if run_record_path else ""
+        fail(EXIT_SUBMIT, f"only {accepted} production submission(s) accepted; "
+                          f"overnight chain requires at least {required_min_queued} valid queued cells{where}")
     abnormal_submitted = [
         rec for rec in final_record["cells"]
         if rec.get("job_id") and rec.get("status") != CELL_STATUS_COMPLETED
