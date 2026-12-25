@@ -580,35 +580,66 @@ def _cell_gate(store: CellStore, cell_id: str, only_fail: bool) -> tuple[bool, d
     return True, meta, rows
 
 
-def _saved_cell_revs(meta: dict, rows: list[dict]) -> tuple[str | None, str | None]:
-    """Return the (repo_rev, harness_rev) recorded for a saved cell.
+LLT281_PARAM_FLAGS = (("n", "--n"), ("bs", "--bs"), ("reps", "--reps"),
+                      ("warmup", "--warmup"))
 
-    Newer cells carry both revisions in their metadata (covering cells with no rows,
-    such as `llt-check-*`); older cells recorded them only on rows.
-    """
-    repo_rev = meta.get("repo_rev")
-    harness_rev = meta.get("harness_rev")
-    for row in rows:
-        if repo_rev is None:
-            repo_rev = row.get("repo_rev")
-        if harness_rev is None:
-            harness_rev = row.get("harness_rev")
-    return repo_rev, harness_rev
+
+def _saved_llt281_params(meta: dict) -> dict[str, str]:
+    """Timing parameters recorded in a saved cell (metadata or its command line)."""
+    saved = {key: str(meta[key]) for key, _ in LLT281_PARAM_FLAGS
+             if meta.get(key) is not None}
+    cmd = meta.get("cmd")
+    if cmd:
+        try:
+            parts = shlex.split(cmd)
+        except ValueError:
+            parts = []
+        for key, flag in LLT281_PARAM_FLAGS:
+            if key not in saved and flag in parts:
+                idx = parts.index(flag)
+                if idx + 1 < len(parts):
+                    saved[key] = parts[idx + 1]
+    return saved
+
+
+def _require_saved_cell_params(cell_id: str, meta: dict, expected: dict[str, str]) -> None:
+    saved = _saved_llt281_params(meta)
+    for key, value in expected.items():
+        if key in saved and saved[key] != str(value):
+            raise SystemExit(
+                f"refusing to reuse saved cell {cell_id}: recorded {key}={saved[key]!r} "
+                f"!= current {key}={str(value)!r}"
+            )
 
 
 def _require_saved_cell_provenance(cell_id: str, meta: dict, rows: list[dict],
                                    repo_rev: str, harness_rev: str) -> None:
-    """Fail closed unless a saved cell matches both current revisions.
+    """Fail closed unless every recorded revision matches both current revisions.
 
     The match is exact: a README-only harness commit changes HEAD and rejects reuse.
+    A dirty revision is refused because its suffix does not identify the edit.
     """
-    saved_repo, saved_harness = _saved_cell_revs(meta, rows)
-    if saved_repo != repo_rev or saved_harness != harness_rev:
+    if repo_rev.endswith("-dirty") or harness_rev.endswith("-dirty"):
         raise SystemExit(
-            f"refusing to reuse saved cell {cell_id}: recorded repo_rev={saved_repo!r} "
-            f"harness_rev={saved_harness!r} != current repo_rev={repo_rev!r} "
-            f"harness_rev={harness_rev!r}"
+            f"refusing to reuse saved cell {cell_id}: dirty revision "
+            f"repo_rev={repo_rev!r} harness_rev={harness_rev!r}"
         )
+    for field, expected in (("repo_rev", repo_rev), ("harness_rev", harness_rev)):
+        recorded = []
+        if meta.get(field) is not None:
+            recorded.append(meta[field])
+        recorded.extend(row.get(field) for row in rows)
+        if not recorded:
+            raise SystemExit(
+                f"refusing to reuse saved cell {cell_id}: no recorded {field} "
+                f"(current {expected!r})"
+            )
+        for value in recorded:
+            if value != expected:
+                raise SystemExit(
+                    f"refusing to reuse saved cell {cell_id}: recorded {field}={value!r} "
+                    f"!= current {expected!r}"
+                )
 
 
 def write_rows_csv(path: pathlib.Path, rows: list[dict]) -> None:
@@ -783,7 +814,7 @@ def cmd_colmat_llt_281(a) -> int:
         if proc.returncode != 0:
             raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
         wait_quiet()  # after the build, even when cargo is a no-op
-        rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        rev = _git_rev(repo)
         harness_rev = _git_rev(ROOT)
         print(f"llt_route_bench rev-first: harness={harness_rev} colmat={rev}", flush=True)
         binp = repo / "target/release/examples/llt_route_bench"
@@ -798,6 +829,11 @@ def cmd_colmat_llt_281(a) -> int:
                 if not run:
                     _require_saved_cell_provenance(cid, saved_meta or {}, saved_rows,
                                                    rev, harness_rev)
+                    if kind == "route":
+                        _require_saved_cell_params(cid, saved_meta or {}, {
+                            "n": a.n, "bs": a.bs,
+                            "reps": str(a.reps), "warmup": str(a.warmup),
+                        })
                     store.summary(cid, saved_meta, "skip")
                     if kind == "route":
                         rows.extend(saved_rows)
@@ -806,10 +842,13 @@ def cmd_colmat_llt_281(a) -> int:
                 cmd = [str(binp), kind, str(t), *extra]
                 log = out / f"{kind}-t{t}.log"
                 rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
+                meta = {**meta, "repo_rev": rev, "harness_rev": harness_rev}
+                if kind == "route":
+                    meta.update({"n": a.n, "bs": a.bs,
+                                 "reps": str(a.reps), "warmup": str(a.warmup)})
+                write_json(out / f"{kind}-t{t}.json", meta)
                 if rc != 0:
                     raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
-                meta = {**meta, "repo_rev": rev, "harness_rev": harness_rev}
-                write_json(out / f"{kind}-t{t}.json", meta)
                 cell_rows: list[dict] = []
                 if kind == "route":
                     text = log.read_text()
