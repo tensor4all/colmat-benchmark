@@ -913,6 +913,33 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 res = run_check(path)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_structured_after_row_requires_ok_in_matching_regime(self) -> None:
+        ledger = self.tmp / "jobs.tsv"
+        ledger.write_text(
+            "step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8"
+        )
+        for suffix, delim in (("csv", ","), ("tsv", "\t")):
+            with self.subTest(suffix=suffix):
+                path = self.tmp / f"mixed-regimes.{suffix}"
+                path.write_text(
+                    "regime,row,threads,total_ms,status,job_id\n"
+                    "ql-polar-square,lapack-mkl,1,,skipped,123\n"
+                    "other-regime,lapack-mkl,1,0.42,ok,123\n".replace(",", delim),
+                    encoding="utf-8",
+                )
+                res = self._run_guard(
+                    "check",
+                    "--partition", "perf",
+                    "--time", "00:30:00",
+                    "--partition-time-limit", "00:30:00",
+                    "--jobs-tsv", str(ledger),
+                    "--after-row", str(path),
+                    env_override={"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"},
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("no 'ok' measurement rows", res.stderr)
+                self.assertIn("ql-polar:mkl:1t", res.stderr)
+
     def test_help_documents_verification_commands_and_platform_notes(self) -> None:
         scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
         res = self._run_guard("--help", env_override=scontrol_free_env)

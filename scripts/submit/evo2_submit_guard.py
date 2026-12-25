@@ -558,12 +558,8 @@ def _match_delimited_rows_to_cell(
     )
     if not ok_rows:
         raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
-    found_ok_threads = {
-        (r.get("threads") or "").strip()
-        for r in ok_rows
-        if (r.get("threads") or "").strip()
-    }
-    if threads_str not in found_ok_threads:
+    ok_row_ids = {id(r) for r in ok_rows}
+    if not any(id(r) in ok_row_ids for r in matching_rows):
         raise GuardError(
             f"--after-row {path} contains no 'ok' measurement rows for threads "
             f"{threads_str!r} (preceding cell {expected_cell!r})"
