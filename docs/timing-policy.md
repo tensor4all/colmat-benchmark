@@ -100,8 +100,17 @@ a point beside a v2 pin would compare two measurements taken differently (`famil
 budgets the fork row owns a `threadteam` team of `N` members for the whole measured loop
 (`faer::team::with_team` since tensor4all/faer#85, where a team token is the only parallel
 route and cannot be built from a number), and the upstream row holds the spindle worker group
-as it always has. A fork checkout from before the team API still selects `Par::rayon(N)`,
-which was a splitting hint rather than a host-owned pool, so its threaded labels are not
+as it always has. Both are placed the same way: the team pins its members one per CPU of the
+process's mask, and the harness pins the Rayon workers the spindle group runs on by the same rule
+(`fbench/src/placement.rs`), when the mask holds exactly one CPU per worker. Before that the
+upstream row was left to the scheduler, so no multi-thread `faer` value recorded before the change
+is comparable with a pinned one, at any thread count above one. The change is dated 2026-12-25:
+harness commit `85f2b28465b51cfe145d97a8dc188e8fc513c09b`, first measured on evo2 as
+`aff32542a1b2ce0064915c60ec6a673f264b8dce` (the same change cherry-picked onto the local tree that
+declares the cells of tensor4all/colmat-rs#468; that commit is not on GitHub). A report or page with
+pinned multi-thread `faer` numbers states its harness revision and date; the earlier rows stay as
+history and are never mixed into a new table. A fork checkout from before the team API still selects
+`Par::rayon(N)`, which was a splitting hint rather than a host-owned pool, so its threaded labels are not
 verified worker counts.
 The vendor budget is set and read back once at startup (`openblas_*num_threads`
 for OpenBLAS, OpenMP setter plus `mkl_get_max_threads` for MKL); a mismatch is an

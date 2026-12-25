@@ -86,7 +86,7 @@ class CandidateCliTest(unittest.TestCase):
         return subprocess.run(['git', '-C', str(self.checkout), *args], check=True,
                               capture_output=True, text=True).stdout
 
-    def make_run(self, name, dtypes=('f64', 'c64'), skip_lu=False, fork_ms=10):
+    def make_run(self, name, dtypes=('f64', 'c64'), skip_lu=False, fork_ms=10, owning_ms=None):
         directory = self.root / name
         directory.mkdir()
         manifest = copy.deepcopy(self.manifest)
@@ -108,6 +108,11 @@ class CandidateCliTest(unittest.TestCase):
                             '1', engine, '1', 'unsupported' if skipped else '',
                             'skipped' if skipped else 'ok', json.dumps([value] * 5) if timed else '',
                             str(value) if timed else '', str(value * 1000) if timed else '', '1', '1'])))
+                        if owning_ms:
+                            owning = owning_ms[engine]
+                            rows.append({**rows[-1], 'note': 'api-inclusive', **({
+                                'samples_ms': json.dumps([owning] * 5), 'total_ms': str(owning),
+                                'per_item_us': str(owning * 1000)} if timed else {})})
             for regime in ('gemm-small', 'linalg-small'):
                 prefix = 'verify' if repeat is None else f'run{repeat}'
                 with (directory / f'{prefix}-{regime}-1t.csv').open('w', newline='') as stream:
@@ -155,6 +160,59 @@ class CandidateCliTest(unittest.TestCase):
         for selection in ('__missing__', 'gemm,__missing__', '', 'gemm,'):
             with self.subTest(selection=selection):
                 self.assertEqual(self.cli(baseline, candidate, '--cells', selection).returncode, 1)
+
+    def control_verdict(self, *rows):
+        """`control_verdict` over (note, ratio) rows."""
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        import candidate_compare
+        controls = [{'cell': (4, 'qr', 'f64', 'f', '4096x256', note), 'ratio': ratio}
+                    for note, ratio in rows]
+        return candidate_compare.control_verdict(controls)
+
+    def test_an_owning_control_row_does_not_decide_the_machine_state(self):
+        # evo2 job 2911: the owning row moved, the primary row of the same process did not.
+        ok, deciding = self.control_verdict(('api-inclusive', 0.8389), ('', 1.0059))
+        self.assertTrue(ok)
+        self.assertEqual([row['cell'][-1] for row in deciding], [''])
+
+    def test_a_moved_primary_control_row_still_refuses(self):
+        # evo2 job 2916; and an owning row that agrees cannot excuse a primary row that moved.
+        self.assertFalse(self.control_verdict(('', 1.2868), ('api-inclusive', 1.0018))[0])
+        self.assertFalse(self.control_verdict(('', 1.021), ('api-inclusive', 0.99))[0])
+
+    def test_a_selection_with_only_owning_control_rows_is_refused(self):
+        for ratio in (0.8389, 1.0):
+            with self.subTest(ratio=ratio), self.assertRaisesRegex(ValueError, 'no primary control row'):
+                self.control_verdict(('api-inclusive', ratio))
+        # Through the CLI, on runs whose owning rows reproduce the baseline exactly.
+        baseline = self.make_run('owning-base', owning_ms={'colmat': 12, 'faer': 24})
+        candidate = self.make_run('owning-cand', owning_ms={'colmat': 12, 'faer': 24})
+        report = self.root / 'report.json'
+        result = self.cli(baseline, candidate, '--cells', 'api-inclusive', '--json', str(report))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('refused: the selection has no primary control row', result.stdout)
+        self.assertNotIn('cells compared', result.stdout)
+        self.assertFalse(report.exists())
+
+    def test_owning_rows_are_compared_with_their_own_baseline_rows(self):
+        # The owning control moved by 25% and does not decide; the owning colmat rows still pair
+        # with the baseline's owning rows (12 -> 6), the primary ones with the primary (10 -> 10).
+        baseline = self.make_run('owning-base', owning_ms={'colmat': 12, 'faer': 24})
+        candidate = self.make_run('owning-cand', owning_ms={'colmat': 6, 'faer': 30})
+        report = self.root / 'report.json'
+        result = self.cli(baseline, candidate, '--json', str(report))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('control over 4 cells: median ratio 1.000000', result.stdout)
+        self.assertIn('not deciding (api-inclusive), outside its range', result.stdout)
+        recorded = json.loads(report.read_text())
+        self.assertEqual({(row['cell'][-1], row['decides']) for row in recorded['controls']},
+                         {('', True), ('api-inclusive', False)})
+        ratios = {(row['cell'][1], row['cell'][2], row['cell'][-1]):
+                  round(row['rotation_averaged_ratio'], 9) for row in recorded['fork']}
+        self.assertEqual(ratios, {(family, dtype, note): ratio
+                                  for family in ('gemm', 'lu') for dtype in ('f64', 'c64')
+                                  for note, ratio in (('', 1.0), ('api-inclusive', 0.5))})
 
     def test_invalid_whole_run_is_not_excused_by_subset(self):
         (self.candidate / 'run1-linalg-small-1t.csv').unlink()
