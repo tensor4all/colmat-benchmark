@@ -159,6 +159,25 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertIn("perf", proc.stderr)
         self.assertEqual(self._sbatch_calls(), [])
 
+    def test_refuses_conflicting_sbatch_overrides_before_invoking_sbatch(self) -> None:
+        for option, override, forwarded in (
+            ("--partition", "perf", "other"),
+            ("--time", "00:10:00", "01:00:00"),
+        ):
+            with self.subTest(option=option):
+                partition = forwarded if option == "--partition" else "perf"
+                walltime = forwarded if option == "--time" else "00:10:00"
+                proc = self._run_guard(
+                    "sbatch", option, override,
+                    "--partition-time-limit", "00:30:00", "--init-campaign",
+                    "--", "--test-only", f"--partition={partition}", f"--time={walltime}",
+                    str(self.sbatch_script),
+                )
+                self.assertEqual(self._sbatch_calls(), [])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(f"guard {option}", proc.stderr)
+                self.assertIn(forwarded, proc.stderr)
+
     def test_refuses_time_above_offline_partition_time_limit_without_slurm(self) -> None:
         proc = self._run_guard(
             "sbatch",

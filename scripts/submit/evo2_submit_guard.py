@@ -1140,6 +1140,11 @@ def _cmd_sbatch(args: argparse.Namespace) -> int:
         raise GuardError("missing sbatch arguments after '--'")
 
     inferred_part, inferred_time, script_path = extract_sbatch_partition_and_time(sbatch_args)
+    if args.partition is not None and inferred_part is not None and args.partition != inferred_part:
+        raise GuardError(f"guard --partition {args.partition!r} conflicts with sbatch partition {inferred_part!r}")
+    if args.time is not None and inferred_time is not None:
+        if parse_slurm_time_sec(args.time) != parse_slurm_time_sec(inferred_time):
+            raise GuardError(f"guard --time {args.time!r} conflicts with sbatch time {inferred_time!r}")
     partition = args.partition or inferred_part
     walltime = args.time or inferred_time
     if not partition:
@@ -1293,8 +1298,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     p_sb = sub.add_parser("sbatch", help="Run preflight checks, then invoke sbatch if allowed")
-    p_sb.add_argument("--partition", default=None, help="Override partition (else parsed from sbatch args/#SBATCH)")
-    p_sb.add_argument("--time", default=None, help="Override requested --time (else parsed from sbatch args/#SBATCH)")
+    p_sb.add_argument("--partition", default=None, help="Partition to check (must match sbatch args/#SBATCH if present)")
+    p_sb.add_argument("--time", default=None, help="Walltime to check (must match sbatch args/#SBATCH if present)")
     p_sb.add_argument(
         "--partition-time-limit", default=None,
         help="Offline override for partition TimeLimit (e.g. 00:30:00) when Slurm is absent",
