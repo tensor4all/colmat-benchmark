@@ -1089,6 +1089,8 @@ def query_job_state(
     profile: dict[str, Any],
     job_id: str,
     backend: tuple[bool, list[str] | None] | None = None,
+    *,
+    defer_accounting_miss: bool = False,
 ) -> tuple[str, str | None, str | None]:
     """Query Slurm for a production job's `(state, exit_code, reason)`.
 
@@ -1119,8 +1121,23 @@ def query_job_state(
     except PreflightError as exc:
         return "MISSING", None, exc.message
     if not state:
-        return "MISSING", None, f"no accounting row for job {job_id}"
+        return ("ACCOUNTING_PENDING" if defer_accounting_miss else "MISSING",
+                None, f"no accounting row for job {job_id}")
     return state, exitcode, reason
+
+
+def _cancel_held_job(profile: dict[str, Any], job_id: str) -> None:
+    # A pending hold is not terminal in Slurm; afterany successors still wait.
+    command = (profile.get("slurm") or {}).get("scancel_command", "scancel")
+    argv = [*command_list(command), job_id]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True)
+    except OSError as exc:
+        fail(EXIT_PRODUCTION, f"cannot cancel held Slurm job {job_id}: {exc}")
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        fail(EXIT_PRODUCTION, f"cannot cancel held Slurm job {job_id} "
+                              f"(scancel rc={result.returncode}): {detail}")
 
 
 def _slurm_state_is_active(slurm_state: str | None, slurm_reason: str | None = None) -> bool:
@@ -1398,6 +1415,7 @@ def wait_and_reconcile_chain(
     cells = [dict(c) for c in record.get("cells") or []]
     min_queued = int(record.get("min_queued_valid_cells") or MIN_QUEUED_VALID_CELLS)
     started = time.monotonic()
+    accounting_misses: set[str] = set()
 
     while True:
         active_indices = [
@@ -1409,9 +1427,17 @@ def wait_and_reconcile_chain(
             cell = cells[idx]
             job_id = str(cell["job_id"])
             slurm_state, exit_code, slurm_reason = query_job_state(
-                profile, job_id, backend=resolved_backend
+                profile, job_id, backend=resolved_backend,
+                defer_accounting_miss=job_id not in accounting_misses,
             )
+            if slurm_state == "ACCOUNTING_PENDING":
+                # Keep the cell active and in the dependency chain on the first miss.
+                accounting_misses.add(job_id)
+                continue
+            accounting_misses.discard(job_id)
             is_active = _slurm_state_is_active(slurm_state, slurm_reason)
+            if not is_active and (slurm_reason or "").strip().strip("()") == "DependencyNeverSatisfied":
+                _cancel_held_job(profile, job_id)
             if is_active:
                 produced_row = None
                 has_failed_row = False

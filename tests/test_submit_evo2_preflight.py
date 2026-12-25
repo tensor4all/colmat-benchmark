@@ -1882,6 +1882,11 @@ class FakeSlurmScheduler:
                 qjob = data["jobs"].get(queried_id)
                 if not qjob or qjob.get("smoke"):
                     return
+                outcome = data["job_outcomes"].get(qjob["job_name"], {})
+                if qjob["state"] == "PENDING" and outcome.get("hold_after_successor") and any(
+                    j["dependency"] == "afterany:" + queried_id for j in data["jobs"].values()
+                ):
+                    qjob["reason"] = "DependencyNeverSatisfied"
                 running_ids = [
                     jid for jid in sorted(data["jobs"], key=int)
                     if not data["jobs"][jid]["smoke"] and data["jobs"][jid]["state"] == "RUNNING"
@@ -2067,9 +2072,14 @@ class FakeSlurmScheduler:
                 print("Slurm accounting storage is disabled", file=sys.stderr)
                 sys.exit(1)
             job_id = args[args.index("-j") + 1] if "-j" in args else ""
+            job = data["jobs"].get(job_id)
+            if job and data["job_outcomes"].get(job["job_name"], {{}}).get("first_accounting_miss"):
+                if not job.get("accounting_missed"):
+                    job["accounting_missed"] = True
+                    sf.write_text(json.dumps(data))
+                    sys.exit(0)
             _advance_for_poll(data, job_id)
             sf.write_text(json.dumps(data))
-            job = data["jobs"].get(job_id)
             if not job or job.get("purged"):
                 sys.exit(0)
             fmt = [arg for arg in args if arg.startswith("--format=")][-1]
@@ -2080,10 +2090,24 @@ class FakeSlurmScheduler:
         )
         sacct.chmod(0o755)
 
+        scancel = self.fixture.bin / "fake-slurm-scancel"
+        scancel.write_text(f"#!{sys.executable}\n" + textwrap.dedent(f"""\
+            import json, pathlib, sys
+            sf = pathlib.Path({state_dir_literal}) / "fake_slurm.json"
+            data = json.loads(sf.read_text())
+            job_id, = sys.argv[1:]
+            job = data["jobs"][job_id]
+            assert job["state"] == "PENDING" and job["reason"] == "DependencyNeverSatisfied"
+            job["state"] = "CANCELLED"
+            sf.write_text(json.dumps(data))
+            """))
+        scancel.chmod(0o755)
+
         profile = json.loads(self.fixture.profile.read_text())
         profile["sbatch"]["program"] = [str(sbatch)]
         profile["slurm"]["scontrol_command"] = [str(scontrol)]
         profile["slurm"]["accounting_command"] = [str(sacct)]
+        profile["slurm"]["scancel_command"] = [str(scancel)]
         self.fixture.profile.write_text(json.dumps(profile))
 
     def load(self):
@@ -2792,6 +2816,41 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
         self.assertEqual(0, record["summary"]["failed"])
         self.assertEqual(2, record["summary"]["required_queued"])
         self.assertFalse(record["summary"]["queue_depth_ok"])
+
+    def test_live_accounting_repolls_first_empty_response(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(
+            fixture, backend="sacct",
+            job_outcomes={"colmat-evo2-small-mkl-1t": {"first_accounting_miss": True}},
+        )
+        path = fixture.root / "accounting-lag-record.json"
+        done = fixture.submit_after_dry_run(
+            "--suite", "colmat-kernels", "--vendor", "mkl", "--run-record", str(path),
+        )
+        self.assertEqual(0, done.returncode, done.stderr)
+        cells = json.loads(path.read_text())["cells"]
+        self.assertTrue(scheduler.load()["jobs"][cells[0]["job_id"]]["accounting_missed"])
+        self.assertEqual(["completed"] * 5, [cell["status"] for cell in cells])
+
+    def test_live_accounting_cancels_late_hold_to_release_successor(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(
+            fixture, backend="sacct",
+            job_outcomes={"colmat-evo2-small-mkl-1t": {"hold_after_successor": True}},
+        )
+        path = fixture.root / "late-hold-record.json"
+        done = fixture.submit_after_dry_run(
+            "--suite", "colmat-kernels", "--vendor", "mkl", "--run-record", str(path),
+        )
+        self.assertEqual(preflight_core.EXIT_PRODUCTION, done.returncode, done.stderr)
+        held, successor, *rest = json.loads(path.read_text())["cells"]
+        self.assertEqual(f"afterany:{held['job_id']}", successor["dependency"])
+        self.assertEqual("CANCELLED", scheduler.load()["jobs"][held["job_id"]]["state"])
+        self.assertEqual("not run", held["status"])
+        self.assertIn("DependencyNeverSatisfied", held["reason"])
+        self.assertTrue(all(cell["status"] == "completed" for cell in [successor, *rest]))
 
     def test_live_accounting_hold_and_inherited_dependency(self):
         fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
