@@ -1,0 +1,109 @@
+{
+  "step": "p287.1",
+  "issue": "tensor4all/colmat-rs#80",
+  "pin": "54ab1f080431b31f670b0c3ee62e0d9bdc46dee3",
+  "pin_source": "tensor4all/colmat-rs origin/main, verified 2026-12-25T15:57Z (main had not moved past 54ab1f08)",
+  "upstream_faer": "0539947ffb757a739d7e703a7d2fa0c792a909c1 (faer-v0.24.4)",
+  "harness_base": "cde6f6f044d7393df505073282959873a6764221",
+  "pfapack": "5ad8a9b11020db5ac6acc9705408213ee67a1294",
+  "host": {
+    "hostname": "shinaoka-EVO-X1Pro",
+    "cpu": "AMD Ryzen AI 9 HX 470 w/ Radeon 890M",
+    "physical_cores": 12,
+    "logical_cpus": 12,
+    "nproc_in_slot": 8,
+    "cpus_allowed_list": "4-11",
+    "l3_domain_cpus": "4-11",
+    "smt_active": "0",
+    "governor": "performance",
+    "cpufreq_boost_global": "1",
+    "cpufreq_boost_per_cpu_4_11": "all 1",
+    "cppc_delivered_over_nominal": "1.5785-1.5919",
+    "avx512": true,
+    "loadavg_utc_1557": "3.25 4.43 4.04 1/1187 484364",
+    "boost_switch_writable": false,
+    "sudo_n_true": "sudo: a password is required"
+  },
+  "toolchain": {
+    "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+    "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+    "rustflags": "",
+    "cargo_encoded_rustflags": "",
+    "target_cpu_native": false,
+    "cargo_build_jobs": 4
+  },
+  "builds": {
+    "default": {
+      "features": "default",
+      "simd_type": "pulp::x86::v3::V3",
+      "f64_lanes": 4,
+      "c64_lanes": 2,
+      "probe_binary_sha256": "f1b7be9d7a0feedc9e88a026c789b1293f25c23e093f06ec0a2f8a94e883398a"
+    },
+    "x86-v4": {
+      "features": "default + x86-v4",
+      "simd_type": "pulp::x86::v4::V4",
+      "f64_lanes": 8,
+      "c64_lanes": 4,
+      "probe_binary_sha256": "866bc59174f1e52e45d77371c269398077cdf2e5a6ee15570e831e7dc88acd57"
+    }
+  },
+  "fortran_reference_binary_sha256": "c631a8fbd4427f264f38996e482f228d9d0a3f5d7ffd5ad69c8770a553417173",
+  "checks": {
+    "default": {
+      "pfaffian_test": "21 passed",
+      "no_step_alloc": "1 passed",
+      "pfaffian_lib": "5 passed",
+      "dispatch_avx512": "1 passed"
+    },
+    "x86-v4": {
+      "pfaffian_test": "21 passed",
+      "no_step_alloc": "1 passed",
+      "pfaffian_lib": "5 passed",
+      "dispatch_avx512": "1 passed"
+    },
+    "smoke_correctness_rows": 132,
+    "smoke_all_match_fortran": true,
+    "smoke_max_abs_diff": 7.271960811294775e-15
+  },
+  "timed_cells": {
+    "status": "not_run_blocked",
+    "reason": "see blockers.md: evo boost=1 per-CPU and not quiet; broccoli/primerose boost=1 and schedutil; keyaki boost=0 but 40/64 allocated; evo2 16 cores and queue pending; wasabi 16 physical/32 logical"
+  },
+  "bars": {
+    "seq_vs_pfapack_fortran": "not measured (blocked)",
+    "team8_ge_4x_n_ge_256": "not measured (blocked)",
+    "team32": "not measured (blocked)"
+  },
+  "artifacts_sha256": {
+    "logs/default-dispatch-avx512.log": "dad84ec7df841faa08f01ada20f39a41907ae7d254cf633d8505a349caaf399c",
+    "logs/default-pfaffian-lib.log": "a8b0897a0a76980c859018265d633ca1be5b62a517fe49b4c789fb6980cc6529",
+    "logs/default-pfaffian-tests.log": "1eedd9ceb2acc03c3cabd3065ffae81da0c238d525d4df9ccbc5e279cf18725e",
+    "logs/fortran-build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "logs/probe-default-build.log": "271c97fa52152dd820f63d52a058218da2afb7cb89c42f5bfb25126c52fb5557",
+    "logs/probe-x86v4-build.log": "1070e23bc00fe79919f2afb4f17d3cb64f878c97ca710b52e7a4136fc8aa1ef1",
+    "logs/smoke-run.log": "28cd32897b7ee6e1e75a7176a3bbe01fb8ef20a29b93c466a9c9a17466c1b676",
+    "logs/x86v4-dispatch-avx512.log": "26fd5e722fee89382cd9d158f2bbf80083dc178673142baa4f3140bbd6468590",
+    "logs/x86v4-pfaffian-lib.log": "4af7e73dcab1d954e19e7793cbf694ff00c0f34dd0f9106f9a072b00105227a8",
+    "logs/x86v4-pfaffian-tests.log": "284f2cb5a315c7ab0983b386c9ca9670af344bdead09af87867893d6e198adc9"
+  },
+  "slurm_dry_runs": {
+    "shared_hosts_exclusive": {
+      "command": "sbatch --test-only --partition=cpu --nodelist=keyaki --exclusive -c 32 -t 00:05:00 --wrap hostname (and cpu/cpu-prime)",
+      "result": "allocation failure: Requested node configuration is not available",
+      "reason": "MaxCPUsPerNode=60 on 64-CPU nodes"
+    },
+    "primerose_nonexclusive_16c": {
+      "job_id": 17416,
+      "estimated_start": "2026-12-28T04:42:10"
+    },
+    "evo2_perf_exclusive_16c": {
+      "job_id": 3868,
+      "estimated_start": "2026-12-26T04:41:01"
+    },
+    "evo2_bench_exclusive_16c": {
+      "job_id": 3869,
+      "estimated_start": "2026-12-26T04:41:01"
+    }
+  }
+}

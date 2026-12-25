@@ -1,0 +1,156 @@
+   Compiling bytemuck v1.24.0
+   Compiling pulp v0.22.2
+   Compiling nano-gemm-c32 v0.2.1
+   Compiling nano-gemm-c64 v0.2.1
+   Compiling nano-gemm-f32 v0.2.1
+   Compiling nano-gemm-f64 v0.2.1
+   Compiling num-complex v0.4.6
+   Compiling dyn-stack v0.13.2
+   Compiling safe_arch v0.7.4
+   Compiling wide v0.7.33
+   Compiling t4a-gemm-common v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+   Compiling t4a-gemm-c32 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+   Compiling t4a-gemm-f64 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+   Compiling t4a-gemm-c64 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+   Compiling t4a-gemm-f32 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+   Compiling qd v0.8.0
+   Compiling py_literal v0.4.0
+   Compiling colmat-traits v0.26.0 (/home/shinaoka/work/p287.1/colmat-rs/faer-traits)
+   Compiling npyz v0.8.4
+   Compiling nano-gemm v0.2.2
+   Compiling simba v0.9.1
+   Compiling t4a-gemm v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+   Compiling colmat v0.37.0 (/home/shinaoka/work/p287.1/colmat-rs/faer)
+   Compiling nalgebra v0.33.2
+    Finished `ci` profile [optimized] target(s) in 2m 21s
+     Running tests/no_step_alloc.rs (target/ci/deps/no_step_alloc-c08e6403889cfd75)
+
+running 1 test
+test parallel_regions_allocate_nothing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/pfaffian.rs (target/ci/deps/pfaffian-a4fc274f865c728a)
+
+running 21 tests
+
+thread 'insufficient_scratch_panics' (440044) panicked at faer/src/linalg/pfaffian/mod.rs:433:3:
+
+buffer is not large enough to accomodate the requested alignment
+ - buffer length: 0
+ - requested alignment: 64
+ - byte offset for alignment: 63
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test finite_range_and_nonfinite_failures ... ok
+
+thread 'pfaffian_inverse_insufficient_scratch_panics' (440050) panicked at faer/src/linalg/pfaffian/mod.rs:273:12:
+
+buffer is not large enough to accomodate the requested alignment
+ - buffer length: 0
+ - requested alignment: 64
+ - byte offset for alignment: 63
+
+
+thread 'oracle_comparison_rejects_infinity' (440048) panicked at faer/tests/pfaffian.rs:45:5:
+nonfinite oracle comparison
+test generic_extended_precision_real_and_complex ... ok
+test insufficient_scratch_panics - should panic ... ok
+test lower_triangle_strides_and_input_preservation ... ok
+test pfaffian_inverse_extended_precision_real_and_complex ... ok
+test pfaffian_inverse_insufficient_scratch_panics - should panic ... ok
+test oracle_comparison_rejects_infinity - should panic ... ok
+
+thread 'pfaffian_inverse_mismatched_output_panics' (440056) panicked at faer/src/linalg/pfaffian/mod.rs:263:2:
+Assertion failed at faer/src/linalg/pfaffian/mod.rs:263:2
+Assertion failed: out.nrows() == n
+- out.nrows() = 4
+- n = 2
+Assertion failed: out.ncols() == n
+- out.ncols() = 4
+- n = 2
+test pfaffian_inverse_mismatched_output_panics - should panic ... ok
+test pfaffian_inverse_nonfinite_inverse_and_numerical_failures ... ok
+test pfaffian_inverse_shapes_singularity_and_empty ... ok
+test pfaffian_inverse_lower_triangle_strides_and_buffer_reuse ... ok
+test shapes_singularity_and_negative_pfaffian ... ok
+test real_and_complex_definition_and_determinant ... ok
+Pfaffian runtime lane: pulp::x86::v4::V4; f64 lanes=8; c64 lanes=4
+test runtime_selected_lane ... ok
+
+thread 'scratch_requirement_is_tight' (440062) panicked at faer/src/linalg/pfaffian/mod.rs:474:12:
+
+buffer is not large enough to allocate an array of type `f64` of the requested length:
+ - remaining buffer length (after adjusting for alignment): 63,
+ - requested array length: 8 (64 bytes),
+
+
+thread 'scratch_requirement_is_tight' (440062) panicked at faer/src/linalg/pfaffian/mod.rs:311:12:
+
+buffer is not large enough to allocate an array of type `f64` of the requested length:
+ - remaining buffer length (after adjusting for alignment): 127,
+ - requested array length: 16 (128 bytes),
+
+
+thread 'scratch_requirement_is_tight' (440062) panicked at faer/src/linalg/pfaffian/mod.rs:476:28:
+
+buffer is not large enough to allocate an array of type `usize` of the requested length:
+ - remaining buffer length (after adjusting for alignment): 63,
+ - requested array length: 8 (64 bytes),
+
+
+thread 'scratch_requirement_is_tight' (440062) panicked at faer/src/linalg/pfaffian/mod.rs:311:12:
+
+buffer is not large enough to allocate an array of type `f64` of the requested length:
+ - remaining buffer length (after adjusting for alignment): 511,
+ - requested array length: 64 (512 bytes),
+
+test scratch_requirement_is_tight ... ok
+f64 width=1 diff=0.0 want=3.070397953735666e-21
+f64 width=3 diff=0.0 want=3.070397953735666e-21
+test pfaffian_inverse_matches_pfaffian_and_inverts_deterministic_skew_matrices ... ok
+test known_pfaffian_across_panel_and_simd_tail_boundaries ... ok
+test nonfinite_pivot_candidate_is_not_a_zero_pivot ... ok
+test team_validation_checks_nonleading_columns ... ok
+f64 width=8 diff=0.0 want=3.070397953735666e-21
+f64 width=32 diff=0.0 want=3.070397953735666e-21
+f32 width=1 diff=0.0 want=3.0704421e-21
+f32 width=3 diff=0.0 want=3.0704421e-21
+f32 width=8 diff=0.0 want=3.0704421e-21
+f32 width=32 diff=0.0 want=3.0704421e-21
+test pfaffian_inverse_team_agreement ... ok
+num_complex::Complex<f64> width=1 diff=0.0 want=Complex { re: 0.12018033171180136, im: -0.10726537529860698 }
+num_complex::Complex<f64> width=3 diff=0.0 want=Complex { re: 0.12018033171180136, im: -0.10726537529860698 }
+num_complex::Complex<f64> width=8 diff=0.0 want=Complex { re: 0.12018033171180136, im: -0.10726537529860698 }
+num_complex::Complex<f64> width=32 diff=0.0 want=Complex { re: 0.12018033171180136, im: -0.10726537529860698 }
+num_complex::Complex<f32> width=1 diff=0.0 want=Complex { re: 0.12018268, im: -0.107265085 }
+num_complex::Complex<f32> width=3 diff=0.0 want=Complex { re: 0.12018268, im: -0.107265085 }
+num_complex::Complex<f32> width=8 diff=0.0 want=Complex { re: 0.12018268, im: -0.107265085 }
+num_complex::Complex<f32> width=32 diff=0.0 want=Complex { re: 0.12018268, im: -0.107265085 }
+test team_agreement_and_actual_row_dispatch ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+	Command being timed: "cargo test -p colmat --profile ci --features x86-v4 --test pfaffian --test no_step_alloc -- --nocapture"
+	User time (seconds): 403.46
+	System time (seconds): 6.67
+	Percent of CPU this job got: 288%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:22.03
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 1757260
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 428
+	Minor (reclaiming a frame) page faults: 3956257
+	Voluntary context switches: 12922
+	Involuntary context switches: 195484
+	Swaps: 0
+	File system inputs: 57000
+	File system outputs: 912096
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
