@@ -2350,7 +2350,7 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
             "script": "scripts/evo2/run.sbatch",
             "job_name": "colmat-evo2-small-mkl-2t",
         }
-        for forbidden in ("afterok:501", "afterany:501,afterok:502"):
+        for forbidden in ("afterok:501", "afterany:501,afterok:502", "afterany:501?afterok:502"):
             with self.subTest(dependency=forbidden):
                 with self.assertRaises(preflight_core.PreflightError) as raised:
                     preflight_core.build_sbatch_argv(
@@ -2358,6 +2358,22 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
                     )
                 self.assertEqual(preflight_core.EXIT_USAGE, raised.exception.code)
                 self.assertIn("afterok", raised.exception.message)
+
+        # Forbidden afterok in profile base_args is also refused.
+        bad_profile = json.loads(fixture.profile.read_text())
+        bad_profile["sbatch"]["base_args"].append("--dependency=afterok:501")
+        with self.assertRaises(preflight_core.PreflightError) as raised:
+            preflight_core.build_sbatch_argv(bad_profile, named, ["--threads", "2"])
+        self.assertEqual(preflight_core.EXIT_USAGE, raised.exception.code)
+        self.assertIn("afterok", raised.exception.message)
+
+        # DependencyNeverSatisfied in either scontrol or squeue format classifies as "not run".
+        for reason in ("DependencyNeverSatisfied", "(DependencyNeverSatisfied)"):
+            status, detail = preflight_core.classify_cell_status(
+                "PENDING", "0:0", slurm_reason=reason,
+            )
+            self.assertEqual("not run", status)
+            self.assertIn("DependencyNeverSatisfied", detail)
 
         # If sbatch refuses 4 of 5 cells leaving only 1 valid queued cell (< 2), fail closed
         # with EXIT_SUBMIT while still preserving all 5 cells in the run record.
@@ -2382,6 +2398,101 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
         self.assertEqual(1, record["summary"]["queued"])
         self.assertEqual(4, record["summary"]["not_run"])
         self.assertEqual(0, record["summary"]["failed"])
+        self.assertEqual(2, record["summary"]["required_queued"])
+        self.assertFalse(record["summary"]["queue_depth_ok"])
+
+    def test_five_cell_top_up_replenishes_after_queued_cell_cancelled_and_invalid_middle(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(fixture)
+        profile = json.loads(fixture.profile.read_text())
+        checkout = str(fixture.repo / "work" / "small-mkl")
+        run_record = fixture.root / "cancel-replenish-record.json"
+
+        planned_jobs = {}
+        cells = []
+        for threads in ("1", "2", "4", "8", "16"):
+            job = {
+                "suite": "colmat-kernels",
+                "vendor": "mkl",
+                "cell": "small",
+                "threads": threads,
+                "regimes": "linalg-small,gemm-small",
+                "walltime": "01:05:00",
+                "extra": ["--threads", threads, "--regimes", "linalg-small,gemm-small", "--no-publish"],
+                "env": {"EVO2_PYTHON": str(fixture.toolkit_ok)},
+                "named": {
+                    "cell": "small",
+                    "vendor": "mkl",
+                    "suite": "colmat-kernels",
+                    "checkout": checkout,
+                    "script": "scripts/evo2/run.sbatch",
+                    "walltime": "01:05:00",
+                    "job_name": f"colmat-evo2-small-mkl-{threads}t",
+                },
+            }
+            cid = preflight_core.production_cell_id(job)
+            planned_jobs[cid] = job
+            cells.append(preflight_core.make_cell_record(job, status=preflight_core.CELL_STATUS_UNSUBMITTED))
+
+        def validate_cell(job):
+            if job["threads"] == "4":
+                preflight_core.fail(preflight_core.EXIT_USAGE, "middle cell 4t invalid")
+
+        record = preflight_core.build_chain_record(cells, smoke_job_id="599", min_queued=2)
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        # 1t starts running, and queued 2t gets cancelled before running.
+        j1 = scheduler.start_next_eligible()
+        by_id = {c["cell_id"]: c for c in record["cells"]}
+        j2 = by_id["colmat-kernels:mkl:2t"]["job_id"]
+        scheduler.finish_job(j2, state="CANCELLED", exit_code="0:0", produced_row=False)
+
+        # Top-up sees 0 queued while 1t runs, skips invalid 4t ("not run"), and queues 8t + 16t
+        # chained afterany on the still-running j1 so >=2 valid cells stay queued overnight.
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        self.assertTrue(record["summary"]["queue_depth_ok"])
+        self.assertEqual(2, record["summary"]["queued"])
+        self.assertEqual(2, len(scheduler.queued_production_ids()))
+        by_id = {c["cell_id"]: c for c in record["cells"]}
+        self.assertEqual("not run", by_id["colmat-kernels:mkl:2t"]["status"])
+        self.assertEqual("not run", by_id["colmat-kernels:mkl:4t"]["status"])
+        self.assertEqual(f"afterany:{j1}", by_id["colmat-kernels:mkl:8t"]["dependency"])
+        self.assertEqual(
+            f"afterany:{by_id['colmat-kernels:mkl:8t']['job_id']}",
+            by_id["colmat-kernels:mkl:16t"]["dependency"],
+        )
+
+        # Finish 1t, 8t, 16t and verify final reconciled run record.
+        scheduler.finish_job(j1, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j4 = scheduler.start_next_eligible()
+        scheduler.finish_job(j4, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j5 = scheduler.start_next_eligible()
+        scheduler.finish_job(j5, state="COMPLETED", exit_code="0:0", produced_row=True)
+        final = preflight_core.reconcile_chain_record(
+            profile, record, row_checker=scheduler.row_checker(), record_path=run_record,
+        )
+        self._assert_afterany_only(fixture.sbatch_calls())
+        self.assertEqual(
+            {
+                "colmat-kernels:mkl:1t": "completed",
+                "colmat-kernels:mkl:2t": "not run",
+                "colmat-kernels:mkl:4t": "not run",
+                "colmat-kernels:mkl:8t": "completed",
+                "colmat-kernels:mkl:16t": "completed",
+            },
+            {c["cell_id"]: c["status"] for c in final["cells"]},
+        )
+        self.assertEqual(0, final["summary"]["failed"])
+        self.assertEqual(2, final["summary"]["not_run"])
+        self.assertEqual(3, final["summary"]["completed"])
 
 
 if __name__ == "__main__":

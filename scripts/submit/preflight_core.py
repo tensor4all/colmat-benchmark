@@ -122,8 +122,15 @@ def summarize_chain_record(
     failed = sum(1 for c in cells if c.get("status") == CELL_STATUS_FAILED)
     submitted = sum(1 for c in cells if c.get("job_id"))
     unstarted_valid = unsubmitted + queued
-    required_queued = min(min_queued, unstarted_valid) if unsubmitted > 0 else 0
-    queue_depth_ok = (queued >= required_queued) if unsubmitted > 0 else True
+    if unsubmitted > 0:
+        required_queued = min(min_queued, unstarted_valid)
+        queue_depth_ok = queued >= required_queued
+    elif len(cells) > 0 and completed == 0 and running == 0 and failed == 0:
+        required_queued = min(min_queued, len(cells))
+        queue_depth_ok = queued >= required_queued
+    else:
+        required_queued = 0
+        queue_depth_ok = True
     return {
         "total": len(cells),
         "submitted": submitted,
@@ -765,6 +772,15 @@ def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str)
         work_root=str(work_root_path), cell=cell, vendor=vendor)
 
 
+def _reject_afterok_dependency(dep: str) -> None:
+    if re.search(r"(?:^|[,?;])afterok(?::|$)", dep.strip().lower()):
+        fail(
+            EXIT_USAGE,
+            f"refusing forbidden afterok dependency {dep!r}; "
+            f"production chains must use {CHAIN_DEPENDENCY_KIND}",
+        )
+
+
 def build_sbatch_argv(profile: dict, named: dict,
                       extra_script_args: list[str] | None = None) -> tuple[list[str], str]:
     required = ("cell", "vendor", "suite", "checkout", "walltime", "script", "job_name")
@@ -784,6 +800,13 @@ def build_sbatch_argv(profile: dict, named: dict,
     # that lost the flag is refused here instead of submitting a shared-node job.
     if "--exclusive" not in base_args:
         fail(EXIT_USAGE, "host profile sbatch.base_args must contain --exclusive")
+    for idx, arg in enumerate(base_args):
+        if arg.startswith("--dependency="):
+            _reject_afterok_dependency(arg.split("=", 1)[1])
+        elif arg in {"--dependency", "-d"} and idx + 1 < len(base_args):
+            _reject_afterok_dependency(base_args[idx + 1])
+        elif arg.startswith("-d") and len(arg) > 2:
+            _reject_afterok_dependency(arg[2:])
     argv = [*program, *base_args]
     checkout = str(named["checkout"])
     argv.append(f"--chdir={checkout}")
@@ -791,12 +814,7 @@ def build_sbatch_argv(profile: dict, named: dict,
     argv.append(f"--time={named['walltime']}")
     if named.get("dependency"):
         dep = str(named["dependency"]).strip()
-        if re.search(r"(?:^|[,?])afterok(?::|$)", dep.lower()):
-            fail(
-                EXIT_USAGE,
-                f"refusing forbidden afterok dependency {dep!r}; "
-                f"production chains must use {CHAIN_DEPENDENCY_KIND}",
-            )
+        _reject_afterok_dependency(dep)
         argv.append(f"--dependency={dep}")
     argv.append(str(named["script"]))
     argv.append(str(named["cell"]))
@@ -1120,7 +1138,7 @@ def classify_cell_status(
             return CELL_STATUS_NOT_RUN, slurm_reason or "job missing from Slurm state"
         return CELL_STATUS_NOT_RUN, slurm_reason or f"Slurm job ended in state {raw_state}"
     if base in _WAITING_SLURM_STATES:
-        if (slurm_reason or "").strip() == "DependencyNeverSatisfied":
+        if (slurm_reason or "").strip().strip("()") == "DependencyNeverSatisfied":
             return CELL_STATUS_NOT_RUN, "Slurm job held with DependencyNeverSatisfied"
         return CELL_STATUS_QUEUED, None
     if base in _RUNNING_SLURM_STATES:
@@ -1212,6 +1230,8 @@ def top_up_chain(
     `"not run"`, and submits subsequent valid cells with `afterany` chaining until
     at least `min_queued` valid cells are queued (or no unsubmitted cells remain).
     """
+    if min_queued < 1:
+        fail(EXIT_USAGE, f"min_queued must be >= 1, got {min_queued}")
     updated = reconcile_chain_record(
         profile, record, backend=backend, row_checker=row_checker, record_path=None
     )
@@ -1654,8 +1674,8 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                 else:
                     oversized_imputed += cell_imputed
                     shortage_plans.extend(plans)
-                    source = (f" (includes bootstrap estimates for {oversized_imputed} units)"
-                              if oversized_imputed else "")
+                    source = (f" (includes bootstrap estimates for {cell_imputed} units)"
+                              if cell_imputed else "")
                     mark_refused(
                         entry,
                         PreflightError(
