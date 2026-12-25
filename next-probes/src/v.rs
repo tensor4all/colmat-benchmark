@@ -48,6 +48,10 @@ pub fn depth(i: usize) -> usize {
     i.wrapping_mul(157) % 256
 }
 
+/// The loops of `probe_v_time` and of `probe_v_split`: their number and length.
+pub const REPS: usize = 11;
+pub const TARGET: Duration = Duration::from_millis(2);
+
 /// The median time per call in nanoseconds over `reps` loops of about `target` each, every loop at
 /// another stack depth.
 pub fn time(reps: usize, target: Duration, mut f: impl FnMut()) -> f64 {

@@ -110,8 +110,9 @@ What the terms do and do not mean:
   offsets: the cache state and the pivots are not the driver's. That error stays in the residual,
   together with the driver's own work between calls. A negative residual means the provisional
   model overpredicts; neither sign isolates driver overhead or explains the colmat-next / colmat-rs gap.
-- Operands a call overwrites are restored before each repetition, and the time of the restore
-  alone is subtracted.
+- The right-hand sides of `trsm`, the block of `potrf_leaf` and the panel of `lu_leaf` are restored
+  before each repetition, and the time of the restore alone is subtracted. The destinations of
+  `gemm`, `gemmt` and `swap_rows` are not restored.
 
 ### Where a residual goes (`probe_v_split`)
 
@@ -119,22 +120,56 @@ What the terms do and do not mean:
 beyond its kernels, for LLT and LU:
 
 ```bash
+set -e   # a failed build must not run an old binary
 cargo build --release --locked --manifest-path next-probes/Cargo.toml --bin probe_v_split
-next-probes/target/release/probe_v_split                                   # both drivers, n = 16..256
-next-probes/target/release/probe_v_split --driver lu --orders 120,128,136 --pad 0,8
-next-probes/target/release/probe_v_split --check                           # nothing timed
+probe=next-probes/target/release/probe_v_split
+"$probe" --check                     # nothing timed: the replay against the driver, bit by bit
+for r in 1 2 3; do                   # three processes, one after the other
+  # each with another length of the environment, which moves the stack
+  env -u RAYON_NUM_THREADS -u OMP_NUM_THREADS -u OPENBLAS_NUM_THREADS -u MKL_NUM_THREADS \
+    PADDING="$(printf 'x%.0s' $(seq $((r * 37))))" "$probe" > "split$r.jsonl"
+done
 ```
 
+Without options it runs both drivers at n = 16 to 256. `--driver lu --orders 120,128,136 --pad 0,8`
+selects them; `--pad` adds elements to the column stride, to tell a cost of the call from one of a
+power-of-two stride. Everything runs on one thread, one measurement after the other, on an idle
+machine. The probe neither pins its thread nor controls or records the CPU frequency.
+
 It records the driver's calls on a forwarding backend and replays them, in the driver's order and
-on its matrix, without the driver. Per driver, order and column stride it prints the driver's time,
-the replay's, and the sum of the calls timed alone: on the operands and pivots they have in the
-driver (`real`), on hashed ones (`hashed`), on hashed ones with each operand in a copy of its own
-(`apart`), and as `probe_v_time` times them (`probe`). `--pad`
-adds elements to the column stride, to tell a cost of the call from one of a power-of-two stride.
-`--check` compares the replay with the driver bit by bit and prints the calls as `calls.tsv` has them.
+on its matrix, without the driver. The JSON lines give nanoseconds, per call, per primitive and per
+cell (driver, order, column stride):
+
+| field | what is timed |
+|---|---|
+| `whole`, `replay` | the driver; its recorded calls without it. Both hold one reading of the clock, `clock` |
+| `real` | the sum of the calls timed alone, on the operands and pivots they have in the driver |
+| `kept` | as `real`, but the destinations of `gemm`, `gemmt` and `swap_rows` are not put back between repetitions |
+| `direct` | as `real`, without the dispatch of the replay |
+| `hashed` | as `real`, on hashed values and pivots at the same places |
+| `apart` | as `hashed`, each operand in a copy of the matrix of its own |
+| `probe` | as `probe_v_time` times them, the prediction's kernels |
+| `overhead` | what the replay costs by itself: the median of `real - direct` over the calls, times their number |
+
+The terms are computed **within one process**; the median, minimum and maximum over the three
+processes are taken afterwards. `*_lo` and `*_hi` are the 10 and 90 % points of the blocks inside
+one process, not that range.
+
+| term | formula |
+|---|---|
+| driver's own time | `whole - replay + overhead` |
+| sequence: what calls cost more in the driver's order than alone | `replay - clock - real` |
+| operands: the error of hashed values and pivots | `real - hashed` |
+| the three together | `whole - clock - hashed + overhead` |
+| place: the error of operands in separate buffers | `apart - hashed` |
+
+Except in `kept` and `probe`, every operand a call writes is put back before each repetition, and
+the time of that copy alone is subtracted. The copy also passes through the caches, which the
+subtraction does not see, so `sequence` depends on this choice: `real - kept` says by how much.
 
 The time of a call depends on the position of the stack. `probe_v_split` and `probe_v_time` run
-every loop at another stack depth and take the median. **`driver-bench` itself does not yet:** each
+every loop at another stack depth and take the median. For `probe_v_time` this changes an input of
+the prediction: runs made before #364 have kernel times at one position per process. **`driver-bench` itself does not yet:** each
 of its processes measures at one position, so its small spread does not show this effect.
 
 A run directory holds:

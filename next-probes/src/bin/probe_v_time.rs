@@ -9,14 +9,10 @@
 use colmat_core::{NativeBackend, Par};
 use colmat_lapack::cholesky::LltPlan;
 use colmat_lapack::lu::LuPlan;
-use next_probes::v::{Call, Op};
+use next_probes::v::{Call, Op, REPS, TARGET};
 use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::Duration;
-
-const REPS: usize = 11;
-const TARGET: Duration = Duration::from_millis(2);
 
 /// The median time per call, in nanoseconds, over loops at `REPS` stack depths.
 fn time(f: impl FnMut()) -> f64 {

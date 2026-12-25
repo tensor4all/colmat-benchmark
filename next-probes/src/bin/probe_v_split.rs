@@ -1,22 +1,40 @@
 //! Class V (#272): where the residual of the LLT and LU drivers goes (`f64`, one thread,
 //! `driver-bench`'s input). The driver runs on a backend that forwards to `NativeBackend` and
-//! records its calls; six times are then compared, in ns:
+//! records its calls; eight times are then compared, in ns:
 //!
 //! - `whole`: `llt_in_place` or `lu_in_place` on the plain `NativeBackend`;
 //! - `replay`: the recorded kernel calls alone, in the driver's order, on the driver's matrix,
 //!   with built plans and no clock between them;
 //! - `real`: the sum of the calls timed one by one in a loop, on the operands and pivots they
 //!   have in the driver;
-//! - `hashed`: the same sum on hashed operands and pivots, through the same code as `real`;
+//! - `kept`: as `real`, but the destinations of `gemm`, `gemmt` and `swap_rows` stay as the last
+//!   repetition left them;
+//! - `direct`: as `real`, with the views built once outside the loop and the backend called without
+//!   the replay's dispatch;
+//! - `hashed`: the same sum on hashed operands and pivots, each call at the place in the matrix it
+//!   has in the driver, through the same code as `real`;
 //! - `apart`: as `hashed`, with every operand of a call in a copy of the matrix of its own,
 //!   where the driver has them in one matrix (LLT's product even reads one block twice);
 //! - `probe`: the same sum as `probe_v_time` times it (`next_probes::v::Op`, the prediction).
 //!
-//! `whole - replay` is the driver's own time (plans, pivots, recursion), `replay - real` what a
-//! call costs more inside the sequence than alone, `real - hashed` the error of the operands,
-//! `hashed - apart` that of their place in memory, `apart - probe` that of the probe's own copy of
-//! the code and of its smaller buffers. `forwarded` is a control: the
-//! driver on the forwarding backend with recording off.
+//! The replay costs something of its own per call (it finds the call's kind and rebuilds its
+//! views). That is `overhead`: the median of `real - direct` over the calls, times their number;
+//! a sum of the differences would add up the noise of the large calls. The terms are then
+//!
+//! - own time of the driver (plans, pivots, recursion): `whole - replay + overhead`;
+//! - sequence, what the calls cost more in the driver's order than alone: `replay - real`;
+//! - operands, the error of hashed values and pivots: `real - hashed`;
+//! - place, that of operands in separate buffers: `apart - hashed`.
+//!
+//! Their sum without the last is `whole - (hashed - overhead)`. `whole` and `replay` both contain
+//! one reading of the clock (`clock`). `probe - apart` is the error of the probe's own copy of the
+//! code and of its smaller buffers. `forwarded` is a control: the driver on the forwarding backend
+//! with recording off.
+//!
+//! Every operand a call writes is put back before each repetition, and the time of that alone is
+//! subtracted. The copy also passes through the caches, which the subtraction does not see:
+//! `real - kept` shows how much a call's time depends on this. `probe` is the exception: it is the prediction's own timing, which leaves the
+//! destinations of `gemm`, `gemmt` and `swap_rows` as the last repetition left them.
 //!
 //! `whole`, `forwarded` and `replay` are one call per sample, in rotating blocks, with the
 //! input copied back outside the timed region, as in `driver-bench`; a block gives its mean,
@@ -25,7 +43,8 @@
 //! The time of a call depends on where the stack is: with the same binary, a longer path or
 //! environment moved the replay at n = 16 from 890 to 1180 ns. So every block of samples and
 //! every repetition of a loop runs at another stack depth, and the medians are over the depths;
-//! `*_lo` and `*_hi` are the 10 and 90 % points of the blocks.
+//! `*_lo` and `*_hi` are the 10 and 90 % points of the blocks of one process, not a spread between
+//! runs.
 //!
 //! One JSON line per call, then one per cell (driver, order, column stride) and one per primitive.
 //!
@@ -44,7 +63,7 @@ use colmat_primitives::backend::{
 };
 use colmat_primitives::potrf::{LeafInfo, NonPositivePivot, Regularization};
 use dyn_stack::{MemBuffer, MemStack};
-use next_probes::v::{Call, Op, Shape, deeper, depth, driver_input, h};
+use next_probes::v::{Call, Op, REPS, Shape, TARGET, deeper, depth, driver_input, h};
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -411,10 +430,7 @@ fn prime() {
     }
 }
 
-const REPS: usize = 21;
-const TARGET: Duration = Duration::from_millis(1);
-
-/// The median time per call of a loop, over loops at `REPS` stack depths.
+/// The median time per call of a loop, with the settings of `probe_v_time`.
 fn time(f: impl FnMut()) -> f64 {
     next_probes::v::time(REPS, TARGET, f)
 }
@@ -519,12 +535,23 @@ fn shape(what: &What) -> Call {
     }
 }
 
-/// The recorded call alone, in a loop, on a copy of the matrix it met in the driver. What it
-/// overwrites with something else (a leaf's block or panel, the solve's right-hand sides) is put
-/// back before each repetition, and the time of that alone is subtracted, as in `probe_v_time`.
-///
-/// With `apart`, the operands it only reads are in copies of their own.
-fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer, apart: bool) -> f64 {
+/// How `alone` runs a call.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// Through `exec`, as the replay does.
+    Replay,
+    /// Through `exec`, with the operands it only reads in copies of their own.
+    Apart,
+    /// The backend called directly on views built once.
+    Direct,
+    /// Through `exec`, with nothing put back.
+    Kept,
+}
+
+/// The recorded call alone, in a loop, on a copy of the matrix it met in the driver. The view it
+/// writes is put back before each repetition, and the time of that alone is subtracted.
+fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer, how: How) -> f64 {
+    let apart = how == How::Apart;
     let mut bufs = [(); 3].map(|()| Aligned::new(rec.before.len()));
     for buf in &mut bufs {
         buf.slice().copy_from_slice(&rec.before);
@@ -533,51 +560,137 @@ fn alone(rec: &Rec, base: usize, mem: &mut MemBuffer, apart: bool) -> f64 {
     let at = |v: V| v.moved(base, to);
     let lhs = |v: V| v.moved(base, if apart { second } else { to });
     let rhs = |v: V| v.moved(base, if apart { third } else { to });
-    // the call on the copy, and the part of a view to put back: its columns
-    let (what, back) = match rec.what {
-        What::Gemm(p, d, l, r, al) => (What::Gemm(p, at(d), lhs(l), rhs(r), al), None),
-        What::Gemmt(p, d, l, r, al) => (What::Gemmt(p, at(d), lhs(l), rhs(r), al), None),
-        What::Trsm(p, t, c, x) => (What::Trsm(p, lhs(t), c, at(x)), Some((x, 0..x.n))),
-        What::Potrf(p, a) => (What::Potrf(p, at(a)), Some((a, 0..a.n))),
-        What::Swap(p, a, t, len) => (What::Swap(p, at(a), t, len), None),
-        What::Leaf(p, a, s, e, t, len) => (What::Leaf(p, at(a), s, e, t, len), Some((a, s..e))),
+    // the call on the copy, and the view it writes
+    let (what, v) = match rec.what {
+        What::Gemm(p, d, l, r, al) => (What::Gemm(p, at(d), lhs(l), rhs(r), al), d),
+        What::Gemmt(p, d, l, r, al) => (What::Gemmt(p, at(d), lhs(l), rhs(r), al), d),
+        What::Trsm(p, t, c, x) => (What::Trsm(p, lhs(t), c, at(x)), x),
+        What::Potrf(p, a) => (What::Potrf(p, at(a)), a),
+        What::Swap(p, a, t, len) => (What::Swap(p, at(a), t, len), a),
+        What::Leaf(p, a, s, e, t, len) => (What::Leaf(p, at(a), s, e, t, len), a),
     };
-    // contiguous runs in memory: first element, length, distance and number
-    let runs = back.map(|(v, cols)| {
-        let first = (v.ptr - base) / 8 + cols.start * v.cs as usize;
-        if v.rs == 1 {
-            (first, v.m, v.cs as usize, cols.len())
-        } else {
-            assert_eq!(v.cs, 1, "a view of the driver's matrix or of its transpose");
-            (first, cols.len(), v.rs as usize, v.m)
-        }
-    });
+    // its contiguous runs in memory: first element, length, distance and number
+    let first = (v.ptr - base) / 8;
+    let (len, step, count) = if v.rs == 1 {
+        (v.m, v.cs as usize, v.n)
+    } else {
+        assert_eq!(v.cs, 1, "a view of the driver's matrix or of its transpose");
+        (v.n, v.rs as usize, v.m)
+    };
     let mut trans = rec.trans.clone();
+    let count = if how == How::Kept { 0 } else { count };
     let restore = || {
-        if let Some((first, len, step, count)) = runs {
-            for i in 0..count {
-                let at = first + i * step;
-                // SAFETY: a run of the recorded view, inside both buffers, which do not overlap
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        rec.before.as_ptr().add(at),
-                        (to as *mut f64).add(at),
-                        len,
-                    );
-                }
+        for i in 0..count {
+            let at = first + i * step;
+            // SAFETY: a run of the recorded view, inside both buffers, which do not overlap
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    rec.before.as_ptr().add(at),
+                    (to as *mut f64).add(at),
+                    len,
+                );
             }
         }
         black_box(to);
     };
-    let both = time(|| {
-        restore();
-        // SAFETY: the views are of `bufs`, alive here and not borrowed
-        unsafe { exec(&what, &mut trans, MemStack::new(mem)) };
-    });
-    if runs.is_none() {
-        both
+    let both = if how == How::Direct {
+        // SAFETY: as below
+        unsafe { direct(&what, &mut trans, mem, &restore) }
     } else {
-        both - time(restore)
+        time(|| {
+            restore();
+            // SAFETY: the views are of `bufs`, alive here and not borrowed
+            unsafe { exec(&what, &mut trans, MemStack::new(mem)) };
+        })
+    };
+    both - time(restore)
+}
+
+/// The time of `restore` and the call, as `exec` makes it but with nothing around it in the loop.
+///
+/// # Safety
+/// As `exec`; `restore` writes only elements of the view the call writes.
+unsafe fn direct(
+    what: &What,
+    trans: &mut [usize],
+    mem: &mut MemBuffer,
+    restore: &impl Fn(),
+) -> f64 {
+    // SAFETY: the caller's
+    unsafe {
+        match *what {
+            What::Gemm(p, d, l, r, alpha) => {
+                let (l, r) = (l.get(), r.get());
+                time(|| {
+                    restore();
+                    let (d, stack) = (d.get_mut(), MemStack::new(mem));
+                    NATIVE.gemm_run_prechecked(
+                        &p,
+                        d,
+                        Accum::Add,
+                        l,
+                        Conj::No,
+                        r,
+                        Conj::No,
+                        &alpha,
+                        Par::Seq,
+                        stack,
+                    )
+                })
+            }
+            What::Gemmt(p, d, l, r, alpha) => {
+                let (l, r) = (l.get(), r.get());
+                time(|| {
+                    restore();
+                    let (d, stack) = (d.get_mut(), MemStack::new(mem));
+                    NATIVE.gemmt_run_prechecked(
+                        &p,
+                        d,
+                        Accum::Add,
+                        l,
+                        Conj::No,
+                        r,
+                        Conj::Yes,
+                        &alpha,
+                        Par::Seq,
+                        stack,
+                    )
+                })
+            }
+            What::Trsm(p, t, conj, x) => {
+                let t = t.get();
+                time(|| {
+                    restore();
+                    let (x, stack) = (x.get_mut(), MemStack::new(mem));
+                    NATIVE.trsm_run_prechecked(&p, t, conj, x, Par::Seq, stack)
+                })
+            }
+            What::Potrf(p, a) => time(|| {
+                restore();
+                let (a, stack) = (a.get_mut(), MemStack::new(mem));
+                let run = NATIVE.potrf_leaf_run(&p, a, Default::default(), Par::Seq, stack);
+                black_box(run.expect("positive definite"));
+            }),
+            What::Swap(p, a, _, _) => time(|| {
+                restore();
+                let (a, stack) = (a.get_mut(), MemStack::new(mem));
+                <N as Backend<f64>>::swap_rows_run(&NATIVE, &p, a, trans, Par::Seq, stack)
+            }),
+            What::Leaf(p, a, s, e, _, _) => time(|| {
+                restore();
+                let (a, stack) = (a.get_mut(), MemStack::new(mem));
+                black_box(<N as Backend<f64>>::lu_leaf_run(
+                    &NATIVE,
+                    &p,
+                    a,
+                    s,
+                    e,
+                    trans,
+                    Par::Seq,
+                    stack,
+                ));
+            }),
+        }
     }
 }
 
@@ -719,9 +832,11 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
     };
     a.slice().copy_from_slice(&src);
     replay(&mut mem);
-    assert_eq!(
-        a.slice(),
-        &factored[..],
+    assert!(
+        a.slice()
+            .iter()
+            .zip(&factored)
+            .all(|(x, y)| x.to_bits() == y.to_bits()),
         "the replay gives the driver's bits"
     );
     if samples == 0 {
@@ -780,23 +895,31 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
     };
 
     let mut probe: HashMap<Call, f64> = HashMap::new();
-    let mut on_hash: HashMap<Call, (f64, f64)> = HashMap::new();
     let primitives: &[&str] = if llt {
         &["potrf_leaf", "trsm", "gemmt"]
     } else {
         &["lu_leaf", "swap_rows", "trsm", "gemm"]
     };
-    let mut by: Vec<(&str, usize, [f64; 4])> =
-        primitives.iter().map(|&p| (p, 0, [0.0; 4])).collect();
+    let mut by: Vec<(&str, usize, [f64; 6])> =
+        primitives.iter().map(|&p| (p, 0, [0.0; 6])).collect();
+    let mut over = Vec::new();
     let cell = format!("\"driver\":\"{driver}\",\"n\":{n},\"cs\":{cs}");
     for rec in &log {
         let call = shape(&rec.what);
-        let real = alone(rec, base, &mut mem, false);
-        let (hash, apart) = *on_hash.entry(call.clone()).or_insert_with(|| {
-            let rec = hashed(rec, base);
-            let hash = alone(&rec, base, &mut mem, false);
-            (hash, alone(&rec, base, &mut mem, true))
-        });
+        let real = alone(rec, base, &mut mem, How::Replay);
+        let direct = alone(rec, base, &mut mem, How::Direct);
+        over.push(real - direct);
+        // the others cannot run on their own result
+        let kept = match rec.what {
+            What::Gemm(..) | What::Gemmt(..) | What::Swap(..) => {
+                alone(rec, base, &mut mem, How::Kept)
+            }
+            _ => real,
+        };
+        // not shared between calls of one shape: they are at other places of the matrix
+        let on_hash = hashed(rec, base);
+        let hash = alone(&on_hash, base, &mut mem, How::Replay);
+        let apart = alone(&on_hash, base, &mut mem, How::Apart);
         let o = *probe.entry(call.clone()).or_insert_with(|| {
             let mut op = Op::new(&call).unwrap();
             let both = time(|| {
@@ -810,22 +933,24 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
             })
         });
         println!(
-            "{{{cell},\"call\":\"{}\",\"real\":{real:.1},\"hashed\":{hash:.1},\"apart\":{apart:.1},\"probe\":{o:.1}}}",
+            "{{{cell},\"call\":\"{}\",\"real\":{real:.1},\"kept\":{kept:.1},\"direct\":{direct:.1},\"hashed\":{hash:.1},\"apart\":{apart:.1},\"probe\":{o:.1}}}",
             call.columns().replace('\t', " ")
         );
         let row = by.iter_mut().find(|r| r.0 == call.primitive).unwrap();
         row.1 += 1;
-        for (sum, ns) in row.2.iter_mut().zip([real, hash, apart, o]) {
+        for (sum, ns) in row.2.iter_mut().zip([real, kept, direct, hash, apart, o]) {
             *sum += ns;
         }
     }
-    let [real, hash, apart, probe] = [0, 1, 2, 3].map(|i| by.iter().map(|r| r.2[i]).sum::<f64>());
+    let [real, kept, direct, hash, apart, probe] =
+        [0, 1, 2, 3, 4, 5].map(|i| by.iter().map(|r| r.2[i]).sum::<f64>());
     let clock = mean(&t[3]);
     let at = |v: &[f64], q: f64| {
         let mut v = v.to_vec();
         v.sort_by(f64::total_cmp);
         v[((v.len() - 1) as f64 * q).round() as usize]
     };
+    let overhead = at(&over, 0.5) * over.len() as f64;
     print!("{{{cell},\"blocks\":{blocks}");
     for (name, v) in [("whole", &t[0]), ("forwarded", &t[1]), ("replay", &t[2])] {
         print!(
@@ -836,11 +961,11 @@ fn split(driver: &str, n: usize, pad: usize, samples: usize) {
         );
     }
     println!(
-        ",\"clock\":{clock:.1},\"plan\":{plan:.1},\"real\":{real:.1},\"hashed\":{hash:.1},\"apart\":{apart:.1},\"probe\":{probe:.1}}}"
+        ",\"clock\":{clock:.1},\"plan\":{plan:.1},\"overhead\":{overhead:.1},\"real\":{real:.1},\"kept\":{kept:.1},\"direct\":{direct:.1},\"hashed\":{hash:.1},\"apart\":{apart:.1},\"probe\":{probe:.1}}}"
     );
-    for (p, c, [r, h, a, o]) in by {
+    for (p, c, [r, k, d, h, a, o]) in by {
         println!(
-            "{{{cell},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"hashed\":{h:.1},\"apart\":{a:.1},\"probe\":{o:.1}}}"
+            "{{{cell},\"primitive\":\"{p}\",\"calls\":{c},\"real\":{r:.1},\"kept\":{k:.1},\"direct\":{d:.1},\"hashed\":{h:.1},\"apart\":{a:.1},\"probe\":{o:.1}}}"
         );
     }
 }
