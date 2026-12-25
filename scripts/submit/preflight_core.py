@@ -1166,6 +1166,14 @@ def reconcile_chain_record(
             profile, str(job_id), backend=resolved_backend
         )
         produced_row = row_checker(cell) if row_checker is not None else cell.get("produced_row")
+        if (
+            slurm_state == "MISSING"
+            and cell.get("status") == CELL_STATUS_COMPLETED
+            and produced_row is not False
+        ):
+            # A job that was already recorded as completed and later purged past MinJobAge
+            # remains completed rather than reverting to "not run".
+            continue
         status, reason = classify_cell_status(
             slurm_state,
             exit_code,

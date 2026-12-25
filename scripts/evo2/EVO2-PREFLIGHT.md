@@ -179,10 +179,12 @@ The 12 h cap is unchanged. Each job gets the observer CPUs of its thread row as
 observer (16T) gets none, even if the submitter's shell exports one. The pin covers the recorder
 only; the measured command is bound by Slurm (`placement: allocated`).
 
-The jobs form one `afterok` chain across every selected suite and vendor, ordered by suite, vendor,
-thread count. Its length is the number of production dry-run lines: the large suite at 4/8/16T
-has three jobs per vendor arm, and the full small suite has four. A job that fails leaves every
-later job in the chain pending.
+The jobs form one `afterany` chain (never `afterok`) across every selected suite and vendor, ordered
+by suite, vendor, thread count. Its length is the number of production dry-run lines: the large
+suite at 4/8/16T has three jobs per vendor arm, and the full small suite has four. An invalid or
+refused cell is recorded as `"not run"` in the chain run record (`--run-record`, defaulting on live
+submission to `<dry-run-receipt>.run.json`) and never stalls unrelated cells; a multi-cell overnight
+chain requires at least two valid cells to stay queued (`--min-queued`, default `2`).
 
 The dry run prints the estimated `--time` for each job. Preflight sums the model for the selected
 regimes in that thread row before applying overhead, safety factor, and rounding once. It reads
@@ -218,7 +220,7 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | 9 | Slurm accounting storage probe | before smoke `sbatch` (or `--smoke-job` polling), inspects `scontrol show config` for `AccountingStorageType` to choose between `scontrol show job -o <id>` (when disabled: `(null)` / `none` / `accounting_storage/none`) and `sacct`. Fails closed before `sbatch` if `scontrol show config` fails or omits `AccountingStorageType` | `5` |
 | 10 | smoke submission & accounting verdict | submits the smoke job (or reuses `--smoke-job <id>` without calling `sbatch`), then judges it with the backend chosen in step 9: reads `JobState` and `ExitCode` from `scontrol show job -o <id>` when accounting storage is disabled (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `7` (`sbatch`) / `5` (accounting) |
 | 11 | smoke output validation | requires exactly one `run.yaml` under the smoke checkout's record directory in a directory ending with `-j<smoke_id>` (new for a freshly submitted job; existing output is allowed for `--smoke-job`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
-| 12 | production submission | one job per suite, vendor and thread count (above); re-checks each job's dry-run receipt line immediately before submitting; submits the first production job only after smoke accounting and validation pass; each later production job gets `--dependency=afterany:<previous production job id>` at `sbatch` time so a failed row does not block subsequent rows. Prints `smoke_job_id=<id>` and one `production_job_id=<id>` per production job on success (preceded by any `bootstrap_estimate ...` lines already emitted in step 5 when a partial record was bootstrapped) | `7` (`sbatch`) / `2` (receipt) |
+| 12 | production submission | one job per suite, vendor and thread count (above); re-checks each job's dry-run receipt line immediately before submitting; submits the first valid production job only after smoke accounting and validation pass; each later valid production job gets `--dependency=afterany:<previous valid production job id>` at `sbatch` time (never `afterok`) so a refused, cancelled, missing, or failed cell does not block subsequent rows. Any cell that is not running (refused, cancelled, missing, or ended without producing a row) is recorded as `"not run"` in the chain run record (`--run-record` / `<dry-run-receipt>.run.json`), never `"failed"` and never silently dropped; a multi-cell chain enforces at least `--min-queued` (default `2`) valid cells queued overnight. Prints `smoke_job_id=<id>`, one `production_job_id=<id>` per submitted production job, and `not_run_cell=<id>` for any refused cell on success (preceded by any `bootstrap_estimate ...` lines already emitted in step 5 when a partial record was bootstrapped) | `7` (`sbatch`) / `2` (receipt) |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
 `COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
@@ -280,7 +282,7 @@ The other exit `4` cases are listed under
 [What a refusal means](#what-a-refusal-means).
 
 Plans are diagnostic only. Split-chunk submission with distinct job, log, and result paths
-and `afterok` chaining is not implemented (the size and thread-count split above is separate and
+and `afterany` chaining is not implemented (the size and thread-count split above is separate and
 is submitted). The pinned campaign-toolkit lacks an exact cell
 selector over `(regime, family, shape, dtype, order, threads)` for arbitrary subsets.
 
@@ -347,7 +349,8 @@ directory (no real Slurm, no allocation, no network):
 | `test_missing_required_argument_exits_2_without_sbatch` | missing `--vendor` and missing profile `cell` -> exit `2`, no sbatch |
 | `test_validator_failure_blocks_production_submission` | smoke COMPLETED but validator NG -> exit `6`, prints smoke job id and first validator error, no production sbatch |
 | `test_failed_smoke_job_blocks_production_submission` | smoke `FAILED` -> exit `5`, prints failing job id, no production sbatch |
-| `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterok` | auto-selected smallest grid cell; completed smoke ID never used as a dependency; later production jobs chained afterok; same argv builder for smoke/production |
+| `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterany` | auto-selected smallest grid cell; completed smoke ID never used as a dependency; later production jobs chained `afterany` (never `afterok`); same argv builder for smoke/production |
+| `test_five_cell_chain_*` (fake-Slurm chain resilience suite) | 5-cell chains with an invalid/refused/cancelled/missing/no-row cell in the middle: `afterany` only, `"not run"` in the run record (never `"failed"` or dropped), unrelated cells advance and finish, and `>= 2` valid cells stay queued overnight while work remains |
 
 Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 `tests/test_evo2_sbatch.py`, and the other repository test suites.
