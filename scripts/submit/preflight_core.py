@@ -1140,12 +1140,17 @@ def _cancel_held_job(profile: dict[str, Any], job_id: str) -> None:
                               f"(scancel rc={result.returncode}): {detail}")
 
 
-def _slurm_state_is_active(slurm_state: str | None, slurm_reason: str | None = None) -> bool:
-    raw_state = (slurm_state or "").strip().upper()
-    base = raw_state.split()[0].rstrip("+") if raw_state else ""
-    if base in _WAITING_SLURM_STATES:
-        return (slurm_reason or "").strip().strip("()") != "DependencyNeverSatisfied"
-    return base in _RUNNING_SLURM_STATES
+_ACCOUNTING_GRACE_SEC = 60
+_DEPENDENCY_FAILURE_STATES = {"FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL"}
+
+
+def _slurm_base_state(state: str | None) -> str:
+    fields = (state or "").upper().split(maxsplit=1)
+    return fields[0].rstrip("+") if fields else ""
+
+
+def _slurm_state_is_active(slurm_state: str | None) -> bool:
+    return _slurm_base_state(slurm_state) in _WAITING_SLURM_STATES | _RUNNING_SLURM_STATES
 
 
 def _normalize_row_check(result: Any) -> tuple[bool | None, bool]:
@@ -1292,7 +1297,7 @@ def classify_cell_status(
     or ended without producing a row) is marked `"not run"` — never `"failed"`.
     """
     raw_state = (slurm_state or "").strip().upper()
-    base = raw_state.split()[0].rstrip("+") if raw_state else ""
+    base = _slurm_base_state(raw_state)
     if not base or base in _NOT_RUN_SLURM_STATES:
         if base == "REFUSED":
             return CELL_STATUS_NOT_RUN, slurm_reason or "cell refused before running"
@@ -1300,8 +1305,6 @@ def classify_cell_status(
             return CELL_STATUS_NOT_RUN, slurm_reason or "job missing from Slurm state"
         return CELL_STATUS_NOT_RUN, slurm_reason or f"Slurm job ended in state {raw_state}"
     if base in _WAITING_SLURM_STATES:
-        if (slurm_reason or "").strip().strip("()") == "DependencyNeverSatisfied":
-            return CELL_STATUS_NOT_RUN, "Slurm job held with DependencyNeverSatisfied"
         return CELL_STATUS_QUEUED, None
     if base in _RUNNING_SLURM_STATES:
         return CELL_STATUS_RUNNING, None
@@ -1343,9 +1346,12 @@ def reconcile_chain_record(
         if resolved_backend is None:
             resolved_backend = accounting_storage_disabled(profile)
         slurm_state, exit_code, slurm_reason = query_job_state(
-            profile, str(job_id), backend=resolved_backend
+            profile, str(job_id), backend=resolved_backend, defer_accounting_miss=True,
         )
-        is_active = _slurm_state_is_active(slurm_state, slurm_reason)
+        # A one-shot refresh cannot establish that an accounting miss has expired.
+        if slurm_state == "ACCOUNTING_PENDING":
+            continue
+        is_active = _slurm_state_is_active(slurm_state)
         if is_active:
             produced_row = None
             has_failed_row = False
@@ -1415,7 +1421,7 @@ def wait_and_reconcile_chain(
     cells = [dict(c) for c in record.get("cells") or []]
     min_queued = int(record.get("min_queued_valid_cells") or MIN_QUEUED_VALID_CELLS)
     started = time.monotonic()
-    accounting_misses: set[str] = set()
+    accounting_misses: dict[str, float] = {}
 
     while True:
         active_indices = [
@@ -1423,21 +1429,32 @@ def wait_and_reconcile_chain(
             if cell.get("job_id") and cell.get("status") in {CELL_STATUS_QUEUED, CELL_STATUS_RUNNING}
         ]
         changed = False
+        by_job_id = {str(c["job_id"]): c for c in cells if c.get("job_id")}
         for idx in active_indices:
             cell = cells[idx]
             job_id = str(cell["job_id"])
             slurm_state, exit_code, slurm_reason = query_job_state(
                 profile, job_id, backend=resolved_backend,
-                defer_accounting_miss=job_id not in accounting_misses,
+                defer_accounting_miss=True,
             )
             if slurm_state == "ACCOUNTING_PENDING":
-                # Keep the cell active and in the dependency chain on the first miss.
-                accounting_misses.add(job_id)
-                continue
-            accounting_misses.discard(job_id)
-            is_active = _slurm_state_is_active(slurm_state, slurm_reason)
-            if not is_active and (slurm_reason or "").strip().strip("()") == "DependencyNeverSatisfied":
+                now = time.monotonic()
+                if now - accounting_misses.setdefault(job_id, now) < _ACCOUNTING_GRACE_SEC:
+                    continue
+                slurm_state = "MISSING"
+            accounting_misses.pop(job_id, None)
+            kind, _, predecessor_id = (cell.get("dependency") or "").partition(":")
+            predecessor = by_job_id.get(predecessor_id, {})
+            if (
+                _slurm_base_state(slurm_state) == "PENDING"
+                and (slurm_reason or "").strip().strip("()") == "DependencyNeverSatisfied"
+                and kind == "afterany"
+                and _slurm_base_state(predecessor.get("slurm_state")) in _DEPENDENCY_FAILURE_STATES
+            ):
                 _cancel_held_job(profile, job_id)
+                slurm_state = "CANCELLED"
+                slurm_reason = "Slurm job held with DependencyNeverSatisfied after predecessor failure"
+            is_active = _slurm_state_is_active(slurm_state)
             if is_active:
                 produced_row = None
                 has_failed_row = False
