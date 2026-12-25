@@ -984,6 +984,66 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         self.assertIn("no 'ok' measurement rows", res.stderr)
         self.assertIn("ql-polar:mkl:1t", res.stderr)
 
+    def _check_vendor_row(self, name: str, rows: str, *, via_run_yaml: bool):
+        """Check rows of job 123 against a ql-polar:mkl:1t ledger, directly or through run.yaml."""
+        ledger = self.tmp / "vendor_jobs.tsv"
+        ledger.write_text(
+            "step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8"
+        )
+        run_dir = self.tmp / name / "20261225T000000Z-j123"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        path = run_dir / "run0-rows.csv"
+        path.write_text("regime,row,threads,total_ms,status,job_id\n" + rows, encoding="utf-8")
+        if via_run_yaml:
+            path = run_dir / "run.yaml"
+            path.write_text(
+                '{"suite_id": "colmat-kernels-ql-polar", "vendor": {"name": "mkl"}, '
+                '"result_files": ["run0-rows.csv"], "threads": {"counts": [1, 4]}}\n',
+                encoding="utf-8",
+            )
+        return self._run_guard(
+            "check",
+            "--partition", "perf",
+            "--time", "00:30:00",
+            "--partition-time-limit", "00:30:00",
+            "--jobs-tsv", str(ledger),
+            "--after-row", str(path),
+            env_override={"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"},
+        )
+
+    def test_structured_after_row_rejects_ok_from_other_engine(self) -> None:
+        skipped_mkl = "ql-polar-square,lapack-mkl,1,,skipped,123\n"
+        cases = {
+            "openblas-ok": skipped_mkl + "ql-polar-square,lapack-openblas,1,0.42,ok,123\n",
+            "colmat-ok": skipped_mkl + "ql-polar-square,colmat,1,0.42,ok,123\n",
+            "mkl-ok-at-wrong-threads": (
+                "ql-polar-square,lapack-mkl,4,0.4,ok,123\n"
+                "ql-polar-square,lapack-openblas,1,0.42,ok,123\n"
+            ),
+        }
+        for name, rows in cases.items():
+            for via_run_yaml in (False, True):
+                with self.subTest(case=name, via_run_yaml=via_run_yaml):
+                    res = self._check_vendor_row(name, rows, via_run_yaml=via_run_yaml)
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    self.assertIn("no 'ok' measurement rows", res.stderr)
+                    self.assertIn("ql-polar:mkl:1t", res.stderr)
+
+    def test_structured_after_row_accepts_vendor_ok_and_path_only_regime(self) -> None:
+        cases = {
+            "mkl-ok": (
+                "ql-polar-square,colmat,1,0.40,ok,123\n"
+                "ql-polar-square,lapack-mkl,1,0.42,ok,123\n"
+            ),
+            # The regime does not name the cell; only the `<cell>-<vendor>` directory does.
+            "ql-polar-mkl": "linalg-boundary,lapack-mkl,1,0.42,ok,123\n",
+        }
+        for name, rows in cases.items():
+            for via_run_yaml in (False, True):
+                with self.subTest(case=name, via_run_yaml=via_run_yaml):
+                    res = self._check_vendor_row(name, rows, via_run_yaml=via_run_yaml)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_help_documents_verification_commands_and_platform_notes(self) -> None:
         scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
         res = self._run_guard("--help", env_override=scontrol_free_env)

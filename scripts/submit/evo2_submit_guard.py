@@ -558,6 +558,12 @@ def _match_delimited_rows_to_cell(
     if not ok_rows:
         raise GuardError(f"--after-row {path} contains no 'ok' measurement rows")
     ok_row_ids = {id(r) for r in ok_rows}
+    # Job attribution above covers every matching row; only the cell's own vendor engine earns credit.
+    if lapack_engines:
+        matching_rows = [
+            r for r in matching_rows
+            if (r.get("row") or "").strip().lower() == expected_lapack
+        ]
     if not any(id(r) in ok_row_ids for r in matching_rows):
         raise GuardError(
             f"--after-row {path} contains no 'ok' measurement rows for threads "
