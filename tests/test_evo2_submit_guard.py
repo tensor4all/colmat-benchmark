@@ -959,6 +959,31 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 self.assertIn("no 'ok' measurement rows", res.stderr)
                 self.assertIn("ql-polar:mkl:1t", res.stderr)
 
+    def test_structured_after_row_rejects_regime_at_wrong_thread_count(self) -> None:
+        ledger = self.tmp / "jobs.tsv"
+        ledger.write_text(
+            "step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8"
+        )
+        path = self.tmp / "mixed-regimes.csv"
+        path.write_text(
+            "regime,row,threads,total_ms,status,job_id\n"
+            "ql-polar-square,lapack-mkl,4,0.4,ok,123\n"
+            "other,lapack-mkl,1,0.42,ok,123\n",
+            encoding="utf-8",
+        )
+        res = self._run_guard(
+            "check",
+            "--partition", "perf",
+            "--time", "00:30:00",
+            "--partition-time-limit", "00:30:00",
+            "--jobs-tsv", str(ledger),
+            "--after-row", str(path),
+            env_override={"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("no 'ok' measurement rows", res.stderr)
+        self.assertIn("ql-polar:mkl:1t", res.stderr)
+
     def test_help_documents_verification_commands_and_platform_notes(self) -> None:
         scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
         res = self._run_guard("--help", env_override=scontrol_free_env)

@@ -508,8 +508,9 @@ def _match_delimited_rows_to_cell(
         for r in all_rows
         if (r.get("regime") or "").strip()
     }
+    regime_names_cell = any(cell_name in reg for reg in regimes)
     cell_matches = (
-        any(cell_name in reg for reg in regimes)
+        regime_names_cell
         or f"{cell_name}-{vendor_name}" in resolved_str
         or cell_name in path.name
     )
@@ -540,13 +541,11 @@ def _match_delimited_rows_to_cell(
         r for r in all_rows
         if (r.get("threads") or "").strip() == threads_str
     ]
-    if "regime" in fieldnames:
-        regime_matching = [
+    if regime_names_cell:
+        matching_rows = [
             r for r in matching_rows
             if cell_name in (r.get("regime") or "").strip()
         ]
-        if regime_matching:
-            matching_rows = regime_matching
     _validate_delimited_job_attribution(
         path,
         fieldnames,
