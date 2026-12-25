@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -155,6 +156,31 @@ class CandidateCliTest(unittest.TestCase):
         for selection in ('__missing__', 'gemm,__missing__', '', 'gemm,'):
             with self.subTest(selection=selection):
                 self.assertEqual(self.cli(baseline, candidate, '--cells', selection).returncode, 1)
+
+    def control_verdict(self, *rows):
+        """`control_verdict` over (note, ratio) rows, with the toolkit's verdict over all of them."""
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        import candidate_compare
+        controls = [{'cell': (4, 'qr', 'f64', 'f', '4096x256', note), 'ratio': ratio}
+                    for note, ratio in rows]
+        median = statistics.median(ratio for _, ratio in rows)
+        return candidate_compare.control_verdict(controls, abs(median - 1) <= 0.02)
+
+    def test_an_owning_control_row_does_not_decide_the_machine_state(self):
+        # evo2 job 2911: the owning row moved, the primary row of the same process did not.
+        ok, deciding = self.control_verdict(('api-inclusive', 0.8389), ('', 1.0059))
+        self.assertTrue(ok)
+        self.assertEqual([row['cell'][-1] for row in deciding], [''])
+
+    def test_a_moved_primary_control_row_still_refuses(self):
+        # evo2 job 2916; and an owning row that agrees cannot excuse a primary row that moved.
+        self.assertFalse(self.control_verdict(('', 1.2868), ('api-inclusive', 1.0018))[0])
+        self.assertFalse(self.control_verdict(('', 1.021), ('api-inclusive', 0.99))[0])
+
+    def test_a_control_with_only_owning_rows_keeps_the_toolkit_verdict(self):
+        self.assertFalse(self.control_verdict(('api-inclusive', 0.8389))[0])
+        self.assertTrue(self.control_verdict(('api-inclusive', 1.01))[0])
 
     def test_invalid_whole_run_is_not_excused_by_subset(self):
         (self.candidate / 'run1-linalg-small-1t.csv').unlink()

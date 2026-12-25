@@ -117,6 +117,10 @@ openblas-src-system = { package = "openblas-src", version = "0.10", default-feat
 t4a-private-gemm-x86 = { version = "=0.1.33", default-features = false }
 libc = "0.2"
 
+# `src/placement.rs` pins the Rayon workers with `sched_setaffinity`.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # `tests/child_cells.rs` kills the process group it created with `killpg` instead of spawning the
 # external `kill` (#291); the harness binary itself does not need it.

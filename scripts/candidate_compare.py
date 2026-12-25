@@ -12,6 +12,7 @@ that were not measured in both runs.
 """
 import argparse
 import csv
+import inspect
 import json
 import pathlib
 import statistics
@@ -59,6 +60,26 @@ def git(path, *args):
                           text=True).stdout.strip()
 
 
+# The note of the owning route: the library allocates inside the clock, so the row's time depends on
+# whether the allocator reuses its heap or faults fresh pages in (docs/reliable-measurement.md).
+OWNING_NOTE = 'api-inclusive'
+
+
+def control_verdict(controls, toolkit_ok):
+    """(ok, deciding rows): the toolkit's median rule, over the control's primary rows only.
+
+    The unchanged row is read as a statement about the machine, and an owning row is not one: on evo2
+    the same binary's owning `qr` control moves between two levels 25% apart from one start to the
+    next while its primary row stays within 1%. The tolerance is the toolkit's own. A selection with
+    no primary row keeps the toolkit's verdict over every row.
+    """
+    primary = [row for row in controls if row['cell'][-1] != OWNING_NOTE]
+    if not primary:
+        return toolkit_ok, controls
+    tolerance = inspect.signature(candidate.control_check).parameters['median_tolerance'].default
+    return abs(statistics.median(row['ratio'] for row in primary) - 1.0) <= tolerance, primary
+
+
 def compare(args):
     """The comparison itself; every refusal and parsing/I/O failure raises or returns 1."""
     for label, run_dir in (('baseline', args.baseline), ('candidate', args.candidate)):
@@ -87,11 +108,18 @@ def compare(args):
     # not a request for everything, so it reaches the pairing check and is refused there.
     cells = None if args.cells is None else args.cells.split(',')
     ok, controls = candidate.control_check(args.baseline, args.candidate, args.control_engine, cells)
-    median_ratio = statistics.median(row['ratio'] for row in controls) if controls else 1.0
-    outliers = [row for row in controls if row['outside_baseline_range']]
-    print(f'{args.control_engine} control over {len(controls)} cells: median ratio '
+    ok, deciding = control_verdict(controls, ok)
+    for row in controls:
+        row['decides'] = row in deciding
+    median_ratio = statistics.median(row['ratio'] for row in deciding) if deciding else 1.0
+    outliers = [row for row in deciding if row['outside_baseline_range']]
+    print(f'{args.control_engine} control over {len(deciding)} cells: median ratio '
           f'{median_ratio:.6f}, {len(outliers)} outside their own between-start range; '
           f'{"reproduces the baseline" if ok else "does NOT reproduce the baseline"}')
+    for row in controls:
+        if not row['decides'] and row['outside_baseline_range']:
+            print(f"  not deciding ({OWNING_NOTE}), outside its range: {row['cell']} "
+                  f"ratio {row['ratio']:.4f}")
     if not ok:
         # The median is the decision, so the rows printed are the ones that moved it: sorting by
         # distance from 1 shows the tail that a cell-by-cell rule used to refuse on.
