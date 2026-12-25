@@ -1,5 +1,6 @@
 //! Shared helpers for the colmat-next-rs probe binaries (F1, F2, S2).
 
+mod frequency_scope;
 pub mod v;
 
 use dyn_stack::{MemBuffer, MemStack, StackReq};
@@ -38,12 +39,14 @@ pub fn measure_samples(
     let max_n = max_samples.max(min_n);
     let mut samples = Vec::with_capacity(min_n);
     let mut elapsed = Duration::ZERO;
+    frequency_scope::boundary("start");
     while (samples.len() < min_n || elapsed < budget) && samples.len() < max_n {
         let d = f();
         elapsed += d;
         let ns = (d.as_nanos() as u64).max(1);
         samples.push(ns);
     }
+    frequency_scope::boundary("stop");
     samples
 }
 

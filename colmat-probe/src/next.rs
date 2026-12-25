@@ -11,9 +11,12 @@ use crate::measure::*;
 use crate::probes::{frequency_block_pub, read_freq_khz_pub, rep_peak_min_pub, timing_block_pub};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// colmat-next-rs revision: `pins/colmat-next.rev`, checked against the lock file by `build.rs`.
@@ -137,27 +140,110 @@ fn run_sampled(
     mut cmd: Command,
     measured: &[usize],
 ) -> Result<(String, Vec<(usize, u64)>), String> {
-    let others: Vec<usize> = ctx.host.all_cpus().iter().copied().filter(|c| !measured.contains(c)).collect();
-    let stop = AtomicBool::new(false);
-    pin_current(measured)?;
-    let (output, freq) = std::thread::scope(|s| {
-        let sampler = s.spawn(|| {
-            // Best effort: with one allowed CPU the sampler has to share it.
-            let _ = pin_current(&others);
-            let mut raw = Vec::new();
-            loop {
-                raw.extend(read_freq_khz_pub(measured));
-                if stop.load(Ordering::Relaxed) {
-                    break raw;
+    let others = sampler_cpus(&ctx.host.levels, measured);
+    run_sampled_on(&mut cmd, measured, &others, pin_current, read_freq_khz_pub)
+}
+
+fn sampler_cpus(levels: &crate::host::CpuSetLevel, measured: &[usize]) -> Vec<usize> {
+    levels.allowed_cpus.iter().copied().filter(|cpu| {
+        !measured.contains(cpu) && !levels.l3_domains.iter().chain(&levels.cores).any(|domain| {
+            domain.contains(cpu) && domain.iter().any(|c| measured.contains(c))
+        })
+    }).collect()
+}
+
+// Stop ACK is sent after taking the window lock, so no in-flight read can cross into teardown.
+fn scoped_output(
+    cmd: &mut Command,
+    window: &Mutex<Option<Vec<(usize, u64)>>>,
+    sampler: &std::thread::Thread,
+) -> Result<(std::process::Output, Vec<(usize, u64)>), String> {
+    let mut child = cmd.env("COLMAT_PROBE_FREQ_SCOPE", "1")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+        .spawn().map_err(|e| format!("producer did not start: {e}"))?;
+    let mut input = child.stdin.take().unwrap();
+    let reader = BufReader::new(child.stdout.take().unwrap());
+    let mut stdout = Vec::new();
+    let mut freq = Vec::new();
+    let boundaries = (|| -> Result<usize, String> {
+        let mut closed = 0;
+        for line in reader.split(b'\n') {
+            let line = line.map_err(|e| e.to_string())?;
+            match line.as_slice() {
+                b"colmat-frequency:start" => {
+                    if window.lock().unwrap().replace(Vec::new()).is_some() {
+                        return Err("nested frequency window".into());
+                    }
+                    sampler.unpark();
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                b"colmat-frequency:stop" => {
+                    let raw = window.lock().unwrap().take().ok_or("frequency stop without start")?;
+                    freq.extend(raw);
+                    closed += 1;
+                }
+                _ => {
+                    stdout.extend(line);
+                    stdout.push(b'\n');
+                    continue;
+                }
+            }
+            input.write_all(b"ok\n").map_err(|e| e.to_string())?;
+        }
+        Ok(closed)
+    })();
+    drop(input);
+    if boundaries.is_err() {
+        let _ = child.kill();
+    }
+    let mut output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let closed = boundaries?;
+    if output.status.success() && (closed == 0 || window.lock().unwrap().is_some()) {
+        return Err("producer did not complete its frequency window".into());
+    }
+    output.stdout = stdout;
+    Ok((output, freq))
+}
+
+fn run_sampled_on(
+    cmd: &mut Command,
+    measured: &[usize],
+    others: &[usize],
+    pin: impl Fn(&[usize]) -> Result<(), String> + Sync,
+    read_freq: impl Fn(&[usize]) -> Vec<(usize, u64)> + Sync,
+) -> Result<(String, Vec<(usize, u64)>), String> {
+    // Refuse single-L3 allocations rather than let the sampler compete for the measured cache.
+    if others.is_empty() {
+        return Err("frequency sampler has no CPUs outside the measured shared-cache domains".into());
+    }
+    let stop = AtomicBool::new(false);
+    let window = Mutex::new(None::<Vec<(usize, u64)>>);
+    let (ready, wait_ready) = sync_channel(0);
+    pin(measured)?;
+    let (output, freq) = std::thread::scope(|s| {
+        let stop = &stop;
+        let pin = &pin;
+        let window = &window;
+        let read_freq = &read_freq;
+        let sampler = s.spawn(move || {
+            let affinity = pin(others).map_err(|e| format!("frequency sampler affinity on {others:?}: {e}"));
+            let pinned = affinity.is_ok();
+            if ready.send(affinity).is_err() || !pinned {
+                return;
+            }
+            while !stop.load(Ordering::Relaxed) {
+                if let Some(raw) = window.lock().unwrap().as_mut() {
+                    raw.extend(read_freq(measured));
+                }
+                std::thread::park_timeout(Duration::from_millis(20));
             }
         });
-        let output = cmd.stderr(Stdio::piped()).output();
+        wait_ready.recv().map_err(|_| "frequency sampler did not report affinity")??;
+        let output = scoped_output(cmd, window, sampler.thread());
         stop.store(true, Ordering::Relaxed);
-        (output, sampler.join().unwrap_or_default())
-    });
-    let output = output.map_err(|e| format!("producer did not start: {e}"))?;
+        sampler.thread().unpark();
+        sampler.join().map_err(|_| "frequency sampler panicked")?;
+        output
+    })?;
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));
         return Err(format!("producer failed ({})", output.status));
@@ -417,7 +503,11 @@ pub fn probe_f1(ctx: &Context, set: &str, cpus: &[usize], out: &mut SetOutput) -
     std::fs::write(&cells_path, cells).map_err(|e| format!("write cells: {e}"))?;
     let mut cmd = producers.command("probe_f1")?;
     cmd.arg("--cells-file").arg(&cells_path).arg("--out").arg(&rows_path);
-    run_sampled(ctx, cmd, &measured)?;
+    pin_current(&measured)?;
+    let status = cmd.status().map_err(|e| format!("producer did not start: {e}"))?;
+    if !status.success() {
+        return Err(format!("F1 producer exited with {status}"));
+    }
     let text = std::fs::read_to_string(&rows_path).map_err(|e| format!("read rows: {e}"))?;
     let idle = json!({"before_ok": true, "during_ok": true, "paused_ms": 0, "max_busy_ratio": 0.0, "skipped": true});
     for row in parse_rows(&text)? {
@@ -505,27 +595,33 @@ pub fn probe_k2(ctx: &Context, set: &str, cpus: &[usize], out: &mut SetOutput) -
     run_timed(ctx, set, cpus, t, out)
 }
 
+pub const S2_SIZES: [usize; 6] = [16, 32, 64, 128, 256, 512];
+pub const S2_ORDERS: [&str; 2] = ["f", "c"];
+const S2_KERNELS: [(&str, &str); 2] = [("avx2", "gemm:x86_avx2"), ("avx512", "gemm:x86_avx512")];
+
+pub fn s2_kernels(host: &crate::host::HostInfo) -> impl Iterator<Item = (&'static str, &'static str, bool)> + '_ {
+    S2_KERNELS.into_iter().map(|(name, knob)| {
+        (name, knob, cfg!(target_arch = "x86_64") && host.isa.contains(name))
+    })
+}
+
 /// S2: forced GEMM kernels of colmat-next-rs, one thread.
 pub fn probe_s2(ctx: &Context, set: &str, cpus: &[usize], out: &mut SetOutput) -> Result<(), String> {
     let mut skip = |cell: &str, reason: &str| {
         out.skipped.push(SkippedCell { set: set.into(), class: "S2".into(), cell: cell.into(), reason: reason.into() });
     };
-    let has = |feature: &str| ctx.host.isa.contains(feature);
     let mut cands = Vec::new();
-    if cfg!(target_arch = "x86_64") && has("avx2") {
-        cands.push(("avx2", "gemm:x86_avx2", Some("avx2")));
-    } else {
-        skip("gemm:x86_avx2", "this host does not offer AVX2");
-    }
-    if cfg!(target_arch = "x86_64") && has("avx512") {
-        cands.push(("avx512", "gemm:x86_avx512", Some("avx512")));
-    } else {
-        skip("gemm:x86_avx512", "this host does not offer AVX-512");
+    for (name, knob, supported) in s2_kernels(&ctx.host) {
+        if supported {
+            cands.push((name, knob, Some(name)));
+        } else {
+            skip(knob, &format!("this host does not offer {name}"));
+        }
     }
     if cands.is_empty() {
         return Ok(());
     }
-    let sizes = [16usize, 32, 64, 128, 256, 512];
+    let sizes = S2_SIZES;
     let held = json!({"primitive": "gemm", "dtype": "f64"});
     let reps = Reps { sets: 5, prime_ms: 250, samples: 11, min_sample_ms: 50, max_samples: 201, interleave: "abba" };
     let id = "S2-kernel-ab-next";
@@ -533,12 +629,12 @@ pub fn probe_s2(ctx: &Context, set: &str, cpus: &[usize], out: &mut SetOutput) -
         id.into(),
         grid(
             id, "S2", "gemm-force-kernel", "kernel", &held, json!({"primitive": "gemm"}),
-            &["f64"], &["f", "c"], &sizes.map(|s| (s, s, Some(s))),
+            &["f64"], &S2_ORDERS, &sizes.map(|s| (s, s, Some(s))),
             cands.iter().map(|c| json!({"name": c.0, "knob_value": c.1, "kernel": c.2})).collect(),
             Some(reps), 1.0e-10, "drop_candidate_from_cell", &[],
         ),
     );
-    let cells = ["f", "c"]
+    let cells = S2_ORDERS
         .iter()
         .flat_map(|o| sizes.iter().map(move |s| format!("gemm\t{s}\t{s}\t{s}\t{o}\tsize-buckets")))
         .collect();
@@ -639,6 +735,58 @@ pub fn driver_next_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampler_excludes_shared_domains_and_refuses_failed_pin_before_launch() {
+        let levels = crate::host::CpuSetLevel {
+            sockets: vec![], nodes: vec![],
+            l3_domains: vec![vec![0, 1], vec![2, 3], vec![4, 5]],
+            cores: vec![vec![0, 1], vec![2], vec![3], vec![4, 5]],
+            allowed_cpus: (0..6).collect(),
+        };
+        let measured = [0, 2];
+        let others = sampler_cpus(&levels, &measured);
+        assert_eq!(others, [4, 5]);
+        assert!(sampler_cpus(&levels, &[0, 2, 4]).is_empty());
+        let mut cmd = Command::new("/no-such-producer/p265.1");
+        let err = run_sampled_on(&mut cmd, &measured, &others, |cpus| {
+            if cpus == measured {
+                Ok(())
+            } else {
+                assert_eq!(cpus, others);
+                Err("fake scheduler denied affinity".into())
+            }
+        }, |_| Vec::new()).unwrap_err();
+        assert_eq!(err, "frequency sampler affinity on [4, 5]: fake scheduler denied affinity");
+    }
+
+    #[test]
+    fn sampler_excludes_fake_setup_and_teardown_clock() {
+        let path = std::env::temp_dir().join(format!("colmat-fake-clock-{}", std::process::id()));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-eu", "-c", r#"
+            printf 100 > "$1"
+            sleep 0.15
+            printf 200 > "$1"
+            echo colmat-frequency:start
+            read -r ack; test "$ack" = ok
+            sleep 0.15
+            echo colmat-frequency:stop
+            read -r ack; test "$ack" = ok
+            printf 300 > "$1"
+            sleep 0.15
+        "#, "fake-producer"]).arg(&path);
+        let result = run_sampled_on(&mut cmd, &[0], &[1], |_| Ok(()), |_| {
+            std::fs::read_to_string(&path).ok()
+                .and_then(|clock| clock.parse().ok()).map(|clock| vec![(0, clock)])
+                .unwrap_or_default()
+        });
+        let _ = std::fs::remove_file(&path);
+        let (stdout, freq) = result.unwrap();
+        assert!(stdout.is_empty());
+        assert!(!freq.is_empty());
+        assert!(freq.iter().all(|&(cpu, clock)| cpu == 0 && clock == 200), "{freq:?}");
+    }
 
     #[test]
     fn a_lock_file_that_left_the_compiled_pins_is_refused_before_any_build() {

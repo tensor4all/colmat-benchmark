@@ -14,7 +14,19 @@ here=$(cd "$(dirname "$0")" && pwd)
 # macOS keeps `sysctl` (the host model, and the records' SME flag) off some shells' PATH
 export PATH="$PATH:/usr/sbin:/sbin"
 out=${1:-$here/target/runs/$(date -u +%Y%m%dT%H%M%SZ)}
-mkdir -p "$out"
+mkdir -p -- "$out"
+# Claim even an empty pre-created directory before inspecting it, so concurrent runs
+# cannot both pass the emptiness check. Keep the claim for interrupted runs too.
+refuse_output() {
+  echo "driver-bench/run.sh: refusing non-empty output directory: $out" >&2
+  exit 1
+}
+claim="$out/.driver-bench-run"
+mkdir -- "$claim" 2>/dev/null || refuse_output
+if ! (shopt -s dotglob nullglob; entries=("$out"/*); ((${#entries[@]} == 1))); then
+  rmdir -- "$claim"
+  refuse_output
+fi
 
 predict=${BENCH_PREDICT:-0}
 if [ "$predict" = 1 ]; then

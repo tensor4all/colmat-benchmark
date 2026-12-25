@@ -157,17 +157,21 @@ fn prime() {
 /// `BENCH_MIN_SAMPLES` (default 11) samples, at most `BENCH_MAX_SAMPLES` (default 1001).
 /// Returns every sample in nanoseconds.
 fn measure(mut f: impl FnMut() -> Duration) -> Vec<u64> {
+	#[path = "../next-probes/src/frequency_scope.rs"]
+	mod frequency_scope;
 	let budget = Duration::from_millis(env_or("BENCH_MS", 400));
 	let min = env_or("BENCH_MIN_SAMPLES", 11usize);
 	let max = env_or("BENCH_MAX_SAMPLES", 1001usize).max(min);
 	prime();
 	let mut out = Vec::new();
 	let mut total = Duration::ZERO;
+	frequency_scope::boundary("start");
 	while (total < budget || out.len() < min) && out.len() < max {
 		let d = f();
 		total += d;
 		out.push(d.as_nanos() as u64);
 	}
+	frequency_scope::boundary("stop");
 	out
 }
 
