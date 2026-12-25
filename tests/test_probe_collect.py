@@ -145,6 +145,144 @@ def _set_bundle_json(files: dict[str, bytes], bundle: dict) -> None:
     files["bundle.json"] = (json.dumps(bundle, indent=2, sort_keys=True) + "\n").encode()
 
 
+def _with_frequency_evidence(record: dict, peak_khz: int | None) -> dict:
+    """Return a copy of `record` with deterministic frequency evidence."""
+    rec = json.loads(json.dumps(record))
+    floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
+    cpu = str(rec["placement"]["cpus"]).split(",")[0].split("-")[0]
+    if peak_khz is None:
+        rec["freq_active_peak_min_khz"] = None
+        rec["freq_active_core_ok"] = False
+        rec["frequency"] = {
+            "min_freq_khz": floor,
+            "sample_count": 0,
+            "per_cpu_peak_khz": {},
+            "raw_cpu_readings": 0,
+            "raw_min_khz": None,
+            "raw_max_khz": None,
+            "idle_min_freq_khz": None,
+            "idle_min_freq_readings": None,
+            "active_readings_ge_floor": 0,
+            "freq_active_peak_min_khz": None,
+            "freq_active_core_ok": False,
+            "rep_peaks_khz": [],
+            "temp_max_c": None,
+        }
+        return rec
+    ok = peak_khz >= floor
+    rec["freq_active_peak_min_khz"] = peak_khz
+    rec["freq_active_core_ok"] = ok
+    rec["frequency"] = {
+        "min_freq_khz": floor,
+        "sample_count": 1,
+        "per_cpu_peak_khz": {cpu: peak_khz},
+        "raw_cpu_readings": 1,
+        "raw_min_khz": peak_khz,
+        "raw_max_khz": peak_khz,
+        "idle_min_freq_khz": None,
+        "idle_min_freq_readings": None,
+        "active_readings_ge_floor": 1 if ok else 0,
+        "freq_active_peak_min_khz": peak_khz,
+        "freq_active_core_ok": ok,
+        "rep_peaks_khz": [peak_khz],
+        "temp_max_c": None,
+    }
+    return rec
+
+
+def _bundle_with_records(files: dict[str, bytes], records: list[dict]) -> dict[str, bytes]:
+    updated = dict(files)
+    updated["records.jsonl"] = ("\n".join(json.dumps(r) for r in records) + "\n").encode("utf-8")
+    bundle = json.loads(updated["bundle.json"].decode("utf-8"))
+    _set_bundle_json(updated, bundle)
+    return updated
+
+
+def _deterministic_f2_k2_bundle() -> tuple[dict[str, bytes], list[dict]]:
+    """Build a fixed-input collect bundle containing one F2 and one K2 record and their grids."""
+    base_files = _read_files(RETURNED)
+    base_bundle = json.loads(base_files["bundle.json"].decode("utf-8"))
+    base_recs = [json.loads(line) for line in base_files["records.jsonl"].decode("utf-8").splitlines() if line.strip()]
+    f2_template = next(r for r in base_recs if r["class"] == "F2")
+    floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
+    f2_digest = "a" * 64
+    k2_digest = "b" * 64
+
+    f2_rec = _with_frequency_evidence(f2_template, floor)
+    f2_rec.update({
+        "binary_sha256": f2_digest,
+        "primitive": "trsm",
+        "raw_samples_ns": [[50] * 21] * 5,
+        "residual": 0.0,
+        "strides": {"a": [1, 1]},
+    })
+    f2_rec["collect"]["producer"] = "probe_f2"
+    f2_rec["collect"]["set"] = "core"
+    f2_rec["timing"]["sample_count"] = 105
+
+    k2_rec = _with_frequency_evidence(f2_template, floor)
+    k2_rec.update({
+        "binary_sha256": k2_digest,
+        "candidate": "default",
+        "class": "K2",
+        "dtype": "f64",
+        "flags": {"order": "f", "ld_pad": 0},
+        "held_fixed": {"width_requested": 1, "width_effective": 1},
+        "k": None,
+        "kernel": "fake",
+        "knob": "kernel_variant",
+        "knob_value": "default",
+        "layout_class": "col-major",
+        "m": 8,
+        "n": 8,
+        "primitive": "potrf_leaf",
+        "probe": "leaf-kernels",
+        "raw_samples_ns": [[50] * 11] * 5,
+        "residual": 0.0,
+        "row_stride": 1,
+        "col_stride": 8,
+        "strides": {"a": [1, 8]},
+        "timing": {
+            "iqr_ns": 0.0,
+            "median_ns": 50.0,
+            "min_ns": 50.0,
+            "order": "abba",
+            "q25_ns": 50.0,
+            "q75_ns": 50.0,
+            "rep_medians_ns": [50.0, 50.0, 50.0, 50.0, 50.0],
+            "sample_count": 55,
+        },
+    })
+    k2_rec["collect"]["producer"] = "probe_k2"
+    k2_rec["collect"]["set"] = "core"
+
+    records = [f2_rec, k2_rec]
+    bundle = json.loads(json.dumps(base_bundle))
+    bundle["grids"] = ["F2-fixed-cost", "K2-leaf-kernels"]
+    bundle["producer_binaries"] = {"probe_f2": f2_digest, "probe_k2": k2_digest}
+    bundle["sets_requested"] = ["core"]
+    bundle["sets_completed"] = ["core"]
+    bundle["sets_resumed"] = []
+    bundle["skipped_cells"] = []
+    bundle["record_counts"] = {"total": len(records), "by_set": {"core": len(records)}}
+
+    def _collect_grid_bytes(grid_path: pathlib.Path) -> bytes:
+        lines = [
+            "default_profile: collect" if line.startswith("default_profile:") else line
+            for line in grid_path.read_text(encoding="utf-8").splitlines()
+        ]
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    files = {
+        "bundle.json": b"",
+        "records.jsonl": ("\n".join(json.dumps(r) for r in records) + "\n").encode("utf-8"),
+        "grids/F2-fixed-cost.yaml": _collect_grid_bytes(ROOT / "benchmarks" / "probes" / "F2-fixed-cost.yaml"),
+        "grids/K2-leaf-kernels.yaml": _collect_grid_bytes(ROOT / "benchmarks" / "probes" / "K2-leaf-kernels.yaml"),
+    }
+    _set_bundle_json(files, bundle)
+    return files, records
+
+
 class TestCollectBundleWorkflow(unittest.TestCase):
     def test_fixture_bundles_validate(self):
         for path in (RETURNED, KNOWN, PILOT):
@@ -505,6 +643,71 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
         return f"missing required 'freq_active_peak_min_khz' (must be present and >= {floor})"
 
+    def _assert_f2_k2_frequency_and_grid_cases(self, files: dict[str, bytes], records: list[dict]) -> None:
+        """Deterministically verify F2 and K2 frequency-gate and grid validation independent of host sampling."""
+        floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
+        below_floor = floor - 100_000
+        f2_k2_producers = ("probe_f2", "probe_k2")
+        # Normalize every F2/K2 record to nonzero above-floor evidence so every F2/K2 record reaches grid validation.
+        normalized = [
+            _with_frequency_evidence(r, floor)
+            if r.get("collect", {}).get("producer") in f2_k2_producers
+            else json.loads(json.dumps(r))
+            for r in records
+        ]
+        _, _, _, baseline_errors = probe_import.validate_bundle_files(_bundle_with_records(files, normalized))
+        self.assertEqual(baseline_errors, [])
+
+        cases = (
+            ("probe_f2", "F2", "trsm", "entry_stage", "undeclared-stage", ["plan", "scratch", "full_entry"]),
+            ("probe_k2", "K2", "potrf_leaf", "kernel_variant", "undeclared-variant", ["default", "candidate"]),
+        )
+        for producer, cls, primitive, knob, bad_knob_value, declared in cases:
+            idx = next(
+                i
+                for i, r in enumerate(normalized)
+                if r.get("collect", {}).get("producer") == producer and r.get("primitive") == primitive
+            )
+            expected_peak_error = f"record {idx} ({cls}): {self._missing_frequency_peak_error()}"
+            expected_grid_error = (
+                f"record {idx}: undeclared knob_value {bad_knob_value!r} for knob {knob!r} "
+                f"(declared: {declared})"
+            )
+
+            with self.subTest(producer=producer, case="zero-sample"):
+                zero_records = json.loads(json.dumps(normalized))
+                zero_records[idx] = _with_frequency_evidence(zero_records[idx], None)
+                _, _, _, zero_errors = probe_import.validate_bundle_files(_bundle_with_records(files, zero_records))
+                self.assertEqual(zero_errors, [expected_peak_error])
+
+            with self.subTest(producer=producer, case="nonzero-undeclared-grid"):
+                bad_grid_records = json.loads(json.dumps(normalized))
+                bad_grid_records[idx]["knob_value"] = bad_knob_value
+                _, _, _, grid_errors = probe_import.validate_bundle_files(_bundle_with_records(files, bad_grid_records))
+                self.assertEqual(grid_errors, [expected_grid_error])
+
+            with self.subTest(producer=producer, case="below-floor-collect-mode"):
+                below_records = json.loads(json.dumps(normalized))
+                below_records[idx] = _with_frequency_evidence(below_records[idx], below_floor)
+                self.assertEqual(below_records[idx]["freq_active_peak_min_khz"], below_floor)
+                self.assertIs(below_records[idx]["freq_active_core_ok"], False)
+                self.assertEqual(below_records[idx]["frequency"]["freq_active_peak_min_khz"], below_floor)
+                self.assertIs(below_records[idx]["frequency"]["freq_active_core_ok"], False)
+                _, _, _, below_errors = probe_import.validate_bundle_files(_bundle_with_records(files, below_records))
+                self.assertEqual(below_errors, [])
+
+                below_bad_grid = json.loads(json.dumps(below_records))
+                below_bad_grid[idx]["knob_value"] = bad_knob_value
+                _, _, _, below_grid_errors = probe_import.validate_bundle_files(
+                    _bundle_with_records(files, below_bad_grid)
+                )
+                self.assertEqual(below_grid_errors, [expected_grid_error])
+
+    def test_collect_f2_k2_frequency_and_grid_validation(self):
+        """Fixed-input F2/K2 bundle checks zero-sample, undeclared-grid, and below-floor collect behavior."""
+        files, records = _deterministic_f2_k2_bundle()
+        self._assert_f2_k2_frequency_and_grid_cases(files, records)
+
     def test_collect_turns_producer_rows_into_bundle_records(self):
         """Producer rows reach the bundle; in-process timing values are not checked."""
         with tempfile.TemporaryDirectory() as td:
@@ -512,7 +715,8 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             bundle_path = fake / "bundle.tar.zst"
             proc = self._collect_fake_core(fake, split_l3=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            bundle, records, grids, errors = probe_import.validate_bundle_files(_read_files(bundle_path))
+            files = _read_files(bundle_path)
+            bundle, records, grids, errors = probe_import.validate_bundle_files(files)
             digest = hashlib.sha256((fake / "probe_f2").read_bytes()).hexdigest()
         missing_peaks = []
         for i, record in enumerate(records):
@@ -537,6 +741,8 @@ class TestCollectBundleWorkflow(unittest.TestCase):
                 if peak is None:
                     missing_peaks.append(f"record {i} ({record['class']}): {self._missing_frequency_peak_error()}")
         self.assertEqual(errors, missing_peaks)
+        # Prove F2/K2 grid validation and collect-mode frequency rules deterministically on the emitted bundle.
+        self._assert_f2_k2_frequency_and_grid_cases(files, records)
         by_producer: dict[str, list[dict]] = {}
         for record in records:
             by_producer.setdefault(record["collect"].get("producer"), []).append(record)
