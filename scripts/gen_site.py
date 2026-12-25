@@ -50,9 +50,11 @@ from campaign_toolkit import descriptor, figures, gen_index, pin_recorded, repor
 from campaign_toolkit.stack import rev_file_value
 from campaign_toolkit.campaign import load
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import family_matrix  # noqa: E402
 import gen_comparison  # noqa: E402
+import publication_notices  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PIN = 'pins/colmat.rev'
@@ -283,6 +285,17 @@ def _frequency_note(runs):
             for labels, record in gen_comparison.frequency_records(arms)]
 
 
+def _vendor_placement_note(arms, runs):
+    """Vendor thread placement, thread-count, and dynamic-adjustment provenance items."""
+    out = []
+    for vendor, manifest in sorted(runs.items(), key=lambda kv: (kv[0] != 'mkl', kv[0])):
+        item = publication_notices.vendor_placement_html_item(
+            manifest, repo_root=ROOT, run_dir=arms.get(vendor))
+        if item:
+            out.append(item)
+    return out
+
+
 def commit_tags(commit, repo=None):
     """Tags naming `commit` in `extern/colmat` (or `repo`), or None when lookup cannot be made.
 
@@ -372,6 +385,7 @@ def provenance_html(arms, folded=False, repo=None):
     if obs_note:
         items.append(obs_note)
     items.extend(_frequency_note(runs))
+    items.extend(_vendor_placement_note(arms, runs))
     profile = html.escape(first['target_profile'])
     heading = f'Current {profile} recordings: scope and provenance'
     out = (f'<details>\n<summary>{heading}</summary>\n<ul>\n' if folded
@@ -886,6 +900,22 @@ def opponent_headline_html(label, views, families):
     return f'<p class="headline">{" ".join(sentences)}</p>\n'
 
 
+def _has_unpinned_vendor_arm(vendor, views):
+    """True when any machine view in a vendor section carries an unpinned >1T arm for `vendor`."""
+    for view in views:
+        for arm in list(view.get('arms') or ()) + list(view.get('excluded') or ()):
+            if getattr(arm, 'vendor', None) != vendor:
+                continue
+            manifest = getattr(arm, 'manifest', None)
+            if not isinstance(manifest, dict):
+                continue
+            info = publication_notices.vendor_placement_info(
+                manifest, repo_root=ROOT, run_dir=getattr(arm, 'run_dir', None))
+            if info and not info['pinned']:
+                return True
+    return False
+
+
 def vendor_section_html(vendor, machines, families, chart_href):
     """One vendor's section: headline, one tile per machine that measured the arm, the machines
     that did not ("not measured against X", no tile), and the family x machine matrix for the arm."""
@@ -894,8 +924,13 @@ def vendor_section_html(vendor, machines, families, chart_href):
     views = [v for v in (vendor_view(m, vendor) for m in machines) if v is not None]
     absent = [m for m in machines if m['profile'] not in {v['profile'] for v in views}]
     prefix = f'{vendor}-'
+    unpinned_notice = (
+        f'<p class="sm">{html.escape(publication_notices.UNPINNED_VENDOR_SENTENCE)}</p>\n'
+        if views and _has_unpinned_vendor_arm(vendor, views) else ''
+    )
     out = (f'<section class="vendor" id="{_vendor_anchor(vendor)}">\n<h2>vs {html.escape(label)}</h2>\n'
-           + vendor_headline_html(vendor, views, families))
+           + vendor_headline_html(vendor, views, families)
+           + unpinned_notice)
     if views:
         out += ('<div class="tiles">\n'
                 + ''.join(tile_html(v, families, chart_href, anchor=prefix + v['profile'], opponent=opponent)

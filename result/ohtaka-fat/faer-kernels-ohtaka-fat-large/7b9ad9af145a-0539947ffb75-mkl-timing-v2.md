@@ -1,5 +1,7 @@
 <!-- generated from data/results/ohtaka-fat/faer-kernels-ohtaka-fat-large/20261215T193924Z-p31-fat1-large-mkl/report.md by scripts/publish_report.py; the report below is the source of truth -->
 
+> Our harness did not pin the vendor workers for these rows. Vendor thread placement: none pinned (MKL `lapack-mkl`, harness `9c6aac8b0cab`); thread counts: `16T, 32T, 64T, 112T` (`omp_set_num_threads`, verified via `mkl_get_max_threads`); vendor dynamic thread adjustment is unchanged (`OMP_DYNAMIC` and `MKL_DYNAMIC` not overridden).
+
 # `faer-kernels-ohtaka-fat-large` on `ohtaka-fat`
 
 ## Summary

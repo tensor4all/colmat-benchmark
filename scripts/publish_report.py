@@ -10,13 +10,18 @@ published. Every spelling of the run directory is guarded - the positional one, 
 declared no CSV (`--evidence`, else `pinned.sh`'s own fallback). `--run-dir` is also accepted as
 the run directory by the toolkit below, which spells it positionally.
 """
+import functools
 import pathlib
 import sys
 
+from campaign_toolkit import publish_report as _toolkit_publish_report
 from campaign_toolkit.publish_report import main
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import failed_cells  # noqa: E402
+import publication_notices  # noqa: E402
 
 
 def guarded(argv=None):
@@ -42,9 +47,21 @@ def toolkit_argv(argv):
     return argv
 
 
-if __name__ == '__main__':
-    refused = guarded()
+def run_publish(argv=None, root=None):
+    """Publish a run using the campaign's publication notice header."""
+    root = pathlib.Path(root) if root is not None else ROOT
+    argv = list(sys.argv[1:] if argv is None else argv)
+    refused = guarded(argv)
     if refused:
-        sys.exit(refused)
-    sys.exit(main(toolkit_argv(sys.argv[1:]),
-                  root=pathlib.Path(__file__).resolve().parent.parent))
+        return refused
+    original = _toolkit_publish_report.page_header
+    _toolkit_publish_report.page_header = functools.partial(
+        publication_notices.header_for, root=root)
+    try:
+        return main(toolkit_argv(argv), root=root)
+    finally:
+        _toolkit_publish_report.page_header = original
+
+
+if __name__ == '__main__':
+    sys.exit(run_publish())
