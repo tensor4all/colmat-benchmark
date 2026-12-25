@@ -1,6 +1,9 @@
+54ab1f080431b31f670b0c3ee62e0d9bdc46dee3
+
 # p287.1: Pfaffian validation for colmat-rs#80 (team scaling and AVX-512 dispatch)
 
-Status: in progress (initial branch push; measurements pending).
+Status: correctness and SIMD-dispatch checks complete; timed bars blocked by host power/queue
+state (see `blockers.md` and `REPORT.md`).
 
 ## Pinned revision (measured library)
 
@@ -11,29 +14,24 @@ That is `tensor4all/colmat-rs` `origin/main` at the start of this step (`git rev
 past 64 KiB (#438) (#475)`). Upstream `faer` baseline: `faer-v0.24.4`
 (`0539947ffb757a739d7e703a7d2fa0c792a909c1`). Harness base: `cde6f6f044d7393df505073282959873a6764221`.
 
+## What is in this directory
+
+- `REPORT.md`: what was run, the build configurations, the observed SIMD type/lane counts and the
+  correctness results.
+- `blockers.md`: exact commands and outputs showing why the timed cells could not be started.
+- `results/smoke-correctness.csv`: all 132 correctness rows (12 pfapack Fortran references plus
+  2 builds x 12 matrix cells x 5 held-team widths).
+- `logs/`: the full test/build/smoke logs.
+- `harness/`: the probe sources and matrix generator used for the correctness comparison.
+
 ## Scope
 
-- Matrices: seeded `f64` and `c64` skew-symmetric, `n = 64/128/256/512/1024`.
-- Thread rows: `Seq` (1T) and held teams of 4/8/32.
+- Matrices: seeded `f64` and `c64` skew-symmetric, `n = 2/64/128/256/512/1024`.
+- Thread rows: `Seq` (1T) and held teams of 1/4/8/32 for correctness; the timed cells requested
+  `Seq` and held teams of 4/8/32.
 - Bars: `t(Seq, n) <= t(pfapack Fortran, 1 thread, n)` within 5%; `t(Team 8, n) >= 4x` best
-  1-thread time at `n >= 256`.
+  1-thread time at `n >= 256`. Neither bar was timed (blocked; not claimed as met or unmet).
 - AVX-512: native-type correctness, held-team and no-allocation checks in both the default and
-  `x86-v4` builds on an AVX-512 host, recording the actually selected SIMD type and lane count.
+  `x86-v4` builds on this AVX-512 host, recording the actually selected SIMD type and lane count.
 - Team32 scaling: a quiet host with at least 32 physical cores, via Slurm `--exclusive`, one cell
-  per job, boost off and governor performance.
-
-## Host notes
-
-- This worker slot runs on `evo` (`AMD Ryzen AI 9 HX 470`, 12 physical cores, SMT off,
-  `Cpus_allowed_list = 4-11`). Power state at start: global and per-CPU
-  `cpufreq/boost = 1`, governor `performance`, CPPC feedback counters above nominal; host is
-  shared with other worker slots and not quiet.
-- `broccoli` (EPYC 7702P, 64 cores) and `primerose` (EPYC 7713P, 64 cores) are reachable over SSH
-  from this evo slot through `primerose`. At start: `broccoli` boost=1 / governor `schedutil`,
-  load ~47 with 60/64 CPUs allocated; `primerose` boost=1 / governor `schedutil`, load ~14 with
-  20/64 CPUs allocated.
-
-## Archived files
-
-To be filled after the measurement attempt: raw runs, per-sample CSVs, medians, rejected attempts,
-SIMD type/lane evidence and the blocker record for any timing cell that could not be taken.
+  per job, boost off and governor performance (blocked; see `blockers.md`).
