@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 try:
     import yaml
@@ -49,6 +49,128 @@ EXIT_SMOKE = 5
 EXIT_VALIDATOR = 6
 EXIT_SUBMIT = 7
 EXIT_TOOLKIT = 8
+
+CHAIN_DEPENDENCY_KIND = "afterany"
+MIN_QUEUED_VALID_CELLS = 2
+
+CELL_STATUS_UNSUBMITTED = "unsubmitted"
+CELL_STATUS_QUEUED = "queued"
+CELL_STATUS_RUNNING = "running"
+CELL_STATUS_COMPLETED = "completed"
+CELL_STATUS_NOT_RUN = "not run"
+CELL_STATUS_FAILED = "failed"
+
+_WAITING_SLURM_STATES = {
+    "PENDING", "CONFIGURING", "SUSPENDED", "REQUEUED", "RESIZING",
+    "REQUEUE_HOLD", "POWER_UP_NODE",
+}
+_RUNNING_SLURM_STATES = {"RUNNING", "COMPLETING"}
+_NOT_RUN_SLURM_STATES = {
+    "REFUSED", "MISSING", "NOT_FOUND", "UNKNOWN",
+    "CANCELLED", "REVOKED", "DEADLINE", "BOOT_FAIL", "SPECIAL_EXIT", "PREEMPTED",
+}
+
+
+def chain_dependency(previous_id: str | None) -> str | None:
+    """Return the chain dependency for a successor cell (`afterany:<id>` or None)."""
+    prev = str(previous_id or "").strip()
+    return f"{CHAIN_DEPENDENCY_KIND}:{prev}" if prev else None
+
+
+def production_cell_id(job: dict[str, Any]) -> str:
+    """Stable identifier for one production cell (`<suite>:<vendor>:<threads>t`)."""
+    return f"{job['suite']}:{job['vendor']}:{job['threads']}t"
+
+
+def make_cell_record(
+    job: dict[str, Any],
+    *,
+    status: str,
+    slurm_state: str | None = None,
+    job_id: str | None = None,
+    dependency: str | None = None,
+    reason: str | None = None,
+    produced_row: bool | None = None,
+) -> dict[str, Any]:
+    return {
+        "cell_id": production_cell_id(job),
+        "suite": str(job["suite"]),
+        "cell": str(job["cell"]),
+        "vendor": str(job["vendor"]),
+        "threads": str(job["threads"]),
+        "regimes": str(job.get("regimes") or ""),
+        "walltime": job.get("walltime"),
+        "job_id": job_id,
+        "dependency": dependency,
+        "status": status,
+        "slurm_state": slurm_state,
+        "produced_row": produced_row,
+        "reason": reason,
+    }
+
+
+def summarize_chain_record(
+    cells: list[dict[str, Any]],
+    *,
+    min_queued: int = MIN_QUEUED_VALID_CELLS,
+) -> dict[str, Any]:
+    unsubmitted = sum(1 for c in cells if c.get("status") == CELL_STATUS_UNSUBMITTED)
+    queued = sum(1 for c in cells if c.get("status") == CELL_STATUS_QUEUED)
+    running = sum(1 for c in cells if c.get("status") == CELL_STATUS_RUNNING)
+    completed = sum(1 for c in cells if c.get("status") == CELL_STATUS_COMPLETED)
+    not_run = sum(1 for c in cells if c.get("status") == CELL_STATUS_NOT_RUN)
+    failed = sum(1 for c in cells if c.get("status") == CELL_STATUS_FAILED)
+    submitted = sum(1 for c in cells if c.get("job_id"))
+    unstarted_valid = unsubmitted + queued
+    required_queued = min(min_queued, unstarted_valid) if unsubmitted > 0 else 0
+    queue_depth_ok = (queued >= required_queued) if unsubmitted > 0 else True
+    return {
+        "total": len(cells),
+        "submitted": submitted,
+        "unsubmitted": unsubmitted,
+        "queued": queued,
+        "running": running,
+        "completed": completed,
+        "not_run": not_run,
+        "failed": failed,
+        "required_queued": required_queued,
+        "queue_depth_ok": queue_depth_ok,
+    }
+
+
+def build_chain_record(
+    cells: list[dict[str, Any]],
+    *,
+    smoke_job_id: str | None = None,
+    min_queued: int = MIN_QUEUED_VALID_CELLS,
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "dependency_kind": CHAIN_DEPENDENCY_KIND,
+        "min_queued_valid_cells": int(min_queued),
+        "smoke_job_id": smoke_job_id,
+        "cells": cells,
+        "summary": summarize_chain_record(cells, min_queued=min_queued),
+    }
+
+
+def write_chain_record(path: pathlib.Path, record: dict[str, Any]) -> None:
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as handle:
+            temp = pathlib.Path(handle.name)
+            json.dump(record, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        temp.replace(path)
+    except OSError as exc:
+        fail(EXIT_USAGE, f"cannot write run record {path}: {exc}")
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 class PreflightError(Exception):
@@ -668,7 +790,14 @@ def build_sbatch_argv(profile: dict, named: dict,
     argv.append(f"--job-name={named['job_name']}")
     argv.append(f"--time={named['walltime']}")
     if named.get("dependency"):
-        argv.append(f"--dependency={named['dependency']}")
+        dep = str(named["dependency"]).strip()
+        if re.search(r"(?:^|[,?])afterok(?::|$)", dep.lower()):
+            fail(
+                EXIT_USAGE,
+                f"refusing forbidden afterok dependency {dep!r}; "
+                f"production chains must use {CHAIN_DEPENDENCY_KIND}",
+            )
+        argv.append(f"--dependency={dep}")
     argv.append(str(named["script"]))
     argv.append(str(named["cell"]))
     argv.append(str(named["vendor"]))
@@ -905,6 +1034,234 @@ def judge_smoke(profile: dict, job_id: str,
         fail(EXIT_SMOKE, f"smoke job {job_id} ended in state {state!r} (exit {exitcode!r})")
 
 
+def _parse_scontrol_job_fields(
+    stdout: str, job_id: str
+) -> tuple[str | None, str | None, str | None] | None:
+    """Parse `(JobState, ExitCode, Reason)` for `job_id`, or None if absent."""
+    matched_line = None
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        id_match = re.search(r"(?:^|\s)JobId=(\S+)", line)
+        if id_match and id_match.group(1) == job_id:
+            matched_line = line
+            break
+    if matched_line is None:
+        return None
+    state_match = re.search(r"(?:^|\s)JobState=(\S+)", matched_line)
+    exit_match = re.search(r"(?:^|\s)ExitCode=(\S+)", matched_line)
+    reason_match = re.search(r"(?:^|\s)Reason=(\S+)", matched_line)
+    state = state_match.group(1).upper() if state_match and state_match.group(1) else None
+    exitcode = exit_match.group(1) if exit_match and exit_match.group(1) else None
+    reason = reason_match.group(1) if reason_match and reason_match.group(1) else None
+    if reason and reason.lower() == "none":
+        reason = None
+    return state, exitcode, reason
+
+
+def query_job_state(
+    profile: dict[str, Any],
+    job_id: str,
+    backend: tuple[bool, list[str] | None] | None = None,
+) -> tuple[str, str | None, str | None]:
+    """Query Slurm for a production job's `(state, exit_code, reason)`.
+
+    Unlike `judge_smoke`, a missing/purged job is reported as `("MISSING", None, detail)`
+    so reconciliation marks the cell `"not run"` instead of aborting the chain.
+    """
+    use_scontrol, scontrol_cmd = (
+        accounting_storage_disabled(profile) if backend is None else backend
+    )
+    if use_scontrol:
+        assert scontrol_cmd is not None
+        slurm = profile.get("slurm") or {}
+        args = slurm.get("scontrol_job_args") or ["show", "job", "-o", "{job_id}"]
+        argv = [*scontrol_cmd, *command_list(args, {"job_id": job_id})]
+        try:
+            result = subprocess.run(argv, text=True, capture_output=True)
+        except OSError as exc:
+            return "MISSING", None, f"cannot run scontrol show job for job {job_id}: {exc}"
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            return "MISSING", None, detail or f"scontrol show job returned rc={result.returncode}"
+        parsed = _parse_scontrol_job_fields(result.stdout, job_id)
+        if parsed is None or not parsed[0]:
+            return "MISSING", None, f"scontrol show job -o returned no row for job {job_id}"
+        return parsed[0], parsed[1], parsed[2]
+    try:
+        state, exitcode = accounting_status(profile, job_id)
+    except PreflightError as exc:
+        return "MISSING", None, exc.message
+    if not state:
+        return "MISSING", None, f"no accounting row for job {job_id}"
+    return state, exitcode, None
+
+
+def classify_cell_status(
+    slurm_state: str | None,
+    exit_code: str | None = None,
+    *,
+    slurm_reason: str | None = None,
+    produced_row: bool | None = None,
+    has_failed_row: bool = False,
+) -> tuple[str, str | None]:
+    """Classify a cell into the run-record status taxonomy.
+
+    A cell that is not running (refused, cancelled, missing, dependency-unsatisfied,
+    or ended without producing a row) is marked `"not run"` — never `"failed"`.
+    """
+    raw_state = (slurm_state or "").strip().upper()
+    base = raw_state.split()[0].rstrip("+") if raw_state else ""
+    if not base or base in _NOT_RUN_SLURM_STATES:
+        if base == "REFUSED":
+            return CELL_STATUS_NOT_RUN, slurm_reason or "cell refused before running"
+        if not base or base in {"MISSING", "NOT_FOUND", "UNKNOWN"}:
+            return CELL_STATUS_NOT_RUN, slurm_reason or "job missing from Slurm state"
+        return CELL_STATUS_NOT_RUN, slurm_reason or f"Slurm job ended in state {raw_state}"
+    if base in _WAITING_SLURM_STATES:
+        if (slurm_reason or "").strip() == "DependencyNeverSatisfied":
+            return CELL_STATUS_NOT_RUN, "Slurm job held with DependencyNeverSatisfied"
+        return CELL_STATUS_QUEUED, None
+    if base in _RUNNING_SLURM_STATES:
+        return CELL_STATUS_RUNNING, None
+    if base == "COMPLETED":
+        if exit_code is None or re.fullmatch(r"0(?::0)?", str(exit_code).strip()):
+            if produced_row is False:
+                return CELL_STATUS_NOT_RUN, "Slurm job COMPLETED without producing a row"
+            if has_failed_row:
+                return CELL_STATUS_FAILED, "Slurm job COMPLETED with failed timing cell(s)"
+            return CELL_STATUS_COMPLETED, None
+    # Terminal non-zero / failed Slurm state (e.g. FAILED, TIMEOUT, OUT_OF_MEMORY, NODE_FAIL).
+    if has_failed_row:
+        return CELL_STATUS_FAILED, f"Slurm job {raw_state} (exit {exit_code}) with failed timing cell(s)"
+    if produced_row is False:
+        return CELL_STATUS_NOT_RUN, f"Slurm job {raw_state} (exit {exit_code}) did not produce a row"
+    return CELL_STATUS_FAILED, f"Slurm job {raw_state} (exit {exit_code})"
+
+
+def reconcile_chain_record(
+    profile: dict[str, Any],
+    record: dict[str, Any],
+    *,
+    backend: tuple[bool, list[str] | None] | None = None,
+    row_checker: Callable[[dict[str, Any]], bool | None] | None = None,
+    record_path: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Refresh every cell in a chain run record from Slurm state without dropping cells.
+
+    Cells that were refused before running stay `"not run"`. Submitted cells that are
+    cancelled, missing, or ended without producing a row are marked `"not run"`.
+    """
+    cells = [dict(c) for c in record.get("cells") or []]
+    resolved_backend = backend
+    for cell in cells:
+        job_id = cell.get("job_id")
+        if not job_id:
+            # Never drop or reclassify a refused or unsubmitted cell.
+            continue
+        if resolved_backend is None:
+            resolved_backend = accounting_storage_disabled(profile)
+        slurm_state, exit_code, slurm_reason = query_job_state(
+            profile, str(job_id), backend=resolved_backend
+        )
+        produced_row = row_checker(cell) if row_checker is not None else cell.get("produced_row")
+        status, reason = classify_cell_status(
+            slurm_state,
+            exit_code,
+            slurm_reason=slurm_reason,
+            produced_row=produced_row,
+        )
+        cell["slurm_state"] = slurm_state
+        cell["produced_row"] = produced_row
+        cell["status"] = status
+        cell["reason"] = reason
+    min_queued = int(record.get("min_queued_valid_cells") or MIN_QUEUED_VALID_CELLS)
+    updated = build_chain_record(
+        cells,
+        smoke_job_id=record.get("smoke_job_id"),
+        min_queued=min_queued,
+    )
+    if record_path is not None:
+        write_chain_record(record_path, updated)
+    return updated
+
+
+def top_up_chain(
+    profile: dict[str, Any],
+    record: dict[str, Any],
+    planned_jobs: dict[str, dict[str, Any]],
+    *,
+    min_queued: int = MIN_QUEUED_VALID_CELLS,
+    backend: tuple[bool, list[str] | None] | None = None,
+    row_checker: Callable[[dict[str, Any]], bool | None] | None = None,
+    record_path: pathlib.Path | None = None,
+    validator_fn: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Maintain at least `min_queued` valid cells queued while unsubmitted work remains.
+
+    Reconciles active Slurm jobs, skips any invalid or refused cell by marking it
+    `"not run"`, and submits subsequent valid cells with `afterany` chaining until
+    at least `min_queued` valid cells are queued (or no unsubmitted cells remain).
+    """
+    updated = reconcile_chain_record(
+        profile, record, backend=backend, row_checker=row_checker, record_path=None
+    )
+    cells = updated["cells"]
+    # Attach new submissions only to the last still-active Slurm job; completed/purged
+    # predecessors must not be passed as a Slurm dependency.
+    last_active_id: str | None = None
+    for cell in cells:
+        if cell.get("job_id") and cell.get("status") in {CELL_STATUS_QUEUED, CELL_STATUS_RUNNING}:
+            last_active_id = str(cell["job_id"])
+    queued_valid = sum(1 for c in cells if c.get("status") == CELL_STATUS_QUEUED)
+    for cell in cells:
+        if queued_valid >= min_queued:
+            break
+        if cell.get("status") != CELL_STATUS_UNSUBMITTED:
+            continue
+        job = planned_jobs.get(cell["cell_id"])
+        if job is None:
+            cell["status"] = CELL_STATUS_NOT_RUN
+            cell["slurm_state"] = "REFUSED"
+            cell["reason"] = f"missing job specification for {cell['cell_id']}"
+            continue
+        try:
+            if validator_fn is not None:
+                validator_fn(job)
+            named = dict(job["named"])
+            dep = chain_dependency(last_active_id)
+            if dep:
+                named["dependency"] = dep
+            else:
+                named.pop("dependency", None)
+            job_id = submit_sbatch(
+                profile, named, job.get("extra"), env_overrides=job.get("env")
+            )
+        except PreflightError as exc:
+            cell["status"] = CELL_STATUS_NOT_RUN
+            cell["slurm_state"] = "REFUSED"
+            cell["reason"] = exc.message
+            cell["job_id"] = None
+            cell["dependency"] = None
+            continue
+        cell["job_id"] = job_id
+        cell["dependency"] = dep
+        cell["status"] = CELL_STATUS_QUEUED
+        cell["slurm_state"] = "PENDING"
+        cell["reason"] = None
+        last_active_id = job_id
+        queued_valid += 1
+    result = build_chain_record(
+        cells,
+        smoke_job_id=updated.get("smoke_job_id"),
+        min_queued=min_queued,
+    )
+    if record_path is not None:
+        write_chain_record(record_path, result)
+    return result
+
+
 def list_run_yamls(directory: pathlib.Path) -> set[str]:
     if not directory.is_dir():
         return set()
@@ -1069,9 +1426,17 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     parser.add_argument("--partition-time-limit", default=None,
                         help="offline override for the target partition's TimeLimit "
                              "(e.g. 00:30:00) when Slurm is absent")
+    parser.add_argument("--run-record", type=pathlib.Path, default=None,
+                        help="path to write the JSON chain run record (default on live "
+                             "submission: <dry-run-receipt>.run.json)")
+    parser.add_argument("--min-queued", type=int, default=MIN_QUEUED_VALID_CELLS,
+                        help="minimum valid cells required to stay queued overnight for a "
+                             f"multi-cell chain (default: {MIN_QUEUED_VALID_CELLS})")
     args = parser.parse_args(argv)
     if args.smoke_job is not None and not re.fullmatch(r"[0-9A-Za-z_.-]+", args.smoke_job):
         fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
+    if args.min_queued < 1:
+        fail(EXIT_USAGE, f"--min-queued must be >= 1, got {args.min_queued}")
     suites = normalize_selection(args.suite, allowed_suites, "suite")
     vendors = normalize_selection(args.vendor, vendors_cfg, "vendor")
 
@@ -1095,6 +1460,19 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     script = sb.get("script")
     if not script:
         fail(EXIT_USAGE, "host profile sbatch.script is empty")
+    base_args = [expand_env(str(item)) for item in sb.get("base_args") or []]
+    if "--exclusive" not in base_args:
+        fail(EXIT_USAGE, "host profile sbatch.base_args must contain --exclusive")
+    partition = partition_from_base_args(profile)
+    if not partition:
+        fail(
+            EXIT_USAGE,
+            "cannot determine target partition from host profile sbatch.base_args; "
+            "declare --partition=<name> or -p <name>",
+        )
+    record_template = (profile.get("record_dir") or {}).get("job_template")
+    if not record_template:
+        fail(EXIT_USAGE, "host profile record_dir.job_template is empty")
     allowed_cells = sb.get("allowed_cells")
 
     requested = [r.strip() for r in (args.regimes or "").split(",") if r.strip()]
@@ -1128,7 +1506,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                     c for c in grids[vendor]["candidates"] if c["regime"] in regimes]
         suite_state[suite] = {"meta": meta, "grids": grids}
 
-    jobs: list[dict] = []
+    suite_vendor_jobs: list[dict[str, Any]] = []
     for suite in suites:
         meta = suite_state[suite]["meta"]
         for vendor in vendors:
@@ -1141,7 +1519,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                 "script": script,
                 "job_name": f"{sb.get('job_name_prefix', 'colmat')}-{meta['cell']}-{vendor}",
             }
-            jobs.append({
+            suite_vendor_jobs.append({
                 "suite": suite,
                 "vendor": vendor,
                 "cell": meta["cell"],
@@ -1150,159 +1528,288 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                 "named": named,
             })
 
-    # 1b. The per-cell checkouts that actually run are checked too: an unpushed HEAD or a
-    # library checkout not at the pushed pin must not reach sbatch.
-    for job in jobs:
-        placeholders = {
-            "repo_root": str(repo_root), "checkout": job["checkout"],
-            "cell": job["cell"], "vendor": job["vendor"], "suite": job["suite"],
-        }
-        for check in (profile.get("library") or {}).get("job_pin_checks") or []:
-            pins.append(check_one_pin(check, repo_root, placeholders))
-
-    # 2. Walltime estimate from records.  No records or no headroom stops before ANY sbatch.
-    # Each (suite, vendor) gets one exclusive job per thread count, covering all selected regimes.
+    # Per-cell evaluation: one invalid cell is marked "not run" and never holds unrelated cells.
     max_sec = int((profile.get("walltime") or {}).get("max_sec", 43200))
+    observer_env = (profile.get("smoke") or {}).get("observer_env")
     shortage_plans: list[str] = []
-    cell_jobs: list[dict] = []
     oversized_imputed = 0
-    for job in jobs:
-        grid = suite_state[job["suite"]]["grids"][job["vendor"]]
-        cells, evidence = estimate_from_records(profile, repo_root, job["suite"], job["vendor"],
-                                                grid["candidates"], grid.get("engines") or [])
+    cell_entries: list[dict[str, Any]] = []
+
+    def mark_refused(entry: dict[str, Any], exc: PreflightError) -> None:
+        if entry["error"] is None:
+            entry["error"] = exc
+        entry["valid"] = False
+        entry["record"]["status"] = CELL_STATUS_NOT_RUN
+        entry["record"]["slurm_state"] = "REFUSED"
+        entry["record"]["reason"] = exc.message
+
+    def _refused_thread_entries(
+        base_job: dict[str, Any], grid: dict[str, Any], exc: PreflightError
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        regimes_by_thread: dict[str, list[str]] = {}
+        for cand in grid["candidates"]:
+            regimes_by_thread.setdefault(str(cand["threads"]), [])
+            if cand["regime"] not in regimes_by_thread[str(cand["threads"])]:
+                regimes_by_thread[str(cand["threads"])].append(cand["regime"])
+        for threads in sorted(regimes_by_thread, key=int):
+            selected = ",".join(regimes_by_thread[threads])
+            cell_job = {
+                **base_job,
+                "threads": threads,
+                "regimes": selected,
+                "walltime": None,
+                "named": {**base_job["named"],
+                          "job_name": f"{base_job['named']['job_name']}-{threads}t"},
+            }
+            out.append({
+                "job": cell_job,
+                "argv": None,
+                "fingerprint": None,
+                "valid": False,
+                "error": exc,
+                "record": make_cell_record(
+                    cell_job,
+                    status=CELL_STATUS_NOT_RUN,
+                    slurm_state="REFUSED",
+                    reason=exc.message,
+                ),
+            })
+        return out
+
+    # 1b & 2. Per-checkout pins, walltime estimates, observer CPUs, static sbatch args & checkouts.
+    for base_job in suite_vendor_jobs:
+        grid = suite_state[base_job["suite"]]["grids"][base_job["vendor"]]
+        placeholders = {
+            "repo_root": str(repo_root), "checkout": base_job["checkout"],
+            "cell": base_job["cell"], "vendor": base_job["vendor"], "suite": base_job["suite"],
+        }
+        job_pins: list[str] = []
+        try:
+            for check in (profile.get("library") or {}).get("job_pin_checks") or []:
+                job_pins.append(check_one_pin(check, repo_root, placeholders))
+        except PreflightError as exc:
+            cell_entries.extend(_refused_thread_entries(base_job, grid, exc))
+            continue
+
+        try:
+            cells, evidence = estimate_from_records(
+                profile, repo_root, base_job["suite"], base_job["vendor"],
+                grid["candidates"], grid.get("engines") or [],
+            )
+        except PreflightError as exc:
+            cell_entries.extend(_refused_thread_entries(base_job, grid, exc))
+            continue
+
         longest = 0
-        oversized = []
+        sv_entries: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
         for threads in sorted({c["threads"] for c in grid["candidates"]}, key=int):
             mine = [c for c in cells if c["threads"] == threads]
             selected = ",".join(dict.fromkeys(c["regime"] for c in mine))
             need = required_walltime_sec(profile, sum(c["seconds"] for c in mine))
-            cell_jobs.append({
-                **job,
+            cell_job = {
+                **base_job,
+                "job_pins": job_pins,
                 "threads": threads,
                 "regimes": selected,
                 # A single thread row must not replace the full run's page.
                 "extra": ["--threads", threads, "--regimes", selected, "--no-publish"],
                 "timing_evidence": evidence,
                 "walltime": format_duration(need),
-                "named": {**job["named"], "walltime": format_duration(need),
-                          "job_name": f"{job['named']['job_name']}-{threads}t"},
-            })
+                "named": {**base_job["named"], "walltime": format_duration(need),
+                          "job_name": f"{base_job['named']['job_name']}-{threads}t"},
+            }
+            entry = {
+                "job": cell_job,
+                "argv": None,
+                "fingerprint": None,
+                "valid": True,
+                "error": None,
+                "record": make_cell_record(
+                    cell_job, status=CELL_STATUS_UNSUBMITTED,
+                ),
+            }
             longest = max(longest, need)
-            if need > max_sec:
-                oversized.append(mine)
+            sv_entries.append((entry, mine, need))
         imputed = sum(bool(c.get("imputed")) for c in cells)
         if imputed:
-            print(f"bootstrap_estimate suite={job['suite']} vendor={job['vendor']} "
+            print(f"bootstrap_estimate suite={base_job['suite']} vendor={base_job['vendor']} "
                   f"source={evidence[0]} imputed={imputed} of {len(cells)} "
                   f"walltime={format_duration(longest)}")
-        for mine in oversized:
-            oversized_imputed += sum(bool(c.get("imputed")) for c in mine)
-            shortage_plans.extend(split_plan(profile, job["suite"], job["vendor"], mine))
-    if shortage_plans:
+        for entry, mine, need in sv_entries:
+            if need > max_sec:
+                cell_imputed = sum(bool(c.get("imputed")) for c in mine)
+                try:
+                    plans = split_plan(profile, base_job["suite"], base_job["vendor"], mine)
+                except PreflightError as exc:
+                    mark_refused(entry, exc)
+                else:
+                    oversized_imputed += cell_imputed
+                    shortage_plans.extend(plans)
+                    source = (f" (includes bootstrap estimates for {oversized_imputed} units)"
+                              if oversized_imputed else "")
+                    mark_refused(
+                        entry,
+                        PreflightError(
+                            EXIT_WALLTIME,
+                            f"estimated walltime exceeds the partition maximum "
+                            f"{format_duration(max_sec)}{source}; split plan printed to stdout, "
+                            f"nothing submitted",
+                        ),
+                    )
+                cell_entries.append(entry)
+                continue
+            cell_job = entry["job"]
+            try:
+                cell_job["env"] = dict(job_env)
+                if observer_env:
+                    observer = smoke_observer_cpus(
+                        profile, repo_root, target_profile, cell_job["threads"]
+                    )
+                    if observer:
+                        cell_job["env"][str(observer_env)] = observer
+                argv_pair = build_sbatch_argv(profile, cell_job["named"], cell_job["extra"])
+                if not pathlib.Path(argv_pair[1]).is_dir():
+                    fail(EXIT_USAGE, f"job checkout directory does not exist: {argv_pair[1]}")
+                if args.partition_time_limit:
+                    try:
+                        submit_guard.check_partition_time_limit(
+                            partition, cell_job["walltime"],
+                            partition_time_limit=args.partition_time_limit,
+                        )
+                    except submit_guard.GuardError as gexc:
+                        fail(EXIT_WALLTIME, gexc.message)
+                entry["argv"] = argv_pair
+            except PreflightError as exc:
+                mark_refused(entry, exc)
+            cell_entries.append(entry)
+
+    def _first_refusal(entries: list[dict[str, Any]]) -> PreflightError | None:
+        for entry in entries:
+            if entry["error"] is not None:
+                return entry["error"]
+        return None
+
+    def _write_record_if_requested(
+        entries: list[dict[str, Any]], *, smoke_job_id: str | None = None, force: bool = False
+    ) -> pathlib.Path | None:
+        target = args.run_record
+        if target is None and force and args.dry_run_receipt.parent.is_dir():
+            target = args.dry_run_receipt.with_name(args.dry_run_receipt.name + ".run.json")
+        if target is None:
+            return None
+        record = build_chain_record(
+            [e["record"] for e in entries],
+            smoke_job_id=smoke_job_id,
+            min_queued=args.min_queued,
+        )
+        write_chain_record(target, record)
+        return target
+
+    valid_entries = [e for e in cell_entries if e["valid"]]
+    if not valid_entries:
         for line in shortage_plans:
             print(line)
-        source = (f" (includes bootstrap estimates for {oversized_imputed} units)"
-                  if oversized_imputed else "")
-        fail(EXIT_WALLTIME, f"estimated walltime exceeds the partition maximum "
-                            f"{format_duration(max_sec)}{source}; split plan printed to stdout, "
-                            f"nothing submitted")
-    jobs = cell_jobs
+        _write_record_if_requested(cell_entries)
+        err = _first_refusal(cell_entries)
+        if err is not None:
+            raise err
+        fail(EXIT_USAGE, "no production cells selected")
 
-    # The recorder refuses to share the measured CPUs, so each job carries the observer CPUs
-    # its own thread row declares (none when the row measures every CPU).
-    observer_env = (profile.get("smoke") or {}).get("observer_env")
-    for job in jobs:
-        job["env"] = dict(job_env)
-        if observer_env:
-            observer = smoke_observer_cpus(profile, repo_root, target_profile, job["threads"])
-            if observer:
-                job["env"][str(observer_env)] = observer
-
-    # Validate every production job's static required arguments before smoke submission.
-    production_argv = [build_sbatch_argv(profile, job["named"], job["extra"]) for job in jobs]
-    for _, cwd in production_argv:
-        if not pathlib.Path(cwd).is_dir():
-            fail(EXIT_USAGE, f"job checkout directory does not exist: {cwd}")
-
-    # 3. Carve the smoke cell mechanically from the requested grid definition.
-    smoke_job, smoke_cell = select_smoke(
-        profile, jobs, {s: {"grids": suite_state[s]["grids"]} for s in suites})
     smoke_walltime = format_duration(int((profile.get("walltime") or {}).get("smoke_sec", 3600)))
-    smoke_named = {
-        "cell": smoke_job["cell"],
-        "vendor": smoke_job["vendor"],
-        "suite": smoke_job["suite"],
-        "checkout": smoke_job["checkout"],
-        "script": smoke_job["script"],
-        "walltime": smoke_walltime,
-        "job_name": (f"{sb.get('job_name_prefix', 'colmat')}-smoke-"
-                     f"{smoke_job['cell']}-{smoke_job['vendor']}"),
-    }
-    if smoke_cell["order"] not in ("c", "f"):
-        fail(EXIT_USAGE, f"smoke requires one c or f layout: {cell_label(smoke_cell)}")
-    passthrough = [
-        "--layout", smoke_cell["order"],
-        "--regimes", smoke_cell["regime"],
-        "--families", smoke_cell["family"],
-        "--shapes", smoke_cell["shape"],
-        "--dtypes", smoke_cell["dtype"],
-        "--threads", smoke_cell["threads"],
-    ]
-    passthrough.extend(str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", []))
-    smoke_argv = build_sbatch_argv(profile, smoke_named, passthrough)
-    all_walltimes = [smoke_walltime, *(job["walltime"] for job in jobs)]
-    if not partition_from_base_args(profile):
-        fail(
-            EXIT_USAGE,
-            "cannot determine target partition from host profile sbatch.base_args; "
-            "declare --partition=<name> or -p <name>",
-        )
     if args.partition_time_limit:
-        check_jobs_against_partition_limit(
-            profile, all_walltimes,
-            partition_time_limit=args.partition_time_limit, query_live=False,
-        )
+        try:
+            submit_guard.check_partition_time_limit(
+                partition, smoke_walltime, partition_time_limit=args.partition_time_limit,
+            )
+        except submit_guard.GuardError as exc:
+            fail(EXIT_WALLTIME, exc.message)
 
-    record_template = (profile.get("record_dir") or {}).get("job_template")
-    if not record_template:
-        fail(EXIT_USAGE, "host profile record_dir.job_template is empty")
-    smoke_record_dir = pathlib.Path(record_template.format(
-        checkout=smoke_job["checkout"], target_profile=target_profile,
-        suite=smoke_job["suite"], vendor=smoke_job["vendor"]))
-    smoke_env = dict(job_env)
-    if observer_env:
-        observer = smoke_observer_cpus(profile, repo_root, target_profile,
-                                       smoke_cell["threads"])
-        if observer:
-            smoke_env[str(observer_env)] = observer
+    def _build_smoke_plan(active_entries: list[dict[str, Any]]):
+        s_job, s_cell = select_smoke(
+            profile,
+            [e["job"] for e in active_entries],
+            {s: {"grids": suite_state[s]["grids"]} for s in suites},
+        )
+        s_named = {
+            "cell": s_job["cell"],
+            "vendor": s_job["vendor"],
+            "suite": s_job["suite"],
+            "checkout": s_job["checkout"],
+            "script": s_job["script"],
+            "walltime": smoke_walltime,
+            "job_name": (f"{sb.get('job_name_prefix', 'colmat')}-smoke-"
+                         f"{s_job['cell']}-{s_job['vendor']}"),
+        }
+        if s_cell["order"] not in ("c", "f"):
+            fail(EXIT_USAGE, f"smoke requires one c or f layout: {cell_label(s_cell)}")
+        s_passthrough = [
+            "--layout", s_cell["order"],
+            "--regimes", s_cell["regime"],
+            "--families", s_cell["family"],
+            "--shapes", s_cell["shape"],
+            "--dtypes", s_cell["dtype"],
+            "--threads", s_cell["threads"],
+        ]
+        s_passthrough.extend(
+            str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", [])
+        )
+        build_sbatch_argv(profile, s_named, s_passthrough)
+        s_record_dir = pathlib.Path(record_template.format(
+            checkout=s_job["checkout"], target_profile=target_profile,
+            suite=s_job["suite"], vendor=s_job["vendor"]))
+        s_env = dict(job_env)
+        if observer_env:
+            observer = smoke_observer_cpus(profile, repo_root, target_profile, s_cell["threads"])
+            if observer:
+                s_env[str(observer_env)] = observer
+        return s_job, s_cell, s_named, s_passthrough, s_record_dir, s_env
+
+    # 3. Carve the smoke cell mechanically from the valid grid cells.
+    smoke_job, smoke_cell, smoke_named, passthrough, smoke_record_dir, smoke_env = (
+        _build_smoke_plan(valid_entries)
+    )
 
     receipt = args.dry_run_receipt
     inherited = {key: value for key, value in os.environ.items()
                  if key.startswith(("EVO2_", "PINNED_", "FBENCH_", "MKL", "AOCL",
                                     "OPENBLAS", "SBATCH_", "LD_", "PYTHON"))
                  or key in {"PATH", "BENCHMARK_ALLOW_BUSY_HOST"}}
-    shared = [str(repo_root), profile, pins, placement, smoke_argv, str(smoke_record_dir),
-              inherited, job_env, smoke_env]
-    # One receipt line per job: a job is submitted only if its own dry run passed.
-    fingerprints = [
-        hashlib.sha256(json.dumps(
-            [shared, suite_state[job["suite"]], job, argv], sort_keys=True).encode()).hexdigest()
-        for job, argv in zip(jobs, production_argv)
-    ]
+    shared = [str(repo_root), profile, pins, placement, smoke_walltime, inherited, job_env]
+    # One receipt line per valid job: a job is submitted only if its own dry run passed,
+    # and one invalid cell does not alter an unrelated cell's fingerprint.
+    for entry in valid_entries:
+        job = entry["job"]
+        entry["fingerprint"] = hashlib.sha256(json.dumps(
+            [shared, suite_state[job["suite"]], job, entry["argv"]], sort_keys=True
+        ).encode()).hexdigest()
+
     if args.dry_run:
         temp = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, delete=False) as handle:
                 temp = pathlib.Path(handle.name)
-                handle.write("".join(f + "\n" for f in fingerprints))
+                handle.write("".join(e["fingerprint"] + "\n" for e in valid_entries))
             temp.replace(receipt)
         except OSError as exc:
             fail(EXIT_USAGE, f"cannot write dry-run receipt {receipt}: {exc}")
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+        _write_record_if_requested(cell_entries)
+        refused_entries = [e for e in cell_entries if not e["valid"]]
+        if refused_entries:
+            for line in shortage_plans:
+                print(line)
+            for entry in refused_entries:
+                rec = entry["record"]
+                print(f"not_run cell={rec['cell_id']} reason={rec['reason']}", file=sys.stderr)
+            err = _first_refusal(refused_entries)
+            assert err is not None
+            raise err
         print(f"dry_run smoke={cell_label(smoke_cell)} walltime={smoke_walltime}")
-        for job in jobs:
+        for entry in valid_entries:
+            job = entry["job"]
             print(f"dry_run suite={job['suite']} vendor={job['vendor']} "
                   f"threads={job['threads']} regimes={job['regimes']} "
                   f"walltime={job['walltime']}")
@@ -1319,13 +1826,70 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                              f"threads={job['threads']} regimes={job['regimes']}; "
                              f"run with --dry-run first")
 
-    for job, fingerprint in zip(jobs, fingerprints):
-        require_dry_run(job, fingerprint)
+    for entry in valid_entries:
+        try:
+            require_dry_run(entry["job"], entry["fingerprint"])
+        except PreflightError as exc:
+            mark_refused(entry, exc)
+
+    required_min_queued = min(args.min_queued, len(cell_entries))
+    valid_entries = [e for e in cell_entries if e["valid"]]
+    if len(valid_entries) < required_min_queued:
+        _write_record_if_requested(cell_entries)
+        err = _first_refusal(cell_entries)
+        if err is not None:
+            raise err
+        fail(
+            EXIT_USAGE,
+            f"only {len(valid_entries)} valid cell(s) remain; overnight chain requires "
+            f"at least {required_min_queued} valid queued cells",
+        )
+
     smoke_backend = accounting_storage_disabled(profile)
     if not args.partition_time_limit:
-        check_jobs_against_partition_limit(
-            profile, all_walltimes, partition_time_limit=None, query_live=True,
+        scontrol_cmd = _scontrol_command(profile)
+        if not scontrol_cmd:
+            fail(
+                EXIT_WALLTIME,
+                f"cannot query partition {partition!r} TimeLimit: no scontrol configured or on PATH; "
+                f"pass --partition-time-limit <SPEC> when Slurm is absent",
+            )
+        try:
+            live_limit_raw, _ = submit_guard.query_partition_timelimit(
+                partition, scontrol_cmd=scontrol_cmd
+            )
+        except submit_guard.GuardError as exc:
+            fail(EXIT_WALLTIME, exc.message)
+        try:
+            submit_guard.check_partition_time_limit(
+                partition, smoke_walltime, partition_time_limit=live_limit_raw
+            )
+        except submit_guard.GuardError as exc:
+            fail(EXIT_WALLTIME, exc.message)
+        for entry in valid_entries:
+            try:
+                submit_guard.check_partition_time_limit(
+                    partition, entry["job"]["walltime"], partition_time_limit=live_limit_raw
+                )
+            except submit_guard.GuardError as exc:
+                mark_refused(entry, PreflightError(EXIT_WALLTIME, exc.message))
+
+    valid_entries = [e for e in cell_entries if e["valid"]]
+    if len(valid_entries) < required_min_queued:
+        _write_record_if_requested(cell_entries)
+        err = _first_refusal(cell_entries)
+        if err is not None:
+            raise err
+        fail(
+            EXIT_WALLTIME,
+            f"only {len(valid_entries)} valid cell(s) fit partition {partition!r} TimeLimit; "
+            f"overnight chain requires at least {required_min_queued} valid queued cells",
         )
+
+    # Re-select smoke from surviving valid cells in case the initial smoke cell was refused.
+    smoke_job, smoke_cell, smoke_named, passthrough, smoke_record_dir, smoke_env = (
+        _build_smoke_plan(valid_entries)
+    )
     before = list_run_yamls(smoke_record_dir)
 
     if args.smoke_job:
@@ -1356,28 +1920,63 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                              f"{errors[0]}")
 
     # 5. The completed smoke is gated by job verdict (sacct or scontrol) + validation, not afterok:
-    # this cluster refuses dependencies on already-completed jobs. Set time and
-    # dependency at submission; one scontrol update with TimeLimit and Dependency is rejected.
-    previous_id = None
-    for job, fingerprint in zip(jobs, fingerprints):
-        require_dry_run(job, fingerprint)
-        named = dict(job["named"])
-        # Production rows are independent; serialize them even if a predecessor fails.
-        dependency = f"afterany:{previous_id}" if previous_id else None
-        if dependency:
-            named["dependency"] = dependency
-        job_id = submit_sbatch(profile, named, job["extra"], env_overrides=job["env"])
+    # this cluster refuses dependencies on already-completed jobs. Production rows chain with
+    # afterany; a refused/invalid cell is marked "not run" and never stalls later cells.
+    previous_id: str | None = None
+    for entry in cell_entries:
+        job = entry["job"]
+        if not entry["valid"]:
+            rec = entry["record"]
+            print(f"not_run suite={job['suite']} vendor={job['vendor']} "
+                  f"threads={job['threads']} regimes={job.get('regimes', '')} "
+                  f"reason={rec['reason']}",
+                  file=sys.stderr, flush=True)
+            continue
+        try:
+            require_dry_run(job, entry["fingerprint"])
+            named = dict(job["named"])
+            # Production rows are independent; serialize with afterany (never afterok).
+            dependency = chain_dependency(previous_id)
+            if dependency:
+                named["dependency"] = dependency
+            job_id = submit_sbatch(profile, named, job["extra"], env_overrides=job["env"])
+        except PreflightError as exc:
+            mark_refused(entry, exc)
+            print(f"not_run suite={job['suite']} vendor={job['vendor']} "
+                  f"threads={job['threads']} regimes={job.get('regimes', '')} "
+                  f"reason={exc.message}",
+                  file=sys.stderr, flush=True)
+            continue
         previous_id = job_id
         job["job_id"] = job_id
+        entry["record"]["job_id"] = job_id
+        entry["record"]["dependency"] = dependency
+        entry["record"]["status"] = CELL_STATUS_QUEUED
+        entry["record"]["slurm_state"] = "PENDING"
+        entry["record"]["reason"] = None
         print(f"submitted production suite={job['suite']} vendor={job['vendor']} "
               f"threads={job['threads']} regimes={job['regimes']} job={job_id} "
               f"dependency={dependency} walltime={job['walltime']}",
               file=sys.stderr, flush=True)
 
+    run_record_path = _write_record_if_requested(cell_entries, smoke_job_id=smoke_id, force=True)
+    queued_count = sum(1 for e in cell_entries if e["record"]["status"] == CELL_STATUS_QUEUED)
+    if queued_count < required_min_queued:
+        where = f" (run record: {run_record_path})" if run_record_path else ""
+        fail(
+            EXIT_SUBMIT,
+            f"only {queued_count} valid cell(s) queued; overnight chain requires at least "
+            f"{required_min_queued} valid queued cells{where}",
+        )
+
     # 6. Success-only, parseable stdout lines.
     print(f"smoke_job_id={smoke_id}")
-    for job in jobs:
-        print(f"production_job_id={job['job_id']}")
+    for entry in cell_entries:
+        rec = entry["record"]
+        if rec["job_id"]:
+            print(f"production_job_id={rec['job_id']}")
+        elif rec["status"] == CELL_STATUS_NOT_RUN:
+            print(f"not_run_cell={rec['cell_id']}")
     return EXIT_OK
 
 
