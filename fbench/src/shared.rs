@@ -7,6 +7,7 @@
 //! reference math, never a comparison between two providers.
 
 use num_complex::{Complex32, Complex64};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The scalar types the harness measures.
 ///
@@ -351,6 +352,15 @@ const IBLK: usize = 256;
 const JBLK: usize = 8;
 const KBLK: usize = 256;
 
+/// Set once in a vendor timing child, before any reference is built. The first Rayon call there would
+/// start the global pool lazily, adding a thread on worker 0's CPU beside the pinned vendor team.
+static SERIAL_REFERENCE: AtomicBool = AtomicBool::new(false);
+
+/// Run every later reference product on its calling thread, so this process starts no Rayon pool.
+pub fn use_serial_reference() {
+    SERIAL_REFERENCE.store(true, Ordering::Relaxed);
+}
+
 /// `c = a * b` for column-major `a` (`l x k`), `b` (`k x n`) and `c` (`l x n`).
 ///
 /// Cache-blocked, and only *tiled*: `c[i, j]` is still the sum over `p` in ascending order starting
@@ -362,12 +372,13 @@ fn mm<T: Scalar>(l: usize, k: usize, n: usize, a: &[T], b: &[T], c: &mut [T]) {
     if l == 0 || n == 0 {
         return;
     }
-    // The `JBLK`-column blocks of `c` are disjoint slices, so they run on the rayon pool: the
+    // The `JBLK`-column blocks of `c` are disjoint slices, so they normally run on the rayon pool: the
     // pool is the thread budget of the process (`configure_threads`), and the check runs outside
     // every clocked region. Each element of `c` is still the sum over `p` in ascending order, so
     // the result is bit-identical to the sequential loop; only the wall time changes (a check at
     // 16384 was hours on one core, issue #97).
-    c.par_chunks_mut(l * JBLK).enumerate().for_each(|(block, cblock)| {
+    // A vendor cell has no Rayon pool: there the same blocks run on the calling thread.
+    let tile = |(block, cblock): (usize, &mut [T])| {
         let jb = block * JBLK;
         let jw = cblock.len() / l;
         let mut ib = 0;
@@ -390,7 +401,12 @@ fn mm<T: Scalar>(l: usize, k: usize, n: usize, a: &[T], b: &[T], c: &mut [T]) {
             }
             ib += iw;
         }
-    });
+    };
+    if SERIAL_REFERENCE.load(Ordering::Relaxed) {
+        c.chunks_mut(l * JBLK).enumerate().for_each(tile);
+    } else {
+        c.par_chunks_mut(l * JBLK).enumerate().for_each(tile);
+    }
 }
 
 /// `c = a * b` with `a` `m x k` and `b` `k x n`, all in the same `order`.
@@ -702,6 +718,15 @@ mod tests {
         blocked_products_match_the_textbook_loop::<Complex64>();
         blocked_products_match_the_textbook_loop::<f32>();
         blocked_products_match_the_textbook_loop::<Complex32>();
+    }
+
+    /// A vendor cell forms its references on the calling thread; the values must be the same.
+    #[test]
+    fn serial_reference_products_match_the_textbook_loop() {
+        use_serial_reference();
+        blocked_products_match_the_textbook_loop::<f64>();
+        blocked_products_match_the_textbook_loop::<Complex64>();
+        SERIAL_REFERENCE.store(false, Ordering::Relaxed);
     }
 
     /// Issue #77: no check path may spend minutes on a naive product. Every product in a `check`

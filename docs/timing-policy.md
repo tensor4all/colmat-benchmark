@@ -126,7 +126,9 @@ the process mask, and the page states how and identifies the harness revision
 
 Vendor timing requires Linux and refuses a mask without exactly one CPU per worker. The child reads back the
 per-thread masks before and after timing, logs the initial `vendor_workers=tid:cpu|…` in the guard log,
-and fails rather than silently falling back. It also reads back the maximum thread budget:
+and fails rather than silently falling back. The child starts no Rayon pool: it forms the reference
+products for its inputs and checks on the calling thread, outside the timed region, so the vendor
+team is the only set of threads in the process. It also reads back the maximum thread budget:
 `openblas_get_num_threads`, `mkl_get_max_threads`, or all three AOCL counts (OpenMP, BLIS,
 libflame). This is not a trace of how many workers each kernel actively uses. The recorder
 still clears ambient thread variables and records their absence; the timing child gets only

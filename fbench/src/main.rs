@@ -786,6 +786,9 @@ fn child_main(spec_text: &str) -> ExitCode {
     // A child that cannot set it up must not measure at all -- a non-zero exit makes the parent
     // write a failed row, not a `skipped` one.
     let vendor_placement = if vendor::NAME != "none" && spec.row == lapack::row_name() {
+        // Building and checking the cell must not start Rayon: `Placement::require` refuses any
+        // thread besides the vendor's own team.
+        shared::use_serial_reference();
         match vendor_placement::Placement::start(spec.threads) {
             Ok(placed) => {
                 eprintln!(
