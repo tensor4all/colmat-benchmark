@@ -65,17 +65,19 @@ def git(path, *args):
 OWNING_NOTE = 'api-inclusive'
 
 
-def control_verdict(controls, toolkit_ok):
+def control_verdict(controls):
     """(ok, deciding rows): the toolkit's median rule, over the control's primary rows only.
 
     The unchanged row is read as a statement about the machine, and an owning row is not one: on evo2
     the same binary's owning `qr` control moves between two levels 25% apart from one start to the
     next while its primary row stays within 1%. The tolerance is the toolkit's own. A selection with
-    no primary row keeps the toolkit's verdict over every row.
+    no primary control row has nothing to judge the machine by, so it is refused (ValueError); the
+    owning rows of an accepted selection are still compared, each with its own baseline row.
     """
     primary = [row for row in controls if row['cell'][-1] != OWNING_NOTE]
     if not primary:
-        return toolkit_ok, controls
+        raise ValueError(f'the selection has no primary control row, only {OWNING_NOTE} ones, which do '
+                         f'not decide the machine state; select the primary cells with them')
     tolerance = inspect.signature(candidate.control_check).parameters['median_tolerance'].default
     return abs(statistics.median(row['ratio'] for row in primary) - 1.0) <= tolerance, primary
 
@@ -107,11 +109,11 @@ def compare(args):
     # An omitted --cells means the whole recorded set; an empty argument is a malformed selection,
     # not a request for everything, so it reaches the pairing check and is refused there.
     cells = None if args.cells is None else args.cells.split(',')
-    ok, controls = candidate.control_check(args.baseline, args.candidate, args.control_engine, cells)
-    ok, deciding = control_verdict(controls, ok)
+    _, controls = candidate.control_check(args.baseline, args.candidate, args.control_engine, cells)
+    ok, deciding = control_verdict(controls)
     for row in controls:
         row['decides'] = row in deciding
-    median_ratio = statistics.median(row['ratio'] for row in deciding) if deciding else 1.0
+    median_ratio = statistics.median(row['ratio'] for row in deciding)
     outliers = [row for row in deciding if row['outside_baseline_range']]
     print(f'{args.control_engine} control over {len(deciding)} cells: median ratio '
           f'{median_ratio:.6f}, {len(outliers)} outside their own between-start range; '

@@ -13,7 +13,7 @@
 
 /// The CPU of each worker, or `None` when the mask does not hold exactly one CPU per worker.
 fn assign(allowed: &[usize], workers: usize) -> Option<Vec<usize>> {
-    (workers > 1 && allowed.len() == workers).then(|| allowed.to_vec())
+    (!allowed.is_empty() && allowed.len() == workers).then(|| allowed.to_vec())
 }
 
 #[cfg(target_os = "linux")]
@@ -76,10 +76,13 @@ mod tests {
     fn places_only_a_mask_with_one_cpu_per_worker() {
         assert_eq!(assign(&[0, 1, 2, 3], 4), Some(vec![0, 1, 2, 3]));
         assert_eq!(assign(&[4, 6], 2), Some(vec![4, 6]));
-        // fewer CPUs would stack workers, more would choose for the scheduler, one has no choice
+        // one worker on a one-CPU mask is the same rule, not an exception to it
+        assert_eq!(assign(&[5], 1), Some(vec![5]));
+        // fewer CPUs would stack workers, more would choose for the scheduler
         assert_eq!(assign(&[0, 1], 4), None);
         assert_eq!(assign(&[0, 1, 2, 3], 2), None);
-        assert_eq!(assign(&[0], 1), None);
+        assert_eq!(assign(&[0, 1], 1), None);
+        assert_eq!(assign(&[], 0), None);
     }
 
     #[cfg(target_os = "linux")]

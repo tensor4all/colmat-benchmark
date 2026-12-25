@@ -97,9 +97,10 @@ runs in three steps, and a comparison is published only if all three pass.
    `gemm 256^3 f64 1T`, `lu 256^2 c64 4T`, `cholesky 512^2 f64 8T`,
    `qr_factor 4096x256 f64 8T`, `svd_thin 64x1024 c64 4T`, `householder_apply
    4096x256 f64 8T` — is measured and the upstream row compared with its recorded
-   baseline value. If it leaves the recorded between-start spread (or the cell's
-   warning threshold), the machine is not in the baseline state and the comparison
-   is refused rather than reported.
+   baseline value. If the median ratio of its primary cells is more than 2% from 1,
+   the machine is not in the baseline state and the comparison is refused rather
+   than reported; a single cell outside its between-start spread is printed and
+   does not refuse (section 5b gives the reason).
 3. **Fork-only measurement of the selected cells.** Once step 2 passes, only the
    `colmat` row (plus the upstream control row) is measured on the chosen
    subset. The comparison is the rotation-averaged ratio of the candidate fork to
@@ -189,7 +190,9 @@ hold, and the evidence for each is recorded in the campaign.
    The median is taken over the unchanged row's **primary** cells. Its `api-inclusive` cells allocate
    inside the clock, so they report the allocator's history and not the machine: on evo2 one binary's
    `qr` 4096x256 f64 4T owning row sits at 12.7 or 16.0 ms from start to start while its primary row
-   stays at 11.8-11.9 ms. They are still recorded, and printed when outside their range. The 2% is unchanged.
+   stays at 11.8-11.9 ms. They are still recorded, and printed when outside their range, and
+   the `colmat` row's `api-inclusive` cells are still compared with their own baseline cells. A selection
+   with no primary control cell is refused. The 2% is unchanged.
 
 Adoption itself is a documentation act on top of those measurements: the candidate revision is
 recorded as the adopted one in `PATCHSET.md` and the campaign worklog, with the target and guard
