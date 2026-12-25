@@ -40,6 +40,9 @@ fn prime(prime_ms: u64) {
     }
 }
 
+#[path = "../../../next-probes/src/frequency_scope.rs"]
+mod frequency_scope;
+
 fn measure_samples(
     prime_ms: u64,
     min_samples: usize,
@@ -53,11 +56,13 @@ fn measure_samples(
     let max_n = max_samples.max(min_n);
     let mut samples = Vec::with_capacity(min_n);
     let mut elapsed = Duration::ZERO;
+    frequency_scope::boundary("start");
     while (samples.len() < min_n || elapsed < budget) && samples.len() < max_n {
         let d = f();
         elapsed += d;
         samples.push((d.as_nanos() as u64).max(1));
     }
+    frequency_scope::boundary("stop");
     samples
 }
 
