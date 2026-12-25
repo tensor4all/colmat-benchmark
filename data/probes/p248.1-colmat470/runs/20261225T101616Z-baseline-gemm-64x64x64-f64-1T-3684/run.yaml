@@ -1,0 +1,325 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: colmat-470-executable
+suite_file: benchmarks/suites/colmat-470-executable.yaml
+suite_sha256: 694585cc586f72e646f7aed2af8429711b13a8810ba25fd2f781f8ffdc554d6c
+timestamp: '2026-12-25T10:16:52.274486Z'
+command: scripts/record_run.py evo2-zen5-16c-smt-off colmat-470-executable --checkout
+  /home/shinaoka/work/p248.1-colmat470/baseline --upstream /home/shinaoka/work/p248.1-colmat470/upstream
+  --regimes gemm-guards --families gemm --shapes 64x64x64 --dtypes f64 --threads 1
+  --engines colmat,faer --reps 5 --aa 4 --prime-ms 250 --label baseline-gemm-64x64x64-f64-1T-3684
+  --job-id 3684 --no-publish --allow-local-commits
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 64de0de38e1df81060ea2572d83521b9cc865b87
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/shinaoka/work/p248.1-colmat470/baseline
+  version: 0.37.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: faer-v0.24.4
+  dirty: false
+  measured_path: /home/shinaoka/work/p248.1-colmat470/upstream
+harness:
+  commit: d1e52f8bcd42a60ed7b0d1bf47a91739b15f6912
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: null
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+local_commits_allowed: true
+toolkit:
+  commit: ec01be2a6729722109f117e8b645999f044fb1a8
+  dirty: false
+  measured_path: /home/shinaoka/work/p248.1-colmat470/toolkit
+binary:
+  path: /home/shinaoka/work/p248.1-colmat470/harness-d1e52f8b/target/faer-rev/64de0de38e1d-none/release/fbench
+  sha256: 825828e51b6d45826d5c0c07dd119f1af59a5a3c885c8875af2cda81f9b8033d
+verification_files:
+- verify-gemm-guards-1t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 1
+  cpu_sets:
+    '1': '0'
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '1':
+        placement: allocated
+        declared: '0'
+        recorded: '0'
+        recorded_count: 1
+        nodes: '1'
+        cells: 5
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 0.2
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    ok: true
+    frequency_below_floor: false
+    below_floor_count: 0
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 2961117
+      median: 2965203.0
+      mean: 2966381.667
+    below_floor_cells: []
+    rows:
+      '1':
+        cpus: '0'
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-guards-1t.freq.csv
+        - run1-gemm-guards-1t.freq.csv
+        - run2-gemm-guards-1t.freq.csv
+        - run3-gemm-guards-1t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-guards-1t.freq.csv
+          cell: run0-gemm-guards-1t
+          round: 0
+          freq_khz:
+            min: 2961117
+            median: 2965090.0
+            mean: 2967198.8
+          temp_max_c: 35.0
+          sample_count: 5
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-guards-1t.freq.csv
+          cell: run1-gemm-guards-1t
+          round: 1
+          freq_khz:
+            min: 2962778
+            median: 2966238.0
+            mean: 2965525.0
+          temp_max_c: 35.0
+          sample_count: 4
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-guards-1t.freq.csv
+          cell: run2-gemm-guards-1t
+          round: 2
+          freq_khz:
+            min: 2963562
+            median: 2963987.0
+            mean: 2967646.2
+          temp_max_c: 34.5
+          sample_count: 5
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run3-gemm-guards-1t.freq.csv
+          cell: run3-gemm-guards-1t
+          round: 3
+          freq_khz:
+            min: 2962440
+            median: 2965053.5
+            mean: 2964636.25
+          temp_max_c: 34.5
+          sample_count: 4
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script:
+          path: /home/shinaoka/work/p248.1-colmat470/harness-d1e52f8b/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 4
+        freq_khz:
+          min: 2961117
+          median: 2965203.0
+          mean: 2966381.667
+        temp_max_c: 35.0
+        sample_count: 18
+        status: ok
+        problems: []
+        frequency_below_floor: false
+        below_floor_count: 0
+  observer:
+    affinity: 8-15
+    free_cpus: 8-15
+    source: os.sched_getaffinity(0) in the recording process
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 3
+  sibling_aware: true
+  logs:
+  - run0-gemm-guards-1t.guard
+  - run1-gemm-guards-1t.guard
+  - run2-gemm-guards-1t.guard
+  - run3-gemm-guards-1t.guard
+  - verify-gemm-guards-1t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-gemm-guards-1t.csv
+- run1-gemm-guards-1t.csv
+- run2-gemm-guards-1t.csv
+- run3-gemm-guards-1t.csv
+run_spec:
+  populations:
+  - regime: gemm-guards
+    families:
+    - gemm
+    n:
+    - 64x64x64
+    batch:
+    - 1
+  dtypes:
+  - f64
+  order:
+  - c
+  - f
+  engines:
+  - colmat
+  - faer
+  aa: 4
+  covers_declared_suite: false
