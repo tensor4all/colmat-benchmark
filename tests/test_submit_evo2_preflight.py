@@ -1185,7 +1185,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
         done = fixture.submit_after_dry_run(
-            "--suite", "colmat-kernels",
+            "--min-queued", "4", "--suite", "colmat-kernels",
             "--vendor", "mkl", "--vendor", "openblas",
         )
         self.assertEqual(0, done.returncode, done.stderr)
@@ -1776,6 +1776,7 @@ class FakeSlurmScheduler:
             "started_order": [],
             "finished_order": [],
             "queued_while_running": [],
+            "submission_snapshots": [],
             "jobs": {},
         }))
         self._install_wrappers()
@@ -1842,6 +1843,8 @@ class FakeSlurmScheduler:
                 return True
 
             def _dep_ready(data, job):
+                if job["reason"] == "DependencyNeverSatisfied":
+                    return False
                 dep = job.get("dependency")
                 if not dep:
                     return True
@@ -1933,7 +1936,8 @@ class FakeSlurmScheduler:
             argv = sys.argv[1:]
             cwd = os.getcwd()
             job_name = next((a.split("=", 1)[1] for a in argv if a.startswith("--job-name=")), "")
-            dep = next((a.split("=", 1)[1] for a in argv if a.startswith("--dependency=")), None)
+            inherited_dep = os.environ.get("SBATCH_DEPENDENCY")
+            dep = next((a.split("=", 1)[1] for a in argv if a.startswith("--dependency=")), inherited_dep)
             walltime = next((a.split("=", 1)[1] for a in argv if a.startswith("--time=")), "")
             chdir = next((a.split("=", 1)[1] for a in argv if a.startswith("--chdir=")), cwd)
             is_smoke = "-smoke-" in job_name
@@ -1970,7 +1974,16 @@ class FakeSlurmScheduler:
                 "produced_row": True if is_smoke else False,
                 "purged": False,
             }}
+            if data["job_outcomes"].get(job_name, {{}}).get("held"):
+                job_rec["reason"] = "DependencyNeverSatisfied"
             data["jobs"][job_id] = job_rec
+            if not is_smoke:
+                jobs = [j for j in data["jobs"].values() if not j["smoke"]]
+                data["submission_snapshots"].append([
+                    sum(j["state"] == "RUNNING" for j in jobs),
+                    sum(j["state"] == "PENDING" and j["reason"] != "DependencyNeverSatisfied"
+                        for j in jobs),
+                ])
             sf.write_text(json.dumps(data))
             with (state_dir / "sbatch_calls.jsonl").open("a") as handle:
                 handle.write(json.dumps({{
@@ -1980,6 +1993,7 @@ class FakeSlurmScheduler:
                     "smoke": is_smoke,
                     "job_name": job_name,
                     "dependency": dep,
+                    "inherited_dependency": inherited_dep,
                     "python": os.environ.get("EVO2_PYTHON"),
                     "estimate": os.environ.get("EVO2_WALLTIME_ESTIMATE"),
                     "observer_env": os.environ.get("EVO2_RECORDER_TASKSET"),
@@ -2058,7 +2072,9 @@ class FakeSlurmScheduler:
             job = data["jobs"].get(job_id)
             if not job or job.get("purged"):
                 sys.exit(0)
-            print(f"{{job_id}}|{{job['state']}}|{{job['exit_code']}}")
+            fmt = [arg for arg in args if arg.startswith("--format=")][-1]
+            reason = "|" + job["reason"] if ",Reason" in fmt else ""
+            print(f"{{job_id}}|{{job['state']}}|{{job['exit_code']}}{{reason}}")
             sys.exit(0)
             """)
         )
@@ -2242,7 +2258,8 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in production], sched_state["started_order"])
         self.assertEqual([c["id"] for c in production], sched_state["finished_order"])
         # While jobs #1 and #2 ran, >=2 valid cells remained queued behind them.
-        self.assertEqual([3, 2, 1, 0], sched_state["queued_while_running"])
+        self.assertEqual([1, 1, 1, 0], sched_state["queued_while_running"])
+        self.assertIn([1, 2], sched_state["submission_snapshots"])
         self.assertEqual([], scheduler.sacct_calls())
 
     def test_five_cell_chain_over_partition_time_and_sbatch_refused_middle_cell(self):
@@ -2284,7 +2301,7 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
             self.assertEqual(4, final["summary"]["completed"])
             self.assertEqual(1, final["summary"]["not_run"])
             self.assertEqual(0, final["summary"]["failed"])
-            self.assertEqual([3, 2, 1, 0], scheduler.load()["queued_while_running"])
+            self.assertEqual([1, 1, 1, 0], scheduler.load()["queued_while_running"])
 
         # Subtest 2: sbatch refuses middle cell #3 (4t) at submit time.
         with self.subTest(case="sbatch_refused"):
@@ -2311,7 +2328,7 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
             self.assertEqual(4, final["summary"]["completed"])
             self.assertEqual(1, final["summary"]["not_run"])
             self.assertEqual(0, final["summary"]["failed"])
-            self.assertEqual([3, 2, 1, 0], scheduler.load()["queued_while_running"])
+            self.assertEqual([1, 1, 1, 0], scheduler.load()["queued_while_running"])
 
         # Subtest 3: missing checkout for middle vendor does not hold unrelated vendors.
         with self.subTest(case="missing_checkout_unrelated_vendor"):
@@ -2352,7 +2369,7 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
             self.assertEqual("completed", by_id["colmat-kernels:aocl:1t"]["status"])
             self.assertEqual("completed", by_id["colmat-kernels:aocl:4t"]["status"])
             self.assertEqual(0, final["summary"]["failed"])
-            self.assertEqual([3, 2, 1, 0], scheduler.load()["queued_while_running"])
+            self.assertEqual([1, 1, 1, 0], scheduler.load()["queued_while_running"])
 
     def test_five_cell_chain_middle_cell_cancelled_missing_or_no_row_in_fake_slurm(self):
         cases = (
@@ -2750,6 +2767,7 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
         # with EXIT_SUBMIT while still preserving all 5 cells in the run record.
         FakeSlurmScheduler(
             fixture,
+            job_outcomes={"colmat-evo2-small-mkl-1t": {"state": "FAILED", "exit_code": "1:0"}},
             refuse_job_names=[
                 "colmat-evo2-small-mkl-2t",
                 "colmat-evo2-small-mkl-4t",
@@ -2766,11 +2784,39 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
         self.assertIn("at least 2 valid queued cells", done.stderr)
         record = json.loads(run_record.read_text())
         self.assertEqual(5, record["summary"]["total"])
-        self.assertEqual(1, record["summary"]["queued"])
-        self.assertEqual(4, record["summary"]["not_run"])
+        self.assertEqual(0, record["summary"]["queued"])
+        self.assertEqual(5, record["summary"]["not_run"])
+        accepted, = [cell for cell in record["cells"] if cell["job_id"]]
+        self.assertEqual("FAILED", accepted["slurm_state"])
+        self.assertFalse(accepted["produced_row"])
         self.assertEqual(0, record["summary"]["failed"])
         self.assertEqual(2, record["summary"]["required_queued"])
         self.assertFalse(record["summary"]["queue_depth_ok"])
+
+    def test_live_accounting_hold_and_inherited_dependency(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        fixture.env["SBATCH_DEPENDENCY"] = "afterok:42"
+        FakeSlurmScheduler(
+            fixture, backend="sacct",
+            job_outcomes={"colmat-evo2-small-mkl-2t": {"held": True}},
+        )
+        path = fixture.root / "accounting-record.json"
+        done = fixture.submit_after_dry_run(
+            "--suite", "colmat-kernels", "--vendor", "mkl", "--run-record", str(path),
+        )
+        self.assertEqual(preflight_core.EXIT_PRODUCTION, done.returncode, done.stderr)
+        calls = fixture.sbatch_calls()
+        self.assertEqual(6, len(calls))
+        self.assertTrue(all(c["inherited_dependency"] is None for c in calls))
+        self.assertIsNone(calls[0]["dependency"])
+        self.assertIsNone(calls[1]["dependency"])
+        cells = json.loads(path.read_text())["cells"]
+        held = cells[1]
+        self.assertEqual("PENDING", held["slurm_state"])
+        self.assertEqual("not run", held["status"])
+        self.assertIn("DependencyNeverSatisfied", held["reason"])
+        self.assertTrue(all(cell["status"] == "completed" for cell in cells[2:]))
 
     def test_five_cell_top_up_replenishes_after_queued_cell_cancelled_and_invalid_middle(self):
         fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
