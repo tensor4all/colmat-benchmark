@@ -58,6 +58,8 @@ BENCH_SIZES=16,32,64 BENCH_PRIMITIVES=lu BENCH_DTYPES=f64 driver-bench/run.sh /p
 python3 driver-bench/summarize.py /path/to/out    # again, from the saved data
 ```
 
+Choose a new output path for every invocation. `run.sh` refuses an existing directory, even if empty, before it builds or writes samples.
+
 ## Probe prediction and residual (#272, class V)
 
 ```bash

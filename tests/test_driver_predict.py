@@ -3,6 +3,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -58,6 +59,19 @@ class PredictTest(unittest.TestCase):
 
 
 class RunDirectoryTest(unittest.TestCase):
+    def test_driver_refuses_reused_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            samples = out / "samples.jsonl"
+            samples.write_text('{"old":true}\n', encoding="utf-8")
+            result = subprocess.run(
+                ["bash", str(Path(__file__).resolve().parents[1] / "driver-bench/run.sh"), tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, f"driver-bench: cannot create fresh output directory {tmp}; choose a new writable path\n")
+            self.assertEqual(samples.read_text(encoding="utf-8"), '{"old":true}\n')
+
     def test_load_reads_every_input_of_a_run_directory(self):
         calls, samples, sets, revisions = predict.load(RUN)
         self.assertEqual(sorted(calls), [("llt", 16), ("llt", 48), ("lu", 16), ("lu", 48)])

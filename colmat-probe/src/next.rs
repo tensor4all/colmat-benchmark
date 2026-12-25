@@ -137,13 +137,24 @@ fn run_sampled(
     mut cmd: Command,
     measured: &[usize],
 ) -> Result<(String, Vec<(usize, u64)>), String> {
-    let others: Vec<usize> = ctx.host.all_cpus().iter().copied().filter(|c| !measured.contains(c)).collect();
+    let domains: Vec<_> = measured.iter().map(|&cpu| ctx.host.l3_domain_of(cpu)).collect();
+    let others: Vec<_> = ctx.host.all_cpus().iter().copied()
+        .filter(|&cpu| !domains.contains(&ctx.host.l3_domain_of(cpu)))
+        .collect();
+    if others.is_empty() {
+        return Err("frequency sampler: no allowed CPU outside the measured L3 domains".into());
+    }
     let stop = AtomicBool::new(false);
     pin_current(measured)?;
     let (output, freq) = std::thread::scope(|s| {
-        let sampler = s.spawn(|| {
-            // Best effort: with one allowed CPU the sampler has to share it.
-            let _ = pin_current(&others);
+        let (ready, startup) = std::sync::mpsc::sync_channel(0);
+        let (stop, others) = (&stop, &others);
+        let sampler = s.spawn(move || {
+            let affinity = pin_current(others).map_err(|e| format!("frequency sampler affinity: {e}"));
+            let pinned = affinity.is_ok();
+            if ready.send(affinity).is_err() || !pinned {
+                return Vec::new();
+            }
             let mut raw = Vec::new();
             loop {
                 raw.extend(read_freq_khz_pub(measured));
@@ -153,10 +164,12 @@ fn run_sampled(
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
+        startup.recv().map_err(|_| "frequency sampler exited during startup".to_owned())??;
         let output = cmd.stderr(Stdio::piped()).output();
         stop.store(true, Ordering::Relaxed);
-        (output, sampler.join().unwrap_or_default())
-    });
+        let freq = sampler.join().map_err(|_| "frequency sampler panicked".to_owned())?;
+        Ok::<_, String>((output, freq))
+    })?;
     let output = output.map_err(|e| format!("producer did not start: {e}"))?;
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));

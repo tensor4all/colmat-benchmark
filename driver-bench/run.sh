@@ -14,7 +14,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 # macOS keeps `sysctl` (the host model, and the records' SME flag) off some shells' PATH
 export PATH="$PATH:/usr/sbin:/sbin"
 out=${1:-$here/target/runs/$(date -u +%Y%m%dT%H%M%SZ)}
-mkdir -p "$out"
+mkdir -p "$(dirname -- "$out")"
+if ! mkdir -- "$out" 2>/dev/null; then
+  printf 'driver-bench: cannot create fresh output directory %s; choose a new writable path\n' "$out" >&2
+  exit 1
+fi
 
 predict=${BENCH_PREDICT:-0}
 if [ "$predict" = 1 ]; then
