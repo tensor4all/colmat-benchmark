@@ -8,6 +8,8 @@ use colmat_primitives::backend::{
     GemmCall, GemmtCall, LuLeafCall, PotrfLeafCall, SwapRowsCall, TrsmCall,
 };
 use dyn_stack::{MemBuffer, MemStack};
+use std::hint::black_box;
+use std::time::{Duration, Instant};
 
 type B = NativeBackend;
 /// `MatRef` / `MatMut` come from `colmat_base`, the crate the backend's signatures use.
@@ -22,6 +24,66 @@ pub fn h(i: usize, j: usize, salt: u64) -> f64 {
     x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x ^= x >> 32;
     ((x % 2001) as f64 - 1000.0) / 1000.0
+}
+
+/// Runs `f` below `k` more stack frames.
+///
+/// The time of a call depends on where the stack is: on an Apple M1 Pro, another length of the
+/// environment made some calls of the drivers a quarter to almost a half slower, in steps (#272).
+/// A probe that runs at one position repeats that position's time, and its small spread does not
+/// show it.
+#[inline(never)]
+pub fn deeper(k: usize, f: &mut dyn FnMut()) {
+    let pad = black_box([0u8; 16]);
+    if k == 0 {
+        f();
+    } else {
+        deeper(k - 1, f);
+    }
+    black_box(&pad);
+}
+
+/// The depth of the `i`-th block or repetition: scattered over 0..256 frames.
+pub fn depth(i: usize) -> usize {
+    i.wrapping_mul(157) % 256
+}
+
+/// The loops of `probe_v_time` and of `probe_v_split`: their number and length.
+pub const REPS: usize = 11;
+pub const TARGET: Duration = Duration::from_millis(2);
+
+/// The median time per call in nanoseconds over `reps` loops of about `target` each, every loop at
+/// another stack depth.
+pub fn time(reps: usize, target: Duration, mut f: impl FnMut()) -> f64 {
+    let mut iters = 1u64;
+    loop {
+        let start = Instant::now();
+        for _ in 0..iters {
+            f();
+        }
+        let took = start.elapsed();
+        if took >= target / 4 || iters >= 1 << 30 {
+            iters = ((target.as_secs_f64() / took.as_secs_f64().max(1e-9) * iters as f64) as u64)
+                .max(1);
+            break;
+        }
+        iters *= 2;
+    }
+    let mut per: Vec<f64> = (0..reps)
+        .map(|i| {
+            let mut ns = 0.0;
+            deeper(depth(i), &mut || {
+                let start = Instant::now();
+                for _ in 0..iters {
+                    f();
+                }
+                ns = start.elapsed().as_nanos() as f64 / iters as f64;
+            });
+            ns
+        })
+        .collect();
+    per.sort_by(f64::total_cmp);
+    per[per.len() / 2]
 }
 
 /// The shape of one call. Fields a primitive does not have are zero.
