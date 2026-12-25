@@ -23,6 +23,11 @@ fn allowed() -> Option<Vec<usize>> {
 
 #[cfg(target_os = "linux")]
 fn pin_current_thread(cpu: usize) -> Result<(), String> {
+    pin_thread(0, cpu)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pin_thread(tid: i32, cpu: usize) -> Result<(), String> {
     if cpu >= libc::CPU_SETSIZE as usize {
         return Err(format!("cpu {cpu} does not fit a cpu_set_t"));
     }
@@ -30,7 +35,7 @@ fn pin_current_thread(cpu: usize) -> Result<(), String> {
     let failed = unsafe {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
         libc::CPU_SET(cpu, &mut set);
-        libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set) != 0
+        libc::sched_setaffinity(tid, std::mem::size_of_val(&set), &set) != 0
     };
     if failed {
         return Err(format!("cannot pin a worker to cpu {cpu}: {}", std::io::Error::last_os_error()));

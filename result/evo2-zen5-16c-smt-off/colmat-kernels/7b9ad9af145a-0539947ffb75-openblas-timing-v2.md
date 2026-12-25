@@ -2,6 +2,8 @@
 
 > faer workers were not pinned; to be measured again.
 
+> Our harness did not pin the vendor workers for these rows. Vendor thread placement: none pinned (OpenBLAS `lapack-openblas`, harness `2e6214eff63b`); thread counts: `1T, 4T, 8T, 16T` (`openblas_set_num_threads`, verified via `openblas_get_num_threads`); vendor dynamic thread adjustment is unchanged.
+
 # `colmat-kernels` on `evo2-zen5-16c-smt-off`
 
 ## Summary

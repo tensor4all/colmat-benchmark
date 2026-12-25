@@ -2,6 +2,8 @@
 
 > faer workers were not pinned; to be measured again.
 
+> Our harness did not pin the vendor workers for these rows. Vendor thread placement: none pinned (AOCL `lapack-aocl`, harness `2e6214eff63b`); thread counts: `1T, 4T, 8T, 16T` (`omp_set_num_threads`, verified across OpenMP, BLIS, and libflame); vendor dynamic thread adjustment is unchanged (`OMP_DYNAMIC` not overridden).
+
 # `colmat-kernels` on `evo2-zen5-16c-smt-off`
 
 ## Summary

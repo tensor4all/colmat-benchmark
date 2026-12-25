@@ -1,28 +1,303 @@
 """Run with --write to regenerate notices, otherwise run campaign-check-generated."""
+import csv
+import functools
+import html
 import pathlib
+import subprocess
 import sys
+
+import yaml
 
 from campaign_toolkit import check_generated, descriptor
 from campaign_toolkit.campaign import page_source, record_pages
-from campaign_toolkit.publish_report import page_header
+from campaign_toolkit.publish_report import page_header as _base_page_header
 
-def main():
-    root = pathlib.Path(__file__).resolve().parent
-    groups = (root / 'benchmarks/unpinned-faer-runs.txt').read_text().splitlines()
-    affected = {f'{suite}/{run}' for suite, *runs in map(str.split, groups) for run in runs}
+ROOT = pathlib.Path(__file__).resolve().parent
 
-    def header(run):
-        notice = '> faer workers were not pinned; to be measured again.\n\n'
-        return page_header(run) + (notice if run.as_posix() in affected else '')
+UNPINNED_FAER_NOTICE = '> faer workers were not pinned; to be measured again.\n\n'
+UNPINNED_VENDOR_SENTENCE = 'Our harness did not pin the vendor workers for these rows.'
 
-    if sys.argv[1:] != ['--write']:
+VENDOR_DISPLAY = {
+    'mkl': 'MKL',
+    'openblas': 'OpenBLAS',
+    'aocl': 'AOCL',
+}
+
+_VENDOR_POLICY = {
+    'mkl': {
+        'pinned_threads_md': (
+            'MKL (`lapack-mkl`) Intel OpenMP worker threads pinned one per CPU '
+            'via `OMP_PLACES` and `OMP_PROC_BIND=close`'
+        ),
+        'pinned_threads_html': (
+            'Intel OpenMP worker threads pinned one per CPU '
+            'via <code>OMP_PLACES</code> and <code>OMP_PROC_BIND=close</code>'
+        ),
+        'thread_setting_md': '`omp_set_num_threads`, verified via `mkl_get_max_threads`',
+        'thread_setting_html': '<code>omp_set_num_threads</code>, verified via <code>mkl_get_max_threads</code>',
+        'pinned_thread_setting_md': '`omp_set_num_threads`, verified via `mkl_get_max_threads`',
+        'pinned_thread_setting_html': '<code>omp_set_num_threads</code>, verified via <code>mkl_get_max_threads</code>',
+        'dynamic_md': (
+            'vendor dynamic thread adjustment is unchanged '
+            '(`OMP_DYNAMIC` and `MKL_DYNAMIC` not overridden)'
+        ),
+        'dynamic_html': (
+            'vendor dynamic thread adjustment is unchanged '
+            '(<code>OMP_DYNAMIC</code> and <code>MKL_DYNAMIC</code> not overridden)'
+        ),
+    },
+    'aocl': {
+        'pinned_threads_md': (
+            'AOCL (`lapack-aocl`) GNU OpenMP worker threads pinned one per CPU '
+            'via `OMP_PLACES` and `OMP_PROC_BIND=close`'
+        ),
+        'pinned_threads_html': (
+            'GNU OpenMP worker threads pinned one per CPU '
+            'via <code>OMP_PLACES</code> and <code>OMP_PROC_BIND=close</code>'
+        ),
+        'thread_setting_md': '`omp_set_num_threads`, verified across OpenMP, BLIS, and libflame',
+        'thread_setting_html': '<code>omp_set_num_threads</code>, verified across OpenMP, BLIS, and libflame',
+        'pinned_thread_setting_md': '`omp_set_num_threads`, verified across OpenMP, BLIS, and libflame',
+        'pinned_thread_setting_html': '<code>omp_set_num_threads</code>, verified across OpenMP, BLIS, and libflame',
+        'dynamic_md': 'vendor dynamic thread adjustment is unchanged (`OMP_DYNAMIC` not overridden)',
+        'dynamic_html': 'vendor dynamic thread adjustment is unchanged (<code>OMP_DYNAMIC</code> not overridden)',
+    },
+    'openblas': {
+        'pinned_threads_md': (
+            'OpenBLAS (`lapack-openblas`) pthread worker threads (including caller) '
+            'pinned one per CPU via `sched_setaffinity`'
+        ),
+        'pinned_threads_html': (
+            'pthread worker threads (including caller) '
+            'pinned one per CPU via <code>sched_setaffinity</code>'
+        ),
+        'thread_setting_md': '`openblas_set_num_threads`, verified via `openblas_get_num_threads`',
+        'thread_setting_html': '<code>openblas_set_num_threads</code>, verified via <code>openblas_get_num_threads</code>',
+        'pinned_thread_setting_md': (
+            '`OPENBLAS_NUM_THREADS` and `openblas_set_num_threads` with `OPENBLAS_MAIN_FREE=1`, '
+            'verified via `openblas_get_num_threads`'
+        ),
+        'pinned_thread_setting_html': (
+            '<code>OPENBLAS_NUM_THREADS</code> and <code>openblas_set_num_threads</code> '
+            'with <code>OPENBLAS_MAIN_FREE=1</code>, verified via <code>openblas_get_num_threads</code>'
+        ),
+        'dynamic_md': 'vendor dynamic thread adjustment is unchanged',
+        'dynamic_html': 'vendor dynamic thread adjustment is unchanged',
+    },
+}
+
+
+def vendor_name(manifest):
+    """Lowercased vendor arm name (`mkl`, `openblas`, `aocl`), or None when absent/`none`."""
+    raw = str((manifest.get('vendor') or {}).get('name') or '').strip().lower()
+    return raw if raw and raw != 'none' else None
+
+
+def thread_counts(manifest, measured_budgets=None):
+    """Sorted unique integer thread counts used by a run."""
+    threads = manifest.get('threads') or {}
+    raw = threads.get('counts')
+    if not raw:
+        raw = measured_budgets if measured_budgets is not None else (threads.get('cpu_sets') or {}).keys()
+    counts = []
+    for item in raw or ():
+        try:
+            counts.append(int(item))
+        except (TypeError, ValueError):
+            pass
+    return sorted(set(counts))
+
+
+def has_multithread_vendor(manifest, measured_budgets=None):
+    """True when the manifest describes a vendor arm with any thread count above 1."""
+    return vendor_name(manifest) is not None and any(t > 1 for t in thread_counts(manifest, measured_budgets))
+
+
+@functools.lru_cache(maxsize=None)
+def _commit_vendor_placement_state(repo_root, commit):
+    """Return whether the known commit supports vendor placement, or None if unavailable."""
+    if not commit:
+        return None
+    try:
+        has_file = subprocess.run(
+            ['git', '-C', str(repo_root), 'cat-file', '-e', f'{commit}:fbench/src/vendor_placement.rs'],
+            capture_output=True,
+        )
+        if has_file.returncode == 0:
+            return True
+        has_commit = subprocess.run(
+            ['git', '-C', str(repo_root), 'cat-file', '-e', f'{commit}^{{commit}}'],
+            capture_output=True,
+        )
+        if has_commit.returncode == 0:
+            return False
+    except OSError:
+        return None
+    return None
+
+
+def vendor_pinned(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
+    """Require matching guard evidence for successful vendor rows at every reported width."""
+    vendor = vendor_name(manifest)
+    counts = {str(t) for t in thread_counts(manifest, measured_budgets)}
+    if vendor is None or run_dir is None or not counts:
+        return False
+    commit = str((manifest.get('harness') or {}).get('commit') or '').strip()
+    if _commit_vendor_placement_state(str(pathlib.Path(repo_root).resolve()), commit) is False:
+        return False
+
+    covered = set()
+    for result in manifest.get('result_files') or ():
+        path = pathlib.Path(run_dir) / result
+        try:
+            with path.open(newline='') as handle:
+                widths = {row.get('threads') for row in csv.DictReader(handle)
+                          if row.get('row') == f'lapack-{vendor}' and row.get('status') == 'ok'} & counts
+            if not widths:
+                continue
+            log = path.with_suffix('.guard').read_text(errors='replace')
+        except OSError:
+            return False
+        for width in widths:
+            if not any(line.startswith(f'CELL child threads={width} rayon=0 ')
+                       and line.partition(' vendor_workers=')[2] for line in log.splitlines()):
+                return False
+        covered.update(widths)
+    return covered == counts
+
+
+def _policy_for(vendor):
+    if vendor in _VENDOR_POLICY:
+        return _VENDOR_POLICY[vendor]
+    label = VENDOR_DISPLAY.get(vendor, vendor)
+    esc = html.escape(label)
+    row_esc = html.escape(f'lapack-{vendor}')
+    return {
+        'pinned_threads_md': f'{label} (`lapack-{vendor}`) worker threads pinned one per CPU of the process mask',
+        'pinned_threads_html': f'{esc} (<code>{row_esc}</code>) worker threads pinned one per CPU of the process mask',
+        'thread_setting_md': 'vendor thread-count setter',
+        'thread_setting_html': 'vendor thread-count setter',
+        'pinned_thread_setting_md': 'vendor thread-count setter',
+        'pinned_thread_setting_html': 'vendor thread-count setter',
+        'dynamic_md': 'vendor dynamic thread adjustment is unchanged',
+        'dynamic_html': 'vendor dynamic thread adjustment is unchanged',
+    }
+
+
+def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
+    """Structured vendor-placement metadata for runs with >1T vendor rows, else None."""
+    vendor = vendor_name(manifest)
+    counts = thread_counts(manifest, measured_budgets)
+    if vendor is None or not any(t > 1 for t in counts):
+        return None
+    pinned = vendor_pinned(manifest, repo_root=repo_root, run_dir=run_dir,
+                           measured_budgets=measured_budgets)
+    commit = str((manifest.get('harness') or {}).get('commit') or '').strip()
+    return {
+        'vendor': vendor,
+        'label': VENDOR_DISPLAY.get(vendor, vendor),
+        'row': f'lapack-{vendor}',
+        'pinned': pinned,
+        'counts': counts,
+        'counts_text': ', '.join(f'{t}T' for t in counts),
+        'harness': commit[:12] if commit else '',
+        'policy': _policy_for(vendor),
+    }
+
+
+def vendor_placement_markdown(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
+    """Markdown blockquote notice for published pages with >1T vendor rows, or '' for 1T-only/no-vendor."""
+    info = vendor_placement_info(manifest, repo_root=repo_root, run_dir=run_dir,
+                                 measured_budgets=measured_budgets)
+    if info is None:
+        return ''
+    policy = info['policy']
+    harness = f", harness `{info['harness']}`" if info['harness'] else ''
+    harness_paren = f" (harness `{info['harness']}`)" if info['harness'] else ''
+    if info['pinned']:
+        return (
+            f"> Vendor thread placement: {policy['pinned_threads_md']}{harness_paren}; "
+            f"thread counts: `{info['counts_text']}` ({policy['pinned_thread_setting_md']}); "
+            f"{policy['dynamic_md']}.\n\n"
+        )
+    return (
+        f"> {UNPINNED_VENDOR_SENTENCE} "
+        f"Vendor thread placement: none pinned ({info['label']} `{info['row']}`{harness}); "
+        f"thread counts: `{info['counts_text']}` ({policy['thread_setting_md']}); "
+        f"{policy['dynamic_md']}.\n\n"
+    )
+
+
+def vendor_placement_html_item(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
+    """HTML list-item content (without `<li>`) naming vendor placement, thread counts, and dynamic policy."""
+    info = vendor_placement_info(manifest, repo_root=repo_root, run_dir=run_dir,
+                                 measured_budgets=measured_budgets)
+    if info is None:
+        return None
+    policy = info['policy']
+    label = html.escape(info['label'])
+    row = html.escape(info['row'])
+    counts = html.escape(info['counts_text'])
+    harness = f" (harness <code>{html.escape(info['harness'])}</code>)" if info['harness'] else ''
+    if info['pinned']:
+        return (
+            f"vendor thread placement ({label} <code>{row}</code>): "
+            f"{policy['pinned_threads_html']}{harness}; "
+            f"thread counts <code>{counts}</code> ({policy['pinned_thread_setting_html']}); "
+            f"{policy['dynamic_html']}"
+        )
+    return (
+        f"vendor thread placement ({label} <code>{row}</code>): "
+        f"<strong>{html.escape(UNPINNED_VENDOR_SENTENCE)}</strong> "
+        f"None pinned{harness}; "
+        f"thread counts <code>{counts}</code> ({policy['thread_setting_html']}); "
+        f"{policy['dynamic_html']}"
+    )
+
+
+def _unpinned_faer_runs(root):
+    listing = pathlib.Path(root) / 'benchmarks/unpinned-faer-runs.txt'
+    if not listing.is_file():
+        return set()
+    groups = listing.read_text().splitlines()
+    return {f'{suite}/{run}' for suite, *runs in map(str.split, groups) for run in runs}
+
+
+def header_for(run_rel, root=ROOT):
+    """Full publication header for `run_rel`: source comment plus faer/vendor placement notices."""
+    root = pathlib.Path(root)
+    run_rel = pathlib.Path(run_rel)
+    out = _base_page_header(run_rel)
+    if run_rel.as_posix() in _unpinned_faer_runs(root):
+        out += UNPINNED_FAER_NOTICE
+    run_dir = root / run_rel
+    manifest_path = run_dir / 'run.yaml'
+    if manifest_path.is_file():
+        manifest = yaml.safe_load(manifest_path.read_text()) or {}
+        out += vendor_placement_markdown(manifest, repo_root=root, run_dir=run_dir)
+    return out
+
+
+def main(argv=None, root=ROOT):
+    root = pathlib.Path(root)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    header = functools.partial(header_for, root=root)
+    if argv == ['--check']:
+        argv = ['--base', 'origin/main', '--no-index']
+    if argv != ['--write']:
         check_generated.page_header = header
-        return check_generated.main(root=root)
+        return check_generated.main(argv=argv, root=root)
     d = descriptor.set_root(root)
     for page in record_pages(root / d.data['result_dir']):
         source = page_source(page)
-        if source and (run := source.relative_to(root)).as_posix() in affected:
-            page.write_bytes(header(run).encode() + (source / 'report.md').read_bytes())
+        if not source:
+            continue
+        run = source.relative_to(root)
+        expected = header(run).encode() + (source / 'report.md').read_bytes()
+        if page.read_bytes() != expected:
+            page.write_bytes(expected)
+    return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())

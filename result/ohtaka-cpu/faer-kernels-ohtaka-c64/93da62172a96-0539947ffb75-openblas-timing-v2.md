@@ -1,5 +1,7 @@
 <!-- generated from data/results/ohtaka-cpu/faer-kernels-ohtaka-c64/20261120T080438Z-ohtaka-97/report.md by scripts/publish_report.py; the report below is the source of truth -->
 
+> Our harness did not pin the vendor workers for these rows. Vendor thread placement: none pinned (OpenBLAS `lapack-openblas`, harness `92977df64b20`); thread counts: `64T, 128T` (`openblas_set_num_threads`, verified via `openblas_get_num_threads`); vendor dynamic thread adjustment is unchanged.
+
 # `faer-kernels-ohtaka-c64` on `ohtaka-cpu`
 
 ## Summary

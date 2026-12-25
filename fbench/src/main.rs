@@ -22,6 +22,7 @@ mod cell_policy;
 mod lapack;
 mod op;
 mod placement;
+mod vendor_placement;
 mod run_record;
 mod shared;
 mod sylvester;
@@ -784,18 +785,43 @@ fn child_main(spec_text: &str) -> ExitCode {
     // row still said `threads=<n>`: the same cell measured on a different machine configuration.
     // A child that cannot set it up must not measure at all -- a non-zero exit makes the parent
     // write a failed row, not a `skipped` one.
-    if let Err(e) = configure_threads(spec.threads) {
-        eprintln!("{e}");
-        return ExitCode::from(2);
-    }
-    // Say what it actually built, so a log (and the thread test) can check it.
-    eprintln!(
-        "CELL child threads={} rayon={} vendor={:?} workers={}",
-        spec.threads,
-        rayon::current_num_threads(),
-        vendor::reported_threads(),
-        placement::describe()
-    );
+    let vendor_placement = if vendor::NAME != "none" && spec.row == lapack::row_name() {
+        // Building and checking the cell must not start Rayon: `Placement::require` refuses any
+        // thread besides the vendor's own team.
+        shared::use_serial_reference();
+        match vendor_placement::Placement::start(spec.threads) {
+            Ok(placed) => {
+                eprintln!(
+                    "CELL child threads={} rayon=0 vendor={:?} vendor_workers={}",
+                    spec.threads,
+                    vendor::reported_threads(),
+                    placed.describe()
+                );
+                Some(placed)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        if let Err(e) = configure_threads(spec.threads) {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+        eprintln!(
+            "CELL child threads={} rayon={} vendor={:?} workers={}",
+            spec.threads,
+            rayon::current_num_threads(),
+            vendor::reported_threads(),
+            placement::describe()
+        );
+        None
+    };
+    let check_threads = || match &vendor_placement {
+        Some(placed) => placed.require(),
+        None => require_threads(spec.threads),
+    };
     let configured = Instant::now();
     let ops = match ops_for(&spec.row, spec.dtype, &spec.family, spec.case, spec.order) {
         Ok(ops) => ops,
@@ -831,7 +857,7 @@ fn child_main(spec_text: &str) -> ExitCode {
         // Compare-and-abort on every vendor thread knob before and after each variant's prime and
         // timed loop (AOCL has three: OpenMP, BLIS, libflame): a budget that moved is refused, not
         // recorded. A non-zero exit without a `RESULT` makes the parent write a failed row.
-        if let Err(e) = require_threads(spec.threads) {
+        if let Err(e) = check_threads() {
             eprintln!("before {} {}: {e}", spec.row, spec.family);
             return ExitCode::from(2);
         }
@@ -861,7 +887,7 @@ fn child_main(spec_text: &str) -> ExitCode {
                 ms(phases.restore)
             );
         }
-        if let Err(e) = require_threads(spec.threads) {
+        if let Err(e) = check_threads() {
             eprintln!("after {} {}: {e}", spec.row, spec.family);
             return ExitCode::from(2);
         }
@@ -1021,7 +1047,11 @@ struct CellChild {
 fn spawn_cell(exe: &std::path::Path, spec: &CellSpec) -> Result<CellChild, String> {
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    let mut child = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    if vendor::NAME != "none" && spec.row == lapack::row_name() {
+        vendor_placement::prepare(&mut cmd, spec.threads)?;
+    }
+    let mut child = cmd
         .arg("--cell-spec")
         .arg(spec.encode())
         .stdin(Stdio::null())

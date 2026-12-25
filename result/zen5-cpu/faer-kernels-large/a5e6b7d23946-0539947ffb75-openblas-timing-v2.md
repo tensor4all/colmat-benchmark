@@ -1,5 +1,7 @@
 <!-- generated from data/results/zen5-cpu/faer-kernels-large/20261019T130054Z-periodic-20261019-large1024-openblas/report.md by scripts/publish_report.py; the report below is the source of truth -->
 
+> Our harness did not pin the vendor workers for these rows. Vendor thread placement: none pinned (OpenBLAS `lapack-openblas`, harness `bfb9ef1f43aa`); thread counts: `4T, 8T` (`openblas_set_num_threads`, verified via `openblas_get_num_threads`); vendor dynamic thread adjustment is unchanged.
+
 # `faer-kernels-large` on `zen5-cpu`
 
 ## Summary

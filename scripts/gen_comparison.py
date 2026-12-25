@@ -49,6 +49,9 @@ COLMAT, FAER = 'colmat', 'faer'
 # is where harness commits are resolved and which tests/test_comparison.py patches to a scratch git
 # repository that has no descriptor.
 CAMPAIGN = pathlib.Path(__file__).resolve().parents[1]
+if str(CAMPAIGN) not in sys.path:
+    sys.path.insert(0, str(CAMPAIGN))
+import publication_notices  # noqa: E402
 
 
 def campaign():
@@ -466,6 +469,21 @@ def frequency_lines(arms):
                       for labels, record in frequency_records(arms))
 
 
+def vendor_placement_lines(arms):
+    """One `<li>` per arm with >1T vendor rows naming placement, thread counts, and dynamic policy."""
+    lines = []
+    for arm in arms:
+        item = publication_notices.vendor_placement_html_item(
+            arm['manifest'],
+            repo_root=ROOT,
+            run_dir=arm.get('run_dir'),
+            measured_budgets=budgets(arm),
+        )
+        if item:
+            lines.append(f'<li>{item}</li>')
+    return '\n '.join(lines)
+
+
 def budgets(arm):
     """The thread budgets an arm was asked for: its measured cells and its skipped rows."""
     skipped = [key for key, _row in arm['skips']]   # keyed without the note column
@@ -649,7 +667,7 @@ def vendor_arm(label, run_dir):
         sys.exit(f'ERROR: the arm given to --{label} records its vendor as {name!r} in run.yaml, so '
                  f'its rows are `lapack-{name}` and not the `lapack-{label}` rows this page labels; '
                  'the two arms are not interchangeable')
-    arm = dict(label=label, name=name, row=f'lapack-{name}',
+    arm = dict(label=label, name=name, row=f'lapack-{name}', run_dir=pathlib.Path(run_dir),
                manifest=manifest, cells=cells, skips=skips)
     arm['declared'] = declared_cells(arm)
     return arm
@@ -884,6 +902,8 @@ def main(argv=None):
     # rows ran on says so for each arm.
     allocation_html = allocation_lines(arms)
     frequency_html = frequency_lines(arms)
+    vendor_placement_html = vendor_placement_lines(arms)
+    vendor_placement_block = f'\n {vendor_placement_html}' if vendor_placement_html else ''
     parts = [f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>{html.escape(title)}</title>
@@ -915,7 +935,7 @@ colmat is faster; the cells outside 0.95-1.05 are tinted.</p>
  <li>OpenBLAS: {html.escape(str(ob['manifest']['vendor'].get('name')))} {html.escape(str(ob['manifest']['vendor'].get('version')))} ({html.escape(str(ob['manifest']['vendor'].get('linkage')))})</li>{ao_vendor}
  <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; {observer_text(library)}; one host: {html.escape(describe_host(identity))}</li>
  {allocation_html}
- {frequency_html}
+ {frequency_html}{vendor_placement_block}
  <li>timing policy: v{timing['version']}, {calls}, {timing['statistic']}, priming {timing['minimum_untimed_priming_ms']} ms; guards: idle {guards['idle_window_seconds']} s, max {guards['max_busy_percent']}% busy, {guards['attempts']} attempts</li>
  <li>recorded: <code>{library['timestamp']}</code> (MKL arm) and <code>{ob['manifest']['timestamp']}</code> (OpenBLAS arm){ao_recorded}</li>
  <li>harness {harness_text}, toolkit <code>{library['toolkit']['commit'][:12]}</code></li>

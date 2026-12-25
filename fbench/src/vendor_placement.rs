@@ -1,0 +1,186 @@
+//! Placement for the isolated vendor timing child, before any Rayon pool exists.
+use std::process::Command;
+
+use crate::{run_record, vendor};
+
+const MASK: &str = "FBENCH_VENDOR_CPUS";
+
+fn places(cpus: &[usize]) -> String {
+    cpus.iter()
+        .map(|c| format!("{{{c}}}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn validate_mask(cpus: &[usize], workers: usize) -> Result<(), String> {
+    if !cpus.is_empty() && cpus.len() == workers && cpus.windows(2).all(|w| w[0] < w[1]) {
+        Ok(())
+    } else {
+        Err(format!(
+            "vendor placement needs {workers} distinct CPUs, got {cpus:?}"
+        ))
+    }
+}
+
+/// OpenMP can consume affinity variables in a loader constructor, before Rust main.
+pub fn prepare(cmd: &mut Command, workers: usize) -> Result<(), String> {
+    let status = std::fs::read_to_string("/proc/thread-self/status").map_err(|e| e.to_string())?;
+    let cpus = run_record::allowed_cpus(&status).ok_or("cannot read process CPU mask")?;
+    validate_mask(&cpus, workers)?;
+    cmd.env(MASK, run_record::format_cpu_list(&cpus));
+    if vendor::NAME == "openblas" {
+        cmd.env("OPENBLAS_NUM_THREADS", workers.to_string())
+            .env("OPENBLAS_MAIN_FREE", "1");
+    } else {
+        for key in [
+            "KMP_AFFINITY",
+            "KMP_HW_SUBSET",
+            "KMP_PLACE_THREADS",
+            "GOMP_CPU_AFFINITY",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env("OMP_PLACES", places(&cpus))
+            .env("OMP_PROC_BIND", "close");
+    }
+    Ok(())
+}
+
+pub struct Placement {
+    cpus: Vec<usize>,
+    initial: Vec<(i32, Vec<usize>)>,
+}
+
+impl Placement {
+    pub fn start(threads: usize) -> Result<Self, String> {
+        let cpus = std::env::var(MASK)
+            .ok()
+            .and_then(|s| run_record::parse_cpu_list(&s))
+            .ok_or("vendor child has no launcher CPU mask")?;
+        validate_mask(&cpus, threads)?;
+        if vendor::NAME != "openblas"
+            && (std::env::var("OMP_PLACES").ok().as_deref() != Some(&places(&cpus))
+                || std::env::var("OMP_PROC_BIND").ok().as_deref() != Some("close"))
+        {
+            return Err("vendor child has incorrect OpenMP placement settings".into());
+        }
+        vendor::set_threads(threads)?;
+        if vendor::NAME == "openblas" && vendor::identity().parallel.as_deref() != Some("pthread") {
+            return Err("vendor placement requires pthread OpenBLAS".into());
+        }
+        // A small timed operation need not activate the entire team. Materialize the
+        // pool with an untimed full-width BLAS call, with no other pools in this child.
+        vendor::start_pool();
+        let tasks = tasks()?;
+        if vendor::NAME == "openblas" {
+            if tasks.len() != threads {
+                return Err(format!(
+                    "OpenBLAS created {} threads, expected {threads}",
+                    tasks.len()
+                ));
+            }
+            for ((tid, _), cpu) in tasks.iter().zip(&cpus) {
+                pin(*tid, *cpu)?;
+            }
+        }
+        let initial = self::tasks()?;
+        verify(&initial, &cpus)?;
+        Ok(Self { cpus, initial })
+    }
+
+    pub fn require(&self) -> Result<(), String> {
+        vendor::require_threads(self.cpus.len())?;
+        let actual = tasks()?;
+        if actual != self.initial {
+            return Err(format!(
+                "vendor thread placement changed: {:?} -> {actual:?}",
+                self.initial
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn describe(&self) -> String {
+        self.initial
+            .iter()
+            .map(|(tid, mask)| format!("{tid}:{}", mask[0]))
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+}
+
+fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
+    let mut actual: Vec<_> = tasks
+        .iter()
+        .filter_map(|(_, m)| match m.as_slice() {
+            [cpu] => Some(*cpu),
+            _ => None,
+        })
+        .collect();
+    actual.sort_unstable();
+    if actual == cpus && tasks.len() == cpus.len() {
+        Ok(())
+    } else {
+        Err(format!(
+            "vendor placement expected one thread per CPU {cpus:?}, found {tasks:?}"
+        ))
+    }
+}
+
+fn tasks() -> Result<Vec<(i32, Vec<usize>)>, String> {
+    let read = || -> std::io::Result<_> {
+        std::fs::read_dir("/proc/self/task")?
+            .map(|entry| {
+                let entry = entry?;
+                let invalid =
+                    || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid task status");
+                let tid = entry
+                    .file_name()
+                    .to_string_lossy()
+                    .parse::<i32>()
+                    .map_err(|_| invalid())?;
+                let mask = run_record::allowed_cpus(&std::fs::read_to_string(
+                    entry.path().join("status"),
+                )?)
+                .ok_or_else(invalid)?;
+                Ok((tid, mask))
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+    };
+    let mut entries = read().map_err(|e| format!("cannot read vendor thread masks: {e}"))?;
+    entries.sort_unstable_by_key(|(tid, _)| (*tid != std::process::id() as i32, *tid));
+    Ok(entries)
+}
+
+#[cfg(target_os = "linux")]
+fn pin(tid: i32, cpu: usize) -> Result<(), String> {
+    crate::placement::pin_thread(tid, cpu)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin(_tid: i32, _cpu: usize) -> Result<(), String> {
+    Err("vendor placement requires Linux".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_mask_and_exact_width() {
+        assert_eq!(places(&[2, 7, 14]), "{2},{7},{14}");
+        assert!(validate_mask(&[2, 7], 2).is_ok());
+        assert!(validate_mask(&[2, 7], 1).is_err());
+        assert!(validate_mask(&[2, 7], 3).is_err());
+        assert!(validate_mask(&[2, 2], 2).is_err());
+    }
+
+    #[test]
+    fn rejects_stacked_unbound_and_extra_workers() {
+        let good = [(11, vec![7]), (12, vec![2])];
+        assert!(verify(&good, &[2, 7]).is_ok());
+        assert!(verify(&[(11, vec![2]), (12, vec![2])], &[2, 7]).is_err());
+        assert!(verify(&[(11, vec![2, 7]), (12, vec![2])], &[2, 7]).is_err());
+        assert!(verify(&[(11, vec![7]), (12, vec![2]), (13, vec![2, 7])], &[2, 7]).is_err());
+    }
+}

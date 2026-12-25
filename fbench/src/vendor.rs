@@ -102,6 +102,24 @@ pub fn set_threads(threads: usize) -> Result<(), String> {
     require_threads(threads)
 }
 
+/// Untimed initialization call for the vendor-only placement check.
+#[cfg(any(feature = "link-mkl", feature = "link-aocl", feature = "link-openblas", feature = "link-openblas-system"))]
+pub fn start_pool() {
+    unsafe extern "C" {
+        fn cblas_dgemm(layout: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32,
+            alpha: f64, a: *const f64, lda: i32, b: *const f64, ldb: i32, beta: f64,
+            c: *mut f64, ldc: i32);
+    }
+    const N: i32 = 1024;
+    let a = vec![1.0; (N * N) as usize];
+    let mut c = vec![0.0; a.len()];
+    // SAFETY: column-major, no transpose, with N×N readable inputs and a separate output.
+    unsafe { cblas_dgemm(102, 111, 111, N, N, N, 1.0, a.as_ptr(), N, a.as_ptr(), N, 0.0, c.as_mut_ptr(), N) };
+}
+
+#[cfg(not(any(feature = "link-mkl", feature = "link-aocl", feature = "link-openblas", feature = "link-openblas-system")))]
+pub fn start_pool() {}
+
 /// Whether LAPACKE validates inputs for NaN (`None`: no vendor library is linked).
 pub fn nancheck() -> Option<bool> {
     if NAME == "none" { None } else { sys::nancheck() }
