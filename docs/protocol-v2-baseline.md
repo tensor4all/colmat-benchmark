@@ -186,6 +186,10 @@ hold, and the evidence for each is recorded in the campaign.
    reports a layout effect as a moved machine and no candidate can pass it. A median outside 2% is a
    global shift and still refuses; `scripts/candidate_compare.py` prints the median, the outlier
    count and the ten largest ratios.
+   The median is taken over the unchanged row's **primary** cells. Its `api-inclusive` cells allocate
+   inside the clock, so they report the allocator's history and not the machine: on evo2 one binary's
+   `qr` 4096x256 f64 4T owning row sits at 12.7 or 16.0 ms from start to start while its primary row
+   stays at 11.8-11.9 ms. They are still recorded, and printed when outside their range. The 2% is unchanged.
 
 Adoption itself is a documentation act on top of those measurements: the candidate revision is
 recorded as the adopted one in `PATCHSET.md` and the campaign worklog, with the target and guard

@@ -67,7 +67,8 @@ three collateral cells of families the change cannot reach.
    frozen policy (250 ms priming, 5 calls, three complete process sets, boost off, observer off the
    measured L3 domain, the whole-domain idle guard).
 3. `scripts/candidate_compare.py --baseline <run> --candidate <run> --merged-commit <rev>`. The
-   control decision is the unchanged `faer` row's **median** within 2%; the per-cell tail
+   control decision is the **median** of the unchanged `faer` row's primary (not `api-inclusive`)
+   cells within 2%; the per-cell tail
    is printed and retained but does not refuse, because the unchanged row moves with the linked
    binary and a cell-by-cell rule refuses even two runs of one revision.
 4. A refused comparison means no merge. It is not retried with a relaxed band or a trimmed start.

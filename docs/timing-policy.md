@@ -100,7 +100,10 @@ a point beside a v2 pin would compare two measurements taken differently (`famil
 budgets the fork row owns a `threadteam` team of `N` members for the whole measured loop
 (`faer::team::with_team` since tensor4all/faer#85, where a team token is the only parallel
 route and cannot be built from a number), and the upstream row holds the spindle worker group
-as it always has. A fork checkout from before the team API still selects `Par::rayon(N)`,
+as it always has. Both are placed the same way: the team pins its members one per CPU of the
+process's mask, and the harness pins the Rayon workers the spindle group runs on by the same rule
+(`fbench/src/placement.rs`), when the mask holds exactly one CPU per worker. Before that the
+upstream row was left to the scheduler, so its 8T values are not comparable with later runs. A fork checkout from before the team API still selects `Par::rayon(N)`,
 which was a splitting hint rather than a host-owned pool, so its threaded labels are not
 verified worker counts.
 The vendor budget is set and read back once at startup (`openblas_*num_threads`
