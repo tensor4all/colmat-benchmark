@@ -47,6 +47,7 @@ Two more refusals live here, both of them "the recorder would have published a c
 """
 import argparse
 import contextlib
+import functools
 import os
 import pathlib
 import shutil
@@ -65,6 +66,9 @@ CPU = "sys/devices/system/cpu"
 
 #: The recorder's own flag: record a budget below the frozen settings anyway (#151).
 SUB_FROZEN = "--allow-sub-frozen"
+
+#: Seconds between clock samples of a running cell; `probe_runner` samples its cells at the same rate.
+FREQ_SAMPLE_INTERVAL_S = 0.2
 
 #: Options handled by this shim before `campaign_toolkit.record_run` parses argv (#151, #153).
 SHIM_FLAGS = (
@@ -139,6 +143,22 @@ def _recorded_layout(layout):
         yield
     finally:
         _toolkit_record_run.yaml = original
+
+
+@contextlib.contextmanager
+def _sub_second_sampling(interval=FREQ_SAMPLE_INTERVAL_S):
+    """Sample each cell's clock often enough that a cell shorter than a second has evidence.
+
+    The toolkit samples once a second and refuses a run with a sampleless cell, so an f64 `qr_factor`
+    4096x256 cell (well under a second) could never be recorded. The manifest carries the interval.
+    """
+    frequency = _toolkit_record_run.frequency
+    original = frequency.Sampler
+    frequency.Sampler = functools.partial(original, interval=interval)
+    try:
+        yield
+    finally:
+        frequency.Sampler = original
 
 
 @contextlib.contextmanager
@@ -706,7 +726,7 @@ def main(argv=None, root=None, host_root="/"):
             allow_os_shared(profile)
     apply_boost_judgement(host_root)
     started = time.time()
-    with _shim_help(), _recorded_layout(layout):
+    with _shim_help(), _recorded_layout(layout), _sub_second_sampling():
         code = record_run_main(argv, root=root)
     if code == 0:
         lost = failed_cell_summary(descriptor.current().data_dir, started)

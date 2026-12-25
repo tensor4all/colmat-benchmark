@@ -21,6 +21,7 @@ mod backend;
 mod cell_policy;
 mod lapack;
 mod op;
+mod placement;
 mod run_record;
 mod shared;
 mod sylvester;
@@ -568,6 +569,7 @@ fn configure_threads(n: usize) -> Result<(), String> {
         .num_threads(n)
         .build_global()
         .map_err(|e| format!("cannot create the owned {n}-worker Rayon pool: {e}"))?;
+    placement::pin_rayon_workers(n)?;
     if vendor::NAME != "none" {
         vendor::set_threads(n)?;
     }
@@ -788,10 +790,11 @@ fn child_main(spec_text: &str) -> ExitCode {
     }
     // Say what it actually built, so a log (and the thread test) can check it.
     eprintln!(
-        "CELL child threads={} rayon={} vendor={:?}",
+        "CELL child threads={} rayon={} vendor={:?} workers={}",
         spec.threads,
         rayon::current_num_threads(),
-        vendor::reported_threads()
+        vendor::reported_threads(),
+        placement::describe()
     );
     let configured = Instant::now();
     let ops = match ops_for(&spec.row, spec.dtype, &spec.family, spec.case, spec.order) {

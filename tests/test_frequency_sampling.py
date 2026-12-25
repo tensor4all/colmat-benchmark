@@ -39,6 +39,16 @@ def write_sysfs(root, freqs_khz, temps_mc):
 
 
 class FrequencySamplingTest(unittest.TestCase):
+    def test_the_shim_samples_below_a_second_and_restores_the_toolkit(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import record_run as shim
+        original = frequency.Sampler
+        with shim._sub_second_sampling():
+            sampler = record_run.frequency.Sampler([0], observer=[1])
+            self.assertEqual(sampler.interval, 0.2)
+        self.assertIs(frequency.Sampler, original)
+
     def evo2_profile(self):
         descriptor.set_root(ROOT)
         profiles = descriptor.current().profiles()
