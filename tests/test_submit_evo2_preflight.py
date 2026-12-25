@@ -258,6 +258,32 @@ printf 'main\\n'
                            f"20260101T000000Z-smoke-j{{job_id}}")
                 run_dir.mkdir(parents=True, exist_ok=True)
                 (run_dir / "run.yaml").write_text("fake smoke manifest\\n")
+            elif os.environ.get("TEST_NO_PRODUCTION_ROW") != "1":
+                chdir = next(a.split("=", 1)[1] for a in argv if a.startswith("--chdir="))
+                profile = os.environ["TEST_PROFILE"]
+                script_idx = argv.index("scripts/evo2/run.sbatch")
+                cell = argv[script_idx + 1]
+                vendor = argv[script_idx + 2]
+                suite = {{"small": "colmat-kernels", "large": "colmat-kernels-large"}}.get(
+                    cell, os.environ["TEST_SUITE"]
+                )
+                threads = argv[argv.index("--threads") + 1] if "--threads" in argv else "1"
+                run_dir = (pathlib.Path(chdir) / "data" / "results" / profile / suite /
+                           f"20260101T000000Z-prod-j{{job_id}}")
+                run_dir.mkdir(parents=True, exist_ok=True)
+                manifest = {{
+                    "target_profile": profile,
+                    "suite_id": suite,
+                    "vendor": {{"name": vendor}},
+                    "threads": {{"counts": [int(threads)]}},
+                    "result_files": ["run0-cells.csv"],
+                }}
+                (run_dir / "run.yaml").write_text(json.dumps(manifest) + "\\n")
+                (run_dir / "run0-cells.csv").write_text(
+                    "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,"
+                    "per_item_us,status,note,samples_ms\\n"
+                    f"gemm-small,gemm,f64,c,32,32,32,1,colmat,{{threads}},1.0,1000,ok,,[1]\\n"
+                )
             print(str(job_id))
         """))
         sbatch.chmod(0o755)
@@ -1159,7 +1185,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
         done = fixture.submit_after_dry_run(
-            "--suite", "colmat-kernels",
+            "--min-queued", "4", "--suite", "colmat-kernels",
             "--vendor", "mkl", "--vendor", "openblas",
         )
         self.assertEqual(0, done.returncode, done.stderr)
@@ -1523,7 +1549,11 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
         self.assertEqual(["show", "config"], scontrol_calls[0])
         self.assertEqual(["show", "partition", "bench"], scontrol_calls[1])
-        self.assertEqual([["show", "job", "-o", "500"]] * 3, scontrol_calls[2:])
+        self.assertEqual(
+            [["show", "job", "-o", "500"]] * 3
+            + [["show", "job", "-o", "501"], ["show", "job", "-o", "502"]],
+            scontrol_calls[2:],
+        )
         self.assertEqual(3, len(fixture.sbatch_calls()))
         self.assertEqual(1, len(fixture.validator_calls()))
         self.assertTrue(done.stdout.startswith("smoke_job_id=500\n"))
@@ -1605,7 +1635,11 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         scontrol_calls = [c["argv"] for c in self._jsonl(fixture.state / "scontrol_calls.jsonl")]
         self.assertEqual([["show", "config"], ["show", "partition", "bench"]], scontrol_calls)
-        self.assertEqual(1, len(self._jsonl(fixture.state / "sacct_calls.jsonl")))
+        sacct_calls = self._jsonl(fixture.state / "sacct_calls.jsonl")
+        self.assertEqual(
+            ["500", "501", "502"],
+            [c["argv"][c["argv"].index("-j") + 1] for c in sacct_calls],
+        )
         self.assertEqual(3, len(fixture.sbatch_calls()))
 
     def test_reuse_smoke_job_skips_duplicate_sbatch_and_judges_via_scontrol(self):
@@ -1705,6 +1739,1177 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertEqual(preflight_core.EXIT_USAGE, dry.returncode, dry.stderr)
         self.assertIn("target partition", dry.stderr)
         self.assertEqual([], fixture.sbatch_calls())
+
+
+FIVE_THREAD_ROWS = (
+    (1, "0", "8-15"),
+    (2, "0-1", "8-15"),
+    (4, "0-3", "12-15"),
+    (8, "0-7", "12-15"),
+    (16, "0-15", ""),
+)
+
+
+class FakeSlurmScheduler:
+    """Offline fake Slurm cluster (sbatch + scontrol/sacct) with real afterany/afterok semantics."""
+
+    def __init__(
+        self,
+        fixture,
+        *,
+        partition_max_time="12:00:00",
+        refuse_job_names=(),
+        auto_advance=True,
+        backend="scontrol",
+        job_outcomes=None,
+    ):
+        self.fixture = fixture
+        self.backend = backend
+        self.state_file = fixture.state / "fake_slurm.json"
+        self.state_file.write_text(json.dumps({
+            "next_id": 600,
+            "partition_max_time": partition_max_time,
+            "refuse_job_names": list(refuse_job_names),
+            "auto_advance": bool(auto_advance),
+            "backend": backend,
+            "job_outcomes": dict(job_outcomes or {}),
+            "started_order": [],
+            "finished_order": [],
+            "queued_while_running": [],
+            "submission_snapshots": [],
+            "jobs": {},
+        }))
+        self._install_wrappers()
+
+    def _install_wrappers(self):
+        state_dir_literal = repr(str(self.fixture.state))
+        helper_src = textwrap.dedent("""\
+            def _write_fake_row(job, outcome):
+                chdir = job["chdir"]
+                profile = job["profile"]
+                suite = job["suite"]
+                vendor = job["vendor"]
+                threads = job["threads"]
+                job_id = job["id"]
+                mode = outcome.get("row_mode", "ok")
+                run_dir = (
+                    pathlib.Path(chdir) / "data" / "results" / profile / suite
+                    / f"20260101T000000Z-prod-j{job_id}"
+                )
+                run_dir.mkdir(parents=True, exist_ok=True)
+                if mode == "corrupt_yaml":
+                    (run_dir / "run.yaml").write_text("::: [not valid yaml\\n")
+                    return False
+                if mode == "no_result_files":
+                    (run_dir / "run.yaml").write_text(json.dumps({
+                        "target_profile": profile,
+                        "suite_id": suite,
+                        "vendor": {"name": vendor},
+                        "threads": {"counts": [int(threads)]},
+                        "result_files": [],
+                    }) + "\\n")
+                    return False
+                manifest = {
+                    "target_profile": profile,
+                    "suite_id": suite,
+                    "vendor": {"name": vendor},
+                    "threads": {"counts": [int(threads)]},
+                    "result_files": ["run0-cells.csv"],
+                }
+                if mode == "failed_cells":
+                    manifest["failed_cells"] = ["gemm-small/gemm/32x32x32"]
+                (run_dir / "run.yaml").write_text(json.dumps(manifest) + "\\n")
+                if mode == "missing_csv":
+                    return False
+                header = (
+                    "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,"
+                    "per_item_us,status,note,samples_ms\\n"
+                )
+                if mode == "empty_csv":
+                    (run_dir / "run0-cells.csv").write_text(header)
+                    return False
+                if mode == "wrong_threads":
+                    wrong_t = "99" if str(threads) != "99" else "98"
+                    (run_dir / "run0-cells.csv").write_text(
+                        header
+                        + f"gemm-small,gemm,f64,c,32,32,32,1,colmat,{wrong_t},1.0,1000,ok,,[1]\\n"
+                    )
+                    return False
+                row_status = "failed" if mode == "failed_row" else "ok"
+                (run_dir / "run0-cells.csv").write_text(
+                    header
+                    + f"gemm-small,gemm,f64,c,32,32,32,1,colmat,{threads},1.0,1000,{row_status},,[1]\\n"
+                )
+                return True
+
+            def _dep_ready(data, job):
+                if job["reason"] == "DependencyNeverSatisfied":
+                    return False
+                dep = job.get("dependency")
+                if not dep:
+                    return True
+                kind, _, target = dep.partition(":")
+                pred = data["jobs"].get(target)
+                if pred is None or pred.get("purged"):
+                    if kind == "afterany":
+                        return True
+                    job["reason"] = "DependencyNeverSatisfied"
+                    return False
+                pred_state = pred["state"]
+                if pred_state in {"PENDING", "RUNNING"}:
+                    return False
+                if kind == "afterany":
+                    return True
+                if kind == "afterok":
+                    if pred_state == "COMPLETED" and pred["exit_code"] == "0:0":
+                        return True
+                    job["reason"] = "DependencyNeverSatisfied"
+                    return False
+                return False
+
+            def _queued_ids(data):
+                return [
+                    jid for jid in sorted(data["jobs"], key=int)
+                    if not data["jobs"][jid]["smoke"]
+                    and not data["jobs"][jid]["purged"]
+                    and data["jobs"][jid]["state"] == "PENDING"
+                    and data["jobs"][jid]["reason"] != "DependencyNeverSatisfied"
+                ]
+
+            def _advance_for_poll(data, queried_id):
+                if not data.get("auto_advance"):
+                    return
+                qjob = data["jobs"].get(queried_id)
+                if not qjob or qjob.get("smoke"):
+                    return
+                running_ids = [
+                    jid for jid in sorted(data["jobs"], key=int)
+                    if not data["jobs"][jid]["smoke"] and data["jobs"][jid]["state"] == "RUNNING"
+                ]
+                if running_ids:
+                    rid = running_ids[0]
+                    if queried_id != rid:
+                        return
+                    rjob = data["jobs"][rid]
+                    outcome = data.get("job_outcomes", {}).get(rjob["job_name"], {})
+                    state = outcome.get("state", "COMPLETED")
+                    exit_code = outcome.get("exit_code", "0:0")
+                    write_row = outcome.get("write_row", state == "COMPLETED")
+                    rjob["state"] = state
+                    rjob["exit_code"] = exit_code
+                    rjob["reason"] = "None"
+                    rjob["produced_row"] = _write_fake_row(rjob, outcome) if write_row else False
+                    if outcome.get("purge"):
+                        rjob["purged"] = True
+                    data.setdefault("finished_order", []).append(rid)
+                    return
+                for jid in sorted(data["jobs"], key=int):
+                    cand = data["jobs"][jid]
+                    if cand["smoke"] or cand["state"] != "PENDING":
+                        continue
+                    if not _dep_ready(data, cand):
+                        continue
+                    outcome = data.get("job_outcomes", {}).get(cand["job_name"], {})
+                    if outcome.get("cancel_while_pending"):
+                        cand["state"] = outcome.get("state", "CANCELLED")
+                        cand["exit_code"] = outcome.get("exit_code", "0:0")
+                        cand["reason"] = "None"
+                        cand["produced_row"] = False
+                        if outcome.get("purge"):
+                            cand["purged"] = True
+                        data.setdefault("finished_order", []).append(jid)
+                        return
+                    cand["state"] = "RUNNING"
+                    cand["reason"] = "None"
+                    data.setdefault("started_order", []).append(jid)
+                    data.setdefault("queued_while_running", []).append(len(_queued_ids(data)))
+                    return
+        """)
+
+        sbatch = self.fixture.bin / "fake-slurm-sbatch"
+        sbatch.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            state_dir = pathlib.Path(os.environ.get("TEST_STATE_DIR", {state_dir_literal}))
+            sf = state_dir / "fake_slurm.json"
+            data = json.loads(sf.read_text())
+            argv = sys.argv[1:]
+            cwd = os.getcwd()
+            job_name = next((a.split("=", 1)[1] for a in argv if a.startswith("--job-name=")), "")
+            inherited_dep = os.environ.get("SBATCH_DEPENDENCY")
+            dep = next((a.split("=", 1)[1] for a in argv if a.startswith("--dependency=")), inherited_dep)
+            walltime = next((a.split("=", 1)[1] for a in argv if a.startswith("--time=")), "")
+            chdir = next((a.split("=", 1)[1] for a in argv if a.startswith("--chdir=")), cwd)
+            is_smoke = "-smoke-" in job_name
+            if job_name in data.get("refuse_job_names", []):
+                print(f"sbatch: error: Batch job submission failed for {{job_name}}", file=sys.stderr)
+                sys.exit(1)
+            job_id = str(data["next_id"])
+            data["next_id"] += 1
+            script_idx = argv.index("scripts/evo2/run.sbatch")
+            cell = argv[script_idx + 1]
+            vendor = argv[script_idx + 2]
+            suite = {{"small": "colmat-kernels", "large": "colmat-kernels-large"}}.get(
+                cell, os.environ.get("TEST_SUITE", "colmat-kernels")
+            )
+            threads = argv[argv.index("--threads") + 1] if "--threads" in argv else "1"
+            profile = os.environ.get("TEST_PROFILE", {PROFILE_NAME!r})
+            job_rec = {{
+                "id": job_id,
+                "job_name": job_name,
+                "dependency": dep,
+                "walltime": walltime,
+                "cwd": cwd,
+                "chdir": chdir,
+                "cell": cell,
+                "vendor": vendor,
+                "suite": suite,
+                "threads": threads,
+                "profile": profile,
+                "argv": argv,
+                "smoke": is_smoke,
+                "state": "COMPLETED" if is_smoke else "PENDING",
+                "exit_code": "0:0",
+                "reason": "None" if is_smoke else ("Dependency" if dep else "Priority"),
+                "produced_row": True if is_smoke else False,
+                "purged": False,
+            }}
+            if data["job_outcomes"].get(job_name, {{}}).get("held"):
+                job_rec["reason"] = "DependencyNeverSatisfied"
+            data["jobs"][job_id] = job_rec
+            if not is_smoke:
+                jobs = [j for j in data["jobs"].values() if not j["smoke"]]
+                data["submission_snapshots"].append([
+                    sum(j["state"] == "RUNNING" for j in jobs),
+                    sum(j["state"] == "PENDING" and j["reason"] != "DependencyNeverSatisfied"
+                        for j in jobs),
+                ])
+            sf.write_text(json.dumps(data))
+            with (state_dir / "sbatch_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{
+                    "id": job_id,
+                    "argv": argv,
+                    "cwd": cwd,
+                    "smoke": is_smoke,
+                    "job_name": job_name,
+                    "dependency": dep,
+                    "inherited_dependency": inherited_dep,
+                    "python": os.environ.get("EVO2_PYTHON"),
+                    "estimate": os.environ.get("EVO2_WALLTIME_ESTIMATE"),
+                    "observer_env": os.environ.get("EVO2_RECORDER_TASKSET"),
+                }}) + "\\n")
+            if is_smoke:
+                run_dir = (pathlib.Path(chdir) / "data" / "results" / profile / suite /
+                           f"20260101T000000Z-smoke-j{{job_id}}")
+                run_dir.mkdir(parents=True, exist_ok=True)
+                (run_dir / "run.yaml").write_text("fake smoke manifest\\n")
+            print(job_id)
+        """))
+        sbatch.chmod(0o755)
+
+        scontrol = self.fixture.bin / "fake-slurm-scontrol"
+        scontrol.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, pathlib, sys\n"
+            + helper_src
+            + textwrap.dedent(f"""\
+            state_dir = pathlib.Path(os.environ.get("TEST_STATE_DIR", {state_dir_literal}))
+            sf = state_dir / "fake_slurm.json"
+            data = json.loads(sf.read_text())
+            args = sys.argv[1:]
+            with (state_dir / "scontrol_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{"argv": args}}) + "\\n")
+            if args[:2] == ["show", "config"]:
+                if data.get("backend") == "sacct":
+                    print("AccountingStorageType   = accounting_storage/slurmdbd")
+                else:
+                    print("AccountingStorageType   = (null)")
+                sys.exit(0)
+            if args[:2] == ["show", "partition"] and len(args) == 3:
+                print(f"PartitionName={{args[2]}} MaxTime={{data['partition_max_time']}} State=UP")
+                sys.exit(0)
+            if args[:3] == ["show", "job", "-o"] and len(args) == 4:
+                if data.get("backend") == "sacct":
+                    print("scontrol show job must not be called when accounting is enabled", file=sys.stderr)
+                    sys.exit(2)
+                job_id = args[3]
+                _advance_for_poll(data, job_id)
+                sf.write_text(json.dumps(data))
+                job = data["jobs"].get(job_id)
+                if not job or job.get("purged"):
+                    print("slurm_load_jobs error: Invalid job id specified", file=sys.stderr)
+                    sys.exit(1)
+                print(
+                    f"JobId={{job_id}} JobName={{job['job_name']}} "
+                    f"JobState={{job['state']}} Reason={{job['reason']}} "
+                    f"ExitCode={{job['exit_code']}} Partition=bench"
+                )
+                sys.exit(0)
+            print(f"unexpected scontrol argv: {{args!r}}", file=sys.stderr)
+            sys.exit(2)
+            """)
+        )
+        scontrol.chmod(0o755)
+
+        sacct = self.fixture.bin / "fake-slurm-sacct"
+        sacct.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, pathlib, sys\n"
+            + helper_src
+            + textwrap.dedent(f"""\
+            state_dir = pathlib.Path(os.environ.get("TEST_STATE_DIR", {state_dir_literal}))
+            sf = state_dir / "fake_slurm.json"
+            data = json.loads(sf.read_text())
+            args = sys.argv[1:]
+            with (state_dir / "sacct_calls.jsonl").open("a") as handle:
+                handle.write(json.dumps({{"argv": args}}) + "\\n")
+            if data.get("backend") != "sacct":
+                print("Slurm accounting storage is disabled", file=sys.stderr)
+                sys.exit(1)
+            job_id = args[args.index("-j") + 1] if "-j" in args else ""
+            _advance_for_poll(data, job_id)
+            sf.write_text(json.dumps(data))
+            job = data["jobs"].get(job_id)
+            if not job or job.get("purged"):
+                sys.exit(0)
+            fmt = [arg for arg in args if arg.startswith("--format=")][-1]
+            reason = "|" + job["reason"] if ",Reason" in fmt else ""
+            print(f"{{job_id}}|{{job['state']}}|{{job['exit_code']}}{{reason}}")
+            sys.exit(0)
+            """)
+        )
+        sacct.chmod(0o755)
+
+        profile = json.loads(self.fixture.profile.read_text())
+        profile["sbatch"]["program"] = [str(sbatch)]
+        profile["slurm"]["scontrol_command"] = [str(scontrol)]
+        profile["slurm"]["accounting_command"] = [str(sacct)]
+        self.fixture.profile.write_text(json.dumps(profile))
+
+    def load(self):
+        return json.loads(self.state_file.read_text())
+
+    def save(self, data):
+        self.state_file.write_text(json.dumps(data))
+
+    def scontrol_calls(self):
+        path = self.fixture.state / "scontrol_calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line)["argv"] for line in path.read_text().splitlines() if line.strip()]
+
+    def sacct_calls(self):
+        path = self.fixture.state / "sacct_calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line)["argv"] for line in path.read_text().splitlines() if line.strip()]
+
+    def _dependency_ready(self, data, job):
+        dep = job.get("dependency")
+        if not dep:
+            return True
+        kind, _, target = dep.partition(":")
+        pred = data["jobs"].get(target)
+        if pred is None or pred.get("purged"):
+            if kind == "afterany":
+                return True
+            job["reason"] = "DependencyNeverSatisfied"
+            return False
+        pred_state = pred["state"]
+        if pred_state in {"PENDING", "RUNNING"}:
+            return False
+        if kind == "afterany":
+            return True
+        if kind == "afterok":
+            if pred_state == "COMPLETED" and pred["exit_code"] == "0:0":
+                return True
+            job["reason"] = "DependencyNeverSatisfied"
+            return False
+        return False
+
+    def start_next_eligible(self):
+        data = self.load()
+        if any(not j["smoke"] and j["state"] == "RUNNING" for j in data["jobs"].values()):
+            return None
+        for job_id in sorted(data["jobs"], key=int):
+            job = data["jobs"][job_id]
+            if job["smoke"] or job["state"] != "PENDING":
+                continue
+            if self._dependency_ready(data, job):
+                job["state"] = "RUNNING"
+                job["reason"] = "None"
+                self.save(data)
+                return job_id
+        self.save(data)
+        return None
+
+    def finish_job(self, job_id, *, state="COMPLETED", exit_code="0:0",
+                   produced_row=True, purge=False):
+        data = self.load()
+        job = data["jobs"][str(job_id)]
+        job["state"] = state
+        job["exit_code"] = exit_code
+        job["reason"] = "None"
+        job["produced_row"] = produced_row
+        if purge:
+            job["purged"] = True
+        self.save(data)
+
+    def purge_job(self, job_id):
+        data = self.load()
+        data["jobs"][str(job_id)]["purged"] = True
+        self.save(data)
+
+    def queued_production_ids(self):
+        data = self.load()
+        return [
+            jid for jid in sorted(data["jobs"], key=int)
+            if not data["jobs"][jid]["smoke"]
+            and not data["jobs"][jid]["purged"]
+            and data["jobs"][jid]["state"] == "PENDING"
+            and data["jobs"][jid]["reason"] != "DependencyNeverSatisfied"
+        ]
+
+    def row_checker(self):
+        def _check(cell):
+            jid = cell.get("job_id")
+            if not jid:
+                return False
+            job = self.load()["jobs"].get(str(jid))
+            if not job:
+                return False
+            return bool(job.get("produced_row"))
+        return _check
+
+
+class SubmitEvo2ChainResilienceTest(unittest.TestCase):
+    """Fake-Slurm tests for issue #369: afterany, 'not run', invalid-cell isolation, >=2 queued."""
+
+    def _assert_afterany_only(self, calls):
+        for call in calls:
+            deps = [a for a in call["argv"] if a.startswith("--dependency=")]
+            for dep in deps:
+                self.assertTrue(dep.startswith("--dependency=afterany:"), dep)
+                self.assertNotIn("afterok", dep)
+
+    def test_five_cell_chain_dry_run_refused_middle_cell_marks_not_run_and_finishes_rest(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(fixture)
+        run_record = fixture.root / "chain-run-record.json"
+
+        dry = fixture.submit(
+            "--suite", "colmat-kernels", "--vendor", "mkl",
+            "--run-record", str(run_record), "--dry-run",
+        )
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        receipt = fixture.root / "receipt"
+        lines = receipt.read_text().splitlines()
+        self.assertEqual(5, len(lines))
+        # Refuse middle cell #3 (4t) by removing its dry-run receipt line.
+        receipt.write_text("".join(line + "\n" for i, line in enumerate(lines) if i != 2))
+
+        done = fixture.submit(
+            "--suite", "colmat-kernels", "--vendor", "mkl",
+            "--run-record", str(run_record),
+        )
+        self.assertEqual(0, done.returncode, done.stderr)
+        calls = fixture.sbatch_calls()
+        self._assert_afterany_only(calls)
+        smoke, *production = calls
+        self.assertTrue(smoke["smoke"])
+        self.assertEqual(4, len(production))
+        self.assertEqual(
+            ["1", "2", "8", "16"],
+            [c["argv"][c["argv"].index("--threads") + 1] for c in production],
+        )
+        # Cell #4 (8t) chains afterany on cell #2 (2t), skipping invalid middle cell #3 (4t).
+        self.assertIsNone(production[0]["dependency"])
+        self.assertEqual(f"afterany:{production[0]['id']}", production[1]["dependency"])
+        self.assertEqual(f"afterany:{production[1]['id']}", production[2]["dependency"])
+        self.assertEqual(f"afterany:{production[2]['id']}", production[3]["dependency"])
+        self.assertIn("not_run_cell=colmat-kernels:mkl:4t", done.stdout.splitlines())
+
+        final = json.loads(run_record.read_text())
+        self.assertEqual("afterany", final["dependency_kind"])
+        self.assertEqual(5, final["summary"]["total"])
+        self.assertEqual(4, final["summary"]["completed"])
+        self.assertEqual(1, final["summary"]["not_run"])
+        self.assertEqual(0, final["summary"]["failed"])
+        self.assertEqual(0, final["summary"]["queued"])
+        self.assertEqual(
+            {
+                "colmat-kernels:mkl:1t": "completed",
+                "colmat-kernels:mkl:2t": "completed",
+                "colmat-kernels:mkl:4t": "not run",
+                "colmat-kernels:mkl:8t": "completed",
+                "colmat-kernels:mkl:16t": "completed",
+            },
+            {c["cell_id"]: c["status"] for c in final["cells"]},
+        )
+        by_id = {c["cell_id"]: c for c in final["cells"]}
+        self.assertEqual("REFUSED", by_id["colmat-kernels:mkl:4t"]["slurm_state"])
+        self.assertIn("dry-run receipt", by_id["colmat-kernels:mkl:4t"]["reason"])
+        for cid in ("colmat-kernels:mkl:1t", "colmat-kernels:mkl:2t",
+                    "colmat-kernels:mkl:8t", "colmat-kernels:mkl:16t"):
+            self.assertEqual("COMPLETED", by_id[cid]["slurm_state"])
+            self.assertTrue(by_id[cid]["produced_row"])
+        sched_state = scheduler.load()
+        self.assertEqual([c["id"] for c in production], sched_state["started_order"])
+        self.assertEqual([c["id"] for c in production], sched_state["finished_order"])
+        # While jobs #1 and #2 ran, >=2 valid cells remained queued behind them.
+        self.assertEqual([1, 1, 1, 0], sched_state["queued_while_running"])
+        self.assertIn([1, 2], sched_state["submission_snapshots"])
+        self.assertEqual([], scheduler.sacct_calls())
+
+    def test_five_cell_chain_over_partition_time_and_sbatch_refused_middle_cell(self):
+        # Subtest 1: cell #3 (4t) exceeds partition TimeLimit (02:00:00) while 1t,2t,8t,16t fit.
+        with self.subTest(case="wrong_partition_time"):
+            fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+            fixture.create_checkouts(("small", "mkl"))
+            # Inflate only 4t timing so 4t needs > 02:00:00 while 1t, 2t, 8t, 16t need ~01:05:00.
+            csv_path = (fixture.repo / "history" / PROFILE_NAME / "colmat-kernels" /
+                        "20260101T000000Z-mkl" / "run0-cells.csv")
+            updated_rows = []
+            for line in csv_path.read_text().splitlines():
+                parts = line.split(",")
+                if len(parts) > 10 and parts[9] == "4":
+                    parts[10] = "15000.0"
+                updated_rows.append(",".join(parts))
+            csv_path.write_text("\n".join(updated_rows) + "\n")
+            scheduler = FakeSlurmScheduler(fixture, partition_max_time="02:00:00")
+            run_record = fixture.root / "over-time-record.json"
+
+            dry = fixture.submit(
+                "--suite", "colmat-kernels", "--vendor", "mkl",
+                "--run-record", str(run_record), "--dry-run",
+            )
+            self.assertEqual(0, dry.returncode, dry.stderr)
+            done = fixture.submit(
+                "--suite", "colmat-kernels", "--vendor", "mkl",
+                "--run-record", str(run_record),
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            calls = fixture.sbatch_calls()
+            self._assert_afterany_only(calls)
+            production = calls[1:]
+            self.assertEqual(4, len(production))
+            final = json.loads(run_record.read_text())
+            by_id = {c["cell_id"]: c for c in final["cells"]}
+            self.assertEqual("not run", by_id["colmat-kernels:mkl:4t"]["status"])
+            self.assertIn("02:00:00", by_id["colmat-kernels:mkl:4t"]["reason"])
+            self.assertEqual(4, final["summary"]["completed"])
+            self.assertEqual(1, final["summary"]["not_run"])
+            self.assertEqual(0, final["summary"]["failed"])
+            self.assertEqual([1, 1, 1, 0], scheduler.load()["queued_while_running"])
+
+        # Subtest 2: sbatch refuses middle cell #3 (4t) at submit time.
+        with self.subTest(case="sbatch_refused"):
+            fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+            fixture.create_checkouts(("small", "mkl"))
+            scheduler = FakeSlurmScheduler(
+                fixture, refuse_job_names=["colmat-evo2-small-mkl-4t"],
+            )
+            run_record = fixture.root / "sbatch-refused-record.json"
+            done = fixture.submit_after_dry_run(
+                "--suite", "colmat-kernels", "--vendor", "mkl",
+                "--run-record", str(run_record),
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            calls = fixture.sbatch_calls()
+            self._assert_afterany_only(calls)
+            production = calls[1:]
+            self.assertEqual(4, len(production))
+            self.assertEqual(f"afterany:{production[1]['id']}", production[2]["dependency"])
+            final = json.loads(run_record.read_text())
+            by_id = {c["cell_id"]: c for c in final["cells"]}
+            self.assertEqual("not run", by_id["colmat-kernels:mkl:4t"]["status"])
+            self.assertEqual("REFUSED", by_id["colmat-kernels:mkl:4t"]["slurm_state"])
+            self.assertEqual(4, final["summary"]["completed"])
+            self.assertEqual(1, final["summary"]["not_run"])
+            self.assertEqual(0, final["summary"]["failed"])
+            self.assertEqual([1, 1, 1, 0], scheduler.load()["queued_while_running"])
+
+        # Subtest 3: missing checkout for middle vendor does not hold unrelated vendors.
+        with self.subTest(case="missing_checkout_unrelated_vendor"):
+            fixture = Fixture(self)
+            fixture.create_checkouts(("small", "mkl"), ("small", "aocl"))
+            # Deliberately omit ("small", "openblas") checkout.
+            scheduler = FakeSlurmScheduler(fixture)
+            run_record = fixture.root / "missing-checkout-record.json"
+            dry = fixture.submit(
+                "--suite", "colmat-kernels", "--vendor", "mkl,openblas,aocl",
+                "--run-record", str(run_record), "--dry-run",
+            )
+            # Dry run reports the invalid checkout but still records valid receipts for mkl & aocl.
+            self.assertEqual(preflight_core.EXIT_USAGE, dry.returncode, dry.stderr)
+            self.assertEqual([], fixture.sbatch_calls())
+
+            done = fixture.submit(
+                "--suite", "colmat-kernels", "--vendor", "mkl,openblas,aocl",
+                "--run-record", str(run_record),
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            calls = fixture.sbatch_calls()
+            self._assert_afterany_only(calls)
+            production = calls[1:]
+            self.assertEqual(4, len(production))
+            self.assertEqual(
+                [("mkl", "1"), ("mkl", "4"), ("aocl", "1"), ("aocl", "4")],
+                [(c["argv"][c["argv"].index("small") + 1],
+                  c["argv"][c["argv"].index("--threads") + 1]) for c in production],
+            )
+            self.assertEqual(f"afterany:{production[1]['id']}", production[2]["dependency"])
+            final = json.loads(run_record.read_text())
+            by_id = {c["cell_id"]: c for c in final["cells"]}
+            self.assertEqual("not run", by_id["colmat-kernels:openblas:1t"]["status"])
+            self.assertEqual("not run", by_id["colmat-kernels:openblas:4t"]["status"])
+            self.assertEqual("completed", by_id["colmat-kernels:mkl:1t"]["status"])
+            self.assertEqual("completed", by_id["colmat-kernels:mkl:4t"]["status"])
+            self.assertEqual("completed", by_id["colmat-kernels:aocl:1t"]["status"])
+            self.assertEqual("completed", by_id["colmat-kernels:aocl:4t"]["status"])
+            self.assertEqual(0, final["summary"]["failed"])
+            self.assertEqual([1, 1, 1, 0], scheduler.load()["queued_while_running"])
+
+    def test_five_cell_chain_middle_cell_cancelled_missing_or_no_row_in_fake_slurm(self):
+        cases = (
+            ("cancelled", {"cancel_while_pending": True, "state": "CANCELLED", "exit_code": "0:0"},
+             "CANCELLED", "not run", False, 1, 0),
+            ("missing_purged", {"state": "CANCELLED", "exit_code": "0:0", "write_row": False, "purge": True},
+             "MISSING", "not run", False, 1, 0),
+            ("failed_no_row", {"state": "FAILED", "exit_code": "1:0", "write_row": False},
+             "FAILED", "not run", False, 1, 0),
+            ("completed_no_run_yaml", {"state": "COMPLETED", "exit_code": "0:0", "write_row": False},
+             "COMPLETED", "not run", False, 1, 0),
+            ("completed_empty_csv", {"state": "COMPLETED", "exit_code": "0:0", "write_row": True, "row_mode": "empty_csv"},
+             "COMPLETED", "not run", False, 1, 0),
+            ("completed_missing_csv", {"state": "COMPLETED", "exit_code": "0:0", "write_row": True, "row_mode": "missing_csv"},
+             "COMPLETED", "not run", False, 1, 0),
+            ("completed_wrong_threads_csv", {"state": "COMPLETED", "exit_code": "0:0", "write_row": True, "row_mode": "wrong_threads"},
+             "COMPLETED", "not run", False, 1, 0),
+            ("completed_failed_row", {"state": "COMPLETED", "exit_code": "0:0", "write_row": True, "row_mode": "failed_row"},
+             "COMPLETED", "failed", True, 0, 1),
+        )
+        for label, middle_outcome, exp_slurm, exp_status, exp_row, exp_not_run, exp_failed in cases:
+            with self.subTest(case=label):
+                fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+                fixture.create_checkouts(("small", "mkl"))
+                scheduler = FakeSlurmScheduler(
+                    fixture,
+                    backend="scontrol",
+                    job_outcomes={"colmat-evo2-small-mkl-4t": middle_outcome},
+                )
+                run_record = fixture.root / f"{label}-record.json"
+                done = fixture.submit_after_dry_run(
+                    "--suite", "colmat-kernels", "--vendor", "mkl",
+                    "--run-record", str(run_record),
+                )
+                # Live CLI reconciles every submitted job, writes the terminal run record,
+                # and exits non-zero (EXIT_PRODUCTION) because middle cell #3 ended abnormal.
+                self.assertEqual(preflight_core.EXIT_PRODUCTION, done.returncode, done.stderr)
+                self.assertIn("colmat-kernels:mkl:4t", done.stderr)
+                self.assertIn(str(run_record), done.stderr)
+                self.assertEqual("", done.stdout)
+                self.assertEqual([], scheduler.sacct_calls())
+
+                calls = fixture.sbatch_calls()
+                self._assert_afterany_only(calls)
+                production = calls[1:]
+                self.assertEqual(5, len(production))
+                prod_ids = [c["id"] for c in production]
+                # All 5 jobs reached finished_order (cells #4 and #5 ran via afterany despite #3).
+                self.assertEqual(prod_ids, scheduler.load()["finished_order"])
+
+                final = json.loads(run_record.read_text())
+                self.assertEqual(
+                    {
+                        "colmat-kernels:mkl:1t": "completed",
+                        "colmat-kernels:mkl:2t": "completed",
+                        "colmat-kernels:mkl:4t": exp_status,
+                        "colmat-kernels:mkl:8t": "completed",
+                        "colmat-kernels:mkl:16t": "completed",
+                    },
+                    {c["cell_id"]: c["status"] for c in final["cells"]},
+                )
+                by_id = {c["cell_id"]: c for c in final["cells"]}
+                self.assertEqual(exp_slurm, by_id["colmat-kernels:mkl:4t"]["slurm_state"])
+                self.assertEqual(exp_row, by_id["colmat-kernels:mkl:4t"]["produced_row"])
+                self.assertEqual(prod_ids[2], by_id["colmat-kernels:mkl:4t"]["job_id"])
+                for cid in ("colmat-kernels:mkl:1t", "colmat-kernels:mkl:2t",
+                            "colmat-kernels:mkl:8t", "colmat-kernels:mkl:16t"):
+                    self.assertTrue(by_id[cid]["produced_row"])
+                    self.assertEqual("COMPLETED", by_id[cid]["slurm_state"])
+                self.assertEqual(exp_failed, final["summary"]["failed"])
+                self.assertEqual(exp_not_run, final["summary"]["not_run"])
+                self.assertEqual(4, final["summary"]["completed"])
+                self.assertEqual(5, final["summary"]["total"])
+                self.assertEqual(5, final["summary"]["submitted"])
+
+    def test_live_reconciliation_via_sacct_backend_never_calls_scontrol_show_job(self):
+        cases = (
+            ("all_completed", {}, preflight_core.EXIT_OK, "completed", "COMPLETED", True, 5, 0, 0),
+            ("middle_failed_no_row",
+             {"colmat-evo2-small-mkl-4t": {"state": "FAILED", "exit_code": "1:0", "write_row": False}},
+             preflight_core.EXIT_PRODUCTION, "not run", "FAILED", False, 4, 1, 0),
+            ("middle_completed_no_row",
+             {"colmat-evo2-small-mkl-4t": {"state": "COMPLETED", "exit_code": "0:0", "write_row": False}},
+             preflight_core.EXIT_PRODUCTION, "not run", "COMPLETED", False, 4, 1, 0),
+            ("middle_cancelled",
+             {"colmat-evo2-small-mkl-4t": {"cancel_while_pending": True, "state": "CANCELLED", "exit_code": "0:0"}},
+             preflight_core.EXIT_PRODUCTION, "not run", "CANCELLED", False, 4, 1, 0),
+        )
+        for label, outcomes, exp_rc, exp_4t_status, exp_4t_slurm, exp_4t_row, exp_comp, exp_nr, exp_fail in cases:
+            with self.subTest(case=label):
+                fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+                fixture.create_checkouts(("small", "mkl"))
+                scheduler = FakeSlurmScheduler(
+                    fixture, backend="sacct", job_outcomes=outcomes,
+                )
+                run_record = fixture.root / f"sacct-{label}.json"
+                done = fixture.submit_after_dry_run(
+                    "--suite", "colmat-kernels", "--vendor", "mkl",
+                    "--run-record", str(run_record),
+                )
+                self.assertEqual(exp_rc, done.returncode, done.stderr)
+                # scontrol show job is never invoked when accounting storage is enabled.
+                scontrol_calls = scheduler.scontrol_calls()
+                self.assertEqual([["show", "config"], ["show", "partition", "bench"]], scontrol_calls)
+                self.assertGreater(len(scheduler.sacct_calls()), 5)
+
+                calls = fixture.sbatch_calls()
+                self._assert_afterany_only(calls)
+                prod_ids = [c["id"] for c in calls[1:]]
+                self.assertEqual(prod_ids, scheduler.load()["finished_order"])
+
+                final = json.loads(run_record.read_text())
+                by_id = {c["cell_id"]: c for c in final["cells"]}
+                self.assertEqual(exp_4t_status, by_id["colmat-kernels:mkl:4t"]["status"])
+                self.assertEqual(exp_4t_slurm, by_id["colmat-kernels:mkl:4t"]["slurm_state"])
+                self.assertEqual(exp_4t_row, by_id["colmat-kernels:mkl:4t"]["produced_row"])
+                self.assertEqual(exp_comp, final["summary"]["completed"])
+                self.assertEqual(exp_nr, final["summary"]["not_run"])
+                self.assertEqual(exp_fail, final["summary"]["failed"])
+                self.assertEqual(5, final["summary"]["total"])
+                if exp_rc == preflight_core.EXIT_OK:
+                    self.assertEqual(
+                        f"smoke_job_id={calls[0]['id']}\n"
+                        + "".join(f"production_job_id={jid}\n" for jid in prod_ids),
+                        done.stdout,
+                    )
+                else:
+                    self.assertEqual("", done.stdout)
+                    self.assertIn("colmat-kernels:mkl:4t", done.stderr)
+
+    def test_inspect_job_record_row_exact_cases(self):
+        with tempfile.TemporaryDirectory(prefix="evo2-row-inspect-") as tmp:
+            rdir = Path(tmp).resolve() / "results"
+            rdir.mkdir()
+
+            # 1. Missing directory / no run.yaml -> (False, False, None).
+            self.assertEqual(
+                (False, False, None),
+                preflight_core.inspect_job_record_row(
+                    rdir, "701", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="4",
+                ),
+            )
+
+            # 2. Valid run.yaml + ok CSV row for 4t -> (True, False, path).
+            d701 = rdir / "20261225T000000Z-evo2-small-mkl-j701"
+            d701.mkdir()
+            (d701 / "run.yaml").write_text(json.dumps({
+                "suite_id": "colmat-kernels",
+                "vendor": {"name": "mkl"},
+                "threads": {"counts": [4]},
+                "result_files": ["run0-cells.csv"],
+            }))
+            (d701 / "run0-cells.csv").write_text(
+                "regime,family,threads,status\n"
+                "gemm-small,gemm,4,ok\n"
+            )
+            self.assertEqual(
+                (True, False, d701 / "run.yaml"),
+                preflight_core.inspect_job_record_row(
+                    rdir, "701", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="4",
+                ),
+            )
+            # Pre-existing run.yaml in `before` is ignored.
+            self.assertEqual(
+                (False, False, None),
+                preflight_core.inspect_job_record_row(
+                    rdir, "701", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="4",
+                    before={str((d701 / "run.yaml").resolve())},
+                ),
+            )
+            # Wrong thread expectation -> (False, False, path).
+            self.assertEqual(
+                (False, False, d701 / "run.yaml"),
+                preflight_core.inspect_job_record_row(
+                    rdir, "701", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="8",
+                ),
+            )
+
+            # 3. Header-only CSV (no data rows) -> (False, False, path).
+            d702 = rdir / "20261225T000000Z-evo2-small-mkl-j702"
+            d702.mkdir()
+            (d702 / "run.yaml").write_text(json.dumps({
+                "suite_id": "colmat-kernels",
+                "vendor": {"name": "mkl"},
+                "threads": {"counts": [4]},
+                "result_files": ["run0-cells.csv"],
+            }))
+            (d702 / "run0-cells.csv").write_text("regime,family,threads,status\n")
+            self.assertEqual(
+                (False, False, d702 / "run.yaml"),
+                preflight_core.inspect_job_record_row(
+                    rdir, "702", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="4",
+                ),
+            )
+
+            # 4. Failed CSV row -> (True, True, path).
+            d703 = rdir / "20261225T000000Z-evo2-small-mkl-j703"
+            d703.mkdir()
+            (d703 / "run.yaml").write_text(json.dumps({
+                "suite_id": "colmat-kernels",
+                "vendor": {"name": "mkl"},
+                "threads": {"counts": [4]},
+                "result_files": ["run0-cells.csv"],
+            }))
+            (d703 / "run0-cells.csv").write_text(
+                "regime,family,threads,status\n"
+                "gemm-small,gemm,4,failed\n"
+            )
+            self.assertEqual(
+                (True, True, d703 / "run.yaml"),
+                preflight_core.inspect_job_record_row(
+                    rdir, "703", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="4",
+                ),
+            )
+
+            # 5. Ambiguous duplicate -j704 directories -> (False, False, None).
+            for prefix in ("a", "b"):
+                dup = rdir / f"{prefix}-j704"
+                dup.mkdir()
+                (dup / "run.yaml").write_text(json.dumps({"result_files": ["run0-cells.csv"]}))
+                (dup / "run0-cells.csv").write_text("threads,status\n4,ok\n")
+            self.assertEqual(
+                (False, False, None),
+                preflight_core.inspect_job_record_row(rdir, "704", expected_threads="4"),
+            )
+
+            # 6. Path traversal in result_files is ignored -> (False, False, path).
+            d705 = rdir / "20261225T000000Z-evo2-small-mkl-j705"
+            d705.mkdir()
+            (d705 / "run.yaml").write_text(json.dumps({
+                "suite_id": "colmat-kernels",
+                "vendor": {"name": "mkl"},
+                "threads": {"counts": [4]},
+                "result_files": ["run0-../20261225T000000Z-evo2-small-mkl-j701/run0-cells.csv"],
+            }))
+            self.assertEqual(
+                (False, False, d705 / "run.yaml"),
+                preflight_core.inspect_job_record_row(
+                    rdir, "705", expected_suite="colmat-kernels",
+                    expected_vendor="mkl", expected_threads="4",
+                ),
+            )
+
+    def test_five_cell_overnight_top_up_keeps_at_least_two_valid_cells_queued_past_invalid_middle(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(fixture, auto_advance=False)
+        profile = json.loads(fixture.profile.read_text())
+        checkout = str(fixture.repo / "work" / "small-mkl")
+        run_record = fixture.root / "topup-record.json"
+
+        planned_jobs = {}
+        cells = []
+        for threads in ("1", "2", "4", "8", "16"):
+            job = {
+                "suite": "colmat-kernels",
+                "vendor": "mkl",
+                "cell": "small",
+                "threads": threads,
+                "regimes": "linalg-small,gemm-small",
+                "walltime": "01:05:00",
+                "extra": ["--threads", threads, "--regimes", "linalg-small,gemm-small", "--no-publish"],
+                "env": {"EVO2_PYTHON": str(fixture.toolkit_ok)},
+                "named": {
+                    "cell": "small",
+                    "vendor": "mkl",
+                    "suite": "colmat-kernels",
+                    "checkout": checkout,
+                    "script": "scripts/evo2/run.sbatch",
+                    "walltime": "01:05:00",
+                    "job_name": f"colmat-evo2-small-mkl-{threads}t",
+                },
+            }
+            cid = preflight_core.production_cell_id(job)
+            planned_jobs[cid] = job
+            cells.append(preflight_core.make_cell_record(job, status=preflight_core.CELL_STATUS_UNSUBMITTED))
+
+        def validate_cell(job):
+            if job["threads"] == "4":
+                preflight_core.fail(preflight_core.EXIT_USAGE, "middle cell 4t dry run refused")
+
+        record = preflight_core.build_chain_record(cells, smoke_job_id="599", min_queued=2)
+
+        # Tick 0: initial top-up queues 1t and 2t (2 valid cells queued).
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        self.assertTrue(record["summary"]["queue_depth_ok"])
+        self.assertEqual(2, record["summary"]["queued"])
+        self.assertEqual(2, len(scheduler.queued_production_ids()))
+
+        # Tick 1: 1t starts running -> top-up hits invalid 4t, marks it "not run", and
+        # immediately queues 8t chained afterany:2t so >=2 valid cells stay queued!
+        j1 = scheduler.start_next_eligible()
+        self.assertIsNotNone(j1)
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        self.assertTrue(record["summary"]["queue_depth_ok"])
+        self.assertEqual(2, record["summary"]["queued"])
+        self.assertEqual(2, len(scheduler.queued_production_ids()))
+        by_id = {c["cell_id"]: c for c in record["cells"]}
+        self.assertEqual("not run", by_id["colmat-kernels:mkl:4t"]["status"])
+        self.assertEqual(f"afterany:{by_id['colmat-kernels:mkl:2t']['job_id']}",
+                         by_id["colmat-kernels:mkl:8t"]["dependency"])
+
+        # Tick 2: 1t finishes (and is later purged past MinJobAge); 2t starts running ->
+        # top-up queues 16t chained afterany:8t so 2 valid cells (8t, 16t) stay queued!
+        scheduler.finish_job(j1, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j2 = scheduler.start_next_eligible()
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        self.assertTrue(record["summary"]["queue_depth_ok"])
+        self.assertEqual(2, record["summary"]["queued"])
+        self.assertEqual(0, record["summary"]["unsubmitted"])
+
+        # Purge completed 1t and finish 2t, 8t, 16t.
+        scheduler.purge_job(j1)
+        scheduler.finish_job(j2, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j4 = scheduler.start_next_eligible()
+        scheduler.finish_job(j4, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j5 = scheduler.start_next_eligible()
+        scheduler.finish_job(j5, state="COMPLETED", exit_code="0:0", produced_row=True)
+
+        final = preflight_core.reconcile_chain_record(
+            profile, record, row_checker=scheduler.row_checker(), record_path=run_record,
+        )
+        self._assert_afterany_only(fixture.sbatch_calls())
+        self.assertEqual(
+            {
+                "colmat-kernels:mkl:1t": "completed",
+                "colmat-kernels:mkl:2t": "completed",
+                "colmat-kernels:mkl:4t": "not run",
+                "colmat-kernels:mkl:8t": "completed",
+                "colmat-kernels:mkl:16t": "completed",
+            },
+            {c["cell_id"]: c["status"] for c in final["cells"]},
+        )
+        self.assertEqual(0, final["summary"]["failed"])
+        self.assertEqual(1, final["summary"]["not_run"])
+        self.assertEqual(4, final["summary"]["completed"])
+
+    def test_afterok_dependency_is_refused_and_underfilled_overnight_queue_fails_closed(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        named = {
+            "cell": "small",
+            "vendor": "mkl",
+            "suite": "colmat-kernels",
+            "checkout": str(fixture.repo / "work" / "small-mkl"),
+            "walltime": "01:00:00",
+            "script": "scripts/evo2/run.sbatch",
+            "job_name": "colmat-evo2-small-mkl-2t",
+        }
+        for forbidden in ("afterok:501", "afterany:501,afterok:502", "afterany:501?afterok:502"):
+            with self.subTest(dependency=forbidden):
+                with self.assertRaises(preflight_core.PreflightError) as raised:
+                    preflight_core.build_sbatch_argv(
+                        profile, {**named, "dependency": forbidden}, ["--threads", "2"],
+                    )
+                self.assertEqual(preflight_core.EXIT_USAGE, raised.exception.code)
+                self.assertIn("afterok", raised.exception.message)
+
+        # Forbidden afterok in profile base_args is also refused.
+        bad_profile = json.loads(fixture.profile.read_text())
+        bad_profile["sbatch"]["base_args"].append("--dependency=afterok:501")
+        with self.assertRaises(preflight_core.PreflightError) as raised:
+            preflight_core.build_sbatch_argv(bad_profile, named, ["--threads", "2"])
+        self.assertEqual(preflight_core.EXIT_USAGE, raised.exception.code)
+        self.assertIn("afterok", raised.exception.message)
+
+        # DependencyNeverSatisfied in either scontrol or squeue format classifies as "not run".
+        for reason in ("DependencyNeverSatisfied", "(DependencyNeverSatisfied)"):
+            status, detail = preflight_core.classify_cell_status(
+                "PENDING", "0:0", slurm_reason=reason,
+            )
+            self.assertEqual("not run", status)
+            self.assertIn("DependencyNeverSatisfied", detail)
+
+        # If sbatch refuses 4 of 5 cells leaving only 1 valid queued cell (< 2), fail closed
+        # with EXIT_SUBMIT while still preserving all 5 cells in the run record.
+        FakeSlurmScheduler(
+            fixture,
+            job_outcomes={"colmat-evo2-small-mkl-1t": {"state": "FAILED", "exit_code": "1:0"}},
+            refuse_job_names=[
+                "colmat-evo2-small-mkl-2t",
+                "colmat-evo2-small-mkl-4t",
+                "colmat-evo2-small-mkl-8t",
+                "colmat-evo2-small-mkl-16t",
+            ],
+        )
+        run_record = fixture.root / "underfilled-record.json"
+        done = fixture.submit_after_dry_run(
+            "--suite", "colmat-kernels", "--vendor", "mkl",
+            "--run-record", str(run_record),
+        )
+        self.assertEqual(preflight_core.EXIT_SUBMIT, done.returncode, done.stderr)
+        self.assertIn("at least 2 valid queued cells", done.stderr)
+        record = json.loads(run_record.read_text())
+        self.assertEqual(5, record["summary"]["total"])
+        self.assertEqual(0, record["summary"]["queued"])
+        self.assertEqual(5, record["summary"]["not_run"])
+        accepted, = [cell for cell in record["cells"] if cell["job_id"]]
+        self.assertEqual("FAILED", accepted["slurm_state"])
+        self.assertFalse(accepted["produced_row"])
+        self.assertEqual(0, record["summary"]["failed"])
+        self.assertEqual(2, record["summary"]["required_queued"])
+        self.assertFalse(record["summary"]["queue_depth_ok"])
+
+    def test_live_accounting_hold_and_inherited_dependency(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        fixture.env["SBATCH_DEPENDENCY"] = "afterok:42"
+        FakeSlurmScheduler(
+            fixture, backend="sacct",
+            job_outcomes={"colmat-evo2-small-mkl-2t": {"held": True}},
+        )
+        path = fixture.root / "accounting-record.json"
+        done = fixture.submit_after_dry_run(
+            "--suite", "colmat-kernels", "--vendor", "mkl", "--run-record", str(path),
+        )
+        self.assertEqual(preflight_core.EXIT_PRODUCTION, done.returncode, done.stderr)
+        calls = fixture.sbatch_calls()
+        self.assertEqual(6, len(calls))
+        self.assertTrue(all(c["inherited_dependency"] is None for c in calls))
+        self.assertIsNone(calls[0]["dependency"])
+        self.assertIsNone(calls[1]["dependency"])
+        cells = json.loads(path.read_text())["cells"]
+        held = cells[1]
+        self.assertEqual("PENDING", held["slurm_state"])
+        self.assertEqual("not run", held["status"])
+        self.assertIn("DependencyNeverSatisfied", held["reason"])
+        self.assertTrue(all(cell["status"] == "completed" for cell in cells[2:]))
+
+    def test_five_cell_top_up_replenishes_after_queued_cell_cancelled_and_invalid_middle(self):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(fixture, auto_advance=False)
+        profile = json.loads(fixture.profile.read_text())
+        checkout = str(fixture.repo / "work" / "small-mkl")
+        run_record = fixture.root / "cancel-replenish-record.json"
+
+        planned_jobs = {}
+        cells = []
+        for threads in ("1", "2", "4", "8", "16"):
+            job = {
+                "suite": "colmat-kernels",
+                "vendor": "mkl",
+                "cell": "small",
+                "threads": threads,
+                "regimes": "linalg-small,gemm-small",
+                "walltime": "01:05:00",
+                "extra": ["--threads", threads, "--regimes", "linalg-small,gemm-small", "--no-publish"],
+                "env": {"EVO2_PYTHON": str(fixture.toolkit_ok)},
+                "named": {
+                    "cell": "small",
+                    "vendor": "mkl",
+                    "suite": "colmat-kernels",
+                    "checkout": checkout,
+                    "script": "scripts/evo2/run.sbatch",
+                    "walltime": "01:05:00",
+                    "job_name": f"colmat-evo2-small-mkl-{threads}t",
+                },
+            }
+            cid = preflight_core.production_cell_id(job)
+            planned_jobs[cid] = job
+            cells.append(preflight_core.make_cell_record(job, status=preflight_core.CELL_STATUS_UNSUBMITTED))
+
+        def validate_cell(job):
+            if job["threads"] == "4":
+                preflight_core.fail(preflight_core.EXIT_USAGE, "middle cell 4t invalid")
+
+        record = preflight_core.build_chain_record(cells, smoke_job_id="599", min_queued=2)
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        # 1t starts running, and queued 2t gets cancelled before running.
+        j1 = scheduler.start_next_eligible()
+        by_id = {c["cell_id"]: c for c in record["cells"]}
+        j2 = by_id["colmat-kernels:mkl:2t"]["job_id"]
+        scheduler.finish_job(j2, state="CANCELLED", exit_code="0:0", produced_row=False)
+
+        # Top-up sees 0 queued while 1t runs, skips invalid 4t ("not run"), and queues 8t + 16t
+        # chained afterany on the still-running j1 so >=2 valid cells stay queued overnight.
+        record = preflight_core.top_up_chain(
+            profile, record, planned_jobs, min_queued=2,
+            row_checker=scheduler.row_checker(), record_path=run_record,
+            validator_fn=validate_cell,
+        )
+        self.assertTrue(record["summary"]["queue_depth_ok"])
+        self.assertEqual(2, record["summary"]["queued"])
+        self.assertEqual(2, len(scheduler.queued_production_ids()))
+        by_id = {c["cell_id"]: c for c in record["cells"]}
+        self.assertEqual("not run", by_id["colmat-kernels:mkl:2t"]["status"])
+        self.assertEqual("not run", by_id["colmat-kernels:mkl:4t"]["status"])
+        self.assertEqual(f"afterany:{j1}", by_id["colmat-kernels:mkl:8t"]["dependency"])
+        self.assertEqual(
+            f"afterany:{by_id['colmat-kernels:mkl:8t']['job_id']}",
+            by_id["colmat-kernels:mkl:16t"]["dependency"],
+        )
+
+        # Finish 1t, 8t, 16t and verify final reconciled run record.
+        scheduler.finish_job(j1, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j4 = scheduler.start_next_eligible()
+        scheduler.finish_job(j4, state="COMPLETED", exit_code="0:0", produced_row=True)
+        j5 = scheduler.start_next_eligible()
+        scheduler.finish_job(j5, state="COMPLETED", exit_code="0:0", produced_row=True)
+        final = preflight_core.reconcile_chain_record(
+            profile, record, row_checker=scheduler.row_checker(), record_path=run_record,
+        )
+        self._assert_afterany_only(fixture.sbatch_calls())
+        self.assertEqual(
+            {
+                "colmat-kernels:mkl:1t": "completed",
+                "colmat-kernels:mkl:2t": "not run",
+                "colmat-kernels:mkl:4t": "not run",
+                "colmat-kernels:mkl:8t": "completed",
+                "colmat-kernels:mkl:16t": "completed",
+            },
+            {c["cell_id"]: c["status"] for c in final["cells"]},
+        )
+        self.assertEqual(0, final["summary"]["failed"])
+        self.assertEqual(2, final["summary"]["not_run"])
+        self.assertEqual(3, final["summary"]["completed"])
 
 
 if __name__ == "__main__":
