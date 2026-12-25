@@ -194,33 +194,61 @@ def _bundle_with_records(files: dict[str, bytes], records: list[dict]) -> dict[s
     updated = dict(files)
     updated["records.jsonl"] = ("\n".join(json.dumps(r) for r in records) + "\n").encode("utf-8")
     bundle = json.loads(updated["bundle.json"].decode("utf-8"))
+    by_set: dict[str, int] = {}
+    for rec in records:
+        set_name = rec.get("collect", {}).get("set")
+        if isinstance(set_name, str) and set_name:
+            by_set[set_name] = by_set.get(set_name, 0) + 1
+    bundle["record_counts"] = {"total": len(records), "by_set": by_set}
     _set_bundle_json(updated, bundle)
     return updated
 
 
+def _with_undeclared_cell(record: dict, m: int, n: int, k: int | None) -> dict:
+    """Return a copy of a column-major F2/K2 record moved to an undeclared grid cell shape."""
+    rec = json.loads(json.dumps(record))
+    rec["m"] = m
+    rec["n"] = n
+    rec["k"] = k
+    rec["row_stride"] = 1
+    rec["col_stride"] = m
+    rec["strides"] = {"a": [1, m]}
+    return rec
+
+
+def _as_slurm_record(record: dict, job_id: str = "4242") -> dict:
+    """Return a copy of a collect record converted to standard Slurm provenance."""
+    rec = json.loads(json.dumps(record))
+    rec.pop("collect", None)
+    rec["slurm_job_id"] = job_id
+    return rec
+
+
 def _deterministic_f2_k2_bundle() -> tuple[dict[str, bytes], list[dict]]:
-    """Build a fixed-input collect bundle containing one F2 and one K2 record and their grids."""
+    """Build a fixed-input collect bundle containing sampled above-floor F2 and K2 records and their grids."""
     base_files = _read_files(RETURNED)
     base_bundle = json.loads(base_files["bundle.json"].decode("utf-8"))
     base_recs = [json.loads(line) for line in base_files["records.jsonl"].decode("utf-8").splitlines() if line.strip()]
     f2_template = next(r for r in base_recs if r["class"] == "F2")
-    floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
+    above_floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ + 50_000
     f2_digest = "a" * 64
     k2_digest = "b" * 64
 
-    f2_rec = _with_frequency_evidence(f2_template, floor)
+    f2_rec = _with_frequency_evidence(f2_template, above_floor)
     f2_rec.update({
         "binary_sha256": f2_digest,
         "primitive": "trsm",
         "raw_samples_ns": [[50] * 21] * 5,
         "residual": 0.0,
+        "row_stride": 1,
+        "col_stride": 1,
         "strides": {"a": [1, 1]},
     })
     f2_rec["collect"]["producer"] = "probe_f2"
     f2_rec["collect"]["set"] = "core"
     f2_rec["timing"]["sample_count"] = 105
 
-    k2_rec = _with_frequency_evidence(f2_template, floor)
+    k2_rec = _with_frequency_evidence(f2_template, above_floor)
     k2_rec.update({
         "binary_sha256": k2_digest,
         "candidate": "default",
@@ -643,70 +671,194 @@ class TestCollectBundleWorkflow(unittest.TestCase):
         floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
         return f"missing required 'freq_active_peak_min_khz' (must be present and >= {floor})"
 
-    def _assert_f2_k2_frequency_and_grid_cases(self, files: dict[str, bytes], records: list[dict]) -> None:
-        """Deterministically verify F2 and K2 frequency-gate and grid validation independent of host sampling."""
-        floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
-        below_floor = floor - 100_000
-        f2_k2_producers = ("probe_f2", "probe_k2")
-        # Normalize every F2/K2 record to nonzero above-floor evidence so every F2/K2 record reaches grid validation.
-        normalized = [
-            _with_frequency_evidence(r, floor)
-            if r.get("collect", {}).get("producer") in f2_k2_producers
-            else json.loads(json.dumps(r))
-            for r in records
-        ]
-        _, _, _, baseline_errors = probe_import.validate_bundle_files(_bundle_with_records(files, normalized))
+    def test_collect_f2_k2_undeclared_grid_cell_rejected(self):
+        """Sampled above-floor F2/K2 external records off-grid fail with the exact grid error, never missing-peak."""
+        files, records = _deterministic_f2_k2_bundle()
+        _, _, _, baseline_errors = probe_import.validate_bundle_files(files)
         self.assertEqual(baseline_errors, [])
 
         cases = (
-            ("probe_f2", "F2", "trsm", "entry_stage", "undeclared-stage", ["plan", "scratch", "full_entry"]),
-            ("probe_k2", "K2", "potrf_leaf", "kernel_variant", "undeclared-variant", ["default", "candidate"]),
+            (
+                0,
+                "probe_f2",
+                "F2-fixed-cost",
+                (16, 16, 16),
+                "entry_stage",
+                "undeclared-stage",
+                ["plan", "scratch", "full_entry"],
+            ),
+            (
+                1,
+                "probe_k2",
+                "K2-leaf-kernels",
+                (12, 12, None),
+                "kernel_variant",
+                "undeclared-variant",
+                ["default", "candidate"],
+            ),
         )
-        for producer, cls, primitive, knob, bad_knob_value, declared in cases:
-            idx = next(
-                i
-                for i, r in enumerate(normalized)
-                if r.get("collect", {}).get("producer") == producer and r.get("primitive") == primitive
+        missing_peak = self._missing_frequency_peak_error()
+        for idx, producer, grid_id, bad_shape, knob, bad_knob_value, declared in cases:
+            self.assertEqual(records[idx]["collect"]["producer"], producer)
+            self.assertGreater(
+                records[idx]["freq_active_peak_min_khz"],
+                probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ,
             )
-            expected_peak_error = f"record {idx} ({cls}): {self._missing_frequency_peak_error()}"
-            expected_grid_error = (
-                f"record {idx}: undeclared knob_value {bad_knob_value!r} for knob {knob!r} "
-                f"(declared: {declared})"
-            )
+            self.assertIs(records[idx]["freq_active_core_ok"], True)
 
-            with self.subTest(producer=producer, case="zero-sample"):
-                zero_records = json.loads(json.dumps(normalized))
-                zero_records[idx] = _with_frequency_evidence(zero_records[idx], None)
-                _, _, _, zero_errors = probe_import.validate_bundle_files(_bundle_with_records(files, zero_records))
-                self.assertEqual(zero_errors, [expected_peak_error])
+            with self.subTest(producer=producer, case="undeclared-shape"):
+                off_grid = json.loads(json.dumps(records))
+                off_grid[idx] = _with_undeclared_cell(off_grid[idx], *bad_shape)
+                _, _, _, errors = probe_import.validate_bundle_files(_bundle_with_records(files, off_grid))
+                self.assertEqual(
+                    errors,
+                    [f"record {idx}: undeclared shape {bad_shape} (not in declared grid {grid_id!r})"],
+                )
+                self.assertTrue(all(missing_peak not in err for err in errors))
 
-            with self.subTest(producer=producer, case="nonzero-undeclared-grid"):
-                bad_grid_records = json.loads(json.dumps(normalized))
-                bad_grid_records[idx]["knob_value"] = bad_knob_value
-                _, _, _, grid_errors = probe_import.validate_bundle_files(_bundle_with_records(files, bad_grid_records))
-                self.assertEqual(grid_errors, [expected_grid_error])
+            with self.subTest(producer=producer, case="undeclared-knob-value"):
+                bad_knob = json.loads(json.dumps(records))
+                bad_knob[idx]["knob_value"] = bad_knob_value
+                _, _, _, errors = probe_import.validate_bundle_files(_bundle_with_records(files, bad_knob))
+                self.assertEqual(
+                    errors,
+                    [
+                        f"record {idx}: undeclared knob_value {bad_knob_value!r} for knob {knob!r} "
+                        f"(declared: {declared})"
+                    ],
+                )
+                self.assertTrue(all(missing_peak not in err for err in errors))
 
-            with self.subTest(producer=producer, case="below-floor-collect-mode"):
-                below_records = json.loads(json.dumps(normalized))
-                below_records[idx] = _with_frequency_evidence(below_records[idx], below_floor)
-                self.assertEqual(below_records[idx]["freq_active_peak_min_khz"], below_floor)
-                self.assertIs(below_records[idx]["freq_active_core_ok"], False)
-                self.assertEqual(below_records[idx]["frequency"]["freq_active_peak_min_khz"], below_floor)
-                self.assertIs(below_records[idx]["frequency"]["freq_active_core_ok"], False)
+    def test_collect_f2_k2_frequency_gate_rejects_zero_sample_and_below_floor(self):
+        """Zero-sample and below-floor F2/K2 external rows are rejected at their enforcing gates with exact diagnostics."""
+        files, records = _deterministic_f2_k2_bundle()
+        _, _, grids, baseline_errors = probe_import.validate_bundle_files(files)
+        self.assertEqual(baseline_errors, [])
+
+        floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
+        below_floor = floor - 1
+        expected_below_peak = f"freq_active_peak_min_khz ({below_floor}) is below required floor {floor} kHz"
+        expected_core_ok_false = "freq_active_core_ok must be true, got False"
+        expected_collect_outside = (
+            "collect provenance is only accepted when the importer declares collect mode "
+            "(mixed provenance rejected)"
+        )
+        expected_mixed = "mixed provenance: a collect-mode record must not carry 'slurm_job_id' or 'slurm'"
+
+        cases = (
+            (0, "probe_f2", "F2", "F2-fixed-cost", (16, 16, 16)),
+            (1, "probe_k2", "K2", "K2-leaf-kernels", (12, 12, None)),
+        )
+        for idx, producer, cls, grid_id, bad_shape in cases:
+            grid = grids[grid_id]
+            self.assertEqual(records[idx]["collect"]["producer"], producer)
+
+            with self.subTest(producer=producer, case="zero-sample-rejected"):
+                zero_rec = _with_frequency_evidence(records[idx], None)
+                self.assertEqual(zero_rec["frequency"]["sample_count"], 0)
+                self.assertEqual(zero_rec["frequency"]["per_cpu_peak_khz"], {})
+                self.assertIsNone(zero_rec["freq_active_peak_min_khz"])
+                self.assertIs(zero_rec["freq_active_core_ok"], False)
+
+                zero_records = json.loads(json.dumps(records))
+                zero_records[idx] = zero_rec
+                _, _, _, bundle_errors = probe_import.validate_bundle_files(_bundle_with_records(files, zero_records))
+                self.assertEqual(bundle_errors, [f"record {idx} ({cls}): {self._missing_frequency_peak_error()}"])
+                self.assertEqual(
+                    probe_import.probe_record.validate_probe_record(
+                        zero_rec, strict_binary_sha256=True, collect_mode=True
+                    ),
+                    [self._missing_frequency_peak_error()],
+                )
+                self.assertEqual(
+                    probe_import.probe_grid.check_record_against_grid(
+                        zero_rec, grid, legacy=False, collect_mode=True
+                    ),
+                    [self._missing_frequency_peak_error()],
+                )
+
+            with self.subTest(producer=producer, case="below-floor-rejected-at-floor-gate"):
+                below_rec = _with_frequency_evidence(records[idx], below_floor)
+                self.assertEqual(below_rec["frequency"]["sample_count"], 1)
+                self.assertEqual(below_rec["freq_active_peak_min_khz"], below_floor)
+                self.assertIs(below_rec["freq_active_core_ok"], False)
+                self.assertEqual(below_rec["frequency"]["freq_active_peak_min_khz"], below_floor)
+                self.assertIs(below_rec["frequency"]["freq_active_core_ok"], False)
+
+                # Standard (non-collect) validation enforces the exact freq_active_peak_min_khz boundary.
+                below_standard = _as_slurm_record(below_rec)
+                self.assertEqual(
+                    probe_import.probe_record.validate_probe_record(below_standard, strict_binary_sha256=True),
+                    [expected_below_peak, expected_core_ok_false],
+                )
+                self.assertEqual(
+                    probe_import.probe_grid.check_record_against_grid(below_standard, grid, legacy=False),
+                    [expected_below_peak, expected_core_ok_false],
+                )
+
+                # Even with freq_active_core_ok=True, peak == floor - 1 is rejected on the numeric boundary.
+                below_flag_true = json.loads(json.dumps(below_standard))
+                below_flag_true["freq_active_core_ok"] = True
+                below_flag_true["frequency"]["freq_active_core_ok"] = True
+                self.assertEqual(
+                    probe_import.probe_record.validate_probe_record(below_flag_true, strict_binary_sha256=True),
+                    [expected_below_peak],
+                )
+                self.assertEqual(
+                    probe_import.probe_grid.check_record_against_grid(below_flag_true, grid, legacy=False),
+                    [expected_below_peak],
+                )
+
+                # At the exact floor boundary (peak == floor, freq_active_core_ok=True), the same row passes.
+                at_floor_standard = _as_slurm_record(_with_frequency_evidence(records[idx], floor))
+                self.assertEqual(
+                    probe_import.probe_record.validate_probe_record(at_floor_standard, strict_binary_sha256=True),
+                    [],
+                )
+                self.assertEqual(
+                    probe_import.probe_grid.check_record_against_grid(at_floor_standard, grid, legacy=False),
+                    [],
+                )
+
+                # A collect-provenance below-floor row submitted outside collect mode gets no floor exception.
+                self.assertEqual(
+                    probe_import.probe_record.validate_probe_record(below_rec, strict_binary_sha256=True),
+                    [expected_collect_outside, expected_below_peak, expected_core_ok_false],
+                )
+                self.assertEqual(
+                    probe_import.probe_grid.check_record_against_grid(below_rec, grid, legacy=False),
+                    [expected_collect_outside, expected_below_peak, expected_core_ok_false],
+                )
+
+                # Mixed provenance inside a collect bundle also loses the collect-mode floor exception.
+                mixed_records = json.loads(json.dumps(records))
+                mixed_records[idx] = json.loads(json.dumps(below_rec))
+                mixed_records[idx]["slurm_job_id"] = "4242"
+                _, _, _, mixed_errors = probe_import.validate_bundle_files(_bundle_with_records(files, mixed_records))
+                self.assertEqual(
+                    mixed_errors,
+                    [
+                        f"record {idx} ({cls}): {expected_mixed}",
+                        f"record {idx} ({cls}): {expected_below_peak}",
+                        f"record {idx} ({cls}): {expected_core_ok_false}",
+                    ],
+                )
+
+            with self.subTest(producer=producer, case="below-floor-collect-mode-still-checks-grid"):
+                below_records = json.loads(json.dumps(records))
+                below_records[idx] = _with_frequency_evidence(records[idx], below_floor)
                 _, _, _, below_errors = probe_import.validate_bundle_files(_bundle_with_records(files, below_records))
                 self.assertEqual(below_errors, [])
 
-                below_bad_grid = json.loads(json.dumps(below_records))
-                below_bad_grid[idx]["knob_value"] = bad_knob_value
+                below_off_grid = json.loads(json.dumps(below_records))
+                below_off_grid[idx] = _with_undeclared_cell(below_off_grid[idx], *bad_shape)
                 _, _, _, below_grid_errors = probe_import.validate_bundle_files(
-                    _bundle_with_records(files, below_bad_grid)
+                    _bundle_with_records(files, below_off_grid)
                 )
-                self.assertEqual(below_grid_errors, [expected_grid_error])
-
-    def test_collect_f2_k2_frequency_and_grid_validation(self):
-        """Fixed-input F2/K2 bundle checks zero-sample, undeclared-grid, and below-floor collect behavior."""
-        files, records = _deterministic_f2_k2_bundle()
-        self._assert_f2_k2_frequency_and_grid_cases(files, records)
+                self.assertEqual(
+                    below_grid_errors,
+                    [f"record {idx}: undeclared shape {bad_shape} (not in declared grid {grid_id!r})"],
+                )
 
     def test_collect_turns_producer_rows_into_bundle_records(self):
         """Producer rows reach the bundle; in-process timing values are not checked."""
@@ -741,8 +893,39 @@ class TestCollectBundleWorkflow(unittest.TestCase):
                 if peak is None:
                     missing_peaks.append(f"record {i} ({record['class']}): {self._missing_frequency_peak_error()}")
         self.assertEqual(errors, missing_peaks)
-        # Prove F2/K2 grid validation and collect-mode frequency rules deterministically on the emitted bundle.
-        self._assert_f2_k2_frequency_and_grid_cases(files, records)
+        # Verify every emitted F2/K2 record matches its emitted grid even when host sampling yields 0 readings,
+        # and verify appending a sampled above-floor off-grid external record to the unmodified bundle fails
+        # with the exact grid error (never missing-peak).
+        above_floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ + 50_000
+        for producer, grid_id, primitive, bad_shape in (
+            ("probe_f2", "F2-fixed-cost-next", "trsm", (16, 16, 16)),
+            ("probe_k2", "K2-leaf-kernels", "potrf_leaf", (12, 12, None)),
+        ):
+            grid = grids[grid_id]
+            for i, rec in enumerate(records):
+                if rec["collect"].get("producer") != producer:
+                    continue
+                self.assertEqual(
+                    probe_import.probe_grid.check_record_against_grid(
+                        _with_frequency_evidence(rec, above_floor),
+                        grid,
+                        legacy=False,
+                        collect_mode=True,
+                    ),
+                    [],
+                    f"record {i} ({producer}) failed grid {grid_id!r}",
+                )
+            template = next(
+                r for r in records if r["collect"].get("producer") == producer and r.get("primitive") == primitive
+            )
+            off_grid_record = _with_undeclared_cell(_with_frequency_evidence(template, above_floor), *bad_shape)
+            extended = json.loads(json.dumps(records)) + [off_grid_record]
+            _, _, _, off_grid_errors = probe_import.validate_bundle_files(_bundle_with_records(files, extended))
+            self.assertEqual(
+                off_grid_errors,
+                missing_peaks
+                + [f"record {len(records)}: undeclared shape {bad_shape} (not in declared grid {grid_id!r})"],
+            )
         by_producer: dict[str, list[dict]] = {}
         for record in records:
             by_producer.setdefault(record["collect"].get("producer"), []).append(record)
