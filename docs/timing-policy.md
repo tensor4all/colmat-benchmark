@@ -132,7 +132,14 @@ libflame). This is not a trace of how many workers each kernel actively uses. Th
 still clears ambient thread variables and records their absence; the timing child gets only
 the explicit placement settings described above. The harness pins MKL's LP64 interface and
 threading layer before the first MKL call. Earlier vendor rows stay as history and are never
-mixed into a new table.
+mixed into a new results table.
+
+Until a pinned recording replaces them, every results page with a vendor row above
+one thread must state: “Our harness did not pin the vendor workers for these rows.”
+This applies whether or not the page also has a faer row. The replacement page
+names the placement and thread-count settings and states that vendor dynamic
+adjustment is unchanged. One new pinned recording is needed; the old/new medians
+comparison uses the existing recording for the old values and includes the vendor rows.
 
 ## Statistic and repetitions
 

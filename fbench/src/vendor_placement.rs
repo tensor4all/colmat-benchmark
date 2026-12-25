@@ -37,14 +37,11 @@ pub fn prepare(cmd: &mut Command, workers: usize) -> Result<(), String> {
             "KMP_HW_SUBSET",
             "KMP_PLACE_THREADS",
             "GOMP_CPU_AFFINITY",
-            "OMP_THREAD_LIMIT",
         ] {
             cmd.env_remove(key);
         }
         cmd.env("OMP_PLACES", places(&cpus))
-            .env("OMP_PROC_BIND", "close")
-            .env("OMP_DYNAMIC", "FALSE")
-            .env("MKL_DYNAMIC", "FALSE");
+            .env("OMP_PROC_BIND", "close");
     }
     Ok(())
 }
