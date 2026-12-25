@@ -115,3 +115,43 @@ not qualify. Its power state was not checked further; SSH from primerose was ref
 
 The non-timing correctness and SIMD-dispatch evidence at the pinned revision is in `REPORT.md`
 and `results/smoke-correctness.csv`.
+
+## Slurm `--exclusive` dry-run results (2026-12-25T16:05Z)
+
+On the shared hosts reachable from primerose, partition `cpu` (nodes `broccoli,keyaki`) and
+`cpu-prime` (`primerose`) declare `MaxCPUsPerNode=60` on 64-CPU nodes. A required
+`--exclusive` allocation therefore fails the scheduler's own dry run:
+
+```text
+$ ssh ... primerose 'sbatch --test-only --partition=cpu --nodelist=keyaki --exclusive \
+    -c 32 -t 00:05:00 --wrap "hostname"'
+allocation failure: Requested node configuration is not available
+$ ssh ... primerose 'sbatch --test-only --partition=cpu -N 1 -n 1 -c 32 --exclusive \
+    -t 00:05:00 --wrap "hostname"'
+allocation failure: Requested node configuration is not available
+$ ssh ... primerose 'scontrol show partition cpu | grep MaxCPUsPerNode'
+   MaxCPUsPerNode=60 MaxCPUsPerSocket=UNLIMITED
+$ ssh ... primerose 'sbatch --test-only --partition=cpu-prime -N 1 -n 1 -c 32 --exclusive \
+    -t 00:05:00 --wrap "hostname"'
+allocation failure: Requested node configuration is not available
+```
+
+A non-exclusive 16-CPU dry run on `cpu-prime` is estimated to start on 2026-12-28:
+
+```text
+$ ssh ... primerose 'sbatch --test-only --partition=cpu-prime -N 1 -n 1 -c 16 \
+    -t 00:05:00 --wrap hostname'
+sbatch: Job 17416 to start at 2026-12-28T04:42:10 using 16 processors on nodes primerose in partition cpu-prime
+```
+
+On `evo2`, the partition has no `MaxCPUsPerNode` cap, but the node is 16 CPUs (below 32) and the
+queue's dry run is four hours out:
+
+```text
+$ ssh -o BatchMode=yes evo2 'sbatch --test-only --partition=perf --exclusive -c 16 \
+    -t 00:05:00 --wrap "hostname"'
+sbatch: Job 3868 to start at 2026-12-26T04:41:01 using 16 processors on nodes EVO-X2 in partition perf
+$ ssh -o BatchMode=yes evo2 'sbatch --test-only --partition=bench -N 1 -n 1 -c 16 --exclusive \
+    -t 00:05:00 --wrap hostname'
+sbatch: Job 3869 to start at 2026-12-26T04:41:01 using 16 processors on nodes EVO-X2 in partition bench
+```
