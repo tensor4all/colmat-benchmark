@@ -49,6 +49,7 @@ EXIT_SMOKE = 5
 EXIT_VALIDATOR = 6
 EXIT_SUBMIT = 7
 EXIT_TOOLKIT = 8
+EXIT_PRODUCTION = 9
 
 CHAIN_DEPENDENCY_KIND = "afterany"
 MIN_QUEUED_VALID_CELLS = 2
@@ -1116,6 +1117,144 @@ def query_job_state(
     return state, exitcode, None
 
 
+def _slurm_state_is_active(slurm_state: str | None, slurm_reason: str | None = None) -> bool:
+    raw_state = (slurm_state or "").strip().upper()
+    base = raw_state.split()[0].rstrip("+") if raw_state else ""
+    if base in _WAITING_SLURM_STATES:
+        return (slurm_reason or "").strip().strip("()") != "DependencyNeverSatisfied"
+    return base in _RUNNING_SLURM_STATES
+
+
+def _normalize_row_check(result: Any) -> tuple[bool | None, bool]:
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[0], bool(result[1])
+    return result, False
+
+
+def job_record_dir(profile: dict[str, Any], job: dict[str, Any]) -> pathlib.Path:
+    target_profile = profile.get("target_profile")
+    record_template = (profile.get("record_dir") or {}).get("job_template")
+    if not target_profile or not record_template:
+        fail(EXIT_USAGE, "host profile must declare target_profile and record_dir.job_template")
+    return pathlib.Path(record_template.format(
+        checkout=job["checkout"],
+        target_profile=target_profile,
+        suite=job["suite"],
+        vendor=job["vendor"],
+    ))
+
+
+def inspect_job_record_row(
+    record_dir: pathlib.Path,
+    job_id: str,
+    *,
+    expected_suite: str | None = None,
+    expected_vendor: str | None = None,
+    expected_threads: str | None = None,
+    before: set[str] | None = None,
+) -> tuple[bool, bool, pathlib.Path | None]:
+    """Check whether `job_id` wrote a matching record `run.yaml` with at least one row.
+
+    Returns `(produced_row, has_failed_row, run_yaml_path)`:
+      - `produced_row` is True iff an unambiguous `*-j<job_id>/run.yaml` exists under
+        `record_dir`, parses as a mapping matching the cell's identity (when declared),
+        and at least one referenced run CSV contains a matching measurement row.
+      - `has_failed_row` is True iff `produced_row` is True and the manifest records
+        `failed_cells`, `threads.allocation.ok == False`, or any matching CSV row has a
+        non-ok/non-skipped status (such as `failed`).
+    """
+    after = list_run_yamls(record_dir)
+    candidates = after - before if before is not None else after
+    matches = sorted(
+        pathlib.Path(p) for p in candidates
+        if pathlib.Path(p).parent.name.endswith(f"-j{job_id}")
+    )
+    if len(matches) != 1:
+        return False, False, None
+    run_yaml = matches[0]
+    try:
+        text = run_yaml.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False, False, run_yaml
+    try:
+        data = yaml.safe_load(text) if yaml is not None else json.loads(text)
+    except Exception:
+        return False, False, run_yaml
+    if not isinstance(data, dict):
+        return False, False, run_yaml
+
+    if expected_suite is not None and data.get("suite_id"):
+        if str(data["suite_id"]).strip() != str(expected_suite).strip():
+            return False, False, run_yaml
+    vendor_meta = data.get("vendor")
+    if expected_vendor is not None and isinstance(vendor_meta, dict) and vendor_meta.get("name"):
+        if str(vendor_meta["name"]).strip() != str(expected_vendor).strip():
+            return False, False, run_yaml
+    threads_meta = data.get("threads")
+    if expected_threads is not None and isinstance(threads_meta, dict):
+        counts = threads_meta.get("counts")
+        if isinstance(counts, list) and counts:
+            if str(expected_threads).strip() not in {str(t).strip() for t in counts}:
+                return False, False, run_yaml
+
+    manifest_failed = bool(data.get("failed_cells"))
+    if isinstance(threads_meta, dict):
+        alloc = threads_meta.get("allocation")
+        if isinstance(alloc, dict) and alloc.get("ok") is False:
+            manifest_failed = True
+
+    result_files = [
+        str(name) for name in (data.get("result_files") or [])
+        if re.fullmatch(r"run\d+-[^/\\]+\.csv", str(name)) and not str(name).endswith(".freq.csv")
+    ]
+    if not result_files:
+        return False, False, run_yaml
+
+    ok_rows = 0
+    skipped_rows = 0
+    failed_rows = 0
+    for name in result_files:
+        csv_path = run_yaml.parent / name
+        if not csv_path.is_file():
+            continue
+        try:
+            with csv_path.open(encoding="utf-8", newline="") as handle:
+                reader = csv.DictReader(handle)
+                fieldnames = [f.strip() for f in (reader.fieldnames or []) if f and f.strip()]
+                if not fieldnames:
+                    continue
+                has_threads = "threads" in fieldnames
+                has_status = "status" in fieldnames
+                for row in reader:
+                    if not any(
+                        any((item or "").strip() for item in v)
+                        if isinstance(v, list)
+                        else (v or "").strip()
+                        for v in row.values()
+                    ):
+                        continue
+                    if expected_threads is not None and has_threads:
+                        if (row.get("threads") or "").strip() != str(expected_threads).strip():
+                            continue
+                    if has_status:
+                        row_status = (row.get("status") or "").strip().lower()
+                        if row_status == "ok":
+                            ok_rows += 1
+                        elif row_status == "skipped":
+                            skipped_rows += 1
+                        else:
+                            failed_rows += 1
+                    else:
+                        ok_rows += 1
+        except (OSError, UnicodeError, csv.Error):
+            continue
+
+    total_rows = ok_rows + skipped_rows + failed_rows
+    if total_rows <= 0:
+        return False, False, run_yaml
+    return True, bool(manifest_failed or failed_rows > 0), run_yaml
+
+
 def classify_cell_status(
     slurm_state: str | None,
     exit_code: str | None = None,
@@ -1144,17 +1283,17 @@ def classify_cell_status(
     if base in _RUNNING_SLURM_STATES:
         return CELL_STATUS_RUNNING, None
     if base == "COMPLETED":
-        if exit_code is None or re.fullmatch(r"0(?::0)?", str(exit_code).strip()):
+        if exit_code is not None and re.fullmatch(r"0(?::0)?", str(exit_code).strip()):
             if produced_row is False:
                 return CELL_STATUS_NOT_RUN, "Slurm job COMPLETED without producing a row"
             if has_failed_row:
                 return CELL_STATUS_FAILED, "Slurm job COMPLETED with failed timing cell(s)"
             return CELL_STATUS_COMPLETED, None
     # Terminal non-zero / failed Slurm state (e.g. FAILED, TIMEOUT, OUT_OF_MEMORY, NODE_FAIL).
-    if has_failed_row:
-        return CELL_STATUS_FAILED, f"Slurm job {raw_state} (exit {exit_code}) with failed timing cell(s)"
     if produced_row is False:
         return CELL_STATUS_NOT_RUN, f"Slurm job {raw_state} (exit {exit_code}) did not produce a row"
+    if has_failed_row:
+        return CELL_STATUS_FAILED, f"Slurm job {raw_state} (exit {exit_code}) with failed timing cell(s)"
     return CELL_STATUS_FAILED, f"Slurm job {raw_state} (exit {exit_code})"
 
 
@@ -1163,7 +1302,7 @@ def reconcile_chain_record(
     record: dict[str, Any],
     *,
     backend: tuple[bool, list[str] | None] | None = None,
-    row_checker: Callable[[dict[str, Any]], bool | None] | None = None,
+    row_checker: Callable[[dict[str, Any]], Any] | None = None,
     record_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """Refresh every cell in a chain run record from Slurm state without dropping cells.
@@ -1183,7 +1322,14 @@ def reconcile_chain_record(
         slurm_state, exit_code, slurm_reason = query_job_state(
             profile, str(job_id), backend=resolved_backend
         )
-        produced_row = row_checker(cell) if row_checker is not None else cell.get("produced_row")
+        is_active = _slurm_state_is_active(slurm_state, slurm_reason)
+        if is_active:
+            produced_row = None
+            has_failed_row = False
+        elif row_checker is not None:
+            produced_row, has_failed_row = _normalize_row_check(row_checker(cell))
+        else:
+            produced_row, has_failed_row = cell.get("produced_row"), False
         if (
             slurm_state == "MISSING"
             and cell.get("status") == CELL_STATUS_COMPLETED
@@ -1197,6 +1343,7 @@ def reconcile_chain_record(
             exit_code,
             slurm_reason=slurm_reason,
             produced_row=produced_row,
+            has_failed_row=has_failed_row,
         )
         cell["slurm_state"] = slurm_state
         cell["produced_row"] = produced_row
@@ -1211,6 +1358,131 @@ def reconcile_chain_record(
     if record_path is not None:
         write_chain_record(record_path, updated)
     return updated
+
+
+def wait_and_reconcile_chain(
+    profile: dict[str, Any],
+    record: dict[str, Any],
+    *,
+    backend: tuple[bool, list[str] | None] | None = None,
+    row_checker: Callable[[dict[str, Any]], Any] | None = None,
+    record_path: pathlib.Path | None = None,
+    timeout_sec: float | None = None,
+    poll_interval_sec: float | None = None,
+) -> dict[str, Any]:
+    """Poll submitted production jobs until every one reaches a terminal verdict.
+
+    Uses the already-selected Slurm backend (`scontrol show job -o` when accounting
+    storage is disabled, else `sacct`) and checks row presence via `row_checker` as each
+    job reaches a terminal Slurm state. Updates `record_path` atomically on every state
+    change and at completion. Never aborts early on a middle-job failure so downstream
+    `afterany` jobs are also reconciled to their terminal states.
+    """
+    slurm = profile.get("slurm") or {}
+    interval = (
+        float(slurm.get("poll_interval_sec", 30))
+        if poll_interval_sec is None else float(poll_interval_sec)
+    )
+    timeout = (
+        float(slurm.get("production_timeout_sec", slurm.get("smoke_timeout_sec", 86400)))
+        if timeout_sec is None else float(timeout_sec)
+    )
+    resolved_backend = accounting_storage_disabled(profile) if backend is None else backend
+    cells = [dict(c) for c in record.get("cells") or []]
+    min_queued = int(record.get("min_queued_valid_cells") or MIN_QUEUED_VALID_CELLS)
+    started = time.monotonic()
+
+    while True:
+        active_indices = [
+            idx for idx, cell in enumerate(cells)
+            if cell.get("job_id") and cell.get("status") in {CELL_STATUS_QUEUED, CELL_STATUS_RUNNING}
+        ]
+        if not active_indices:
+            final = build_chain_record(
+                cells,
+                smoke_job_id=record.get("smoke_job_id"),
+                min_queued=min_queued,
+            )
+            if record_path is not None:
+                write_chain_record(record_path, final)
+            return final
+
+        changed = False
+        for idx in active_indices:
+            cell = cells[idx]
+            job_id = str(cell["job_id"])
+            slurm_state, exit_code, slurm_reason = query_job_state(
+                profile, job_id, backend=resolved_backend
+            )
+            is_active = _slurm_state_is_active(slurm_state, slurm_reason)
+            if is_active:
+                produced_row = None
+                has_failed_row = False
+            elif row_checker is not None:
+                produced_row, has_failed_row = _normalize_row_check(row_checker(cell))
+            else:
+                produced_row, has_failed_row = cell.get("produced_row"), False
+
+            status, reason = classify_cell_status(
+                slurm_state,
+                exit_code,
+                slurm_reason=slurm_reason,
+                produced_row=produced_row,
+                has_failed_row=has_failed_row,
+            )
+            previous = (
+                cell.get("slurm_state"),
+                cell.get("produced_row"),
+                cell.get("status"),
+                cell.get("reason"),
+            )
+            if previous != (slurm_state, produced_row, status, reason):
+                cell["slurm_state"] = slurm_state
+                cell["produced_row"] = produced_row
+                cell["status"] = status
+                cell["reason"] = reason
+                changed = True
+                if not is_active:
+                    print(
+                        f"reconciled production cell={cell['cell_id']} job={job_id} "
+                        f"slurm_state={slurm_state} produced_row={produced_row} "
+                        f"status={status}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
+        current = build_chain_record(
+            cells,
+            smoke_job_id=record.get("smoke_job_id"),
+            min_queued=min_queued,
+        )
+        if changed and record_path is not None:
+            write_chain_record(record_path, current)
+
+        still_active = [
+            cell for cell in cells
+            if cell.get("job_id") and cell.get("status") in {CELL_STATUS_QUEUED, CELL_STATUS_RUNNING}
+        ]
+        if not still_active:
+            if record_path is not None:
+                write_chain_record(record_path, current)
+            return current
+
+        if time.monotonic() - started >= timeout:
+            if record_path is not None:
+                write_chain_record(record_path, current)
+            pending_desc = ", ".join(
+                f"{c['cell_id']}(job={c['job_id']},state={c['slurm_state']})"
+                for c in still_active
+            )
+            where = f" (run record: {record_path})" if record_path else ""
+            fail(
+                EXIT_PRODUCTION,
+                f"production chain did not reach a terminal verdict within {int(timeout)}s: "
+                f"{pending_desc}{where}",
+            )
+        if interval > 0:
+            time.sleep(interval)
 
 
 def top_up_chain(
@@ -1950,6 +2222,14 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     # 5. The completed smoke is gated by job verdict (sacct or scontrol) + validation, not afterok:
     # this cluster refuses dependencies on already-completed jobs. Production rows chain with
     # afterany; a refused/invalid cell is marked "not run" and never stalls later cells.
+    prod_record_dirs: dict[str, pathlib.Path] = {}
+    before_by_dir: dict[pathlib.Path, set[str]] = {}
+    for entry in cell_entries:
+        rdir = job_record_dir(profile, entry["job"])
+        prod_record_dirs[entry["record"]["cell_id"]] = rdir
+        if rdir not in before_by_dir:
+            before_by_dir[rdir] = list_run_yamls(rdir)
+
     previous_id: str | None = None
     for entry in cell_entries:
         job = entry["job"]
@@ -1997,10 +2277,55 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
             f"{required_min_queued} valid queued cells{where}",
         )
 
+    # 5b. Reconcile every submitted production job to a terminal Slurm verdict using the
+    # backend already selected in step 4 (`scontrol show job -o` or `sacct`) and verify
+    # row presence in each job's record `run.yaml`.
+    initial_record = build_chain_record(
+        [e["record"] for e in cell_entries],
+        smoke_job_id=smoke_id,
+        min_queued=args.min_queued,
+    )
+
+    def _check_production_row(cell: dict[str, Any]) -> tuple[bool, bool]:
+        rdir = prod_record_dirs[cell["cell_id"]]
+        produced, has_failed, _ = inspect_job_record_row(
+            rdir,
+            str(cell["job_id"]),
+            expected_suite=cell.get("suite"),
+            expected_vendor=cell.get("vendor"),
+            expected_threads=cell.get("threads"),
+            before=before_by_dir.get(rdir),
+        )
+        return produced, has_failed
+
+    final_record = wait_and_reconcile_chain(
+        profile,
+        initial_record,
+        backend=smoke_backend,
+        row_checker=_check_production_row,
+        record_path=run_record_path,
+    )
+    abnormal_submitted = [
+        rec for rec in final_record["cells"]
+        if rec.get("job_id") and rec.get("status") != CELL_STATUS_COMPLETED
+    ]
+    if abnormal_submitted:
+        details = "; ".join(
+            f"{rec['cell_id']} job={rec['job_id']} status={rec['status']!r} "
+            f"slurm_state={rec['slurm_state']} produced_row={rec['produced_row']}"
+            + (f" ({rec['reason']})" if rec.get("reason") else "")
+            for rec in abnormal_submitted
+        )
+        where = f" (run record: {run_record_path})" if run_record_path else ""
+        fail(
+            EXIT_PRODUCTION,
+            f"production chain ended with {len(abnormal_submitted)} abnormal cell(s): "
+            f"{details}{where}",
+        )
+
     # 6. Success-only, parseable stdout lines.
     print(f"smoke_job_id={smoke_id}")
-    for entry in cell_entries:
-        rec = entry["record"]
+    for rec in final_record["cells"]:
         if rec["job_id"]:
             print(f"production_job_id={rec['job_id']}")
         elif rec["status"] == CELL_STATUS_NOT_RUN:
