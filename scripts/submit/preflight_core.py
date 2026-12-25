@@ -1119,29 +1119,84 @@ def query_job_state(
     try:
         state, exitcode, reason = accounting_status(profile, job_id, include_reason=True)
     except PreflightError as exc:
-        return "MISSING", None, exc.message
+        return ("ACCOUNTING_PENDING" if defer_accounting_miss else "MISSING", None, exc.message)
     if not state:
         return ("ACCOUNTING_PENDING" if defer_accounting_miss else "MISSING",
                 None, f"no accounting row for job {job_id}")
     return state, exitcode, reason
 
 
-def _cancel_held_job(profile: dict[str, Any], job_id: str) -> None:
-    # A pending hold is not terminal in Slurm; afterany successors still wait.
-    command = (profile.get("slurm") or {}).get("scancel_command", "scancel")
-    argv = [*command_list(command), job_id]
+def _live_command(profile: dict, name: str) -> list[str]:
+    slurm = profile.get("slurm") or {}
+    if configured := slurm.get(f"{name}_command"):
+        return command_list(configured)
+    for value, program in (
+        ((profile.get("sbatch") or {}).get("program", "sbatch"), "sbatch"),
+        (slurm.get("scontrol_command", "scontrol"), "scontrol"),
+        (slurm.get("accounting_command", "sacct"), "sacct"),
+    ):
+        argv = command_list(value)
+        if len(argv) > 1 and pathlib.Path(argv[-1]).name == program:
+            return [*argv[:-1], name]
+    return [name]
+
+
+def _unknown_job(detail: str) -> bool:
+    return "invalid job id specified" in detail.lower()
+
+
+def _live_job_state(profile: dict, job_id: str) -> tuple[str, str | None, str | None]:
+    state, code, detail = query_job_state(
+        profile, job_id, backend=(True, _live_command(profile, "scontrol")),
+    )
+    if state != "MISSING":
+        return state, code, detail
+    absent = _unknown_job(detail or "")
+    argv = [*_live_command(profile, "squeue"), "-h", "-j", job_id, "-o", "%i,%T,%r"]
     try:
-        result = subprocess.run(argv, text=True, capture_output=True)
+        result = subprocess.run(argv, text=True, capture_output=True, check=False)
+    except OSError:
+        pass
+    else:
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                fields = line.strip().split(",", 2)
+                if len(fields) == 3 and fields[0] == job_id and fields[1]:
+                    if _slurm_base_state(fields[1]) == "COMPLETED":
+                        return "ACCOUNTING_PENDING", None, "squeue does not report the exit code"
+                    return fields[1].upper(), None, fields[2]
+            absent |= not result.stdout.strip()
+        else:
+            absent |= _unknown_job(result.stderr or result.stdout)
+    if absent:
+        return "MISSING", None, f"job {job_id} not found in live Slurm state"
+    return "ACCOUNTING_PENDING", None, detail
+
+
+def _dependency_hold(state: str, reason: str | None) -> bool:
+    return (_slurm_base_state(state) == "PENDING"
+            and (reason or "").strip().strip("()") == "DependencyNeverSatisfied")
+
+
+def _cancel_held_job(profile: dict, job_id: str) -> tuple[str, str | None, str | None]:
+    # A pending hold is not terminal in Slurm; afterany successors still wait.
+    argv = [*_live_command(profile, "scancel"), "--state=PENDING", job_id]
+    try:
+        result = subprocess.run(argv, text=True, capture_output=True, check=False)
     except OSError as exc:
         fail(EXIT_PRODUCTION, f"cannot cancel held Slurm job {job_id}: {exc}")
+    state, code, reason = _live_job_state(profile, job_id)
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
-        fail(EXIT_PRODUCTION, f"cannot cancel held Slurm job {job_id} "
-                              f"(scancel rc={result.returncode}): {detail}")
+        if not _unknown_job(detail) and _dependency_hold(state, reason):
+            fail(EXIT_PRODUCTION, f"cannot cancel held Slurm job {job_id} "
+                                  f"(scancel rc={result.returncode}): {detail}")
+    if _slurm_base_state(state) == "CANCELLED" and not reason:
+        reason = "Slurm job held with DependencyNeverSatisfied"
+    return state, code, reason
 
 
 _ACCOUNTING_GRACE_SEC = 60
-_DEPENDENCY_FAILURE_STATES = {"FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL"}
 
 
 def _slurm_base_state(state: str | None) -> str:
@@ -1293,8 +1348,8 @@ def classify_cell_status(
 ) -> tuple[str, str | None]:
     """Classify a cell into the run-record status taxonomy.
 
-    A cell that is not running (refused, cancelled, missing, dependency-unsatisfied,
-    or ended without producing a row) is marked `"not run"` — never `"failed"`.
+    A pending cell (including DependencyNeverSatisfied) is queued. Refused,
+    cancelled, missing, and terminal jobs without a row are marked `"not run"`.
     """
     raw_state = (slurm_state or "").strip().upper()
     base = _slurm_base_state(raw_state)
@@ -1429,7 +1484,6 @@ def wait_and_reconcile_chain(
             if cell.get("job_id") and cell.get("status") in {CELL_STATUS_QUEUED, CELL_STATUS_RUNNING}
         ]
         changed = False
-        by_job_id = {str(c["job_id"]): c for c in cells if c.get("job_id")}
         for idx in active_indices:
             cell = cells[idx]
             job_id = str(cell["job_id"])
@@ -1441,19 +1495,17 @@ def wait_and_reconcile_chain(
                 now = time.monotonic()
                 if now - accounting_misses.setdefault(job_id, now) < _ACCOUNTING_GRACE_SEC:
                     continue
-                slurm_state = "MISSING"
-            accounting_misses.pop(job_id, None)
-            kind, _, predecessor_id = (cell.get("dependency") or "").partition(":")
-            predecessor = by_job_id.get(predecessor_id, {})
-            if (
-                _slurm_base_state(slurm_state) == "PENDING"
-                and (slurm_reason or "").strip().strip("()") == "DependencyNeverSatisfied"
-                and kind == "afterany"
-                and _slurm_base_state(predecessor.get("slurm_state")) in _DEPENDENCY_FAILURE_STATES
-            ):
-                _cancel_held_job(profile, job_id)
-                slurm_state = "CANCELLED"
-                slurm_reason = "Slurm job held with DependencyNeverSatisfied after predecessor failure"
+                live = _live_job_state(profile, job_id)
+            else:
+                accounting_misses.pop(job_id, None)
+                live = (_live_job_state(profile, job_id)
+                        if _dependency_hold(slurm_state, slurm_reason) else None)
+            if live is not None:
+                slurm_state, exit_code, slurm_reason = live
+                if _dependency_hold(slurm_state, slurm_reason):
+                    slurm_state, exit_code, slurm_reason = _cancel_held_job(profile, job_id)
+            if slurm_state == "ACCOUNTING_PENDING":
+                continue
             is_active = _slurm_state_is_active(slurm_state)
             if is_active:
                 produced_row = None

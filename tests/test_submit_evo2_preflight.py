@@ -1890,6 +1890,8 @@ class FakeSlurmScheduler:
                         qjob["temporary_hold_seen"] = True
                         qjob["reason"] = "DependencyNeverSatisfied"
                         return
+                    if not outcome.get("temporary_hold"):
+                        return
                     qjob["reason"] = "None"
                 running_ids = [
                     jid for jid in sorted(data["jobs"], key=int)
@@ -2038,11 +2040,13 @@ class FakeSlurmScheduler:
                 print(f"PartitionName={{args[2]}} MaxTime={{data['partition_max_time']}} State=UP")
                 sys.exit(0)
             if args[:3] == ["show", "job", "-o"] and len(args) == 4:
-                if data.get("backend") == "sacct":
-                    print("scontrol show job must not be called when accounting is enabled", file=sys.stderr)
-                    sys.exit(2)
                 job_id = args[3]
-                _advance_for_poll(data, job_id)
+                if data.get("backend") != "sacct":
+                    _advance_for_poll(data, job_id)
+                elif data["jobs"].get(job_id, {{}}).get("temporary_hold_seen"):
+                    outcome = data["job_outcomes"].get(data["jobs"][job_id]["job_name"], {{}})
+                    if outcome.get("temporary_hold"):
+                        data["jobs"][job_id]["reason"] = "None"
                 sf.write_text(json.dumps(data))
                 job = data["jobs"].get(job_id)
                 if not job or job.get("purged"):
@@ -2100,9 +2104,16 @@ class FakeSlurmScheduler:
             import json, pathlib, sys
             sf = pathlib.Path({state_dir_literal}) / "fake_slurm.json"
             data = json.loads(sf.read_text())
-            job_id, = sys.argv[1:]
+            state_filter, job_id = sys.argv[1:]
+            assert state_filter == "--state=PENDING"
             job = data["jobs"][job_id]
             assert job["state"] == "PENDING" and job["reason"] == "DependencyNeverSatisfied"
+            outcome = data["job_outcomes"].get(job["job_name"], {{}})
+            if outcome.get("cancel_race"):
+                job.update(state="FAILED", reason="None", exit_code="1:0")
+                sf.write_text(json.dumps(data))
+                print("scancel: error: Invalid job id specified", file=sys.stderr)
+                sys.exit(1)
             job["state"] = "CANCELLED"
             sf.write_text(json.dumps(data))
             """))
@@ -2853,6 +2864,7 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
 
         with (
             mock.patch.object(preflight_core, "query_job_state", side_effect=query),
+            mock.patch.object(preflight_core, "_live_job_state", return_value=("MISSING", None, None)) as live,
             mock.patch.object(preflight_core.time, "monotonic", side_effect=lambda: now),
             mock.patch.object(preflight_core.time, "sleep", side_effect=sleep),
         ):
@@ -2860,14 +2872,76 @@ class SubmitEvo2ChainResilienceTest(unittest.TestCase):
                 {}, {"cells": [cell]}, backend=(False, None), poll_interval_sec=20,
             )
         self.assertEqual([0, 20, 40, 60], queried_at)
+        live.assert_called_once_with({}, "1")
         self.assertEqual("not run", record["cells"][0]["status"])
+
+    def test_live_job_survives_accounting_grace_via_ssh_squeue(self):
+        cell = {"cell_id": "test", "job_id": "1", "status": "queued", "slurm_state": "PENDING"}
+        profile = {"sbatch": {"program": ["ssh", "cluster", "sbatch"]}}
+        seen = []
+
+        def command(argv, **kwargs):
+            self.assertEqual(["ssh", "cluster"], argv[:2])
+            if argv[2] == "scontrol":
+                self.assertEqual(["show", "job", "-o", "1"], argv[3:])
+                return subprocess.CompletedProcess(argv, 1, "", "controller unavailable")
+            self.assertEqual(["squeue", "-h", "-j", "1", "-o", "%i,%T,%r"], argv[2:])
+            return subprocess.CompletedProcess(argv, 0, "1,RUNNING,None\n", "")
+
+        def accounting(*args, **kwargs):
+            if len(seen) == 2:
+                return "COMPLETED", "0:0", None
+            return None, None, None
+
+        def sleep(seconds):
+            seen.append(seconds)
+
+        with (
+            mock.patch.object(preflight_core, "accounting_status", side_effect=accounting),
+            mock.patch.object(preflight_core.subprocess, "run", side_effect=command) as live,
+            mock.patch.object(preflight_core.time, "monotonic", side_effect=lambda: sum(seen)),
+            mock.patch.object(preflight_core.time, "sleep", side_effect=sleep),
+        ):
+            record = preflight_core.wait_and_reconcile_chain(
+                profile, {"cells": [cell]}, backend=(False, None), poll_interval_sec=60,
+            )
+        self.assertEqual(2, live.call_count)
+        self.assertEqual("completed", record["cells"][0]["status"])
+        self.assertEqual("1", record["cells"][0]["job_id"])
+
+    def test_live_accounting_cancels_late_hold_to_release_successor(self):
+        self._check_late_hold("CANCELLED")
+
+    def test_live_accounting_cancel_race_requeries_actual_terminal_state(self):
+        self._check_late_hold("FAILED", cancel_race=True)
+
+    def _check_late_hold(self, expected_state, **outcome):
+        fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
+        fixture.create_checkouts(("small", "mkl"))
+        scheduler = FakeSlurmScheduler(
+            fixture, backend="sacct",
+            job_outcomes={"colmat-evo2-small-mkl-1t": {"hold_after_successor": True, **outcome}},
+        )
+        path = fixture.root / "persistent-hold-record.json"
+        done = fixture.submit_after_dry_run(
+            "--suite", "colmat-kernels", "--vendor", "mkl", "--run-record", str(path),
+        )
+        self.assertEqual(preflight_core.EXIT_PRODUCTION, done.returncode, done.stderr)
+        held, successor, *rest = json.loads(path.read_text())["cells"]
+        self.assertEqual(f"afterany:{held['job_id']}", successor["dependency"])
+        self.assertEqual(expected_state, scheduler.load()["jobs"][held["job_id"]]["state"])
+        self.assertEqual(expected_state, held["slurm_state"])
+        self.assertEqual("not run", held["status"])
+        if expected_state == "CANCELLED":
+            self.assertIn("DependencyNeverSatisfied", held["reason"])
+        self.assertTrue(all(cell["status"] == "completed" for cell in [successor, *rest]))
 
     def test_live_accounting_leaves_temporary_hold_queued_with_successor(self):
         fixture = Fixture(self, thread_rows=FIVE_THREAD_ROWS)
         fixture.create_checkouts(("small", "mkl"))
         scheduler = FakeSlurmScheduler(
             fixture, backend="sacct",
-            job_outcomes={"colmat-evo2-small-mkl-1t": {"hold_after_successor": True}},
+            job_outcomes={"colmat-evo2-small-mkl-1t": {"hold_after_successor": True, "temporary_hold": True}},
         )
         path = fixture.root / "late-hold-record.json"
         done = fixture.submit_after_dry_run(
