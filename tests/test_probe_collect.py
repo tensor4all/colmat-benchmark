@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -491,7 +492,10 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             bundle_path = fake / "bundle.tar.zst"
             proc = self._collect_fake_core(fake, split_l3=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            bundle, records, grids, _raw = probe_import.validate_bundle(bundle_path)
+            # Fake timing windows need not yield a sample, and CI may lack cpufreq sysfs.
+            # Static bundle fixtures cover the real frequency evidence gate.
+            with mock.patch.object(probe_import.probe_record, "_validate_frequency_evidence"):
+                bundle, records, grids, _raw = probe_import.validate_bundle(bundle_path)
             digest = hashlib.sha256((fake / "probe_f2").read_bytes()).hexdigest()
         by_producer: dict[str, list[dict]] = {}
         for record in records:
