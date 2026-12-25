@@ -663,6 +663,83 @@ class Evo2SubmitGuardTest(unittest.TestCase):
         ok = run_check(good_jsonl)
         self.assertEqual(ok.returncode, 0, ok.stderr)
 
+    def test_jsonl_non_ok_or_invalid_measurement_rows_rejected(self) -> None:
+        ledger = self.tmp / "jsonl_ok_jobs.tsv"
+        ledger.write_text("step\tcell_id\tjob_id\ncell\tcell-1\t123\n", encoding="utf-8")
+        scontrol_free_env = {"PATH": "/nonexistent", "SCONTROL_BIN": "/nonexistent/scontrol"}
+
+        def run_check(row_path: pathlib.Path):
+            return self._run_guard(
+                "check",
+                "--partition", "perf",
+                "--time", "00:30:00",
+                "--partition-time-limit", "00:30:00",
+                "--jobs-tsv", str(ledger),
+                "--after-row", str(row_path),
+                env_override=scontrol_free_env,
+            )
+
+        bad_cases: list[tuple[pathlib.Path, str, str]] = [
+            (
+                self.tmp / "skipped_only.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "skipped"}\n',
+                "no 'ok' measurement records for preceding cell 'cell-1'",
+            ),
+            (
+                self.tmp / "missing_status.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123"}\n',
+                "invalid status",
+            ),
+            (
+                self.tmp / "timeout.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "timeout"}\n',
+                "invalid status",
+            ),
+            (
+                self.tmp / "pending.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "pending"}\n',
+                "invalid status",
+            ),
+            (
+                self.tmp / "refused.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "refused"}\n',
+                "invalid status",
+            ),
+            (
+                self.tmp / "negative_time.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok", "time_ms": -1}\n',
+                "non-positive/invalid time_ms",
+            ),
+            (
+                self.tmp / "failed_verdict.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok", "time_ms": 1.0, '
+                '"freq_verdict": "FAIL", "guard_ok": false}\n',
+                "freq_verdict",
+            ),
+            (
+                self.tmp / "guard_failed.jsonl",
+                '{"cell_id": "cell-1", "job_id": "123", "status": "ok", "time_ms": 1.0, '
+                '"freq_verdict": "PASS", "guard_ok": false}\n',
+                "guard_ok",
+            ),
+        ]
+        for path, content, expected_err in bad_cases:
+            with self.subTest(jsonl_case=path.name):
+                path.write_text(content, encoding="utf-8")
+                res = run_check(path)
+                self.assertNotEqual(res.returncode, 0, f"{path.name} unexpectedly passed")
+                self.assertIn(expected_err, res.stderr)
+
+        good_jsonl = self.tmp / "ok_with_checks.jsonl"
+        good_jsonl.write_text(
+            '{"cell_id": "cell-1", "job_id": "123", "status": "skipped"}\n'
+            '{"cell_id": "cell-1", "job_id": "123", "status": "ok", "time_ms": 1.0, '
+            '"freq_verdict": "PASS", "guard_ok": true}\n',
+            encoding="utf-8",
+        )
+        ok = run_check(good_jsonl)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
     def test_structured_csv_without_cell_id_rejects_conflicting_or_missing_row_job_id(self) -> None:
         ledger = self.tmp / "structured_job_conflict.tsv"
         ledger.write_text("step\tcell_id\tjob_id\ncell\tql-polar:mkl:1t\t123\n", encoding="utf-8")

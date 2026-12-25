@@ -241,6 +241,76 @@ def _parse_structured_cell_id(cell_id: str) -> tuple[str, str, str] | None:
     return match.group(1), match.group(2), match.group(3)
 
 
+def _row_text(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _row_is_ok(
+    path: pathlib.Path,
+    idx: int,
+    row: dict[str, Any],
+    *,
+    fieldnames: Sequence[str],
+    timing_cols: Sequence[str],
+) -> bool:
+    """Validate one row's status, verdict, guard flag and timing.
+
+    Returns True when the row is an 'ok' measurement row and False when it is a
+    'skipped' row; any other status raises GuardError.
+    """
+    if row.get("ok") is False:
+        raise GuardError(f"--after-row {path} line {idx} indicates failure (ok=false)")
+
+    if "status" in fieldnames:
+        status = _row_text(row.get("status")).strip().lower()
+        if status == "skipped":
+            return False
+        if status != "ok":
+            raise GuardError(
+                f"--after-row {path} line {idx} has invalid status {row.get('status')!r} "
+                f"(expected 'ok')"
+            )
+
+    if "freq_verdict" in fieldnames:
+        verdict = _row_text(row.get("freq_verdict")).strip().upper()
+        if verdict != "PASS":
+            raise GuardError(
+                f"--after-row {path} line {idx} has freq_verdict={row.get('freq_verdict')!r} "
+                f"(expected 'PASS')"
+            )
+
+    if "guard_ok" in fieldnames:
+        guard_val = _row_text(row.get("guard_ok")).strip().lower()
+        if guard_val in {"", "false", "0", "no", "fail"}:
+            raise GuardError(
+                f"--after-row {path} line {idx} has guard_ok={row.get('guard_ok')!r}"
+            )
+
+    if timing_cols:
+        found_positive = False
+        for col in timing_cols:
+            raw_val = _row_text(row.get(col)).strip()
+            if not raw_val:
+                continue
+            try:
+                val = float(raw_val)
+            except ValueError as exc:
+                raise GuardError(
+                    f"--after-row {path} line {idx} has non-numeric {col}={raw_val!r}"
+                ) from exc
+            if not math.isfinite(val) or val <= 0:
+                raise GuardError(
+                    f"--after-row {path} line {idx} has non-positive/invalid {col}={raw_val!r}"
+                )
+            found_positive = True
+        if not found_positive:
+            raise GuardError(
+                f"--after-row {path} line {idx} is missing a positive timing value "
+                f"in {list(timing_cols)}"
+            )
+    return True
+
+
 def _validate_delimited_rows(
     path: pathlib.Path,
     delimiter: str,
@@ -270,7 +340,6 @@ def _validate_delimited_rows(
     if not rows:
         raise GuardError(f"--after-row {path} contains no data rows")
 
-    has_status = "status" in fieldnames
     timing_cols = [c for c in _TIMING_COLUMNS if c in fieldnames]
     ok_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(rows, start=2):
@@ -278,54 +347,8 @@ def _validate_delimited_rows(
             raise GuardError(f"--after-row {path} line {idx} has extra malformed columns")
         if any(v is None for k, v in row.items() if k is not None):
             raise GuardError(f"--after-row {path} line {idx} is truncated (missing columns)")
-        status = (row.get("status") or "").strip().lower() if has_status else "ok"
-        if has_status:
-            if status == "skipped":
-                continue
-            if status != "ok":
-                raise GuardError(
-                    f"--after-row {path} line {idx} has invalid status {row.get('status')!r} "
-                    f"(expected 'ok')"
-                )
-        ok_rows.append(row)
-
-        if "freq_verdict" in fieldnames:
-            verdict = (row.get("freq_verdict") or "").strip().upper()
-            if verdict != "PASS":
-                raise GuardError(
-                    f"--after-row {path} line {idx} has freq_verdict={row.get('freq_verdict')!r} "
-                    f"(expected 'PASS')"
-                )
-
-        if "guard_ok" in fieldnames:
-            guard_val = (row.get("guard_ok") or "").strip().lower()
-            if guard_val in {"", "false", "0", "no", "fail"}:
-                raise GuardError(
-                    f"--after-row {path} line {idx} has guard_ok={row.get('guard_ok')!r}"
-                )
-
-        if timing_cols:
-            found_positive = False
-            for col in timing_cols:
-                raw_val = (row.get(col) or "").strip()
-                if not raw_val:
-                    continue
-                try:
-                    val = float(raw_val)
-                except ValueError as exc:
-                    raise GuardError(
-                        f"--after-row {path} line {idx} has non-numeric {col}={raw_val!r}"
-                    ) from exc
-                if not math.isfinite(val) or val <= 0:
-                    raise GuardError(
-                        f"--after-row {path} line {idx} has non-positive/invalid {col}={raw_val!r}"
-                    )
-                found_positive = True
-            if not found_positive:
-                raise GuardError(
-                    f"--after-row {path} line {idx} is missing a positive timing value "
-                    f"in {timing_cols}"
-                )
+        if _row_is_ok(path, idx, row, fieldnames=fieldnames, timing_cols=timing_cols):
+            ok_rows.append(row)
 
     # Attribute ALL rows (including status=skipped) before filtering skipped rows out.
     if expected_cell is not None:
@@ -740,10 +763,17 @@ def _validate_jsonl(
             raise GuardError(f"--after-row {path} line {idx} is invalid JSON: {exc}") from exc
         if not isinstance(obj, dict):
             raise GuardError(f"--after-row {path} line {idx} is not a JSON object")
-        status = str(obj.get("status", "ok")).strip().lower()
-        if status in {"failed", "error", "invalid"} or obj.get("ok") is False:
-            raise GuardError(f"--after-row {path} line {idx} indicates failure ({status!r})")
         records.append(obj)
+
+    # JSONL has no header row, so every record must carry an explicit status.
+    fieldnames = sorted({str(key) for obj in records for key in obj} | {"status"})
+    timing_cols = [c for c in _TIMING_COLUMNS if c in fieldnames]
+    ok_records: list[dict[str, Any]] = []
+    for idx, obj in enumerate(records, start=1):
+        if _row_is_ok(
+            path, idx, obj, fieldnames=fieldnames, timing_cols=timing_cols
+        ):
+            ok_records.append(obj)
 
     if expected_cell is not None:
         matching = [
@@ -796,6 +826,16 @@ def _validate_jsonl(
                     f"--after-row {path} has {missing_count} matching record(s) missing "
                     f"job_id for cell {expected_cell!r}, expected preceding job_id {expected_job_id!r}"
                 )
+
+        ok_ids = {id(obj) for obj in ok_records}
+        if not any(id(obj) in ok_ids for obj in matching):
+            raise GuardError(
+                f"--after-row {path} contains no 'ok' measurement records for preceding cell "
+                f"{expected_cell!r}"
+            )
+
+    if not ok_records:
+        raise GuardError(f"--after-row {path} contains no 'ok' measurement records")
 
 
 def validate_row_file(
