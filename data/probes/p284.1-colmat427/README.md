@@ -1,6 +1,6 @@
 # p284.1: evo2 measurements for colmat-rs#315, #316, #166, #281
 
-Status: all four planned cells have completed jobs on `evo2` (see Job log); no planned cell remains pending. Planned cell 3 (#166) is not complete: job 3864 (`166-gemm-oblas-t8`) has only 12 of 36 rows passing (r2 only); its rerun is tracked as a separate measurement step.
+Status: all four planned cells have run jobs on `evo2` (see Job log); no planned cell remains pending. Planned cell 3 (#166) is not complete: job 3864 (`166-gemm-oblas-t8`) has only 12 of 36 rows passing (r2 only); its rerun is tracked as a separate measurement step.
 
 ## Pinned revisions
 
@@ -18,7 +18,7 @@ Status: all four planned cells have completed jobs on `evo2` (see Job log); no p
 
 1. `tensor4all/colmat-rs#315` `triangular_solve`: `f32,f64,c32,c64` x C/F x `n=32,64,96,128,1024` x `1T/4T/8T`, vs `faer 0.24.4` (MKL arm). Complete: jobs 3808, 3854, 3855 (harness `cde6f6f0`).
 2. `tensor4all/colmat-rs#316` `full_piv_lu`: `n=32,64,96,128,64x1024` x `f32,f64,c32,c64` x C/F x `1T/4T/8T`, vs `faer 0.24.4` (MKL arm). Complete: jobs 3856, 3857, 3858 (harness `cde6f6f0`).
-3. `tensor4all/colmat-rs#166` `gemm`: `f64,c64` `m=16,n=240,k=4096` (`fbench` `MxKxN` shape `16x4096x240`), C/F, `1T/4T/8T`, MKL and OpenBLAS arms. Jobs: 3859-3861 (MKL) and 3862-3864 (OpenBLAS) (harness `cde6f6f0`). Not complete: job 3864 (`166-gemm-oblas-t8`) ended `done rows=36 fail_rows=24 unmeasured_rows=0`; 12 of 36 rows pass (r1 2847.8 MHz, r3 2789.8 MHz vs the 2850 MHz floor; only r2 passed), and the 24 failed rows are not usable published rows. Rerun tracked as a separate measurement step (no new measurement).
+3. `tensor4all/colmat-rs#166` `gemm`: `f64,c64` `m=16,n=240,k=4096` (`fbench` `MxKxN` shape `16x4096x240`), C/F, `1T/4T/8T`, MKL and OpenBLAS arms. Jobs: 3859-3861 (MKL) and 3862-3864 (OpenBLAS) (harness `cde6f6f0`). Not complete: job 3864 (`166-gemm-oblas-t8`) ended `done rows=36 fail_rows=24 unmeasured_rows=0`: 24 of its 36 rows failed the frequency check (r1 2847.8 MHz, r3 2789.8 MHz vs the 2850 MHz floor; only r2 passed) and are not usable as published rows. Rerun tracked as a separate measurement step (no new measurement).
 4. `tensor4all/colmat-rs#281` Cholesky SYRK packed-vs-fallback: `f64` SPD `n=512,1024,2048`, `bs=32,64`, `1T/4T` pinned (`llt_route_bench`), asserting packed route is taken before timing; medians + spread. Complete for 1T/4T: build job 4019, `281-llt-t1` job 4021, `281-llt-t4` job 4023 (harness `fdaf9fa0`).
 
 Pending planned cells: none (job 3864 rerun tracked as a separate measurement step).
