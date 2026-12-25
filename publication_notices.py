@@ -1,4 +1,5 @@
 """Run with --write to regenerate notices, otherwise run campaign-check-generated."""
+import csv
 import functools
 import html
 import pathlib
@@ -114,7 +115,7 @@ def has_multithread_vendor(manifest, measured_budgets=None):
 
 @functools.lru_cache(maxsize=None)
 def _commit_vendor_placement_state(repo_root, commit):
-    """`'pinned'` if `commit` has `fbench/src/vendor_placement.rs`, `'unpinned'` if known without it, else None."""
+    """Return whether the known commit supports vendor placement, or None if unavailable."""
     if not commit:
         return None
     try:
@@ -123,41 +124,46 @@ def _commit_vendor_placement_state(repo_root, commit):
             capture_output=True,
         )
         if has_file.returncode == 0:
-            return 'pinned'
+            return True
         has_commit = subprocess.run(
             ['git', '-C', str(repo_root), 'cat-file', '-e', f'{commit}^{{commit}}'],
             capture_output=True,
         )
         if has_commit.returncode == 0:
-            return 'unpinned'
+            return False
     except OSError:
         return None
     return None
 
 
-def _guard_logs_have_vendor_workers(run_dir):
-    """Fallback for runs whose harness commit is unavailable in git: check `*.guard` for `vendor_workers=`."""
-    if run_dir is None:
+def vendor_pinned(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
+    """Require matching guard evidence for successful vendor rows at every reported width."""
+    vendor = vendor_name(manifest)
+    counts = {str(t) for t in thread_counts(manifest, measured_budgets)}
+    if vendor is None or run_dir is None or not counts:
         return False
-    run_path = pathlib.Path(run_dir)
-    if not run_path.is_dir():
-        return False
-    for guard in sorted(run_path.glob('*.guard')):
-        try:
-            if 'vendor_workers=' in guard.read_text(errors='replace'):
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def vendor_pinned(manifest, repo_root=ROOT, run_dir=None):
-    """Whether the run's harness pinned vendor worker threads one per CPU."""
     commit = str((manifest.get('harness') or {}).get('commit') or '').strip()
-    state = _commit_vendor_placement_state(str(pathlib.Path(repo_root).resolve()), commit)
-    if state is not None:
-        return state == 'pinned'
-    return _guard_logs_have_vendor_workers(run_dir)
+    if _commit_vendor_placement_state(str(pathlib.Path(repo_root).resolve()), commit) is False:
+        return False
+
+    covered = set()
+    for result in manifest.get('result_files') or ():
+        path = pathlib.Path(run_dir) / result
+        try:
+            with path.open(newline='') as handle:
+                widths = {row.get('threads') for row in csv.DictReader(handle)
+                          if row.get('row') == f'lapack-{vendor}' and row.get('status') == 'ok'} & counts
+            if not widths:
+                continue
+            log = path.with_suffix('.guard').read_text(errors='replace')
+        except OSError:
+            return False
+        for width in widths:
+            if not any(line.startswith(f'CELL child threads={width} rayon=0 ')
+                       and line.partition(' vendor_workers=')[2] for line in log.splitlines()):
+                return False
+        covered.update(widths)
+    return covered == counts
 
 
 def _policy_for(vendor):
@@ -184,7 +190,8 @@ def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budge
     counts = thread_counts(manifest, measured_budgets)
     if vendor is None or not any(t > 1 for t in counts):
         return None
-    pinned = vendor_pinned(manifest, repo_root=repo_root, run_dir=run_dir)
+    pinned = vendor_pinned(manifest, repo_root=repo_root, run_dir=run_dir,
+                           measured_budgets=measured_budgets)
     commit = str((manifest.get('harness') or {}).get('commit') or '').strip()
     return {
         'vendor': vendor,
@@ -275,6 +282,8 @@ def main(argv=None, root=ROOT):
     root = pathlib.Path(root)
     argv = sys.argv[1:] if argv is None else list(argv)
     header = functools.partial(header_for, root=root)
+    if argv == ['--check']:
+        argv = ['--base', 'origin/main', '--no-index']
     if argv != ['--write']:
         check_generated.page_header = header
         return check_generated.main(argv=argv, root=root)

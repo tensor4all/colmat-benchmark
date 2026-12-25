@@ -56,7 +56,32 @@ def _manifest(vendor, threads=(1, 4, 8), harness=UNPINNED_HARNESS):
     }
 
 
+def _guard(run_dir, *widths):
+    (run_dir / 'run0.guard').write_text(''.join(
+        f'CELL child threads={width} rayon=0 vendor=[] vendor_workers=10:0\n'
+        for width in widths
+    ))
+
+
+def _vendor_run(run_dir, vendor, widths, harness=PINNED_HARNESS, status='ok'):
+    return test_comparison.write_run(
+        run_dir, vendor,
+        [test_comparison.cell('lu', f'lapack-{vendor}', 1.0, threads=str(width), status=status)
+         for width in widths],
+        harness={'commit': harness, 'dirty': False},
+        threads={'counts': list(widths)},
+        run_spec={'dtypes': ['f64']},
+        suite_file='benchmarks/suites/colmat-kernels.yaml',
+    )
+
+
 class VendorPlacementPagesTest(unittest.TestCase):
+    def test_check_alias_uses_ci_arguments(self):
+        with mock.patch.object(publication_notices.check_generated, 'page_header'), \
+             mock.patch.object(publication_notices.check_generated, 'main', return_value=0) as check:
+            self.assertEqual(publication_notices.main(['--check']), 0)
+        check.assert_called_once_with(argv=['--base', 'origin/main', '--no-index'], root=ROOT)
+
     def test_all_published_multithread_vendor_pages_emit_neutral_notice_and_settings(self):
         d = descriptor.set_root(ROOT)
         pages = sorted(record_pages(ROOT / d.data['result_dir']))
@@ -106,25 +131,33 @@ class VendorPlacementPagesTest(unittest.TestCase):
             ('aocl', 'GNU OpenMP worker threads pinned one per CPU via `OMP_PLACES` and `OMP_PROC_BIND=close`', 'omp_set_num_threads'),
             ('openblas', 'pthread worker threads (including caller) pinned one per CPU via `sched_setaffinity`', 'OPENBLAS_NUM_THREADS'),
         ):
-            pinned_md = publication_notices.vendor_placement_markdown(
-                _manifest(vendor, threads=(4, 8, 16), harness=PINNED_HARNESS),
-                repo_root=ROOT,
-            )
+            with tempfile.TemporaryDirectory() as tmp:
+                run_dir = _vendor_run(pathlib.Path(tmp), vendor, (4, 8, 16))
+                _guard(run_dir, 4, 8, 16)
+                pinned_md = publication_notices.vendor_placement_markdown(
+                    yaml.safe_load((run_dir / 'run.yaml').read_text()), run_dir=run_dir,
+                )
             self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, pinned_md)
             self.assertIn(expected_threads, pinned_md)
             self.assertIn('`4T, 8T, 16T`', pinned_md)
             self.assertIn(expected_setter, pinned_md)
             self.assertIn('vendor dynamic thread adjustment is unchanged', pinned_md)
 
-    def test_guard_log_fallback_detects_pinned_vendor_when_commit_is_absent(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = pathlib.Path(tmp)
-            manifest = _manifest('openblas', threads=(1, 4), harness='f' * 40)
-            self.assertFalse(publication_notices.vendor_pinned(manifest, repo_root=ROOT, run_dir=run_dir))
-            (run_dir / 'run0-gemm-4t.guard').write_text(
-                'CELL child threads=4 rayon=0 vendor=[("openblas", Some(4))] vendor_workers=10:0|11:1|12:2|13:3\n'
-            )
-            self.assertTrue(publication_notices.vendor_pinned(manifest, repo_root=ROOT, run_dir=run_dir))
+    def test_guard_evidence_must_match_successful_vendor_rows_at_all_reported_widths(self):
+        for harness in (PINNED_HARNESS, 'f' * 40):
+            for widths, status, logged, expected in (
+                ((1, 4), 'ok', (), False),             # Source presence alone is insufficient.
+                ((1, 4), 'ok', (1,), False),           # 1T cannot stand in for 4T.
+                ((4,), 'timeout', (4,), False),       # The child logged before timing failed.
+                ((4, 8), 'ok', (4,), False),           # 4T cannot stand in for 8T.
+                ((4,), 'ok', (4,), True),
+            ):
+                with self.subTest(harness=harness, widths=widths, status=status, logged=logged), \
+                     tempfile.TemporaryDirectory() as tmp:
+                    run_dir = _vendor_run(pathlib.Path(tmp), 'openblas', widths, harness, status)
+                    _guard(run_dir, *logged)
+                    manifest = yaml.safe_load((run_dir / 'run.yaml').read_text())
+                    self.assertEqual(publication_notices.vendor_pinned(manifest, run_dir=run_dir), expected)
 
     def test_comparison_page_names_vendor_placement_for_unpinned_and_pinned_arms(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -169,6 +202,8 @@ class VendorPlacementPagesTest(unittest.TestCase):
                  test_comparison.cell('lu', 'lapack-aocl', 22.0)],
                 harness={'commit': PINNED_HARNESS, 'dirty': False},
             )
+            for run_dir in (mkl_p, ob_p, ao_p):
+                _guard(run_dir, 8)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(gen_comparison.main([
                     '--mkl', str(mkl_p), '--openblas', str(ob_p), '--aocl', str(ao_p),
@@ -195,11 +230,8 @@ class VendorPlacementPagesTest(unittest.TestCase):
             self.assertIn('thread counts <code>1T, 4T, 8T</code>', prov_u)
             self.assertIn('vendor dynamic thread adjustment is unchanged', prov_u)
 
-            pinned_arm = tmp / 'pinned-aocl'
-            pinned_arm.mkdir()
-            (pinned_arm / 'run.yaml').write_text(
-                yaml.safe_dump(_manifest('aocl', threads=(4, 8, 16), harness=PINNED_HARNESS), sort_keys=False)
-            )
+            pinned_arm = _vendor_run(tmp / 'pinned-aocl', 'aocl', (4, 8, 16))
+            _guard(pinned_arm, 4, 8, 16)
             prov_p = gen_site.provenance_html({'aocl': pinned_arm}, repo=tmp / 'no-repo')
             self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, prov_p)
             self.assertIn('GNU OpenMP worker threads pinned one per CPU', prov_p)
@@ -207,10 +239,13 @@ class VendorPlacementPagesTest(unittest.TestCase):
             self.assertIn('vendor dynamic thread adjustment is unchanged', prov_p)
 
             def fake_machine(harness):
+                run_dir = _vendor_run(tmp / harness, 'mkl', (1, 4, 8), harness)
+                if harness == PINNED_HARNESS:
+                    _guard(run_dir, 1, 4, 8)
                 arm = types.SimpleNamespace(
                     vendor='mkl',
-                    manifest=_manifest('mkl', threads=(1, 4, 8), harness=harness),
-                    run_dir=tmp,
+                    manifest=yaml.safe_load((run_dir / 'run.yaml').read_text()),
+                    run_dir=run_dir,
                 )
                 counts = {'win': 5, 'tie': 1, 'lose': 0, 'no_spread': 0, 'unresolved': 0, 'withdrawn': 0}
                 vendor_data = {
