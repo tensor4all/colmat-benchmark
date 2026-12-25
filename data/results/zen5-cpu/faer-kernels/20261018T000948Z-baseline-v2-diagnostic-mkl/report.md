@@ -1,3 +1,5 @@
+> faer workers were not pinned; to be measured again.
+
 # `faer-kernels` on `zen5-cpu`
 
 ## Summary

@@ -1,3 +1,5 @@
+> faer workers were not pinned; to be measured again.
+
 # `colmat-kernels` on `evo2-zen5-16c`
 
 ## Summary
