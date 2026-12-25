@@ -26,7 +26,7 @@
 #       1T: 1 (44) + 2T: 2 (88) + 4T: 3 (132) + 8T: 4 (176) = 440 (cell, candidate) pairs
 #   - 5 sets x 440 = 2,200 outer sets (prime_ms=250, samples=11..201, min_sample_ms=50, interleave=rotate)
 # Walltime estimate: ~20-45 min incl. in-job build, 20 pinned.sh idle windows, and naive GEMM
-# correctness checks; exceeds `perf`'s 30m cap, so header requests 02:00:00 on partition `bench`.
+# correctness checks; header requests 02:00:00 on partition `bench`.
 #
 # Usage:
 #   bash scripts/evo2/p269/t3.sbatch --dry-run [--out <dir>] [-- <extra tune_sweep.py args>]

@@ -5,7 +5,7 @@
 #SBATCH -c 16
 #SBATCH --exclusive
 #SBATCH -t 00:30:00
-# p100 evo2 Slurm job: one measurement campaign, <= 30 minutes on perf.
+# p100 evo2 Slurm job: one measurement campaign, requests 30 minutes on perf.
 # Sources scripts/evo2/common.sh for the host/power/idle gates and calls
 # evo2_check_power_state "$EVO2_ROOT" before|after with two arguments.
 set -euo pipefail

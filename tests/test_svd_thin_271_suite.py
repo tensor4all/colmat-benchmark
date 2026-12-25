@@ -1,6 +1,8 @@
 """Contract tests for suite `svd-thin-271` (colmat-rs#372 / #271)."""
 import csv
 import pathlib
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -105,13 +107,44 @@ class SvdThin271SuiteTest(unittest.TestCase):
             )
             fake_sbatch.chmod(0o755)
             work = td_p / "work"
-            proc = subprocess.run(
+            no_scontrol_bin = td_p / "bin-no-scontrol"
+            no_scontrol_bin.mkdir()
+            for tool in ("awk", "bash", "cat", "dirname", "env", "mkdir", "rm", "sed", "sh", "tr"):
+                src = shutil.which(tool)
+                if src:
+                    (no_scontrol_bin / tool).symlink_to(src)
+            (no_scontrol_bin / "python3").write_text(
+                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            (no_scontrol_bin / "python3").chmod(0o755)
+            self.assertIsNone(shutil.which("scontrol", path=str(no_scontrol_bin)))
+
+            # Default --dry-run without scontrol or --partition-time-limit must fail closed
+            # with zero sbatch calls (including --test-only).
+            no_limit = subprocess.run(
                 [
                     "bash", str(ROOT / "scripts/evo2/submit_svd_thin_271.sh"),
                     "--work-dir", str(work),
                     "--dry-run",
                 ],
-                env={**dict(PATH="/usr/bin:/bin"), "SBATCH_BIN": str(fake_sbatch)},
+                env={"PATH": str(no_scontrol_bin), "SBATCH_BIN": str(fake_sbatch)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(no_limit.returncode, 0)
+            self.assertIn("--partition-time-limit", no_limit.stderr)
+            self.assertFalse(log_file.exists())
+
+            proc = subprocess.run(
+                [
+                    "bash", str(ROOT / "scripts/evo2/submit_svd_thin_271.sh"),
+                    "--work-dir", str(work),
+                    "--partition-time-limit", "00:30:00",
+                    "--all",
+                    "--allow-batch",
+                    "--dry-run",
+                ],
+                env={"PATH": str(no_scontrol_bin), "SBATCH_BIN": str(fake_sbatch)},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

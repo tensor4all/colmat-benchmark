@@ -7,7 +7,7 @@
 #SBATCH -t 00:30:00
 # Exclusive evo2 perf Slurm job for suite `gemm-nano-gate-438` (colmat-rs#438).
 # Runs either `build-verify` or exactly ONE cell (`cell <cell_id>`).
-# Enforces fail-closed host, partition, walltime (<=30m), governor=performance,
+# Enforces fail-closed host, partition, perf walltime, governor=performance,
 # boost=0, scaling_max_freq=3000000, and idle gates before and after via common.sh.
 set -euo pipefail
 

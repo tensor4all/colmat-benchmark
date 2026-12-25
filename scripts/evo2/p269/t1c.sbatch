@@ -24,7 +24,7 @@
 #   - 2 contention modes per width (shared-1x, oversub-2x) -> 6 (cell, candidate) pairs
 #   - 5 sets x 6 = 30 timed runs (prime_ms=100, samples=11..201, min_sample_ms=50, interleave=abba)
 # Walltime estimate: ~4-8 min incl. in-job build; header requests 00:30:00 on partition `bench`
-# (also fits within partition `perf`'s 30-minute ceiling if submitted with -p perf).
+# (also fits within partition `perf`'s walltime ceiling if submitted with -p perf).
 #
 # Usage:
 #   bash scripts/evo2/p269/t1c.sbatch --dry-run [--width <w>] [--pair <before> <after>] [--out <dir>] [-- <extra probe_t1c.py args>]

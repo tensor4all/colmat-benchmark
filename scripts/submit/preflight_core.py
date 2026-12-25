@@ -36,6 +36,11 @@ try:
 except ImportError:  # pragma: no cover - CI installs requirements.txt
     yaml = None
 
+try:
+    import evo2_submit_guard as submit_guard
+except ImportError:  # pragma: no cover
+    from . import evo2_submit_guard as submit_guard
+
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_PIN = 3
@@ -717,6 +722,68 @@ def _scontrol_command(profile: dict) -> list[str] | None:
     return None
 
 
+def partition_from_base_args(profile: dict) -> str | None:
+    sb = profile.get("sbatch") or {}
+    base_args = [expand_env(str(item)) for item in sb.get("base_args") or []]
+    try:
+        partition, _, _ = submit_guard.extract_sbatch_partition_and_time(base_args)
+    except submit_guard.GuardError as exc:
+        fail(EXIT_USAGE, exc.message)
+    return partition
+
+
+def check_jobs_against_partition_limit(
+    profile: dict,
+    walltimes: list[str],
+    *,
+    partition_time_limit: str | None = None,
+    query_live: bool = True,
+) -> None:
+    """Verify every requested walltime fits within the target partition's TimeLimit.
+
+    Fails closed when the partition cannot be resolved or when neither an offline
+    `partition_time_limit` nor a working `scontrol` query is available.
+    """
+    partition = partition_from_base_args(profile)
+    if not partition:
+        fail(
+            EXIT_USAGE,
+            "cannot determine target partition from host profile sbatch.base_args; "
+            "declare --partition=<name> or -p <name>",
+        )
+    override = str(partition_time_limit).strip() if partition_time_limit is not None else ""
+    if override:
+        limit_spec = override
+    else:
+        if not query_live:
+            fail(
+                EXIT_WALLTIME,
+                f"cannot verify partition {partition!r} TimeLimit without live scontrol; "
+                f"pass --partition-time-limit <SPEC> for offline use",
+            )
+        scontrol_cmd = _scontrol_command(profile)
+        if not scontrol_cmd:
+            fail(
+                EXIT_WALLTIME,
+                f"cannot query partition {partition!r} TimeLimit: no scontrol configured or on PATH; "
+                f"pass --partition-time-limit <SPEC> when Slurm is absent",
+            )
+        try:
+            limit_raw, _ = submit_guard.query_partition_timelimit(
+                partition, scontrol_cmd=scontrol_cmd
+            )
+        except submit_guard.GuardError as exc:
+            fail(EXIT_WALLTIME, exc.message)
+        limit_spec = limit_raw
+    for wt in walltimes:
+        try:
+            submit_guard.check_partition_time_limit(
+                partition, wt, partition_time_limit=limit_spec
+            )
+        except submit_guard.GuardError as exc:
+            fail(EXIT_WALLTIME, exc.message)
+
+
 def accounting_storage_disabled(profile: dict) -> tuple[bool, list[str] | None]:
     """Inspect `scontrol show config` for disabled accounting storage.
 
@@ -999,6 +1066,9 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="write on successful dry run; require a match before submission")
     parser.add_argument("--smoke-job", default=None,
                         help="reuse an already-queued smoke job id instead of submitting a duplicate")
+    parser.add_argument("--partition-time-limit", default=None,
+                        help="offline override for the target partition's TimeLimit "
+                             "(e.g. 00:30:00) when Slurm is absent")
     args = parser.parse_args(argv)
     if args.smoke_job is not None and not re.fullmatch(r"[0-9A-Za-z_.-]+", args.smoke_job):
         fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
@@ -1180,6 +1250,18 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     ]
     passthrough.extend(str(a) for a in (profile.get("smoke") or {}).get("extra_passthrough", []))
     smoke_argv = build_sbatch_argv(profile, smoke_named, passthrough)
+    all_walltimes = [smoke_walltime, *(job["walltime"] for job in jobs)]
+    if not partition_from_base_args(profile):
+        fail(
+            EXIT_USAGE,
+            "cannot determine target partition from host profile sbatch.base_args; "
+            "declare --partition=<name> or -p <name>",
+        )
+    if args.partition_time_limit:
+        check_jobs_against_partition_limit(
+            profile, all_walltimes,
+            partition_time_limit=args.partition_time_limit, query_live=False,
+        )
 
     record_template = (profile.get("record_dir") or {}).get("job_template")
     if not record_template:
@@ -1240,6 +1322,10 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
     for job, fingerprint in zip(jobs, fingerprints):
         require_dry_run(job, fingerprint)
     smoke_backend = accounting_storage_disabled(profile)
+    if not args.partition_time_limit:
+        check_jobs_against_partition_limit(
+            profile, all_walltimes, partition_time_limit=None, query_live=True,
+        )
     before = list_run_yamls(smoke_record_dir)
 
     if args.smoke_job:

@@ -24,7 +24,7 @@ Use [`scripts/evo2/probe.sbatch`](../scripts/evo2/probe.sbatch) from a host with
 Strictly **one probe grid per Slurm job**:
 
 ```sh
-# Short perf partition (max 30 min walltime, enforced fail-closed):
+# Short perf partition (max 60 min walltime, enforced fail-closed):
 ssh evo2 "cd \$HOME/work/colmat-probes/checkout && sbatch --parsable --chdir=\$HOME/work/colmat-probes/checkout scripts/evo2/probe.sbatch T1-team-sync"
 
 # Longer bench partition (e.g. full T3 forced-width sweep):
@@ -37,7 +37,7 @@ ssh evo2 "cd \$HOME/work/colmat-probes/checkout && sbatch --parsable --chdir=\$H
 Fail-closed guarantees in `scripts/evo2/probe.sbatch`:
 - Reuses `scripts/evo2/common.sh`, calling `evo2_check_power_state "$host_root" <phase>` (two
   arguments: `root`, `phase`) at `pre`, `pre-probe`, and `post`.
-- Refuses missing `SLURM_JOB_ID`, `perf` walltime `> 30m`, `producer.status != wired`, multiple
+- Refuses missing `SLURM_JOB_ID`, `perf` walltime `> 60m`, `producer.status != wired`, multiple
   grids in one job, safety-bypass flags (`--allow-boost`, `--unpinned`, `--target-cpu=native`),
   and output paths under worker slot directories (`projects/workers/`).
 - Writes outputs under `$HOME/work/colmat-probes-evo2/<grid-id>-job-<SLURM_JOB_ID>` (or

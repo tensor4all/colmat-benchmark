@@ -10,17 +10,30 @@
 #   - `campaign_toolkit` placement resolution preflight under EVO2_PYTHON
 #   - `sbatch --test-only` dry-run for build-verify and every cell before any live sbatch
 #   - One cell per `sbatch --exclusive` job on partition `perf` (chained via afterok on build-verify)
+#   - Partition TimeLimit and one-cell-first preflight (`scripts/submit/evo2_submit_guard.py`) before any sbatch
 set -euo pipefail
 
 MODE="dry-run"
 WORK_DIR=""
-HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HARNESS_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 COLMAT_REPO=""
 UPSTREAM_REPO=""
 PROFILE="evo2-zen5-16c-smt-off"
 EXPECTED_COLMAT_SHA=""
 SBATCH_BIN="${SBATCH_BIN:-sbatch}"
 PYTHON_BIN="${EVO2_PYTHON:-python3}"
+PARTITION="perf"
+WALLTIME="00:30:00"
+PARTITION_TIME_LIMIT=""
+SCONTROL_OUTPUT=""
+CELL_ARG=""
+AFTER_ROW=""
+ALLOW_BATCH=0
+SUBMIT_ALL=0
+INIT_CAMPAIGN=0
+
+source "$SCRIPT_DIR/submit_guard_common.sh"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -33,6 +46,21 @@ while [[ $# -gt 0 ]]; do
         --profile) PROFILE="$2"; shift 2 ;;
         --expected-colmat-sha) EXPECTED_COLMAT_SHA="$2"; shift 2 ;;
         --python) PYTHON_BIN="$2"; shift 2 ;;
+        --partition) PARTITION="$2"; shift 2 ;;
+        --partition=*) PARTITION="${1#--partition=}"; shift ;;
+        --time) WALLTIME="$2"; shift 2 ;;
+        --time=*) WALLTIME="${1#--time=}"; shift ;;
+        --partition-time-limit) PARTITION_TIME_LIMIT="$2"; shift 2 ;;
+        --partition-time-limit=*) PARTITION_TIME_LIMIT="${1#--partition-time-limit=}"; shift ;;
+        --scontrol-output) SCONTROL_OUTPUT="$2"; shift 2 ;;
+        --scontrol-output=*) SCONTROL_OUTPUT="${1#--scontrol-output=}"; shift ;;
+        --cell) CELL_ARG="$2"; shift 2 ;;
+        --cell=*) CELL_ARG="${1#--cell=}"; shift ;;
+        --all) SUBMIT_ALL=1; shift ;;
+        --after-row) AFTER_ROW="$2"; shift 2 ;;
+        --after-row=*) AFTER_ROW="${1#--after-row=}"; shift ;;
+        --allow-batch) ALLOW_BATCH=1; shift ;;
+        --init-campaign) INIT_CAMPAIGN=1; shift ;;
         *) echo "ERROR: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -74,7 +102,25 @@ else:
 PY
 fi
 
-# 3. sbatch --test-only dry run for build-verify and every cell
+# 2b. Partition TimeLimit and one-cell-first preflight BEFORE any sbatch (including --test-only).
+# Applies identically to --dry-run and --submit with the real planned-cell count and jobs.tsv.
+JOBS_TSV="$WORK_DIR/jobs.tsv"
+GUARD_SCRIPT="$HARNESS_DIR/scripts/submit/evo2_submit_guard.py"
+evo2_plan_cells "$JOBS_TSV" "$CELL_ARG" "$SUBMIT_ALL" "$ALLOW_BATCH" "$WORK_DIR/plan.tsv"
+evo2_run_submit_guard \
+    "$PYTHON_BIN" \
+    "$GUARD_SCRIPT" \
+    "$PARTITION" \
+    "$WALLTIME" \
+    "${#PLANNED_CELLS[@]}" \
+    "$JOBS_TSV" \
+    "$PARTITION_TIME_LIMIT" \
+    "$SCONTROL_OUTPUT" \
+    "$AFTER_ROW" \
+    "$ALLOW_BATCH" \
+    "$INIT_CAMPAIGN"
+
+# 3. sbatch --test-only dry run for build-verify and every planned cell
 export_env="ALL,QR82_HARNESS_DIR=$HARNESS_DIR,QR82_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN"
 
 dry_check() {
@@ -82,6 +128,8 @@ dry_check() {
     shift
     local out="$WORK_DIR/dry/${name}.test-only.log"
     if ! "$SBATCH_BIN" --test-only \
+        --partition="$PARTITION" \
+        --time="$WALLTIME" \
         --job-name="qr82-${name}" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/${name}-%j.out" \
@@ -100,32 +148,42 @@ fi
 
 dry_check "build-verify" "${bv_args[@]}"
 
-for cid in "${CELL_IDS[@]}"; do
+for cid in "${PLANNED_CELLS[@]}"; do
     dry_check "$cid" cell "$cid" --work-dir "$WORK_DIR"
 done
 
-echo "dry-run PASS: build-verify + ${#CELL_IDS[@]} cells verified with sbatch --test-only"
+echo "dry-run PASS: build-verify + ${#PLANNED_CELLS[@]} cell(s) verified with sbatch --test-only"
 
 if [[ "$MODE" == "dry-run" ]]; then
     exit 0
 fi
 
-# 4. Live submission: 1 build-verify job + 1 exclusive job per cell
-JOBS_TSV="$WORK_DIR/jobs.tsv"
-printf 'step\tcell_id\tjob_id\n' > "$JOBS_TSV"
+# 4. Live submission: 1 build-verify job (reused if already recorded) + guarded cell job(s) (default: 1 cell)
+if [[ ! -s "$JOBS_TSV" ]]; then
+    printf 'step\tcell_id\tjob_id\n' > "$JOBS_TSV"
+fi
 
-BUILD_JID=$("$SBATCH_BIN" --parsable \
-    --job-name="qr82-build" \
-    --chdir="$HARNESS_DIR" \
-    --output="$WORK_DIR/logs/build-verify-%j.out" \
-    --export="$export_env" \
-    "$SBATCH_SCRIPT" "${bv_args[@]}")
-BUILD_JID=${BUILD_JID%%;*}
-printf 'build-verify\tbuild-verify\t%s\n' "$BUILD_JID" >> "$JOBS_TSV"
-echo "submitted build-verify: job_id=$BUILD_JID"
+if [[ -n "$EXISTING_BUILD_JID" ]]; then
+    BUILD_JID="$EXISTING_BUILD_JID"
+    echo "reusing build-verify: job_id=$BUILD_JID"
+else
+    BUILD_JID=$("$SBATCH_BIN" --parsable \
+        --partition="$PARTITION" \
+        --time="$WALLTIME" \
+        --job-name="qr82-build" \
+        --chdir="$HARNESS_DIR" \
+        --output="$WORK_DIR/logs/build-verify-%j.out" \
+        --export="$export_env" \
+        "$SBATCH_SCRIPT" "${bv_args[@]}")
+    BUILD_JID=${BUILD_JID%%;*}
+    printf 'build-verify\tbuild-verify\t%s\n' "$BUILD_JID" >> "$JOBS_TSV"
+    echo "submitted build-verify: job_id=$BUILD_JID"
+fi
 
-for cid in "${CELL_IDS[@]}"; do
+for cid in "${PLANNED_CELLS[@]}"; do
     JID=$("$SBATCH_BIN" --parsable \
+        --partition="$PARTITION" \
+        --time="$WALLTIME" \
         --dependency="afterok:${BUILD_JID}" \
         --job-name="qr82-${cid}" \
         --chdir="$HARNESS_DIR" \
@@ -137,4 +195,4 @@ for cid in "${CELL_IDS[@]}"; do
     echo "submitted cell $cid: job_id=$JID (afterok:$BUILD_JID)"
 done
 
-echo "submitted 1 build-verify + ${#CELL_IDS[@]} per-cell exclusive jobs; see $JOBS_TSV"
+echo "submitted ${#PLANNED_CELLS[@]} per-cell exclusive job(s); see $JOBS_TSV"
