@@ -246,6 +246,7 @@ fn estimate_plan(host: &HostInfo, sets: &[String], completed: &[String], gemm_ms
     for set in sets {
         let mut cells = 0usize;
         let mut skipped: Option<String> = None;
+        let mut forced_s2 = None;
         let secs = match set.as_str() {
             "core" => {
                 cells = 1 + 3 + 1 + 2 * 3 + 2; // S1, F2, K1, T1(2 widths x 3), M(2)
@@ -262,9 +263,23 @@ fn estimate_plan(host: &HostInfo, sets: &[String], completed: &[String], gemm_ms
             "tables" => {
                 cells = 1 + 2 * 2 + 1 + 3;
                 let g = gemm_ms.max(0.05);
-                // Forced kernels (24 cells) and the packing override (12 cells, large shapes).
-                let est = (cells as f64) * 5.0 * (11.0 * g).max(50.0) / 1000.0 + 24.0 * 5.0 * 0.3 + 150.0;
-                cells += 24 + 12;
+                let mut s2 = Vec::new();
+                let mut supported_cells = 0;
+                for (kernel, knob, supported) in next::s2_kernels(host) {
+                    for order in next::S2_ORDERS {
+                        for n in next::S2_SIZES {
+                            supported_cells += usize::from(supported);
+                            s2.push(json!({"producer": "probe_s2", "kernel": kernel, "knob_value": knob,
+                                "dtype": "f64", "order": order, "m": n, "n": n, "k": n,
+                                "supported": supported}));
+                        }
+                    }
+                }
+                forced_s2 = Some(s2);
+                // Supported forced kernels and the packing override (12 cells, large shapes).
+                let est = (cells as f64) * 5.0 * (11.0 * g).max(50.0) / 1000.0
+                    + supported_cells as f64 * 5.0 * 0.3 + 150.0;
+                cells += supported_cells + 12;
                 est
             }
             "drivers" => {
@@ -300,13 +315,17 @@ fn estimate_plan(host: &HostInfo, sets: &[String], completed: &[String], gemm_ms
             _ => 0.0,
         };
         let done = completed.contains(set);
-        rows.push(json!({
+        let mut row = json!({
             "set": set,
             "cells": cells,
             "estimated_seconds": if done { 0.0 } else { (secs * 10.0).round() / 10.0 },
             "completed": done,
             "skipped": skipped,
-        }));
+        });
+        if let Some(s2) = forced_s2 {
+            row["forced_s2"] = json!(s2);
+        }
+        rows.push(row);
     }
     json!({
         "host_class": host.host_class,
