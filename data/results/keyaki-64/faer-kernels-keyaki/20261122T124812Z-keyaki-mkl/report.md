@@ -1,5 +1,3 @@
-> faer workers were not pinned; to be measured again.
-
 # `faer-kernels-keyaki` on `keyaki-64`
 
 - colmat (fork, measured) commit: `93da62172a96260ae3d5ed7481690f440f58d904`
