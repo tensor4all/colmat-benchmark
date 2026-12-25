@@ -112,14 +112,27 @@ pinned multi-thread `faer` numbers states its harness revision and date; the ear
 history and are never mixed into a new table. A fork checkout from before the team API still selects
 `Par::rayon(N)`, which was a splitting hint rather than a host-owned pool, so its threaded labels are not
 verified worker counts.
-The vendor budget is set and read back once at startup (`openblas_*num_threads`
-for OpenBLAS, OpenMP setter plus `mkl_get_max_threads` for MKL); a mismatch is an
-error. This is the reported maximum budget, not a trace of active worker usage. The ambient `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`,
-`RAYON_NUM_THREADS`, the MKL budget/domain and interface/threading-layer variables
-and the OpenMP limit/placement variables are removed from the measured process,
-and their absence is recorded. The harness pins MKL's LP64 interface and its
-threading layer before the first MKL call, because MKL otherwise lets the
-environment choose them and the interface layer is an ABI.
+Every library in a multi-thread comparison has its workers pinned, one per CPU of
+the process mask, and the page states how and identifies the harness revision
+ from `run.yaml`. Vendor placement was introduced on 2026-12-25 in harness commit
+`fd59dd5fb54adefb133e27c1d3a219291f999313`:
+
+- **colmat**: `threadteam` pins its team; **faer**: the harness pins the global Rayon pool.
+- **MKL** (Intel OpenMP) and **AOCL** (GNU OpenMP): before exec of the vendor timing child,
+  the harness sets `OMP_PLACES` to the actual mask's singleton CPUs and `OMP_PROC_BIND=close`.
+- **OpenBLAS**: the timing child starts its pthread pool at the declared width and pins
+  each existing thread (including the caller) with Linux `sched_setaffinity`. The build's
+  own affinity capability (`NO_AFFINITY` when absent) is recorded in `vendor.config`.
+
+Vendor timing requires Linux and refuses a mask without exactly one CPU per worker. The child reads back the
+per-thread masks before and after timing, logs the initial `vendor_workers=tid:cpu|…` in the guard log,
+and fails rather than silently falling back. It also reads back the maximum thread budget:
+`openblas_get_num_threads`, `mkl_get_max_threads`, or all three AOCL counts (OpenMP, BLIS,
+libflame). This is not a trace of how many workers each kernel actively uses. The recorder
+still clears ambient thread variables and records their absence; the timing child gets only
+the explicit placement settings described above. The harness pins MKL's LP64 interface and
+threading layer before the first MKL call. Earlier vendor rows stay as history and are never
+mixed into a new table.
 
 ## Statistic and repetitions
 
