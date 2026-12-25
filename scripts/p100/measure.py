@@ -46,6 +46,11 @@ QUIET_HOST_LOADAVG_TARGET = 0.35
 QUIET_HOST_LOADAVG_HARD_LIMIT = 0.50
 QUIET_HOST_MAX_WAIT_S = 600
 QUIET_HOST_POLL_S = 10
+LLT281_BUILD_ENV_SCRUB = (
+    "BENCH_BUILD_PROFILE", "FBENCH_FORK_EXTRA_FEATURES", "FBENCH_OPENBLAS_SYSTEM",
+    "FBENCH_TARGET_CPU", "FBENCH_TARGET_FEATURES", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET",
+)
 
 
 def load_profile_thread_rows(profile_name: str = DEFAULT_PROFILE,
@@ -94,31 +99,33 @@ def _read_loadavg_1m() -> float:
         raise SystemExit(f"quiet-host wait failed: cannot read 1-minute loadavg from /proc/loadavg: {exc}")
 
 
-def _wait_quiet_host(*, target: float = QUIET_HOST_LOADAVG_TARGET,
-                     hard_limit: float = QUIET_HOST_LOADAVG_HARD_LIMIT,
+def _wait_quiet_host(*, deadline: float | None = None, started: float | None = None,
+                     target: float = QUIET_HOST_LOADAVG_TARGET,
                      max_wait_s: float = QUIET_HOST_MAX_WAIT_S,
                      poll_s: float = QUIET_HOST_POLL_S) -> tuple[float, float]:
-    """Wait for a quiet host; return (loadavg_1m, seconds waited)."""
-    start = time.monotonic()
+    """Wait for a quiet host; return (loadavg_1m, seconds waited in this call)."""
+    call_start = time.monotonic()
+    start = call_start if started is None else started
+    limit_time = call_start + max_wait_s if deadline is None else deadline
     while True:
         load = _read_loadavg_1m()
-        waited = time.monotonic() - start
         if load <= target:
-            return load, waited
-        if waited >= max_wait_s:
+            return load, time.monotonic() - call_start
+        now = time.monotonic()
+        if now >= limit_time:
             raise SystemExit(
                 f"quiet-host wait failed: loadavg_1m={load:.2f} exceeds limit {target:.2f} "
-                f"(hard ceiling {hard_limit:.2f}) after {waited:.0f}s"
+                f"(hard ceiling {QUIET_HOST_LOADAVG_HARD_LIMIT:.2f}) after {now - start:.0f}s"
             )
-        time.sleep(min(poll_s, max_wait_s - waited))
+        time.sleep(min(poll_s, max(0.0, limit_time - now)))
 
 
 def _git_rev(path: pathlib.Path) -> str:
     try:
         return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"],
                                        text=True).strip()
-    except Exception:
-        return "unknown"
+    except Exception as exc:
+        raise SystemExit(f"cannot resolve harness revision in {path}: {exc}")
 
 
 def read_freq_khz(cpus: list[int], cpu_root: pathlib.Path | None = None) -> dict[str, int]:
@@ -713,58 +720,81 @@ def cmd_colmat_llt_281(a) -> int:
     profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     env = os.environ.copy()
     env["CARGO_BUILD_JOBS"] = str(nproc_now())
+    for var in LLT281_BUILD_ENV_SCRUB:
+        env.pop(var, None)
     build_log = out / "build.log"
     wait_started = time.monotonic()
-    _wait_quiet_host()  # top of the cell, before any build
-    with FreqSampler(parse_cpus(profile_cpus[min(int(x) for x in a.threads.split(","))])) as fs:
-        proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
-                               "--features", "bench-internals", "--example", "llt_route_bench"],
-                              cwd=repo, env=env, text=True, capture_output=True)
-    bmeta = fs.stats()
-    build_log.write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
-    if proc.returncode != 0:
-        raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
-    loadavg, _ = _wait_quiet_host()  # after the build, even when cargo is a no-op
-    print(f"quiet-host wait: loadavg_1m={loadavg:.2f} after {time.monotonic() - wait_started:.0f}s", flush=True)
-    rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
-    harness_rev = _git_rev(ROOT)
-    print(f"llt_route_bench rev-first: harness={harness_rev} colmat={rev}", flush=True)
-    binp = repo / "target/release/examples/llt_route_bench"
-    rows = []
-    for t in [int(x) for x in a.threads.split(",")]:
-        cpus = profile_cpus[t]
-        obs_spec = profile_obs.get(t)
-        for kind, extra in [("check", []), ("route", ["--reps", str(a.reps), "--warmup", str(a.warmup),
-                                                      "--n", a.n, "--bs", a.bs])]:
-            cid = f"llt-{kind}-t{t}"
-            run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
-            if not run:
-                store.summary(cid, saved_meta, "skip")
+    quiet_deadline = wait_started + QUIET_HOST_MAX_WAIT_S
+    quiet_waited = 0.0
+    quiet_load = None
+
+    def wait_quiet() -> None:
+        nonlocal quiet_waited, quiet_load
+        load, waited = _wait_quiet_host(deadline=quiet_deadline, started=wait_started)
+        quiet_load = load
+        quiet_waited += waited
+
+    try:
+        wait_quiet()  # top of the cell, before any build
+        with FreqSampler(parse_cpus(profile_cpus[min(int(x) for x in a.threads.split(","))])) as fs:
+            proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
+                                   "--features", "bench-internals", "--example", "llt_route_bench"],
+                                  cwd=repo, env=env, text=True, capture_output=True)
+        bmeta = fs.stats()
+        build_log.write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
+        if proc.returncode != 0:
+            raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
+        wait_quiet()  # after the build, even when cargo is a no-op
+        rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        harness_rev = _git_rev(ROOT)
+        print(f"llt_route_bench rev-first: harness={harness_rev} colmat={rev}", flush=True)
+        binp = repo / "target/release/examples/llt_route_bench"
+        rows = []
+        for t in [int(x) for x in a.threads.split(",")]:
+            cpus = profile_cpus[t]
+            obs_spec = profile_obs.get(t)
+            for kind, extra in [("check", []), ("route", ["--reps", str(a.reps), "--warmup", str(a.warmup),
+                                                          "--n", a.n, "--bs", a.bs])]:
+                cid = f"llt-{kind}-t{t}"
+                run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
+                if not run:
+                    if kind == "route":
+                        for row in saved_rows:
+                            if row.get("harness_rev") != harness_rev:
+                                raise SystemExit(
+                                    f"refusing to reuse saved cell {cid}: harness_rev "
+                                    f"{row.get('harness_rev')!r} != current {harness_rev}"
+                                )
+                    store.summary(cid, saved_meta, "skip")
+                    if kind == "route":
+                        rows.extend(saved_rows)
+                    continue
+                wait_quiet()  # top of the executable cell
+                cmd = [str(binp), kind, str(t), *extra]
+                log = out / f"{kind}-t{t}.log"
+                rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
+                write_json(out / f"{kind}-t{t}.json", meta)
+                if rc != 0:
+                    raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
+                cell_rows: list[dict] = []
                 if kind == "route":
-                    rows.extend(saved_rows)
-                continue
-            cmd = [str(binp), kind, str(t), *extra]
-            log = out / f"{kind}-t{t}.log"
-            rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
-            write_json(out / f"{kind}-t{t}.json", meta)
-            if rc != 0:
-                raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
-            cell_rows: list[dict] = []
-            if kind == "route":
-                text = log.read_text()
-                for line in text.splitlines():
-                    if not line.startswith("route "):
-                        continue
-                    d = {"repo_rev": rev, "harness_rev": harness_rev, "cell_id": cid, "line": line,
-                         "threads_req": t, "cpus": cpus, "nproc": meta["nproc"],
-                         "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0",
-                         **_cell_row_fields(meta)}
-                    for k, v in re.findall(r"(\w+)=([^\s]+)", line):
-                        d[f"f_{k}"] = v
-                    cell_rows.append(d)
-            store.save(cid, meta, cell_rows)
-            store.summary(cid, meta, "run")
-            rows.extend(cell_rows)
+                    text = log.read_text()
+                    for line in text.splitlines():
+                        if not line.startswith("route "):
+                            continue
+                        d = {"repo_rev": rev, "harness_rev": harness_rev, "cell_id": cid, "line": line,
+                             "threads_req": t, "cpus": cpus, "nproc": meta["nproc"],
+                             "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0",
+                             **_cell_row_fields(meta)}
+                        for k, v in re.findall(r"(\w+)=([^\s]+)", line):
+                            d[f"f_{k}"] = v
+                        cell_rows.append(d)
+                store.save(cid, meta, cell_rows)
+                store.summary(cid, meta, "run")
+                rows.extend(cell_rows)
+    finally:
+        if quiet_load is not None:
+            print(f"quiet-host wait: loadavg_1m={quiet_load:.2f} after {quiet_waited:.0f}s", flush=True)
     write_json(out / "rows.json", {"rev": rev, "harness_rev": harness_rev, "build": bmeta, "rows": rows})
     write_rows_csv(out / "rows.csv", rows)
     store.write_manifest({"job": "colmat-llt-281", "repo_rev": rev, "harness_rev": harness_rev})
