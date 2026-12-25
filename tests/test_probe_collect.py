@@ -17,7 +17,6 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -485,6 +484,27 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             self.assertIn("frequency sampler has no CPUs outside the measured shared-cache domains", proc.stderr)
             self.assertFalse((directory / "bundle.tar.zst").exists())
 
+    def test_collect_record_without_cpufreq_is_rejected(self):
+        records = _read_files(RETURNED)["records.jsonl"].splitlines()
+        record = next(r for r in map(json.loads, records) if r.get("timing"))
+        record["freq_active_peak_min_khz"] = None
+        record["freq_active_core_ok"] = False
+        record["frequency"] = {
+            "sample_count": 0,
+            "per_cpu_peak_khz": {},
+            "freq_active_peak_min_khz": None,
+            "freq_active_core_ok": False,
+        }
+        self.assertEqual(
+            probe_import.probe_record.validate_probe_record(record, collect_mode=True),
+            [self._missing_frequency_peak_error()],
+        )
+
+    @staticmethod
+    def _missing_frequency_peak_error():
+        floor = probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ
+        return f"missing required 'freq_active_peak_min_khz' (must be present and >= {floor})"
+
     def test_collect_turns_producer_rows_into_bundle_records(self):
         """Producer rows reach the bundle; in-process timing values are not checked."""
         with tempfile.TemporaryDirectory() as td:
@@ -492,11 +512,31 @@ class TestCollectBundleWorkflow(unittest.TestCase):
             bundle_path = fake / "bundle.tar.zst"
             proc = self._collect_fake_core(fake, split_l3=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            # Fake timing windows need not yield a sample, and CI may lack cpufreq sysfs.
-            # Static bundle fixtures cover the real frequency evidence gate.
-            with mock.patch.object(probe_import.probe_record, "_validate_frequency_evidence"):
-                bundle, records, grids, _raw = probe_import.validate_bundle(bundle_path)
+            bundle, records, grids, errors = probe_import.validate_bundle_files(_read_files(bundle_path))
             digest = hashlib.sha256((fake / "probe_f2").read_bytes()).hexdigest()
+        missing_peaks = []
+        for i, record in enumerate(records):
+            producer = record["collect"].get("producer")
+            if producer not in ("probe_f2", "probe_k2"):
+                continue
+            with self.subTest(record=i, producer=producer):
+                freq = record["frequency"]
+                peaks = freq["per_cpu_peak_khz"]
+                self.assertEqual(freq["sample_count"], freq["raw_cpu_readings"])
+                self.assertGreaterEqual(freq["sample_count"], len(peaks))
+                # F2 and K2 measure one CPU. A short window can yield no readings.
+                self.assertLessEqual(len(peaks), 1)
+                self.assertEqual(bool(freq["sample_count"]), bool(peaks))
+                peak = min(peaks.values(), default=None)
+                self.assertEqual(record["freq_active_peak_min_khz"], peak)
+                self.assertEqual(freq["freq_active_peak_min_khz"], peak)
+                self.assertEqual(freq["min_freq_khz"], probe_import.probe_record.MIN_FREQ_ACTIVE_PEAK_KHZ)
+                ok = peak is not None and peak >= freq["min_freq_khz"]
+                self.assertIs(record["freq_active_core_ok"], ok)
+                self.assertIs(freq["freq_active_core_ok"], ok)
+                if peak is None:
+                    missing_peaks.append(f"record {i} ({record['class']}): {self._missing_frequency_peak_error()}")
+        self.assertEqual(errors, missing_peaks)
         by_producer: dict[str, list[dict]] = {}
         for record in records:
             by_producer.setdefault(record["collect"].get("producer"), []).append(record)
