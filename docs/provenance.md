@@ -110,5 +110,6 @@ pinned reduction candidate itself is called through the public
 `linalg::gevd::self_adjoint_to_standard_in_place` API at width 64; the width
 32 and 128 diagnostics mirror `gevd::to_standard::{blocked, unblocked}` from the
 same revision (adapted there from LAPACK 3.12.1 `?sygst` / `?hegst`,
-BSD-3-Clause) with the block size as a parameter, and are labelled
-`benchmark-mirror`. No library source is edited, forked or vendored.
+BSD-3-Clause; its notice is kept in `driver-bench/gevd/COPYING.LAPACK.BSD`)
+with the block size as a parameter, and are labelled `benchmark-mirror`. No
+library source is edited, forked or vendored.

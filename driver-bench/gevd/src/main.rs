@@ -50,8 +50,9 @@ const BLOCK_WIDTH: usize = 64;
 // The block-width diagnostics mirror `gevd::to_standard::{blocked, unblocked}`
 // from tensor4all/colmat-rs `ebac44063cd95bf2a701f29536fe10fb1c409b8e` (adapted
 // there from LAPACK 3.12.1 `?sygst` / `?hegst`, BSD-3-Clause) with the block
-// size as a parameter. Width 64 stays on the pinned public API; widths 32 and
-// 128 are explicitly labelled benchmark-only variants of that revision.
+// size as a parameter. The BSD-3-Clause notice is in COPYING.LAPACK.BSD beside
+// this file. Width 64 stays on the pinned public API; widths 32 and 128 are
+// explicitly labelled benchmark-only variants of that revision.
 fn div_real<T: ComplexField<Real = f64>>(x: &T, s: &f64) -> T {
     let re = x.real() / s;
     if T::IS_REAL {
