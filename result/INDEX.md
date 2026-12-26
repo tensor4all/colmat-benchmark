@@ -100,7 +100,7 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | partial | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-factor` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-gemm` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-16 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |

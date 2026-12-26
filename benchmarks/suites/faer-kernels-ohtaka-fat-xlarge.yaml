@@ -6,8 +6,9 @@ description: >-
   carries the verification census, because the census product at 8192 is minutes of one core per
   case. Sized for a 12 h Slurm limit: it does not fit the 30-minute debug queue, which is why the
   4096 tier is its own suites (`faer-kernels-ohtaka-fat-gemm`, `-factor`, `-qr`). 112T is the whole node: every core
-  is measured, no observer CPU is left, and that row is declared with no observer CPU. Families: gemm, LU, Cholesky and the compact QR factor, measured at faer's
-  own API against Intel oneAPI MKL (the upstream faer row is not measured: the 2-process-set budget
+  is measured, no observer CPU is left, and that row is declared with no observer CPU. Families: the
+  twelve the landing page compares (colmat-benchmark#129), measured at faer's own API against Intel
+  oneAPI MKL (the upstream faer row is not measured: the 2-process-set budget
   needs a 2-row arm). This suite is its own page, never joined with the F1cpu `ohtaka-cpu` profile
   or with `zen5-cpu`: a different machine (112 Intel cores in 4 sockets against 128 EPYC cores in
   2), so its cells are only comparable with each other.
@@ -30,14 +31,31 @@ required_profiles: []
 optional_profiles:
   - ohtaka-fat
 
+# The twelve families the landing page compares (`scripts/family_matrix.py::FAMILY_ORDER`), the
+# same set the zen5 suites declare minus `eig` and `upgrade_factor`, which the harness does not
+# implement (always `skipped`) and the page does not show. Grouped by the shapes a family can take,
+# so a population only names families that are defined on its shapes: `square` holds the families
+# that are square by definition (`cholesky`, `solve`, `triangular_solve`, `eigh`) and `full_piv_lu`,
+# whose vendor route `?getc2` is square only (#133); none of them is put in a rectangular
+# population, so no rectangular cell is left for the harness to discover as a skip.
 family_groups:
   gemm:
     - gemm
   factor:
     - lu
+  square:
     - cholesky
+    - solve
+    - triangular_solve
+    - full_piv_lu
+    - eigh
   decompose:
     - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+  householder:
+    - householder_apply
 
 # What the workload is, in a form the result page can print.
 workloads:
@@ -59,7 +77,9 @@ workloads:
     rerun is reproducible.
   known_blind_spots:
     - "Only the faer entry points are measured. tlinalg's packing, batch loop and lane policy, tenferro's tensor construction and dtype dispatch, and the small-`m` decode-projection shapes are other repositories' rows (tlinalg-benchmark, tenferro-benchmark)."
-    - "The grid is square only: 4096 and 8192 for `gemm`, LU, Cholesky and the compact QR factor. Rectangular LU, the 255/257/511/513 boundary shapes, the Householder apply rows, SVD and the eigensolvers are declared in other suites of this campaign and are not measured here; a reader must not carry a conclusion from this page to those shapes."
+    - "The grid is square only: 4096 and 8192 for the twelve page families (gemm, lu, cholesky, solve, qr_factor, qr, eigh, svd_thin, svd_values, full_piv_lu, triangular_solve, householder_apply). Rectangular shapes and the 4095/4097 boundary shapes are declared in other suites of this campaign and are not measured here; a reader must not carry a conclusion from this page to those shapes."
+    - "`full_piv_lu` is declared on square shapes only, because its vendor route is LAPACK `?getc2`, which is square only (#133); the faer rows would take a rectangular shape, but a rectangular cell would have no vendor opponent. `?getc2` is also the unblocked, level-2 routine against colmat's blocked `full_piv_lu`, with no vendor-blocked alternative, so the vendor row does not scale with the thread budget the way the faer row does: that row measures the route, not a like-for-like algorithm (`fbench info` prints it as `route_difference.full_piv_lu`)."
+    - "`householder_apply`, `triangular_solve` and `full_piv_lu` vendor routes (`?larfb`/`?ormqr`, `?trsm`, `?getc2`) take the operands the faer rows built: reflectors, `T` (`?larft`) and the triangular factor are prepared outside timing, so the vendor row times the apply or solve alone, as the faer rows do (`docs/reliable-measurement.md`)."
     - "F (column-major) order only, because the issue fixes it for this profile: `scripts/record_run.py` derives `FBENCH_ORDER=f` from this suite's `order: [f]` and exports it to the census and the timing pass, so the harness emits no C-order cell, and the manifest records the value as `harness_env` (printed in the header as `harness environment`). The runs recorded on 2026-11-22 (jobs 3223469/3223470/3223471) predate that: their Slurm job script exported `FBENCH_ORDER=f` by hand and is not committed, so their manifests and headers do not show it. Their CSVs carry `order=f` on every row, and their recorded `command`, run from this repository, now produces the same F-only grid of cells: the same layout, shapes and rows. That reproduces the grid, not the timings, which are evidence only for the recorded revisions on the recorded node. A C-order reading of the same sizes is the other ohtaka suite's business, not this one's."
     - "A vendor arm records the library it linked. MKL names no dispatched kernel and no processor count, so its manifest leaves both empty rather than inferring them. C-order vendor cells do not exist here (F order only), which is also the layout where LAPACKE has a route that leaves the clock free of allocation and layout conversion."
     - "The upstream faer row is not measured on this profile: the 2-process-set budget (`--aa 2`) needs a 2-row arm, so only the colmat fork and MKL are measured. The upstream faer revision printed in the page header is the pinned baseline of the campaign, not a measured column."
@@ -70,7 +90,8 @@ workloads:
       `host.power`, and records the deviation instead of refusing. A boost-off comparison needs the
       switch turned off by the operator and another run of this suite."
     - "Machine state not shown elsewhere: the fat node's layout is 4 sockets of 28 cores, 4 NUMA nodes with CPUs interleaved across them by stride 4, SMT off, 39424 KiB of L3 per socket, 774 GB of memory per node (see the profile for how each row's CPUs are named). Its cpufreq exposes turbo and the governor, so the recorder records the power state from sysfs. The runs recorded on 2026-11-22 used reps 3, 2 process sets and priming 100 ms (chosen to fit the 30-minute `i1fat` queue), below the frozen v2 settings of 250 ms and 5 reps (`docs/protocol-v2-baseline.md`; 150 ms was rejected there because one cell read about 3% fast) and the 0.5 s `docs/timing-policy.md` asks for, so single cells may read a few percent fast. The campaign's `timing.baseline` therefore marks such a run as not comparable with the v2 pages: its header and its `result/INDEX.md` status say so, and a verdict on its page also needs a ratio beyond 1.10x. That margin is a judgement, not a measured bound: the bias was measured only at 150 ms (about 3% in one of four cells), never at 100 ms, so the index and header marking is what keeps these cells away from the v2 pages, and the margin only stops a few-percent ratio from being called. A run that should be compared with the other v2 pages is recorded at `--prime-ms 250 --reps 5`."
-    - "Known limitation: Coverage is the declared grid only (see `runs`): a subset of families (gemm, LU, Cholesky, QR factor) at the sizes and thread budgets of the ohtaka-fat profile."
+    - "Coverage is the declared grid only (see `runs`): the twelve families the landing page compares (gemm, lu, cholesky, solve, qr_factor, qr, eigh, svd_thin, svd_values, full_piv_lu, triangular_solve, householder_apply) at the sizes and thread budgets of the ohtaka-fat profile, f64 and F order only. `eig` (the non-symmetric eigensolver) and `upgrade_factor` are not declared: the harness implements neither for any row."
+    - "Fixture and check cost at 8192 is outside timing but inside the allocation: `eigh`, `svd_thin` and `svd_values` build their input and, after the last timed call, check the result with an O(n^3) reconstruction at the cell's own size, and the vendor `full_piv_lu` route `?getc2` is unblocked (level-2), so its per-call time at 8192 is far above the blocked routes'. None of this is in a timed sample, but at 8192 one such family can exceed an allocation by itself."
     - "Residual-check coverage narrowed: the verification census (`verify`) covers the 4096 cells only, at every thread budget, and its reference product is the harness's single-threaded cache-blocked loop on this harness revision, so the census costs minutes per case. A timed process also checks the result of its last timed call at the cell's own size (the harness's `timing::measure` ends in the cell's check), so a wrong 8192 result fails its row; that check is not part of the census and records no residual, and at 8192 it costs minutes of one core per cell. Where this page says every timed cell matches a verification census, read it with this limit."
 
 # One entry per engine name the harness emits. A result page explains every
@@ -149,6 +170,6 @@ runs:
         n: ["4096", "8192"]
         batch: [1]
       - regime: linalg-ohtaka-fat
-        groups: [factor, decompose]
+        groups: [factor, square, decompose, householder]
         n: ["4096", "8192"]
         batch: [1]

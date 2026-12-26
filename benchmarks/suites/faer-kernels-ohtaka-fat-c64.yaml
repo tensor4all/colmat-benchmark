@@ -4,7 +4,7 @@ description: >-
   The ohtaka-fat c64 spot (colmat-benchmark#139, after the #97 `ohtaka-cpu` c64 suite): c64, F order,
   8192 at 16, 32, 64 and 112 threads on one ISSP ohtaka fat compute node (`c18fat*`: 4 sockets of 28
   Intel Xeon Platinum 8280 cores, 3 TB), plus its 2048 verified companion. This is the
-  `faer-kernels-ohtaka-c64` shape grid (gemm, LU, Cholesky and QR factor at 2048 and 8192) on this
+  `faer-kernels-ohtaka-c64` shape grid (the twelve page families at 2048 and 8192 squares) on this
   profile's own thread rows; it is a separate file, not a `profile_threads` entry of the `ohtaka-cpu`
   suite, so the page declares one machine and one arm and `validate_run` compares a manifest's
   thread counts with this suite's `threads`. A suite declares one dtype, so c64 is its own page:
@@ -33,14 +33,31 @@ required_profiles: []
 optional_profiles:
   - ohtaka-fat
 
+# The twelve families the landing page compares (`scripts/family_matrix.py::FAMILY_ORDER`), the
+# same set the zen5 suites declare minus `eig` and `upgrade_factor`, which the harness does not
+# implement (always `skipped`) and the page does not show. Grouped by the shapes a family can take,
+# so a population only names families that are defined on its shapes: `square` holds the families
+# that are square by definition (`cholesky`, `solve`, `triangular_solve`, `eigh`) and `full_piv_lu`,
+# whose vendor route `?getc2` is square only (#133); none of them is put in a rectangular
+# population, so no rectangular cell is left for the harness to discover as a skip.
 family_groups:
   gemm:
     - gemm
   factor:
     - lu
+  square:
     - cholesky
+    - solve
+    - triangular_solve
+    - full_piv_lu
+    - eigh
   decompose:
     - qr_factor
+    - qr
+    - svd_values
+    - svd_thin
+  householder:
+    - householder_apply
 
 # What the workload is, in a form the result page can print.
 workloads:
@@ -65,14 +82,17 @@ workloads:
     - "ohtaka-fat machine state and arm: the node exposes cpufreq, so turbo and governor are recorded by the run instead of declared. BOOST IS ON for ohtaka-fat runs and they are not comparable with a boost-off run: the node exposes `intel_pstate/no_turbo` = 0, an unprivileged job cannot switch it off, and the recorder is started with `FBENCH_ALLOW_BOOST=1`, which prints the warning, keeps the raw switch in `host.power` and records the deviation instead of refusing (docs/benchmark-set.md requires no power state). A boost-off comparison needs the operator to turn the switch off and another run. MKL is the only arm on this profile (an Intel host is compared with the library an Intel user links; #156): this page measures the colmat fork and MKL only, without the upstream faer row. The 112T row measures every core and has no observer CPU; it is declared per row (`observer: \"\"` in the profile) and the run records `observer unavailable` for the whole invocation, which says nothing about the rows below 112T that did have one."
     - "Only the faer entry points are measured. tlinalg's packing, batch loop and lane policy, tenferro's tensor construction and dtype dispatch, and the small-`m` decode-projection shapes are other repositories' rows (tlinalg-benchmark, tenferro-benchmark)."
     - "F (column-major) order only, because the issue fixes it for this profile: `scripts/record_run.py` derives `FBENCH_ORDER=f` from this suite's `order: [f]` and exports it to the census and the timing pass, so the harness emits no C-order cell, and the manifest records the value as `harness_env` (printed in the header as `harness environment`). A C-order reading of the same sizes is the `ohtaka-cpu` suites' business, not this one's."
-    - "c64 only, and four families only: gemm, LU, Cholesky and the compact QR factor at 2048 and 8192 squares. There is no rectangular population here (so no tall/wide LU or QR cells), and the other eight families of the landing page, SVD and the eigensolvers are `f64` work declared in `faer-kernels-ohtaka-fat-small`/`-large`, not in this suite. A reader must not carry a conclusion from this page to those shapes or to f64."
+    - "c64 only, and the twelve families the landing page compares (gemm, lu, cholesky, solve, qr_factor, qr, eigh, svd_thin, svd_values, full_piv_lu, triangular_solve, householder_apply) at 2048 and 8192 squares. There is no rectangular population here (so no tall/wide LU or QR cells), and `eig` (the non-symmetric eigensolver) and `upgrade_factor` are not declared: the harness implements neither for any row. A reader must not carry a conclusion from this page to rectangular shapes or to f64."
+    - "`full_piv_lu` is declared on square shapes only, because its vendor route is LAPACK `?getc2`, which is square only (#133); the faer rows would take a rectangular shape, but a rectangular cell would have no vendor opponent. `?getc2` is also the unblocked, level-2 routine against colmat's blocked `full_piv_lu`, with no vendor-blocked alternative, so the vendor row does not scale with the thread budget the way the faer row does: that row measures the route, not a like-for-like algorithm (`fbench info` prints it as `route_difference.full_piv_lu`)."
+    - "`householder_apply`, `triangular_solve` and `full_piv_lu` vendor routes (`?larfb`/`?ormqr`, `?trsm`, `?getc2`) take the operands the faer rows built: reflectors, `T` (`?larft`) and the triangular factor are prepared outside timing, so the vendor row times the apply or solve alone, as the faer rows do (`docs/reliable-measurement.md`)."
     - "A vendor arm records the library it linked. MKL names no dispatched kernel and no processor count, so its manifest leaves both empty rather than inferring them. C-order vendor cells do not exist here (F order only), which is also the layout where LAPACKE has a route that leaves the clock free of allocation and layout conversion."
     - "The upstream faer row is not measured on this profile: the 2-process-set budget (`--aa 2`) needs a 2-row arm, so only the colmat fork and MKL are measured. The upstream faer revision printed in the page header is the pinned baseline of the campaign, not a measured column."
     - "Allocation performed inside the measured call stays inside the clock. The fork's two row splits allocate their partial buffers inside the public call, and the public scratch function does not expose them; the campaign reports that as it is instead of changing faer's API to make the boundary look cleaner."
     - "BLIS, sparse, iterative and GPU arms are later declarations, not machinery built now."
     - "Timing baseline: record this suite at the frozen v2 settings (`--reps 5 --prime-ms 250`, `docs/protocol-v2-baseline.md`). The 2026-11-22 ohtaka-fat pages (`faer-kernels-ohtaka-fat-gemm`, `-qr`, `-factor`) were recorded at 3 reps and 100 ms and are below that baseline, so they are not comparable with this page; a job that should be compared with the other v2 pages is recorded at `--reps 5 --prime-ms 250`."
     - "A c64 8192 grid needs a long allocation (`F2fat`, 24 h), one invocation per suite; the page is one run (a later partial run replaces, not completes, an earlier one)."
-    - "Coverage is the declared grid only (see `runs`): gemm, lu, cholesky and qr_factor at 2048 and 8192, at 16, 32, 64 and 112 threads, c64 and F order only."
+    - "Coverage is the declared grid only (see `runs`): the twelve families the landing page compares (gemm, lu, cholesky, solve, qr_factor, qr, eigh, svd_thin, svd_values, full_piv_lu, triangular_solve, householder_apply) at 2048 and 8192, at 16, 32, 64 and 112 threads, c64 and F order only."
+    - "Fixture and check cost at 8192 is outside timing but inside the allocation: `eigh`, `svd_thin` and `svd_values` build their input and, after the last timed call, check the result with an O(n^3) reconstruction at the cell's own size, and the vendor `full_piv_lu` route `?getc2` is unblocked (level-2), so its per-call time at 8192 is far above the blocked routes'. None of this is in a timed sample, but at 8192 one such family can exceed an allocation by itself."
     - "Residual-check coverage narrowed: the residual check runs at 2048 at every thread budget only; the 8192 spot cells are timed on the same code paths without a residual check at their own size, because the harness check product is a single-threaded blocked triple loop and a c64 8192 reference product alone is tens of minutes per check. Where this page says every timed cell matches a verification census, read it with this limit. The 2048 cells are measured and published too; they are the verified companion of the 8192 spot, not a separate tier."
 
 # The harness's residual check forms its reference products with a single-threaded cache-blocked
@@ -150,6 +170,6 @@ runs:
         n: ["2048x2048x2048", "8192x8192x8192"]
         batch: [1]
       - regime: linalg-ohtaka
-        groups: [factor, decompose]
+        groups: [factor, square, decompose, householder]
         n: ["2048", "8192"]
         batch: [1]
