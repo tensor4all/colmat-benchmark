@@ -8,7 +8,10 @@ Already-built cell/vendors and already-recorded chunks are skipped on restart.
 PENDING time never counts toward a timeout (a queued job is not a slow job);
 the guard stops only on a failed terminal state, a nonzero exit code, or a
 record that does not validate, writing a GUARD-STOP marker plus a notifier
-line when one exists.
+line when one exists.  A chunk whose only failed rows are the vendor's own
+"vendor thread placement changed" rows is converted to declared skipped rows
+and treated as COMPLETED-WITH-SKIPS instead of a stop; an exit 75 (host busy
+from the idle gate) is retried after 5 minutes, up to 6 attempts.
 
 The faer/colmat/harness/toolkit source commits are checked against their
 remotes ONCE before the chain (retrying for up to 10 minutes), into local bare
@@ -19,8 +22,10 @@ cell; the timestamped result is written to records/remote-check.json and the
 chunk record."""
 from __future__ import annotations
 
+import csv
 import datetime
 import hashlib
+import os
 import json
 import pathlib
 import re
@@ -45,6 +50,10 @@ REMOTE_CHECK = ROOT / "records" / "remote-check.json"
 REMOTE_ENV = ROOT / "records" / "remote-git.env"
 MIRRORS = ROOT / "remotes"
 REMOTE_RETRY_SECONDS = 600
+PROFILE = "evo2-zen5-16c-smt-off"
+EXIT75_RETRY_SECONDS = 300
+EXIT75_MAX_ATTEMPTS = 6
+PLACEMENT_REASON_PREFIX = "vendor thread placement changed"
 EXPECTED_CPUS = {
     1: [0],
     4: [0, 1, 2, 3],
@@ -295,6 +304,255 @@ def run(cmd, timeout=None):
     return subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
 
 
+def py_env():
+    env = os.environ.copy()
+    toolkit = str(ROOT / "toolkit")
+    env["PYTHONPATH"] = toolkit + ((":" + env["PYTHONPATH"]) if env.get("PYTHONPATH") else "")
+    return env
+
+
+def find_run_yaml(checkout, suite, label):
+    base = checkout / "data" / "results" / PROFILE / suite
+    matches = list(base.glob(f"*-{label}/run.yaml"))
+    if not matches:
+        return None
+    return max(matches, key=lambda path: path.stat().st_mtime)
+
+
+def shape_from_row(row):
+    m, n, k = str(row.get("m", "")), str(row.get("n", "")), str(row.get("k", ""))
+    if k:
+        if row.get("family") == "gemm" and m == n == k:
+            return m
+        return f"{m}x{k}x{n}"
+    return n if m == n else f"{m}x{n}"
+
+
+PLACEMENT_LINE = re.compile(
+    r"^(?:after|before) (\S+) ([A-Za-z0-9_]+): vendor thread placement changed:")
+
+
+def placement_failed_cells(run_dir):
+    """Return the failed cells when every failed row is a vendor placement-change row, else None."""
+    manifest_path = run_dir / "run.yaml"
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = yaml.safe_load(manifest_path.read_text())
+    except Exception:
+        return None
+    failed = manifest.get("failed_cells") or []
+    if not failed:
+        return None
+    out = []
+    for entry in failed:
+        if not isinstance(entry, dict):
+            return None
+        stem = str(entry.get("cell") or "")
+        archive_rel = str(entry.get("archive") or "")
+        if not stem or not archive_rel:
+            return None
+        archive = run_dir / archive_rel
+        partial = archive / "partial.csv"
+        stderr = archive / "command.stderr"
+        if not partial.is_file() or not stderr.is_file():
+            return None
+        pairs = set()
+        for line in stderr.read_text(errors="replace").splitlines():
+            match = PLACEMENT_LINE.match(line)
+            if match:
+                pairs.add((match.group(1), match.group(2)))
+        if not pairs:
+            return None
+        with partial.open(newline="") as handle:
+            reader = csv.DictReader(handle)
+            fieldnames = list(reader.fieldnames or [])
+            rows = list(reader)
+        failed_rows = [row for row in rows
+                       if (row.get("status") or "").strip().lower() not in ("ok", "skipped")]
+        if not failed_rows or not fieldnames:
+            return None
+        for row in failed_rows:
+            if (row.get("row"), row.get("family")) not in pairs:
+                return None
+        out.append({"entry": entry, "stem": stem, "archive": archive,
+                    "fieldnames": fieldnames, "rows": rows, "failed_rows": failed_rows})
+    return out
+
+
+def apply_declared_skips(run_dir, checkout, job_id, threads, label):
+    """Turn placement-change failed rows into declared skipped rows; keep archives as .cleared."""
+    info = placement_failed_cells(run_dir)
+    if not info:
+        return None
+    reason = f"vendor thread placement changed (AOCL, {threads}T; job {job_id})"
+    manifest_path = run_dir / "run.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    result_files = list(manifest.get("result_files") or [])
+    skipped = []
+    verify_updates = {}
+    base_fields = ("regime", "family", "dtype", "order", "m", "n", "k", "batch", "row", "threads")
+    for item in info:
+        stem = item["stem"]
+        rows = item["rows"]
+        for row in rows:
+            if (row.get("status") or "").strip().lower() not in ("ok", "skipped"):
+                row["status"] = "skipped"
+                row["note"] = reason
+                row["total_ms"] = ""
+                row["per_item_us"] = ""
+                row["samples_ms"] = ""
+                base = tuple(row.get(key, "") for key in base_fields)
+                skipped.append({key: row.get(key, "") for key in base_fields})
+                verify_name = f"verify-{row['regime']}-{row['threads']}t.csv"
+                verify_updates.setdefault(verify_name, {})[base] = reason
+        out_csv = run_dir / f"{stem}.csv"
+        with out_csv.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=item["fieldnames"])
+            writer.writeheader()
+            writer.writerows(rows)
+        if f"{stem}.csv" not in result_files:
+            result_files.append(f"{stem}.csv")
+
+    for verify_name, wanted in verify_updates.items():
+        verify_path = run_dir / verify_name
+        if not verify_path.is_file():
+            raise RuntimeError(f"missing verification census {verify_path}")
+        with verify_path.open(newline="") as handle:
+            reader = csv.DictReader(handle)
+            verify_fields = list(reader.fieldnames or [])
+            verify_rows = list(reader)
+        seen = set()
+        for row in verify_rows:
+            base = tuple(row.get(key, "") for key in base_fields)
+            if base in wanted:
+                row["status"] = "skipped"
+                row["note"] = wanted[base]
+                row["total_ms"] = ""
+                row["per_item_us"] = ""
+                row["samples_ms"] = ""
+                seen.add(base)
+        missing = set(wanted) - seen
+        if missing:
+            raise RuntimeError(f"{verify_name}: did not find row(s) {sorted(missing)}")
+        with verify_path.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=verify_fields)
+            writer.writeheader()
+            writer.writerows(verify_rows)
+
+    cleared_path = run_dir / "cleared-cells.json"
+    try:
+        cleared_doc = json.loads(cleared_path.read_text())
+        entries = list(cleared_doc.get("cleared") or [])
+    except Exception:
+        entries = []
+    stems = {item["stem"] for item in info}
+    entries = [e for e in entries if not (isinstance(e, dict) and e.get("cell") in stems)]
+    stamped = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for item in info:
+        archive = item["archive"]
+        if ".failed." in archive.name:
+            kept = archive.with_name(archive.name.replace(".failed.", ".cleared."))
+        elif archive.name.endswith(".failed"):
+            kept = archive.with_name(archive.name[:-len(".failed")] + ".cleared")
+        else:
+            kept = archive
+        if kept != archive:
+            if kept.exists():
+                raise RuntimeError(f"refusing to overwrite {kept}")
+            archive.rename(kept)
+        entries.append({"cell": item["stem"], "archive": str(kept.resolve()),
+                        "cleared_at": stamped, "reason": f"declared skip: {reason}"})
+    cleared_path.write_text(json.dumps(
+        {"cleared": sorted(entries, key=lambda e: str(e.get("cell")))}, indent=2) + "\n")
+
+    populations = [str(p.get("regime")) for p in
+                   (manifest.get("run_spec") or {}).get("populations") or []]
+
+    def result_key(name):
+        match = re.match(r"^run(\d+)-(.+)-(\d+)t\.csv$", name)
+        if not match:
+            return (999, 999, 999, name)
+        repeat, regime, thr = int(match.group(1)), match.group(2), int(match.group(3))
+        return (repeat, populations.index(regime) if regime in populations else 999, thr, name)
+
+    manifest["result_files"] = sorted(result_files, key=result_key)
+    manifest.pop("failed_cells", None)
+    manifest_path.write_text(yaml.safe_dump(
+        manifest, sort_keys=False, allow_unicode=True, default_flow_style=False))
+
+    readme = run_dir / "README.md"
+    line = (f"job {job_id} {label}: {reason} — rows marked status=skipped "
+            f"(declared skip; run dir and .cleared archives kept).\n")
+    previous = readme.read_text() if readme.is_file() else ""
+    if line not in previous:
+        readme.write_text(previous + line)
+
+    report = subprocess.run(
+        [str(PY), str(checkout / "scripts" / "report_run.py"), "--run-dir", str(run_dir)],
+        text=True, capture_output=True, env=py_env())
+    if report.returncode != 0:
+        raise RuntimeError(f"report_run failed rc={report.returncode}: "
+                           f"{report.stderr.strip() or report.stdout.strip()}")
+    return {"reason": reason, "rows": skipped}
+
+
+def write_receipt_and_record(checkout, run_dir, job_id, cell, vendor, threads, label):
+    receipt_dir = checkout / "target" / "evo2-completion"
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    receipt = receipt_dir / str(job_id)
+    relative = (run_dir / "run.yaml").relative_to(checkout)
+    receipt.write_text(
+        f"job_id={job_id}\nstarted_epoch=0\nfinished_epoch={int(time.time())}\n"
+        f"run={relative}\n")
+    res = subprocess.run(
+        [str(PY), str(ROOT / "scripts" / "p276.2-record_chunk.py"), str(checkout),
+         str(job_id), cell, vendor, str(threads), label],
+        text=True, capture_output=True, env=py_env())
+    if res.returncode != 0:
+        log(f"record_chunk FAILED for {label} job {job_id} rc={res.returncode}: "
+            f"{(res.stderr or res.stdout).strip()[:500]}")
+        return False
+    log(f"RECORDED {label} job {job_id}: {res.stdout.strip()[:300]}")
+    return True
+
+
+def patch_record_declared_skips(label, job_id, reason, rows):
+    rec_path = ROOT / "records" / "chunks" / f"{label}.json"
+    if not rec_path.is_file():
+        return
+    rec = json.loads(rec_path.read_text())
+    rec["declared_skips"] = [{"job_id": str(job_id), "reason": reason, "rows": rows}]
+    rec_path.write_text(json.dumps(rec, indent=2) + "\n")
+    notes = ROOT / "records" / "chunks" / "README.md"
+    line = (f"- job {job_id} `{label}`: {reason}; rows marked status=skipped "
+            f"(declared skip, run dir kept).\n")
+    previous = notes.read_text() if notes.is_file() else "# p276.2 chunk declared skips\n\n"
+    if line not in previous:
+        notes.write_text(previous + line)
+
+
+def fix_declared_skip_chunk(checkout, suite, label, cell, vendor, threads, job_id):
+    run_yaml = find_run_yaml(checkout, suite, label)
+    if run_yaml is None:
+        log(f"DECLARED-SKIP {label}: no run.yaml found under {checkout} for job {job_id}")
+        return None
+    run_dir = run_yaml.parent
+    try:
+        info = apply_declared_skips(run_dir, checkout, job_id, threads, label)
+    except Exception as exc:  # noqa: BLE001 - report the failed conversion, let the guard stop
+        log(f"DECLARED-SKIP {label}: conversion failed: {exc}")
+        return None
+    if info is None:
+        return None
+    if not write_receipt_and_record(checkout, run_dir, job_id, cell, vendor, threads, label):
+        return None
+    patch_record_declared_skips(label, job_id, info["reason"], info["rows"])
+    log(f"COMPLETED-WITH-SKIPS {label} job {job_id}: {info['reason']} "
+        f"({len(info['rows'])} row(s) marked skipped)")
+    return info
+
+
 def campaign_submit(label, checkout, binary, script, script_args, *, time_limit,
                     threads=None, suite=None, remeasure=None, scan_dir=None,
                     log_tag=None):
@@ -515,22 +773,39 @@ def main():
             else:
                 blabel = f"p276.2-build-{cell}-{vendor}"
                 bscript_args = [cell, vendor]
-                bid = campaign_submit(
-                    blabel, checkout, "/bin/true", ROOT / "scripts" / "p276.2-build.sbatch",
-                    bscript_args, time_limit="00:30:00", suite=suite,
-                    remeasure="p276.2 build-only job for remeasure of evo2 rows (PR #388)",
-                    log_tag=blabel)
-                builds_rec = [r for r in builds_rec if r.get("label") != blabel]
-                builds_rec.append({
-                    "label": blabel, "cell": cell, "vendor": vendor, "job_id": bid,
-                    "walltime": "00:30:00", "dependency": "-", "checkout": str(checkout),
-                    "log": str(ROOT / "logs" / f"{blabel}-{bid}.out"),
-                    "submitted_via": "campaign-submit",
-                    "note": "build-only job; /bin/true satisfies campaign-submit binary existence probe",
-                })
-                save(BUILD_RECORD, builds_rec)
-                save_state(current_job=bid, current_label=blabel, current_kind="build")
-                state, exit_code = wait_job(bid)
+                attempts = 0
+                while True:
+                    attempts += 1
+                    bid = campaign_submit(
+                        blabel, checkout, "/bin/true", ROOT / "scripts" / "p276.2-build.sbatch",
+                        bscript_args, time_limit="00:30:00", suite=suite,
+                        remeasure="p276.2 build-only job for remeasure of evo2 rows (PR #388)",
+                        log_tag=blabel)
+                    builds_rec = [r for r in builds_rec if r.get("label") != blabel]
+                    builds_rec.append({
+                        "label": blabel, "cell": cell, "vendor": vendor, "job_id": bid,
+                        "walltime": "00:30:00", "dependency": "-", "checkout": str(checkout),
+                        "log": str(ROOT / "logs" / f"{blabel}-{bid}.out"),
+                        "submitted_via": "campaign-submit",
+                        "note": "build-only job; /bin/true satisfies campaign-submit binary existence probe",
+                    })
+                    save(BUILD_RECORD, builds_rec)
+                    save_state(current_job=bid, current_label=blabel, current_kind="build",
+                               attempt=attempts)
+                    state, exit_code = wait_job(bid)
+                    if state == "FAILED" and exit_code == "75:0":
+                        if attempts >= EXIT75_MAX_ATTEMPTS:
+                            stop_guard(bid, state,
+                                       f"build job {blabel} exit 75 after {attempts} attempts",
+                                       stopped_on=blabel)
+                            return 1
+                        log(f"RETRY {blabel}: job {bid} exit 75 (host busy), "
+                            f"attempt {attempts}/{EXIT75_MAX_ATTEMPTS}; waiting {EXIT75_RETRY_SECONDS}s")
+                        save_state(status="waiting-retry", current_job=bid,
+                                   current_label=blabel, retry_attempt=attempts)
+                        time.sleep(EXIT75_RETRY_SECONDS)
+                        continue
+                    break
                 if state != "COMPLETED" or exit_code != "0:0":
                     stop_guard(bid, state, f"build job {blabel} ended exit_code={exit_code}", stopped_on=blabel)
                     return 1
@@ -554,23 +829,46 @@ def main():
         observer = "8-15" if threads in (1, 4, 8) else "none"
         binary = checkout / "target" / "faer-rev" / f"7b9ad9af145a-{vendor}" / "release" / "fbench"
         script_args = [cell, vendor, threads, label, observer, *c["extra"]]
-        jid = campaign_submit(
-            label, checkout, binary, ROOT / "scripts" / "p276.2-cell-pinned.sbatch",
-            script_args, time_limit="00:55:00", threads=threads, suite=suite,
-            remeasure="p276.2 pinned re-record of evo2 rows (PR #388)", log_tag=label)
-        chunks_rec = [r for r in chunks_rec if r.get("label") != label]
-        chunks_rec.append({
-            "label": label, "cell": cell, "vendor": vendor, "suite": suite,
-            "threads": str(threads), "tag": c["tag"], "regimes": c["regimes"],
-            "families": c["families"], "job_id": jid, "walltime": "00:55:00",
-            "dependency": "-", "checkout": str(checkout),
-            "log": str(ROOT / "logs" / f"{label}-{jid}.out"),
-            "submitted_via": "campaign-submit",
-        })
-        save(SUBMIT_RECORD, chunks_rec)
-        save_state(current_job=jid, current_label=label, current_kind="chunk")
-        state, exit_code = wait_job(jid)
+        attempts = 0
+        while True:
+            attempts += 1
+            jid = campaign_submit(
+                label, checkout, binary, ROOT / "scripts" / "p276.2-cell-pinned.sbatch",
+                script_args, time_limit="00:55:00", threads=threads, suite=suite,
+                remeasure="p276.2 pinned re-record of evo2 rows (PR #388)", log_tag=label)
+            chunks_rec = [r for r in chunks_rec if r.get("label") != label]
+            chunks_rec.append({
+                "label": label, "cell": cell, "vendor": vendor, "suite": suite,
+                "threads": str(threads), "tag": c["tag"], "regimes": c["regimes"],
+                "families": c["families"], "job_id": jid, "walltime": "00:55:00",
+                "dependency": "-", "checkout": str(checkout),
+                "log": str(ROOT / "logs" / f"{label}-{jid}.out"),
+                "submitted_via": "campaign-submit",
+            })
+            save(SUBMIT_RECORD, chunks_rec)
+            save_state(current_job=jid, current_label=label, current_kind="chunk",
+                       attempt=attempts)
+            state, exit_code = wait_job(jid)
+            if state == "FAILED" and exit_code == "75:0":
+                if attempts >= EXIT75_MAX_ATTEMPTS:
+                    stop_guard(jid, state,
+                               f"chunk job {label} exit 75 after {attempts} attempts",
+                               stopped_on=label)
+                    return 1
+                log(f"RETRY {label}: job {jid} exit 75 (host busy), "
+                    f"attempt {attempts}/{EXIT75_MAX_ATTEMPTS}; waiting {EXIT75_RETRY_SECONDS}s")
+                save_state(status="waiting-retry", current_job=jid, current_label=label,
+                           retry_attempt=attempts)
+                time.sleep(EXIT75_RETRY_SECONDS)
+                continue
+            break
         if state != "COMPLETED" or exit_code != "0:0":
+            fixed = fix_declared_skip_chunk(checkout, suite, label, cell, vendor, threads, jid)
+            if fixed is not None and validate_chunk(label, threads, cell, vendor,
+                                                    require_remote_check=True):
+                done += 1
+                save_state(done=done, total=total, status="running")
+                continue
             stop_guard(jid, state, f"chunk job {label} ended exit_code={exit_code}", stopped_on=label)
             return 1
         if not validate_chunk(label, threads, cell, vendor, require_remote_check=True):
@@ -583,5 +881,21 @@ def main():
     return 0
 
 
+def fix_cli(argv):
+    if len(argv) != 8:
+        raise SystemExit("usage: p276.2-rest-guard.py --fix-declared-skip "
+                         "<checkout> <suite> <label> <cell> <vendor> <threads> <job_id>")
+    checkout = pathlib.Path(argv[1])
+    suite, label, cell, vendor, threads, job_id = argv[2:8]
+    info = fix_declared_skip_chunk(checkout, suite, label, cell, vendor, int(threads), job_id)
+    if info is None:
+        print("NOT-A-DECLARED-SKIP", file=sys.stderr)
+        return 1
+    print("DECLARED-SKIP " + info["reason"])
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--fix-declared-skip":
+        sys.exit(fix_cli(sys.argv[1:]))
     sys.exit(main())
