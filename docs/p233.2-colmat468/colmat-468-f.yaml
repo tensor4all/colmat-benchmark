@@ -1,0 +1,148 @@
+schema_version: 1
+id: colmat-468-f
+description: 'colmat-rs #468 adoption: Householder apply and regression guards'
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+stale_after: 20
+required_profiles: []
+optional_profiles:
+- evo2-zen5-16c
+- evo2-zen5-16c-smt-off
+- minisforum-p-core
+- zen2-cpu
+- zen2-64-smt-off
+family_groups:
+  target:
+  - householder_apply
+  tall:
+  - qr_factor
+  - qr
+  - svd_thin
+  - svd_values
+  gemm:
+  - gemm
+  lu:
+  - lu
+workloads:
+  name: '#468 adoption'
+  description: 'colmat-rs #468 adoption: Householder apply and regression guards'
+  source: Existing fbench adapters
+  known_blind_spots:
+  - Only equal basis and target widths for householder_apply.
+engines_doc:
+  colmat:
+    provider: colmat
+    summary: 'The measured library: the tensor4all fork (`colmat`, `[lib] name = "colmat"`)
+      at the checkout the harness linked by path. This is the row the campaign exists
+      for; the fork''s three perf experiments and the two correctness changes land
+      here.'
+    identity: the fork revision in this run's manifest (`library.commit`), pinned
+      by `pins/colmat.rev`
+    caveat: 'The fork crate is `colmat` (`[lib] name = "colmat"`); the upstream baseline
+      is `faer` (`faer_upstream = { package = "faer" }`). They are distinct Rust crate
+      identities, but their `Mat`, `Par` and trait types are not interchangeable:
+      every adapter is written per arm, and shared transitive dependencies can unify
+      Cargo features, so both arms declare equivalent feature sets and the resolved
+      lock is recorded.'
+  faer:
+    provider: faer
+    summary: Upstream `faer` at the tag the fork is based on, in the same binary as
+      the fork row. The baseline that says whether a fork change moved the number.
+    identity: the upstream revision in this run's manifest (`upstream.commit`), pinned
+      by `pins/upstream-faer.rev`
+    caveat: Same crate-name and feature-unification caveat as `colmat`. Upstream faer
+      0.24 implements `qr` and `qp3` (`qr::col_pivoting`) and skips `ql`, `rq`, `lq`,
+      `polar_svd` and `polar_qdwh`.
+  lapack-openblas:
+    provider: openblas
+    summary: 'CBLAS `?gemm` plus LAPACK drivers linked against OpenBLAS: vendor calls
+      and their marshalling, vendor-owned threading. The vendor''s own thread budget
+      is set by the harness before the row and read back, and the vendor identity
+      and the dispatched kernel are recorded in the manifest.'
+    identity: the OpenBLAS build recorded in this run's manifest (`providers[openblas]`)
+    caveat: LAPACK and BLAS own their threading, so this row's thread budget is the
+      vendor's, not the harness pool's. Where a family has no LAPACK route (or is
+      C-order for a LAPACK driver) the row is absent and the CSV says the case was
+      skipped for it.
+  lapack-mkl:
+    provider: mkl
+    summary: The same calls against Intel oneAPI MKL, linked from the installation
+      `MKLROOT` names. One binary links one vendor library, so this row is measured
+      by its own build of the harness and recorded as its own run; no page carries
+      two vendor arms. The LP64 interface layer and the threading layer are pinned
+      by the harness before the first MKL call, because MKL otherwise lets the environment
+      choose them and the interface layer is an ABI.
+    identity: the MKL build recorded in this run's manifest (`providers[mkl]`)
+    caveat: MKL reports no dispatched-kernel name and no processor count, so its manifest
+      records neither rather than inferring them. Its threading is vendor-owned, as
+      for OpenBLAS.
+  lapack-aocl:
+    provider: aocl
+    summary: 'The same calls against AMD AOCL, the vendor-native LAPACK stack on AMD
+      hosts: LAPACKE from AOCL-LAPACK (`libflame`), CBLAS from the threaded AOCL-BLAS
+      (`libblis-mt`), linked from the versioned tree `AOCL_ROOT` names and loaded
+      through the rpath the build records. One binary links one vendor library, so
+      this row is measured by its own build of the harness and recorded as its own
+      run. Measured on AMD profiles only.'
+    identity: the AOCL build recorded in this run's manifest (`providers[aocl]`)
+    caveat: One AOCL call is governed by three per-thread counts (OpenMP, BLIS, libflame);
+      the harness sets the budget through OpenMP and refuses the cell unless all three
+      read back equal to it, before each row and after its timed loop. The manifest
+      records both libraries' versions, the files the loader mapped, and the dispatched
+      kernels (`blis=<config>, flame=<isa>`). Threading is vendor-owned, as for OpenBLAS
+      and MKL.
+runs:
+- threads:
+  - 1
+  - 4
+  - 8
+  cpu_sets:
+    evo2-zen5-16c:
+    - '1'
+    - 0-3
+    - 0-7
+    evo2-zen5-16c-smt-off:
+    - '0'
+    - 0-3
+    - 0-7
+  dtypes:
+  - f64
+  - c64
+  order:
+  - f
+  engines:
+  - colmat
+  - faer
+  populations:
+  - regime: target
+    groups:
+    - target
+    n:
+    - 4096x256
+    batch:
+    - 1
+  - regime: tall
+    groups:
+    - tall
+    n:
+    - 4096x256
+    batch:
+    - 1
+  - regime: gemm
+    groups:
+    - gemm
+    n:
+    - '2048'
+    batch:
+    - 1
+  - regime: lu
+    groups:
+    - lu
+    n:
+    - '1024'
+    batch:
+    - 1
