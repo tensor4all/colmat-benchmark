@@ -42,41 +42,43 @@ Harvested from `/var/log/slurm/jobcomp.log` and `~/work/468-da138124/logs/`: job
 
 ## Harvested cells
 
-Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. All 29 completed rows have `identity_differences: []`; every deciding faer control median reproduced the baseline (cell 25/job 4488 had 1 of 2 deciding control variants outside its own range, median ratio 0.985 reproduces; cell 11/job 4474 had its non-deciding api-inclusive control outside range). The faer control below is the deciding control; the full compare records stay on evo2.
+Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. All 29 completed rows have `identity_differences: []`; every deciding faer control median reproduced the baseline (cell 25/job 4488 had 1 of 2 deciding control variants outside its own range, median ratio 0.985 reproduces; cell 11/job 4474 had its non-deciding api-inclusive control outside range). `householder_apply` emits two primary rows per cell, `block(basis=256,target=256)` and `sequence(basis=256,target=256)`; `rows.tsv` and the table below record the `block` variant for every `householder_apply` cell and the table's `faer control ratio` for those cells is that variant's ratio (0.968× for cell 05/job 4468 and 0.948× for cell 25/job 4488), not the deciding control: the deciding control is the median over both variants; for cell 25 the recorded block ratio 0.948× is outside its own range and the deciding median ratio is 0.985, which reproduces the baseline. The full compare records stay on evo2.
 
 Cells 05, 06, 09, 10, 13, 14, 17, 18, 22, 29 and 30 completed with `frequency_below_floor: true` in the candidate manifest (recorded without failing the run); their rows are reported as recorded.
 
-| Cell | Job | Family | Shape | dtype | Threads | Order | Host | nproc | MHz | colmat baseline → candidate (ms) | candidate/baseline | faer control ratio |
+| Cell | Job | Family | Shape | dtype | Threads | Order | Host | nproc | MHz | colmat baseline → candidate (ms) | candidate/baseline | faer control ratio (block variant for householder_apply) |
 |---|---:|---|---|---|---:|---|---|---:|---:|---|---:|---:|
 | 02 | 4465 | `householder_apply` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2983.2605 | 3.57625 → 3.59018 | 1.009× | 0.990× |
-| 05 | 4468 | `householder_apply` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2976.446 | 13.2039 → 13.1561 | 0.989× | 0.968× |
-| 06 | 4469 | `householder_apply` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2979.566 | 7.52534 → 7.59224 | 1.009× | 0.999× |
+| 05† | 4468 | `householder_apply` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2976.446 | 13.2039 → 13.1561 | 0.989× | 0.968× |
+| 06† | 4469 | `householder_apply` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2979.566 | 7.52534 → 7.59224 | 1.009× | 0.999× |
 | 07 | 4470 | `qr_factor` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2970.264 | 4.80114 → 4.93978 | 1.029× | 0.996× |
 | 08 | 4471 | `qr_factor` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2977.261 | 3.95678 → 4.07621 | 1.030× | 0.994× |
-| 09 | 4472 | `qr_factor` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2966.679 | 12.6158 → 12.42 | 0.985× | 1.010× |
-| 10 | 4473 | `qr_factor` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2972.512 | 9.26484 → 8.99274 | 0.969× | 1.005× |
+| 09† | 4472 | `qr_factor` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2966.679 | 12.6158 → 12.42 | 0.985× | 1.010× |
+| 10† | 4473 | `qr_factor` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2972.512 | 9.26484 → 8.99274 | 0.969× | 1.005× |
 | 11 | 4474 | `qr` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2979.879 | 8.84681 → 8.97088 | 1.013× | 1.002× |
 | 12 | 4475 | `qr` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2981.775 | 6.36914 → 6.49102 | 1.019× | 0.997× |
-| 13 | 4476 | `qr` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2970.281 | 26.8087 → 26.595 | 0.991× | 1.005× |
-| 14 | 4477 | `qr` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2975.8145 | 17.4239 → 17.1887 | 0.985× | 1.008× |
+| 13† | 4476 | `qr` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2970.281 | 26.8087 → 26.595 | 0.991× | 1.005× |
+| 14† | 4477 | `qr` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2975.8145 | 17.4239 → 17.1887 | 0.985× | 1.008× |
 | 15 | 4478 | `svd_thin` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2981.2695 | 13.7855 → 14.3462 | 1.041× | 1.000× |
 | 16 | 4479 | `svd_thin` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2991.642 | 11.2751 → 11.8762 | 1.053× | 0.997× |
-| 17 | 4480 | `svd_thin` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2968.282 | 34.8624 → 35.9037 | 1.030× | 1.000× |
-| 18 | 4481 | `svd_thin` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2983.564 | 25.2327 → 26.1739 | 1.038× | 0.997× |
+| 17† | 4480 | `svd_thin` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2968.282 | 34.8624 → 35.9037 | 1.030× | 1.000× |
+| 18† | 4481 | `svd_thin` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2983.564 | 25.2327 → 26.1739 | 1.038× | 0.997× |
 | 19 | 4482 | `svd_values` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2972.3955 | 8.7101 → 9.34676 | 1.073× | 1.002× |
 | 20 | 4483 | `svd_values` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2984.8455 | 7.97069 → 8.58806 | 1.079× | 1.003× |
 | 21 | 4484 | `svd_values` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2977.304 | 18.5171 → 19.3511 | 1.045× | 1.007× |
-| 22 | 4485 | `svd_values` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2989.013 | 15.3556 → 16.1644 | 1.053× | 1.005× |
+| 22† | 4485 | `svd_values` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2989.013 | 15.3556 → 16.1644 | 1.053× | 1.005× |
 | 23 | 4852 | `gemm` | 2048 | f64 | 8 | f | EVO-X2 | 16 | 2969.8565 | 25.8411 → 25.7982 | 0.997× | 1.005× |
 | 24 | 4487 | `lu` | 1024 | f64 | 4 | f | EVO-X2 | 16 | 2978.9285 | 3.73105 → 3.73314 | 1.001× | 0.991× |
 | 25 | 4488 | `householder_apply` | 4096x256 | f64 | 1 | c | EVO-X2 | 16 | 2974.1165 | 13.4209 → 13.6665 | 1.018× | 0.948× |
 | 26 | 4489 | `householder_apply` | 4096x256 | f64 | 4 | c | EVO-X2 | 16 | 2986.3605 | 3.71558 → 3.7472 | 1.009× | 1.007× |
 | 28 | 4491 | `householder_apply` | 4096x256 | c64 | 1 | c | EVO-X2 | 16 | 2969.773 | 49.2162 → 49.2133 | 1.000× | 1.001× |
-| 29 | 4492 | `householder_apply` | 4096x256 | c64 | 4 | c | EVO-X2 | 16 | 2979.215 | 13.8254 → 13.7255 | 0.993× | 1.000× |
-| 30 | 4493 | `householder_apply` | 4096x256 | c64 | 8 | c | EVO-X2 | 16 | 2989.2645 | 9.07608 → 9.03268 | 1.000× | 0.994× |
+| 29† | 4492 | `householder_apply` | 4096x256 | c64 | 4 | c | EVO-X2 | 16 | 2979.215 | 13.8254 → 13.7255 | 0.993× | 1.000× |
+| 30† | 4493 | `householder_apply` | 4096x256 | c64 | 8 | c | EVO-X2 | 16 | 2989.2645 | 9.07608 → 9.03268 | 1.000× | 0.994× |
 | 01 | 4883 | `householder_apply` | 4096x256 | f64 | 1 | f | EVO-X2 | 16 | 2969.2695 | 13.1307 → 12.8672 | 0.984× | 0.991× |
 | 03 | 4884 | `householder_apply` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2995.1245 | 1.85439 → 1.89799 | 1.017× | 1.009× |
 | 04 | 4885 | `householder_apply` | 4096x256 | c64 | 1 | f | EVO-X2 | 16 | 2978.7655 | 48.7535 → 48.7124 | 0.996× | 0.998× |
+
+`†` `frequency_below_floor: true` in the candidate manifest (the 11 cells listed in prose above), reported as recorded.
 
 ## Missing cells
 
