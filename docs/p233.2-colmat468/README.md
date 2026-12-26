@@ -23,4 +23,8 @@ All 30 cells passed `sbatch --test-only` (dry-run job ids 4434–4463) before an
 
 ## Status
 
-Submitted 2026-12-27 01:11 UTC; no rows harvested yet (0 baseline, 0 candidate).
+Submitted 2026-12-27 01:11 JST (2026-12-26 16:11 UTC); no rows harvested yet (0 baseline, 0 candidate).
+
+At 2026-12-27 02:14 JST Slurm reported job `4464` PENDING with reason
+`Nodes_required_for_job_are_DOWN,_DRAINED_or_reserved_for_jobs_in_higher_priority_partitions`
+and `StartTime=2026-12-27T03:59:00` JST; the `afterany` chain `4464`–`4493` waits behind it.
