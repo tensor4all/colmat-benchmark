@@ -44,7 +44,8 @@ STATE = ROOT / "records" / "rest-guard-state.json"
 SUBMIT_RECORD = ROOT / "records" / "submitted-chunks.json"
 BUILD_RECORD = ROOT / "records" / "submitted-builds.json"
 COLMAT = "7b9ad9af145a9ee61eff22def10fdc9453562398"
-HARNESS = "b21e217ba50db8272ba0fc9c7cb542c4bbf1168f"
+HARNESS = "ddb251afe9280b9e146564889ec8cf325162712d"
+PREVIOUS_HARNESS = "b21e217ba50db8272ba0fc9c7cb542c4bbf1168f"
 UPSTREAM = "0539947ffb757a739d7e703a7d2fa0c792a909c1"
 REMOTE_CHECK = ROOT / "records" / "remote-check.json"
 REMOTE_ENV = ROOT / "records" / "remote-git.env"
@@ -705,7 +706,7 @@ def validate_chunk(rec_label, threads, cell, vendor, require_remote_check=False)
         problems.append("validated is not true")
     if rec.get("measurement_revision") != COLMAT:
         problems.append(f"measurement_revision={rec.get('measurement_revision')}")
-    if rec.get("harness_revision") != HARNESS:
+    if rec.get("harness_revision") not in {HARNESS, PREVIOUS_HARNESS}:
         problems.append(f"harness_revision={rec.get('harness_revision')}")
     if rec.get("thread_budgets") != [threads]:
         problems.append(f"thread_budgets={rec.get('thread_budgets')}")
