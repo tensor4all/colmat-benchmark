@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Submit p281.2 colmat-rs#438 x86-64 kernel-timing cells on evo2.
+# Usage (on evo2, inside the prepared work directory):
+#   bash scripts/evo2/submit_p281_438.sh --mode pilot --work-dir "$HOME/work/p281-438" \
+#        --harness-dir "$HOME/work/p281-438/harness" --pin <40-hex>
+#   bash scripts/evo2/submit_p281_438.sh --mode chain --after <pilot_job_id> ...
+# Every cell is one sbatch --exclusive perf job; chain links use afterany, never afterok.
+set -euo pipefail
+
+MODE=""
+AFTER=""
+WORK_DIR=""
+HARNESS_DIR=""
+PIN=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode) MODE="$2"; shift 2 ;;
+        --after) AFTER="$2"; shift 2 ;;
+        --work-dir) WORK_DIR="$2"; shift 2 ;;
+        --harness-dir) HARNESS_DIR="$2"; shift 2 ;;
+        --pin) PIN="$2"; shift 2 ;;
+        *) echo "ERROR: unknown option $1" >&2; exit 2 ;;
+    esac
+done
+[[ "$MODE" == "pilot" || "$MODE" == "chain" ]] || { echo "ERROR: --mode pilot|chain required" >&2; exit 2; }
+[[ -n "$WORK_DIR" && -n "$HARNESS_DIR" && -n "$PIN" ]] || { echo "ERROR: --work-dir --harness-dir --pin required" >&2; exit 2; }
+if [[ "$MODE" == "chain" && -z "$AFTER" ]]; then
+    echo "ERROR: --mode chain requires --after <pilot_job_id>" >&2
+    exit 2
+fi
+
+JOBS_TSV="$WORK_DIR/jobs.tsv"
+if [[ ! -s "$JOBS_TSV" ]]; then
+    printf 'cell\tdtype\tk\tn\tsbatch_job_id\tdependency\n' > "$JOBS_TSV"
+fi
+
+submit_cell() {
+    local cell=$1 dtype=$2 k=$3 n=$4 dep=$5
+    local -a opts=(
+        --parsable
+        -p perf
+        -t 00:30:00
+        --job-name="p281-${cell}"
+        --chdir="$HARNESS_DIR"
+        --output="$WORK_DIR/logs/${cell}-%j.out"
+        --export="ALL,P281_CELL_ID=${cell},P281_DTYPE=${dtype},P281_K=${k},P281_N=${n},P281_WORK_DIR=${WORK_DIR},P281_HARNESS_DIR=${HARNESS_DIR},P281_COLMAT_SHA=${PIN}"
+    )
+    if [[ -n "$dep" ]]; then
+        opts+=(--dependency="afterany:${dep}")
+    fi
+    local jid
+    jid=$(sbatch "${opts[@]}" "$HARNESS_DIR/scripts/evo2/p281_438.sbatch")
+    jid=${jid%%;*}
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$cell" "$dtype" "$k" "$n" "$jid" "${dep:-none}" >> "$JOBS_TSV"
+    printf '%s\n' "$jid"
+}
+
+if [[ "$MODE" == "pilot" ]]; then
+    jid=$(submit_cell "f64-k2n2" "f64" 2 2 "")
+    echo "submitted pilot f64-k2n2 job_id=$jid"
+    exit 0
+fi
+
+prev=$AFTER
+for spec in \
+    "f64 2 3" "f64 2 4" "f64 3 2" "f64 3 3" "f64 3 4" "f64 4 2" "f64 4 3" "f64 4 4" \
+    "c64 2 2" "c64 2 3" "c64 2 4" "c64 3 2" "c64 3 3" "c64 3 4" "c64 4 2" "c64 4 3" "c64 4 4"; do
+    read -r dtype k n <<< "$spec"
+    cell="${dtype}-k${k}n${n}"
+    jid=$(submit_cell "$cell" "$dtype" "$k" "$n" "$prev")
+    echo "submitted cell $cell job_id=$jid (afterany:$prev)"
+    prev=$jid
+done
