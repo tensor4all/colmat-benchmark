@@ -160,7 +160,7 @@ def main() -> int:
     else:
         lines.append("- Full rows, per-cell job ids and README: tensor4all/colmat-benchmark branch `bench/p281.2-438-x86-certified` (`data/probes/p281.2-colmat438/`)")
     lines.append("- Host: evo2 (`EVO-X2`, AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT off, boost=0, governor=performance, scaling_max_freq=3000000 kHz), x86-64 AVX-512.")
-    lines.append("- Method: `nano_gemm::planless` and the general kernel (`private_gemm_x86::gemm`, runtime AVX-512) timed separately on the same column-major operands, 1 thread, best-of-9 timed loops, ns/row (`ns/call / m`). One cell = one `sbatch --exclusive` perf job; measured CPU 0, observer 8-15; in-cell MHz from `FreqSampler` (scaling_cur_freq fallback, idle 2,000,000 kHz samples excluded).")
+    lines.append("- Method: `nano_gemm::planless` and the general kernel (`private_gemm_x86::gemm`, runtime AVX-512) timed separately on the same column-major operands, 1 thread, 250 ms time-based priming per arm before best-of-9 timed loops, ns/row (`ns/call / m`). One cell = one `sbatch --exclusive` perf job; measured CPU 0, observer 8-15; in-cell MHz from `FreqSampler` (scaling_cur_freq fallback, idle 2,000,000 kHz samples excluded); idle gates before/after measurement and staged results published only after post checks.")
     lines.append("- Grid: `k, n in 2..=4`, `m in {64, 128, 256, 257, 341, 342, 455, 456, 512, 513, 682, 683, 1024, 1025, 1638, 4096}`, `f64` and `c64`.")
     lines.append("")
     lines.append("### Gate-boundary cells (both sides of `m*n*k <= 16^3`)")
