@@ -37,12 +37,33 @@ are kept in [jobs.tsv](jobs.tsv).
 ## Files
 
 - [rows.tsv](rows.tsv): 40 rows, one per harness arm (colmat pin first column,
-  job id, host, nproc, MHz, scope, arm, median/min/max ns, samples, residual).
+  job id, host, nproc, MHz, scope, arm, median/min/max ns, samples, per-arm
+  residual; see below).
 - [cells.tsv](cells.tsv): per-cell job id, MHz, frequency guard, and the old/new
   medians and new/old ratios for both scopes.
 - [draft-comment.md](draft-comment.md): link comment for colmat-rs#464.
 - [jobs.tsv](jobs.tsv): submitted build/cell -> sbatch job id -> `afterany`
   dependency chain (including the cancelled `4383` chain).
+
+## Residual field
+
+The original recording wrote one `residual` number per scope. For both
+reduction arms it was the cross-arm agreement
+`max|C_old - C_new| / (max|C_old| * n * eps)`, and for both solve arms it was
+`max|lambda_new - lambda_base| / (max|C_old| * n * eps)` against the pinned
+`self_adjoint_generalized_eigen` base. Both arms in a scope therefore carried
+the same agreement number, not an arm's own residual.
+
+The `residual` column in [rows.tsv](rows.tsv) now holds each arm's own
+dimensionless residual. Reduction arms (`gevd-reduce-old`, `gevd-reduce-new`)
+report `||A - L C L^H||_F / ||A||_F` from that arm's `L` and `C`; solve arms
+(`gevd-solve-old`, `gevd-solve-new`) report
+`max_j ||A u_j - lambda_j B u_j||_2 / (||A u_j||_2 + |lambda_j| ||B u_j||_2)`
+from that arm's eigenpairs. These fields were recomputed in `--verify-only`
+mode (no timing) at the same pin and cell configuration; timings, pins, MHz,
+host, nproc, cell configuration and Slurm job ids remain the original evo2
+recording. The driver still checks the cross-arm agreements against
+`RESIDUAL_LIMIT` before timing.
 
 ## Per-cell results (1 thread, evo2 `EVO-X2`)
 

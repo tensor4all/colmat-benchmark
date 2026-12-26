@@ -274,6 +274,118 @@ fn solve<T: ComplexField<Real = f64> + Copy>(
     (values, u)
 }
 
+/// Relative Frobenius residual of one reduction arm:
+///   `||A - L C L^H||_F / ||A||_F`.
+/// `C` is that arm's reduced matrix; only its lower triangle is read, so the
+/// upper triangle is mirrored from it before reconstructing `A`.
+fn reduce_relative_residual<T: ComplexField<Real = f64> + Copy>(
+    a: &Mat<T>,
+    l: &Llt<T>,
+    c: &Mat<T>,
+    mut par: Par<'_>,
+) -> f64 {
+    let n = a.nrows();
+    let one = T::from_f64_impl(1.0);
+    let mut c_herm = Mat::zeros(n, n);
+    c_herm.as_mut().copy_from_triangular_lower(c.as_ref());
+    for j in 0..n {
+        for i in 0..j {
+            c_herm[(i, j)] = c_herm[(j, i)].conj();
+        }
+    }
+    let mut l_dense = Mat::zeros(n, n);
+    l_dense.as_mut().copy_from_triangular_lower(l.L());
+    let mut lc = Mat::zeros(n, n);
+    matmul(
+        lc.as_mut(),
+        Accum::Replace,
+        l_dense.as_ref(),
+        c_herm.as_ref(),
+        one,
+        par.reborrow(),
+    );
+    let mut recon = Mat::zeros(n, n);
+    matmul(
+        recon.as_mut(),
+        Accum::Replace,
+        lc.as_ref(),
+        l_dense.as_ref().adjoint(),
+        one,
+        par,
+    );
+    let mut diff_sq = 0.0_f64;
+    let mut a_sq = 0.0_f64;
+    for j in 0..n {
+        for i in 0..n {
+            let diff = (a[(i, j)] - recon[(i, j)]).abs();
+            assert!(diff.is_finite());
+            diff_sq += diff * diff;
+            let a_abs = a[(i, j)].abs();
+            a_sq += a_abs * a_abs;
+        }
+    }
+    diff_sq.sqrt() / a_sq.sqrt()
+}
+
+/// Relative residual of one solve arm, max over eigenpairs:
+///   `max_j ||A u_j - lambda_j B u_j||_2
+///          / (||A u_j||_2 + |lambda_j| ||B u_j||_2)`.
+fn solve_relative_residual<T: ComplexField<Real = f64> + Copy>(
+    a: &Mat<T>,
+    b: &Mat<T>,
+    values: &[f64],
+    u: MatRef<'_, T>,
+    mut par: Par<'_>,
+) -> f64 {
+    let n = a.nrows();
+    let one = T::from_f64_impl(1.0);
+    let mut au = Mat::zeros(n, n);
+    matmul(
+        au.as_mut(),
+        Accum::Replace,
+        a.as_ref(),
+        u,
+        one,
+        par.reborrow(),
+    );
+    let mut bu = Mat::zeros(n, n);
+    matmul(
+        bu.as_mut(),
+        Accum::Replace,
+        b.as_ref(),
+        u,
+        one,
+        par,
+    );
+    let mut worst = 0.0_f64;
+    for j in 0..n {
+        let lambda = values[j];
+        let mut error_sq = 0.0_f64;
+        let mut au_sq = 0.0_f64;
+        let mut bu_sq = 0.0_f64;
+        for i in 0..n {
+            let au_ij = au[(i, j)];
+            let bu_ij = bu[(i, j)];
+            let lambda_bu = bu_ij.mul_real(&lambda);
+            let error = (au_ij - lambda_bu).abs();
+            assert!(error.is_finite());
+            error_sq += error * error;
+            let au_abs = au_ij.abs();
+            let bu_abs = bu_ij.abs();
+            au_sq += au_abs * au_abs;
+            bu_sq += bu_abs * bu_abs;
+        }
+        let denom = au_sq.sqrt() + lambda.abs() * bu_sq.sqrt();
+        let residual = if denom == 0.0 {
+            0.0
+        } else {
+            error_sq.sqrt() / denom
+        };
+        worst = worst.max(residual);
+    }
+    worst
+}
+
 fn run<T: ComplexField<Real = f64> + Copy>(
     dtype: &str,
     n: usize,
@@ -293,12 +405,20 @@ fn run<T: ComplexField<Real = f64> + Copy>(
         })
     });
     let b = Mat::from_fn(n, n, |i, j| make(llt_value(i, j, n)));
-    let (_, old) = reduce(&a, &b, false, block_width, par.reborrow());
-    let (_, new) = reduce(&a, &b, true, block_width, par.reborrow());
+    let (l_old, old) = reduce(&a, &b, false, block_width, par.reborrow());
+    let (l_new, new) = reduce(&a, &b, true, block_width, par.reborrow());
     let base = a
         .self_adjoint_generalized_eigen(&b, par.reborrow())
         .unwrap();
     let (values, u) = solve(&a, &b, block_width, par.reborrow());
+    let reduction_residual_old =
+        reduce_relative_residual(&a, &l_old, &old, par.reborrow());
+    let reduction_residual_new =
+        reduce_relative_residual(&a, &l_new, &new, par.reborrow());
+    let solve_residual_old =
+        solve_relative_residual(&a, &b, base.values(), base.U(), par.reborrow());
+    let solve_residual_new =
+        solve_relative_residual(&a, &b, &values, u.as_ref(), par.reborrow());
     let mut reduction_error = 0.0_f64;
     let mut scale = 0.0_f64;
     for j in 0..n {
@@ -388,14 +508,24 @@ fn run<T: ComplexField<Real = f64> + Copy>(
         ortho_offdiag_error / ortho_scale
     );
     if verify_only {
+        for (primitive, residual) in [
+            ("gevd-reduce-old", reduction_residual_old),
+            ("gevd-reduce-new", reduction_residual_new),
+            ("gevd-solve-old", solve_residual_old),
+            ("gevd-solve-new", solve_residual_new),
+        ] {
+            println!(
+                "{{\"primitive\":\"{primitive}\",\"dtype\":\"{dtype}\",\"n\":{n},\"threads\":{threads},\"block_width\":{block_width},\"residual\":{residual:e}}}"
+            );
+        }
         return;
     }
     let isa = isa();
-    for (primitive, error) in [
-        ("gevd-reduce-old", reduction_error),
-        ("gevd-reduce-new", reduction_error),
-        ("gevd-solve-old", eig_error),
-        ("gevd-solve-new", eig_error),
+    for (primitive, residual) in [
+        ("gevd-reduce-old", reduction_residual_old),
+        ("gevd-reduce-new", reduction_residual_new),
+        ("gevd-solve-old", solve_residual_old),
+        ("gevd-solve-new", solve_residual_new),
     ] {
         let samples = measure(|| {
             let start = Instant::now();
@@ -435,7 +565,7 @@ fn run<T: ComplexField<Real = f64> + Copy>(
                 n,
                 col_stride: a.col_stride(),
                 scratch_bytes: 0,
-                residual: error / scale,
+                residual,
                 width: threads,
             },
             &samples,
