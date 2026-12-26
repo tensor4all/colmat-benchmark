@@ -78,8 +78,9 @@ def main():
                       "nproc": nproc, "cpus": meta["cpus_effective"],
                       "mhz": meta["mhz_median"], "mhz_scope": "cell", "job_id": job,
                       "block_width": width,
-                      "variant": ("pinned-public-api" if width == 64
-                                  else "benchmark-mirror"),
+                      "candidate_reduction_variant": (
+                          "pinned-public-api" if width == 64
+                          else "benchmark-mirror"),
                       **sample}
             print(json.dumps(record), file=rows)
 

@@ -33,10 +33,13 @@ use colmat::linalg::evd::{ComputeEigenvectors, self_adjoint_evd, self_adjoint_ev
 use colmat::linalg::gevd::{
     self_adjoint_to_standard_in_place, self_adjoint_to_standard_in_place_scratch,
 };
+use colmat::complex::Complex;
+use colmat::hacks;
 use colmat::linalg::matmul::matmul;
 use colmat::linalg::matmul::triangular::{self, BlockStructure};
 use colmat::linalg::solvers::Llt;
 use colmat::linalg::triangular_solve::solve_lower_triangular_in_place;
+use colmat::mat::AsMatMut;
 use colmat::prelude::*;
 use colmat::traits::ComplexField;
 use colmat::traits::ext::ComplexFieldExt;
@@ -59,7 +62,12 @@ fn div_real<T: ComplexField<Real = f64>>(x: &T, s: &f64) -> T {
         T::from_real_impl(&re)
     } else {
         let im = x.imag() / s;
-        T::from_real_impl(&re) + T::from_f64_impl(-1.0).sqrt().mul_real(&im)
+        if hacks::nonstatic_typeid::<T>() == hacks::nonstatic_typeid::<Complex<f64>>() {
+            // SAFETY: T and Complex<f64> have the same TypeId.
+            unsafe { hacks::coerce::<Complex<f64>, T>(Complex { re, im }) }
+        } else {
+            T::from_real_impl(&re) + T::from_f64_impl(-1.0).sqrt().mul_real(&im)
+        }
     }
 }
 
@@ -107,13 +115,16 @@ fn blocked_mirror<T: ComplexField<Real = f64> + Copy>(
     l: MatRef<'_, T>,
     block_size: usize,
     mut par: Par<'_>,
+    stack: &mut MemStack,
 ) {
     let n = a.nrows();
     if n <= block_size {
         unblocked(a, l);
         return;
     }
-    let mut full_buf = Mat::<T>::zeros(block_size, block_size);
+    let (mut full, _) =
+        unsafe { colmat::linalg::temp_mat_uninit::<T, _, _>(block_size, block_size, stack) };
+    let mut full = full.as_mat_mut();
     let minus_half = T::from_f64_impl(-0.5);
     let minus_one = T::from_f64_impl(-1.0);
     let mut k0 = 0;
@@ -139,7 +150,7 @@ fn blocked_mirror<T: ComplexField<Real = f64> + Copy>(
             par.reborrow(),
         );
 
-        let mut full = full_buf.rb_mut().get_mut(..bs, ..bs);
+        let mut full = full.rb_mut().get_mut(..bs, ..bs);
         for j in 0..bs {
             for i in j..bs {
                 full[(i, j)] = a11[(i, j)].copy();
@@ -214,7 +225,9 @@ fn reduce<T: ComplexField<Real = f64> + Copy>(
             ));
             self_adjoint_to_standard_in_place(c.as_mut(), l.L(), par, MemStack::new(&mut mem));
         } else {
-            blocked_mirror(c.as_mut(), l.L(), block_width, par);
+            let nb = if n > block_width { block_width } else { 0 };
+            let mut mem = MemBuffer::new(colmat::linalg::temp_mat_scratch::<T>(nb, nb));
+            blocked_mirror(c.as_mut(), l.L(), block_width, par, MemStack::new(&mut mem));
         }
     } else {
         for j in 0..n {

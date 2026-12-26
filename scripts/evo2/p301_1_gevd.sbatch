@@ -30,6 +30,7 @@ echo "p301.1 gevd job init: job=${SLURM_JOB_ID:-unset} action=$ACTION profile=$p
 mkdir -p "$WORK_DIR/bin" "$WORK_DIR/target" "$WORK_DIR/results" "$WORK_DIR/logs" "$WORK_DIR/failed-evidence"
 
 if [[ "$ACTION" == "build" ]]; then
+    rm -f "$WORK_DIR/bin/driver-bench-gevd"
     cargo build --release --locked \
         --manifest-path "$HARNESS_DIR/driver-bench/gevd/Cargo.toml" \
         --target-dir "$WORK_DIR/target"
@@ -57,17 +58,17 @@ rc=0
 echo "p301.1 gevd cell: job=${SLURM_JOB_ID:-unset} fmt=$FMT n=$N threads=$THREADS width=$WIDTH rc=$rc"
 
 post_ok=1
-if ! evo2_idle_gate "$HARNESS_DIR" "$allocated_cpus" python3; then
+if ! (evo2_idle_gate "$HARNESS_DIR" "$allocated_cpus" python3); then
     post_ok=0
 fi
-if ! evo2_check_power_state / after; then
+if ! (evo2_check_power_state / after); then
     post_ok=0
 fi
 if [[ "$post_ok" -ne 1 ]]; then
     fail_dir="$WORK_DIR/failed-evidence/${SLURM_JOB_ID:-nojob}"
     mkdir -p "$fail_dir"
     if [[ -d "$WORK_DIR/results/${SLURM_JOB_ID:-nojob}" ]]; then
-        mv "$WORK_DIR/results/${SLURM_JOB_ID:-nojob" "$fail_dir/result"
+        mv "$WORK_DIR/results/${SLURM_JOB_ID:-nojob}" "$fail_dir/result"
     fi
     echo "ERROR: post-measurement idle/power drift after p301.1 gevd job=${SLURM_JOB_ID:-unset}" >&2
     exit 2

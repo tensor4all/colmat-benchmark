@@ -1,27 +1,10 @@
-ported algorithms:
-- general banded LU and solves (src/linalg/lu/banded; LAPACK ?GBTF2, ?GBTRS and GBT01/02)
-- tridiagonal solves (src/linalg/lu/tridiagonal; LAPACK ?GTTRF, ?GTTS2 and GTT01/02)
-- lower-band Cholesky and solves (src/linalg/cholesky/banded; LAPACK ?PBTF2, ?PBTRS and PBT01/02)
-- jacobi/givens rotations
+Adapted from LAPACK 3.12.1 SRC/{dsygst,zhegst,dsygs2,zhegs2}.f,
+ITYPE = 1, UPLO = 'L', via tensor4all/colmat-rs
+faer/src/linalg/gevd/to_standard.rs at
+ebac44063cd95bf2a701f29536fe10fb1c409b8e:
 - reduction of a self-adjoint definite pair to standard form
-  (src/linalg/gevd/to_standard.rs; LAPACK 3.12.1 ?SYGST/?HEGST and ?SYGS2/?HEGS2)
-- llt with full pivoting
-- column pivoting qr (partial)
-- schur decomposition (real + complex)
-- generalized hessenberg decomposition
-- generalized schur decomposition (real + complex)
-- schur reordering, 1x2 / 2x1 block swaps (dlaexc, dlasy2, order-3 dlarfx, dlapy2,
-  dlanv2-style norm fallback)
-- tridiagonal QR iteration: shift and implicit QR step (dsteqr, QR branch)
-- selected SVD validation families and checks (src/linalg/svd/tests/{lapack,svd_views}.rs;
-  original 1992-2023 / 2000-2023 / 2006-2023 notices retained in those files)
-- generalized Schur block-move validation (src/linalg/gevd/reorder/lapack_cases.rs),
-  adapted from DGET54 in the pinned LAPACK 3.12.0 distribution
-- selected EIG/LIN numerical validation families (src/linalg/{evd,lu,cholesky,qr}/tests/
-  and src/linalg/tests/lapack_*.rs), from LAPACK 3.12.0 distributed in OpenBLAS
-  791b02a1a00c996b66a894f6df93421c53b62d80; source identities, selected checks,
-  fixture provenance and omissions: docs/lapack-validation.md and docs/lapack-validation-sources.json
-  Original 1992-2023 / 2000-2023 / 2006-2023 notices retained in adapted files.
+  (driver-bench/gevd/src/main.rs mirrors the blocked and unblocked routines
+  with the block size as a parameter)
 -------------------------------------------------------------------------------
 
 Copyright (c) 1992-2025 The University of Tennessee and The University

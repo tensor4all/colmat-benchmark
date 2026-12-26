@@ -111,5 +111,6 @@ pinned reduction candidate itself is called through the public
 32 and 128 diagnostics mirror `gevd::to_standard::{blocked, unblocked}` from the
 same revision (adapted there from LAPACK 3.12.1 `?sygst` / `?hegst`,
 BSD-3-Clause; its notice is kept in `driver-bench/gevd/COPYING.LAPACK.BSD`)
-with the block size as a parameter, and are labelled `benchmark-mirror`. No
-library source is edited, forked or vendored.
+with the block size as a parameter, and are labelled `benchmark-mirror`. The
+upstream checkout is unchanged; the adapted routines are included in the
+benchmark driver.
