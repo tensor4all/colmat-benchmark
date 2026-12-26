@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -11,7 +12,8 @@ import sys
 
 import yaml
 
-ROOT = pathlib.Path("/home/shinaoka/work/tenferro-bench-weekly/p276.2")
+ROOT = pathlib.Path(os.environ.get(
+    "P276_ROOT", pathlib.Path.home() / "work" / "tenferro-bench-weekly" / "p276.2"))
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -188,13 +190,11 @@ def main() -> int:
     nproc_all = int(subprocess.check_output(["nproc", "--all"], text=True).strip())
 
     fkhz = (freq.get("freq_khz") or {}) if isinstance(freq, dict) else {}
-    if fkhz.get("median") is not None:
-        min_khz = float(fkhz.get("min"))
-        median_khz = float(fkhz.get("median"))
-        mean_khz = float(fkhz.get("mean"))
-    else:
-        khz = int(pathlib.Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").read_text().strip())
-        min_khz = median_khz = mean_khz = float(khz)
+    if any(fkhz.get(key) is None for key in ("min", "median", "mean")):
+        sys.exit("ERROR: measured active-only MHz is absent from threads.frequency.freq_khz")
+    min_khz = float(fkhz["min"])
+    median_khz = float(fkhz["median"])
+    mean_khz = float(fkhz["mean"])
     measured_mhz = round(median_khz / 1000.0, 1)
     placement_text = (
         "one worker per CPU, rayon=0 (vendor child verified with vendor_workers one CPU per worker; "

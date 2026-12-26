@@ -18,7 +18,7 @@ LABEL=${4:?usage: missing label}
 OBSERVER=${5:-8-15}
 shift 5 || shift $#
 EXTRA=("$@")
-ROOT=/home/shinaoka/work/tenferro-bench-weekly/p276.2
+ROOT=${P276_ROOT:-$HOME/work/tenferro-bench-weekly/p276.2}
 CHECKOUT="$ROOT/checkouts/${CELL}-${VENDOR}"
 PY="$ROOT/venv-python"
 unset EVO2_RECORDER_TASKSET EVO2_CHECKOUT EVO2_FORK_CHECKOUT EVO2_UPSTREAM_CHECKOUT \
