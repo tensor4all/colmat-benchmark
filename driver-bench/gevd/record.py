@@ -33,12 +33,8 @@ def main():
     width = int(width_arg)
     if n not in (256, 1024, 2048) or threads not in (1, 8, 16):
         raise SystemExit(f"GEVD recorder: unsupported cell {fmt} n={n} threads={threads}")
-    if width != 64:
-        raise SystemExit(
-            f"GEVD recorder: block width {width} is pending: colmat-rs ebac4406 keeps "
-            "BLOCK_SIZE = 64 private and exposes no block-width parameter for "
-            "self_adjoint_to_standard_in_place"
-        )
+    if width not in (32, 64, 128):
+        raise SystemExit(f"GEVD recorder: unsupported block width {width}")
     row = derive_row(threads, l3_domains())
     if not row["l3_local"] or not row["observer"]:
         raise SystemExit(
@@ -81,7 +77,10 @@ def main():
             record = {"sha": sample["revisions"]["colmat-rs"], "host": socket.gethostname(),
                       "nproc": nproc, "cpus": meta["cpus_effective"],
                       "mhz": meta["mhz_median"], "mhz_scope": "cell", "job_id": job,
-                      "block_width": width, **sample}
+                      "block_width": width,
+                      "variant": ("pinned-public-api" if width == 64
+                                  else "benchmark-mirror"),
+                      **sample}
             print(json.dumps(record), file=rows)
 
 

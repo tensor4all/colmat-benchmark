@@ -107,5 +107,8 @@ mirrors `self_adjoint_gevd_reduce` and adapts the whole-solve sequence from
 is MIT (`Copyright (c) 2026 sarah quiñones el kazdadi`); the full copyright and
 permission notice is kept in the header of `driver-bench/gevd/src/main.rs`. The
 pinned reduction candidate itself is called through the public
-`linalg::gevd::self_adjoint_to_standard_in_place` API; no library source is
-edited, forked or vendored.
+`linalg::gevd::self_adjoint_to_standard_in_place` API at width 64; the width
+32 and 128 diagnostics mirror `gevd::to_standard::{blocked, unblocked}` from the
+same revision (adapted there from LAPACK 3.12.1 `?sygst` / `?hegst`,
+BSD-3-Clause) with the block size as a parameter, and are labelled
+`benchmark-mirror`. No library source is edited, forked or vendored.

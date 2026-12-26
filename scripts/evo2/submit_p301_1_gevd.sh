@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Submit p301.1 GEVD cells for colmat-rs#464 on evo2.
+# Usage (on evo2):
+#   bash scripts/evo2/submit_p301_1_gevd.sh --work-dir "$HOME/work/gevd-p301.1" --harness-dir "$HOME/work/gevd-p301.1/harness"
+# Every job is one sbatch --exclusive perf job; every cell is dry-run
+# (sbatch --test-only) before it is submitted; the chain uses afterany.
+set -euo pipefail
+
+WORK_DIR="$HOME/work/gevd-p301.1"
+HARNESS_DIR=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --work-dir) WORK_DIR="$2"; shift 2 ;;
+        --harness-dir) HARNESS_DIR="$2"; shift 2 ;;
+        *) echo "ERROR: unknown option $1" >&2; exit 2 ;;
+    esac
+done
+[[ -n "$HARNESS_DIR" ]] || { echo "ERROR: --harness-dir is required" >&2; exit 2; }
+PIN=ebac44063cd95bf2a701f29536fe10fb1c409b8e
+SBATCH_SCRIPT="$HARNESS_DIR/scripts/evo2/p301_1_gevd.sbatch"
+JOBS_TSV="$WORK_DIR/jobs.tsv"
+
+mkdir -p "$WORK_DIR/logs/dry" "$WORK_DIR/results" "$WORK_DIR/bin" "$WORK_DIR/target" "$WORK_DIR/failed-evidence"
+if [[ ! -s "$JOBS_TSV" ]]; then
+    printf 'colmat_sha\tcell\taction\tdtype\tn\tthreads\tblock_width\tvariant\tsbatch_job_id\tdependency\n' > "$JOBS_TSV"
+fi
+
+dry_run_and_submit() {
+    local cell=$1 action=$2 fmt=$3 n=$4 threads=$5 width=$6 dep=$7
+    local variant="-"
+    if [[ "$action" == "cell" ]]; then
+        if [[ "$width" == "64" ]]; then variant="pinned-public-api"; else variant="benchmark-mirror"; fi
+    fi
+    local export_spec="ALL,GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR}"
+    if [[ "$action" == "cell" ]]; then
+        export_spec+=",GEVD_FMT=${fmt},GEVD_N=${n},GEVD_THREADS=${threads},GEVD_WIDTH=${width}"
+    fi
+    local -a opts=(
+        --parsable
+        -p perf
+        -t 00:30:00
+        --job-name="p301.1-${cell}"
+        --chdir="$HARNESS_DIR"
+        --output="$WORK_DIR/logs/${cell}-%j.out"
+        --export="$export_spec"
+    )
+    if [[ -n "$dep" ]]; then
+        opts+=(--dependency="afterany:${dep}")
+    fi
+    local dry_log="$WORK_DIR/logs/dry/${cell}.log"
+    if ! sbatch --test-only "${opts[@]}" "$SBATCH_SCRIPT" > "$dry_log" 2>&1; then
+        echo "ERROR: dry run failed for $cell; see $dry_log" >&2
+        cat "$dry_log" >&2
+        exit 2
+    fi
+    echo "dry run ok: $cell -> $(head -n 1 "$dry_log")"
+    local jid
+    jid=$(sbatch "${opts[@]}" "$SBATCH_SCRIPT")
+    jid=${jid%%;*}
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$PIN" "$cell" "$action" "$fmt" "$n" "$threads" "$width" "$variant" "$jid" "${dep:-none}" >> "$JOBS_TSV"
+    printf '%s\n' "$jid"
+}
+
+prev=$(dry_run_and_submit "build" "build" "-" "-" "-" "-" "")
+echo "submitted build job_id=$prev"
+
+for spec in \
+    "f64 256 1 64" "c64 256 1 64" \
+    "f64 1024 1 64" "c64 1024 1 64" \
+    "f64 2048 1 64" "c64 2048 1 64" \
+    "f64 1024 1 32" "c64 1024 1 32" \
+    "f64 1024 1 128" "c64 1024 1 128"; do
+    read -r fmt n threads width <<< "$spec"
+    cell="${fmt}-n${n}-t${threads}-w${width}"
+    jid=$(dry_run_and_submit "$cell" "cell" "$fmt" "$n" "$threads" "$width" "$prev")
+    echo "submitted cell $cell job_id=$jid (afterany:$prev)"
+    prev=$jid
+done
