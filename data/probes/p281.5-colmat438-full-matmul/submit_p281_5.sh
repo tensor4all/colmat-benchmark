@@ -42,12 +42,15 @@ for spec in \
     [[ "$suite" == "colmat-kernels" ]] || { echo "ERROR: unsupported suite $suite" >&2; exit 2; }
     for threads in $threads_list; do
         cell="${short}-${vendor}-${threads}t"
+        # Slurm splits --export on commas, so encode comma-separated lists with '+'.
+        dtypes_env=${DTYPES//,/+}
+        regimes_env=${regimes//,/+}
         opts=(
             --parsable -p perf -t "$tlimit"
             --job-name="p281.5-${cell}"
             --chdir="$HARNESS"
             --output="$ROOT/logs/${cell}-%j.out"
-            --export="ALL,P281_WORK_ROOT=${ROOT},P281_SUITE=${suite},P281_VENDOR=${vendor},P281_THREADS=${threads},P281_DTYPES=${DTYPES},P281_REGIMES=${regimes},P281_BEFORE_SHA=${BEFORE_SHA},P281_AFTER_SHA=${AFTER_SHA}"
+            --export="ALL,P281_WORK_ROOT=${ROOT},P281_SUITE=${suite},P281_VENDOR=${vendor},P281_THREADS=${threads},P281_DTYPES=${dtypes_env},P281_REGIMES=${regimes_env},P281_BEFORE_SHA=${BEFORE_SHA},P281_AFTER_SHA=${AFTER_SHA}"
         )
         if [[ "$MODE" == "dry-run" ]]; then
             out=$(sbatch --test-only "${opts[@]}" "$SCRIPT" 2>&1) || { echo "ERROR: dry run failed for $cell: $out" >&2; exit 2; }

@@ -2,7 +2,7 @@
 
 # p281.5: before/after `colmat::matmul` over the colmat-benchmark set (`colmat-rs#438`)
 
-Status: submitted (2026-12-26T16:40Z) — before `7b9ad9af145a9ee61eff22def10fdc9453562398` and after
+Status: submitted (2026-12-26T16:45Z) — before `7b9ad9af145a9ee61eff22def10fdc9453562398` and after
 `8b04bff659eb62fd895f97126b6db6ca30f26ef3`. Results are pending in the evo2 Slurm queue; no performance
 number is claimed until the jobs finish and their frequency/idle guards pass.
 
@@ -30,9 +30,11 @@ Scope decisions:
   Every row will carry host, measured active-only MHz (in-cell sampler, idle 2,000,000 kHz samples
   excluded), nproc, threads and the job id, with the full 40-hex before revision in column 0.
 
-An earlier 21-cell submission (jobs 4517-4557) was cancelled while still pending and before any job ran:
-it had included `colmat-kernels-large` on evo2 (outside the set) and only `f64,c64` (not the suite's
-full declared dtype grid). It was replaced by the 12-cell chain below.
+Earlier pending submissions (jobs 4517-4557, 21 cells, and 4571-4593, 12 cells with comma-separated
+`--export` lists truncated by Slurm) were cancelled before any job ran and replaced by the chain below.
+The first had included `colmat-kernels-large` on evo2 (outside the set) and only `f64,c64` (not the
+suite's full declared dtype grid); the submitter now encodes comma-separated dtype/regime lists with
+`+` for `--export` and `run.sbatch` decodes them.
 
 ## Submission
 

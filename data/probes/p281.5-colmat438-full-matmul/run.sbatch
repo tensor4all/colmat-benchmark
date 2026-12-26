@@ -16,8 +16,11 @@ HARNESS="$ROOT/harness"
 SUITE=${P281_SUITE:?P281_SUITE is required}
 VENDOR=${P281_VENDOR:?P281_VENDOR is required}
 THREADS=${P281_THREADS:?P281_THREADS is required}
-DTYPES=${P281_DTYPES:-f64,c64,f32,c32}
+# Slurm --export splits on commas, so the submitter encodes comma-separated lists with '+'.
+DTYPES=${P281_DTYPES:-f64+c64+f32+c32}
+DTYPES=${DTYPES//+/','}
 REGIMES=${P281_REGIMES:?P281_REGIMES is required}
+REGIMES=${REGIMES//+/','}
 BEFORE_SHA=${P281_BEFORE_SHA:-7b9ad9af145a9ee61eff22def10fdc9453562398}
 AFTER_SHA=${P281_AFTER_SHA:-8b04bff659eb62fd895f97126b6db6ca30f26ef3}
 PROFILE=evo2-zen5-16c-smt-off
