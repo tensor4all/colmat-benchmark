@@ -38,9 +38,11 @@ No job was held, released or cancelled by this slot.
 
 On 2026-12-27 05:06 JST (2026-12-26 20:06 UTC) the four failed cells (01, 03, 04, 27) were dry-run with the same `run.sbatch` arguments and submitted once each, chained at the tail of the chain with `afterany` from job `4852`: dry-run jobs `4879`–`4882` all passed, live jobs `4883` (cell 01, `afterany:4852`), `4884` (cell 03, `afterany:4883`), `4885` (cell 04, `afterany:4884`) and `4886` (cell 27, `afterany:4885`). See `jobs.tsv` and `dry-runs.tsv`.
 
+Harvested from `/var/log/slurm/jobcomp.log` and `~/work/468-da138124/logs/`: jobs `4883` (cell 01), `4884` (cell 03) and `4885` (cell 04) `JobState=COMPLETED` with `ExitCode=0:0`; job `4886` (cell 27) `JobState=FAILED` with `ExitCode=1:0` — the repeat still refused: faer control median ratio `1.045255` did not reproduce the baseline (observed colmat fork ratio `1.022` block / `1.024` sequence), no `compare.json`. Cell 27 remains recorded as failed with its ratio.
+
 ## Harvested cells
 
-Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. All 26 completed rows have `identity_differences: []`; every deciding faer control median reproduced the baseline (cell 25/job 4488 had 1 of 2 deciding control variants outside its own range, median ratio 0.985 reproduces; cell 11/job 4474 had its non-deciding api-inclusive control outside range). The faer control below is the deciding control; the full compare records stay on evo2.
+Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. All 29 completed rows have `identity_differences: []`; every deciding faer control median reproduced the baseline (cell 25/job 4488 had 1 of 2 deciding control variants outside its own range, median ratio 0.985 reproduces; cell 11/job 4474 had its non-deciding api-inclusive control outside range). The faer control below is the deciding control; the full compare records stay on evo2.
 
 Cells 05, 06, 09, 10, 13, 14, 17, 18, 22, 29 and 30 completed with `frequency_below_floor: true` in the candidate manifest (recorded without failing the run); their rows are reported as recorded.
 
@@ -72,16 +74,16 @@ Cells 05, 06, 09, 10, 13, 14, 17, 18, 22, 29 and 30 completed with `frequency_be
 | 28 | 4491 | `householder_apply` | 4096x256 | c64 | 1 | c | EVO-X2 | 16 | 2969.773 | 49.2162 → 49.2133 | 1.000× | 1.001× |
 | 29 | 4492 | `householder_apply` | 4096x256 | c64 | 4 | c | EVO-X2 | 16 | 2979.215 | 13.8254 → 13.7255 | 0.993× | 1.000× |
 | 30 | 4493 | `householder_apply` | 4096x256 | c64 | 8 | c | EVO-X2 | 16 | 2989.2645 | 9.07608 → 9.03268 | 1.000× | 0.994× |
+| 01 | 4883 | `householder_apply` | 4096x256 | f64 | 1 | f | EVO-X2 | 16 | 2969.2695 | 13.1307 → 12.8672 | 0.984× | 0.991× |
+| 03 | 4884 | `householder_apply` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2995.1245 | 1.85439 → 1.89799 | 1.017× | 1.009× |
+| 04 | 4885 | `householder_apply` | 4096x256 | c64 | 1 | f | EVO-X2 | 16 | 2978.7655 | 48.7535 → 48.7124 | 0.996× | 0.998× |
 
 ## Missing cells
 
-A cell that did not complete gets no row. The 4 missing cells are:
+A cell that did not complete gets no row. The 1 missing cell is:
 
 | Cell | Job | Family | Shape | dtype | Threads | Regime | Order | State | Record |
 |---|---:|---|---|---|---:|---|---|---|---|
-| 01 | 4464 | `householder_apply` | 4096x256 | f64 | 1 | target | f | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 0.907264 did not reproduce baseline; no compare.json |
-| 03 | 4466 | `householder_apply` | 4096x256 | f64 | 8 | target | f | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 1.034448 did not reproduce baseline; no compare.json |
-| 04 | 4467 | `householder_apply` | 4096x256 | c64 | 1 | target | f | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 0.971767 did not reproduce baseline; no compare.json |
-| 27 | 4490 | `householder_apply` | 4096x256 | f64 | 8 | target | c | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 1.051621 did not reproduce baseline; no compare.json |
+| 27 | 4490; repeat 4886 | `householder_apply` | 4096x256 | f64 | 8 | target | c | FAILED | job 4490 jobcomp: ExitCode=1:0; repeat job 4886 jobcomp: ExitCode=1:0; candidate_compare refused on both: faer control median ratio 1.051621 (4490) and 1.045255 (4886) did not reproduce baseline; observed colmat fork ratio 1.0224769 (block) / 1.0238716 (sequence) in repeat 4886; no compare.json |
 
-Cell 23's original job 4486 failed with exit 75, but its repeat job 4852 completed and is recorded as the cell 23 row.
+Cells 01, 03 and 04 originally failed in jobs 4464, 4466 and 4467, but their repeats 4883, 4884 and 4885 completed and are recorded as the cell 01, 03 and 04 rows. Cell 23's original job 4486 failed with exit 75, but its repeat job 4852 completed and is recorded as the cell 23 row.
