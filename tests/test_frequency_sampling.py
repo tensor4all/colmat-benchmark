@@ -94,10 +94,10 @@ class FrequencySamplingTest(unittest.TestCase):
                 with shim._busy_cpu_frequency():
                     stats = frequency.summarise(samples)
                     self.assertEqual(stats["freq_khz"]["min"], 2_965_000)
-                    self.assertEqual(stats["counted_cpus"], "busy-only")
-                    self.assertEqual(stats["idle_pstate_readings_excluded"], 3)
-                    self.assertEqual(stats["idle_pstate_khz"], 2_000_000)
                     self.assertEqual(stats["sample_count"], 2)
+                    # The pinned toolkit schema forbids extra manifest fields; the rule is in SOURCE.
+                    self.assertNotIn("counted_cpus", stats)
+                    self.assertNotIn("idle_pstate_readings_excluded", stats)
                     self.assertEqual(frequency.below_floor_count(samples, EVO2_MIN_FREQ_KHZ), 0)
                     self.assertEqual(frequency.sample_minima(samples), [2_965_000, 2_968_000])
                     self.assertIn("only busy CPUs counted", frequency.SOURCE)

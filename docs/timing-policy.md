@@ -297,10 +297,9 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   including gaps between short rows, where measured CPUs have nothing to run. The harness shim
   reads `/proc/stat` beside each sample and excludes readings from CPUs that were idle for at least
   half the sampling interval (or are at `scaling_min_freq`), while keeping the raw readings in the
-  sidecar;
-  each row records `counted_cpus: busy-only`, `idle_pstate_readings_excluded` and the idle
-  `idle_pstate_khz`, and the manifest's frequency source and generated pages state that only busy
-  CPUs were counted.
+  sidecar; the manifest's frequency source and generated pages state that only busy CPUs were
+  counted (the pinned toolkit schema admits no extra manifest fields, so the rule is carried in
+  `threads.frequency.source`, not in a per-row field).
 - **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
   `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below
   2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Any row with

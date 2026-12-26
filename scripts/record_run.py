@@ -219,12 +219,13 @@ def _scaling_min_khz(root, cpu):
 
 
 def _busy_filtered_samples(samples):
-    """Return (filtered samples, excluded reading count, idle kHz values).
+    """Drop idle-CPU and idle-P-state frequency readings from the statistics input.
 
     A sample tagged `_sampler_source == "sysfs"` has each CPU reading at or below that CPU's
     `scaling_min_freq` replaced by None; samples without the tag or from APERF/MPERF pass
     through unchanged. The raw sidecar keeps every reading; only the statistics drop the
-    idle P-state ones.
+    idle P-state ones. The pinned toolkit schema allows no extra manifest fields, so the
+    busy-only rule is stated in the manifest's frequency `source` string.
     """
     root = frequency.SYSFS_ROOT
     idle_cache = {}
@@ -234,8 +235,6 @@ def _busy_filtered_samples(samples):
             idle_cache[cpu] = _scaling_min_khz(root, cpu)
         return idle_cache[cpu]
 
-    excluded = 0
-    idle_values = set()
     out = []
     for sample in samples:
         freqs = sample.get("freq_khz") or {}
@@ -250,15 +249,12 @@ def _busy_filtered_samples(samples):
             idle_pstate = value is not None and idle is not None and value <= idle
             idle_cpu = busy_cpus is not None and int(cpu) not in set(busy_cpus)
             if value is not None and (idle_pstate or idle_cpu):
-                excluded += 1
-                if idle_pstate:
-                    idle_values.add(int(idle))
                 new_freqs[cpu] = None
                 changed = True
             else:
                 new_freqs[cpu] = value
         out.append({**sample, "freq_khz": new_freqs} if changed else sample)
-    return out, excluded, sorted(idle_values)
+    return out
 
 
 @contextlib.contextmanager
@@ -267,8 +263,8 @@ def _busy_cpu_frequency():
 
     The toolkit stays pinned; this shim wraps the sampler and the statistics it feeds. A CPU
     read at its `scaling_min_freq` idle P-state is excluded from `summarise`,
-    `below_floor_count` and `sample_minima`; the row records the excluded count and policy, and
-    the manifest's frequency source names the busy-only rule (which `report_run` prints).
+    `below_floor_count` and `sample_minima`, and the manifest's frequency source names the
+    busy-only rule (which `report_run` prints).
     """
     original_sampler = frequency.Sampler
     original_summarise = frequency.summarise
@@ -302,23 +298,13 @@ def _busy_cpu_frequency():
         return sampler
 
     def summarise(samples):
-        filtered, excluded, idle_values = _busy_filtered_samples(samples)
-        stats = original_summarise(filtered)
-        if any(sample.get("_sampler_source") == "sysfs" for sample in samples):
-            stats["counted_cpus"] = "busy-only"
-            stats["idle_pstate_readings_excluded"] = excluded
-            if idle_values:
-                stats["idle_pstate_khz"] = (idle_values[0] if len(idle_values) == 1
-                                            else idle_values)
-        return stats
+        return original_summarise(_busy_filtered_samples(samples))
 
     def below_floor_count(samples, min_freq_khz):
-        filtered, _, _ = _busy_filtered_samples(samples)
-        return original_below(filtered, min_freq_khz)
+        return original_below(_busy_filtered_samples(samples), min_freq_khz)
 
     def sample_minima(samples):
-        filtered, _, _ = _busy_filtered_samples(samples)
-        return original_minima(filtered)
+        return original_minima(_busy_filtered_samples(samples))
 
     frequency.Sampler = sampler_with_source
     frequency.summarise = summarise

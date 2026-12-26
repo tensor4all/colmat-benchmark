@@ -859,24 +859,21 @@ class ComparisonTest(unittest.TestCase):
         self.assertIn('<strong>recorded as not ok</strong>', cause_unknown)
         self.assertNotIn('below declared floor', cause_unknown)
 
-    def test_frequency_lines_say_busy_cpus_only_and_excluded_count(self):
+    def test_frequency_lines_say_busy_cpus_only_from_the_source(self):
         line = gen_comparison.frequency_line({
             'label': 'aocl',
             'manifest': {'threads': {'frequency': {
                 'ok': True,
+                'source': 'sysfs (only busy CPUs counted: idle readings excluded)',
                 'rows': {'8': {
                     'freq_khz': {'min': 2_965_000, 'mean': 2_975_000.0},
                     'observer_cpus': '8-15',
                     'unobserved': False,
                     'min_freq_khz': 2_850_000,
-                    'counted_cpus': 'busy-only',
-                    'idle_pstate_readings_excluded': 45,
-                    'idle_pstate_khz': 2_000_000,
                 }},
             }}},
         })
         self.assertIn('busy CPUs only', line)
-        self.assertIn('45 idle-P-state reading(s) excluded at 2000000 kHz', line)
 
     def test_frequency_lines_state_one_group_per_shared_record_and_name_every_arm(self):
         # The arms are separate runs: arms whose record is the same share one line, and an arm

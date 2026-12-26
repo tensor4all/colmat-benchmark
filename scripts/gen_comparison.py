@@ -394,16 +394,7 @@ def frequency_readings(record):
         # toolkit's own run page and the docs' "a floor is never inferred" (#255 review n2).
         floor = (f", floor {row['min_freq_khz']} kHz"
                  if row.get('min_freq_khz') is not None else ', no floor declared')
-        busy = ''
-        if row.get('counted_cpus') == 'busy-only':
-            excluded = row.get('idle_pstate_readings_excluded')
-            idle = row.get('idle_pstate_khz')
-            busy = ', busy CPUs only'
-            if excluded is not None:
-                busy += f' ({excluded} idle-P-state reading(s) excluded'
-                if idle is not None:
-                    busy += f' at {idle} kHz'
-                busy += ')'
+        busy = ', busy CPUs only' if 'only busy CPUs counted' in str(record.get('source') or '') else ''
         parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor}{busy})')
     return parts, any_observed
 
