@@ -44,12 +44,13 @@ STATE = ROOT / "records" / "rest-guard-state.json"
 SUBMIT_RECORD = ROOT / "records" / "submitted-chunks.json"
 BUILD_RECORD = ROOT / "records" / "submitted-builds.json"
 COLMAT = "7b9ad9af145a9ee61eff22def10fdc9453562398"
-HARNESS = "ab39658f140be79f406e1c48cacec6b523c0b233"
+HARNESS = "06905cbfb8cbace247b71dbe9541ba58997b2c1e"
 # Chunks recorded before the harness was updated still validate against the
 # revision they were actually measured with.
 PREVIOUS_HARNESSES = {
     "ddb251afe9280b9e146564889ec8cf325162712d",
     "b21e217ba50db8272ba0fc9c7cb542c4bbf1168f",
+    "ab39658f140be79f406e1c48cacec6b523c0b233",
 }
 UPSTREAM = "0539947ffb757a739d7e703a7d2fa0c792a909c1"
 REMOTE_CHECK = ROOT / "records" / "remote-check.json"
