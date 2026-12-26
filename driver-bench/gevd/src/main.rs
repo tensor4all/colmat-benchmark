@@ -163,10 +163,17 @@ fn main() {
         args.len() == 3 || (args.len() == 4 && args[3] == "--verify-only"),
         "usage: driver-bench-gevd <f64|c64> <256|1024|2048> <1|8> [--verify-only]"
     );
-    assert!(
-        args.len() == 4,
-        "timing disabled until the Slurm recorder is wired in"
-    );
+    if args.len() == 3 {
+        assert!(
+            args == ["f64", "256", "1"]
+                && std::env::var("GEVD_RECORDED").as_deref() == Ok("1")
+                && std::env::var("SLURM_JOB_ID")
+                    .ok()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .is_some_and(|id| id > 0),
+            "timing requires the exclusive Slurm recorder (f64 256 1 pilot only)"
+        );
+    }
     let n = args[1].parse().unwrap();
     let threads = args[2].parse().unwrap();
     assert!([256, 1024, 2048].contains(&n) && [1, 8].contains(&threads));
