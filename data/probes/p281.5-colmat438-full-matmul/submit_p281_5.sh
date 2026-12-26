@@ -28,18 +28,18 @@ fi
 
 BEFORE_SHA=7b9ad9af145a9ee61eff22def10fdc9453562398
 AFTER_SHA=8b04bff659eb62fd895f97126b6db6ca30f26ef3
-DTYPES=f64,c64
+# docs/benchmark-set.md puts only `small` (colmat-kernels) in the evo2 set; the suite
+# declares all four dtypes at 1/4/8/16T and the three AMD vendor arms.
+DTYPES=f64,c64,f32,c32
 
 prev=""
 for spec in \
-    "colmat-kernels gemm-small,gemm-mid,gemm-tall,gemm-wide 00:40:00 mkl 1 4 8 16" \
-    "colmat-kernels gemm-small,gemm-mid,gemm-tall,gemm-wide 00:40:00 openblas 1 4 8 16" \
-    "colmat-kernels gemm-small,gemm-mid,gemm-tall,gemm-wide 00:40:00 aocl 1 4 8 16" \
-    "colmat-kernels-large gemm-large 00:20:00 mkl 4 8 16" \
-    "colmat-kernels-large gemm-large 00:20:00 openblas 4 8 16" \
-    "colmat-kernels-large gemm-large 00:20:00 aocl 4 8 16"; do
+    "colmat-kernels gemm-small,gemm-mid,gemm-tall,gemm-wide 00:55:00 mkl 1 4 8 16" \
+    "colmat-kernels gemm-small,gemm-mid,gemm-tall,gemm-wide 00:55:00 openblas 1 4 8 16" \
+    "colmat-kernels gemm-small,gemm-mid,gemm-tall,gemm-wide 00:55:00 aocl 1 4 8 16"; do
     read -r suite regimes tlimit vendor threads_list <<< "$spec"
     if [[ "$suite" == "colmat-kernels" ]]; then short=small; else short=large; fi
+    [[ "$suite" == "colmat-kernels" ]] || { echo "ERROR: unsupported suite $suite" >&2; exit 2; }
     for threads in $threads_list; do
         cell="${short}-${vendor}-${threads}t"
         opts=(

@@ -4,7 +4,7 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH -t 00:40:00
+#SBATCH -t 00:55:00
 # One p281.5 cell (suite, vendor, thread row) per exclusive evo2 perf Slurm job.
 # Runs the same benchmark-set gemm grid before (7b9ad9af) and after (8b04bff6)
 # back-to-back inside one allocation, with the in-job frequency sampler and
@@ -16,7 +16,7 @@ HARNESS="$ROOT/harness"
 SUITE=${P281_SUITE:?P281_SUITE is required}
 VENDOR=${P281_VENDOR:?P281_VENDOR is required}
 THREADS=${P281_THREADS:?P281_THREADS is required}
-DTYPES=${P281_DTYPES:-f64,c64}
+DTYPES=${P281_DTYPES:-f64,c64,f32,c32}
 REGIMES=${P281_REGIMES:?P281_REGIMES is required}
 BEFORE_SHA=${P281_BEFORE_SHA:-7b9ad9af145a9ee61eff22def10fdc9453562398}
 AFTER_SHA=${P281_AFTER_SHA:-8b04bff659eb62fd895f97126b6db6ca30f26ef3}
