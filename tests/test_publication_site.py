@@ -248,10 +248,10 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertIn('at 1/4/8/16T', published)
         self.assertIn('at 1T&ndash;8T the observer is also unavailable for the whole invocation, '
                       'so the recorder shared a measured core (weaker guard evidence)', published)
-        # Historical evo2 manifests predate threads.frequency and state "not recorded" out loud,
-        # once per group of arms that share the record (the arms are separate runs).
-        self.assertIn('frequency evidence (mkl, aocl, openblas arms): <strong>not recorded</strong>',
-                      published)
+        # The pinned re-record carries per-arm frequency evidence; the arms' records differ, so
+        # each arm states its own record rather than borrowing a neighbour's.
+        for arm in ('mkl', 'aocl', 'openblas'):
+            self.assertIn(f'CPU frequency evidence ({arm} arm)', published)
         self.assertNotIn('joined comparison', zen5)
         self.assertNotIn('<h2>Current', index)
         pages = {(p['suite'], p['vendor']): p for p in current_pages()}
@@ -278,8 +278,8 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertIn('<tr><td class="k">', joined)
         self.assertIn('at 1T&ndash;8T the observer is unavailable for the whole invocation, '
                       'so the recorder shared a measured core (weaker guard evidence)', joined)
-        self.assertIn('CPU frequency evidence (mkl, openblas, aocl arms): <strong>not recorded</strong>',
-                      joined)
+        for arm in ('mkl', 'openblas'):
+            self.assertIn(f'CPU frequency evidence ({arm} arm)', joined)
         images = re.findall(r'<img src="([^"]+)"', index)
         self.assertTrue(images)
         for image in images:

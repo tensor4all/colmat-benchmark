@@ -15,6 +15,8 @@ from campaign_toolkit.publish_report import page_header as _base_page_header
 ROOT = pathlib.Path(__file__).resolve().parent
 
 UNPINNED_FAER_NOTICE = '> faer workers were not pinned; to be measured again.\n\n'
+RE_RECORD_NOTICE = ('> These rows were re-recorded with pinned worker threads, '
+                    'replacing the earlier unpinned rows.\n\n')
 UNPINNED_VENDOR_SENTENCE = 'Our harness did not pin the vendor workers for these rows.'
 
 VENDOR_DISPLAY = {
@@ -330,6 +332,8 @@ def header_for(run_rel, root=ROOT):
     manifest_path = run_dir / 'run.yaml'
     if manifest_path.is_file():
         manifest = yaml.safe_load(manifest_path.read_text()) or {}
+        if 'merged from p276.2 chunks' in str(manifest.get('command') or ''):
+            out += RE_RECORD_NOTICE
         out += vendor_placement_markdown(manifest, repo_root=root, run_dir=run_dir)
     return out
 
