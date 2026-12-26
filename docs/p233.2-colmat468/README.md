@@ -1,16 +1,18 @@
+> **Scope note (2026-12-27):** The two revisions compared in the 29-row grid below are the PR-branch head `da138124a6f7144757e1e0ee9d997188c6428f37` and a baseline `64de0de38e1df81060ea2572d83521b9cc865b87` that is **NOT its parent** — `64de0de3` carries four commits `da138124` lacks, among them #455 "eliminate sequential tails in parallel partial reductions" (347 lines in `householder.rs`, `tridiag.rs`, `matmul`). The 4–8 % in `svd_values`/`svd_thin` may therefore be the missing #455, and neither "keep" nor "revert" follows from these rows. The parent-child re-measurement (candidate `25aca7686a814e4ab1158cbc33336e9d3446bce5` vs its parent `240869b2cbe3b69b9d81ae490e42eaedce6ef278`) is recorded in the section below.
+
 da138124a6f7144757e1e0ee9d997188c6428f37 — candidate
 64de0de38e1df81060ea2572d83521b9cc865b87 — baseline
 
-# p233.2: colmat-rs #468 adoption worklog
+# p233.2: colmat-rs #468 worklog
 
 The block Householder row-split change directly affects `householder_apply`. Tall QR factorization, explicit QR, and the two SVD modes are downstream guards. GEMM and LU are collateral controls.
 
-The existing fbench adapter binds basis and target widths for tall Householder fixtures. Of the six approved shapes only `4096x256/256` is representable; the other 60 target cells (five shapes × two dtypes × two orders × three budgets) cannot be measured without a different fixture. The harness declares all four tall guard families. The adoption grid caps at 8T; neither the issue #40 scaling curve nor its separate OpenBLAS comparison is part of #468 acceptance.
+The existing fbench adapter binds basis and target widths for tall Householder fixtures. Of the six approved shapes only `4096x256/256` is representable; the other 60 target cells (five shapes × two dtypes × two orders × three budgets) cannot be measured without a different fixture. The harness declares all four tall guard families. The measurement grid caps at 8T; neither the issue #40 scaling curve nor its separate OpenBLAS comparison is part of #468 acceptance.
 
 ## Provenance (re-measurement at harness main after PR #373)
 
 - candidate: `da138124a6f7144757e1e0ee9d997188c6428f37` (colmat-rs #468 head; `6d6e727e` is never measured)
-- baseline: `64de0de38e1df81060ea2572d83521b9cc865b87` (parent named by the owner instruction)
+- baseline: `64de0de38e1df81060ea2572d83521b9cc865b87` (baseline named by the owner instruction; NOT the parent of `da138124` — see scope note above)
 - upstream faer: `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`)
 - harness: `eaee674cc7fc5985ce477045188e0dd92e930688` = colmat-benchmark `main` `8237bb8201f196ad799a0f0598a8930057ef8da7` (includes PR #373) plus the two suite declarations (`benchmarks/suites/colmat-468-{c,f}.yaml`) only; no harness code edited
 - campaign-toolkit: `764e66540baf6577ccf2da340e620173637961b9`
