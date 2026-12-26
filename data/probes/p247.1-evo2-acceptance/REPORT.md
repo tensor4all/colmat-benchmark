@@ -6,7 +6,7 @@ No certified quiet AArch64 M-series host exists in this project, so the x86-64 e
 
 ## Certified grid coverage: 0/32
 
-`Pilot` and `Pending` both mean not measured at the requested pin in this snapshot. Slurm reported `JobState=PENDING Reason=Resources Dependency=(null)` for pilot 4143 (scheduler evaluation 2026-12-26 11:06:12, evo2 local time). The pilot had not run, so no recorder guard ran and no pilot rows were available. The other 31 cells await pilot qualification; no follow-up chain was submitted.
+`Pilot` and `Pending` both mean not measured at the requested pin in this snapshot. Slurm reported `JobState=PENDING Reason=Resources Dependency=(null)` for pilot 4143 (scheduler evaluation 2026-12-26 11:15:53, evo2 local time). Slurm estimated a start at 11:50:42. The pilot had not run, so there is no guard failure line and no pilot rows were available. The other 31 cells await pilot qualification; no follow-up chain was submitted.
 
 | Shape | f32 | f64 | c32 | c64 |
 |---|---|---|---|---|
