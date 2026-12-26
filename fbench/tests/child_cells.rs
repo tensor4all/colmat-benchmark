@@ -221,13 +221,13 @@ fn the_vendor_workspace_reaches_the_csv_row() {
     let run = run("workspace", Some(("workspace", 3)), &["--cell-timeout", "60"]);
     assert_eq!(run.code, Some(0), "{:?}", run.csv);
     let header = &run.csv[0];
-    assert_eq!(header.last().map(String::as_str), Some("vendor_workspace"), "{header:?}");
+    assert_eq!(header.last().map(String::as_str), Some("vendor_live_threads"), "{header:?}");
     let rows = &run.csv[1..];
     assert_eq!(rows.len(), 6, "two orders x three variants: {:?}", run.csv);
     for row in rows {
         assert_eq!(row.len(), header.len(), "a row narrower than the header: {row:?}");
     }
-    let workspaces: Vec<&str> = rows.iter().map(|r| r.last().unwrap().as_str()).collect();
+    let workspaces: Vec<&str> = rows.iter().map(|r| r[r.len() - 2].as_str()).collect();
     let carried: Vec<&&str> = workspaces.iter().filter(|w| !w.is_empty()).collect();
     assert_eq!(carried.len(), 2, "variant 1 of each order carries it: {workspaces:?}");
     assert!(carried.iter().all(|w| **w == "ldswork=4;swork_cols=12;iwork=10"), "{workspaces:?}");
@@ -243,7 +243,7 @@ fn a_run_without_a_workspace_writes_the_column_empty() {
     let run = run("no-workspace", None, &["--cell-timeout", "60"]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let header = &run.csv[0];
-    assert_eq!(header.last().map(String::as_str), Some("vendor_workspace"), "{header:?}");
+    assert_eq!(header.last().map(String::as_str), Some("vendor_live_threads"), "{header:?}");
     for row in &run.csv[1..] {
         assert_eq!(row.len(), header.len(), "{row:?}");
         assert_eq!(row.last().map(String::as_str), Some(""), "{row:?}");

@@ -85,7 +85,7 @@ impl Placement {
             }
         }
         let initial = self::tasks()?;
-        verify(&initial, &cpus)?;
+        verify_start(&initial, &cpus)?;
         Ok(Self {
             cpus,
             initial,
@@ -93,13 +93,16 @@ impl Placement {
         })
     }
 
-    pub fn require(&self) -> Result<(), String> {
+    /// Check the live vendor team and return how many vendor threads are alive.
+    ///
+    /// A kernel may retire workers or restart them with new TIDs; the budget is the value
+    /// the library reports, so every live worker must stay on a distinct CPU of the mask.
+    /// Fewer live workers than requested is a fact to record, not a failure; more than
+    /// requested, a stacked CPU, or a CPU outside the mask is an error.
+    pub fn require(&self) -> Result<usize, String> {
         vendor::require_threads(self.cpus.len())?;
         let actual = tasks()?;
-        // A kernel may retire workers or restart them with new TIDs; the budget is the
-        // value the library reports, so require that every live worker is still on a
-        // distinct CPU of the mask, not that the initial set is unchanged.
-        verify_live(&actual, &self.cpus)?;
+        verify(&actual, &self.cpus)?;
         if actual != self.initial && !self.restart_reported.get() {
             eprintln!(
                 "vendor workers changed: {:?} -> {:?}",
@@ -107,7 +110,7 @@ impl Placement {
             );
             self.restart_reported.set(true);
         }
-        Ok(())
+        Ok(actual.len())
     }
 
     pub fn describe(&self) -> String {
@@ -119,8 +122,9 @@ impl Placement {
     }
 }
 
-fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
-    verify_live(tasks, cpus)?;
+/// The untimed materialization call must create the declared team before timing starts.
+fn verify_start(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
+    verify(tasks, cpus)?;
     if tasks.len() == cpus.len() {
         Ok(())
     } else {
@@ -130,7 +134,10 @@ fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
     }
 }
 
-fn verify_live(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
+/// Every live vendor thread is bound to exactly one CPU, no two share a CPU, none is
+/// outside the declared set, and there are no more threads than requested. Fewer live
+/// threads than requested is valid: the vendor library chose a narrower live team.
+fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
     if tasks.is_empty() {
         return Err(format!(
             "vendor placement expected live workers on CPUs {cpus:?}, found none"
@@ -149,13 +156,15 @@ fn verify_live(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String
         }
     }
     actual.sort_unstable();
-    if actual.windows(2).all(|w| w[0] < w[1]) && actual.iter().all(|cpu| cpus.contains(cpu)) {
-        Ok(())
-    } else {
-        Err(format!(
+    if actual.len() > cpus.len()
+        || !actual.windows(2).all(|w| w[0] < w[1])
+        || !actual.iter().all(|cpu| cpus.contains(cpu))
+    {
+        return Err(format!(
             "vendor placement expected one thread per CPU {cpus:?}, found {tasks:?}"
-        ))
+        ));
     }
+    Ok(())
 }
 
 fn tasks() -> Result<Vec<(i32, Vec<usize>)>, String> {
@@ -242,10 +251,31 @@ mod tests {
     fn retired_workers_must_stay_on_the_declared_cpus() {
         // AOCL LU at 8T leaves the initial pool shrunk to four live workers (job 4167).
         let shrunk = [(11, vec![0]), (12, vec![1]), (13, vec![2]), (14, vec![3])];
-        assert!(verify_live(&shrunk, &[0, 1, 2, 3, 4, 5, 6, 7]).is_ok());
-        assert!(verify(&shrunk, &[0, 1, 2, 3, 4, 5, 6, 7]).is_err());
-        assert!(verify_live(&[(11, vec![0]), (12, vec![4])], &[0, 1, 2, 3]).is_err());
-        assert!(verify_live(&[], &[0]).is_err());
+        assert!(verify(&shrunk, &[0, 1, 2, 3, 4, 5, 6, 7]).is_ok());
+        assert!(verify_start(&shrunk, &[0, 1, 2, 3, 4, 5, 6, 7]).is_err());
+        assert!(verify(&[(11, vec![0]), (12, vec![4])], &[0, 1, 2, 3]).is_err());
+        assert!(verify(&[], &[0]).is_err());
+    }
+
+    #[test]
+    fn four_of_eight_live_workers_from_job_4167_wide_8t_pass() {
+        // The two TID lists the 4167 linalg-wide-8t log recorded after lapack-aocl lu.
+        let first = [
+            (3967478, vec![0]),
+            (3967480, vec![1]),
+            (3967481, vec![2]),
+            (3967482, vec![3]),
+        ];
+        let second = [
+            (3967552, vec![0]),
+            (3967554, vec![1]),
+            (3967555, vec![2]),
+            (3967556, vec![3]),
+        ];
+        for tasks in [&first, &second] {
+            assert!(verify(tasks, &[0, 1, 2, 3, 4, 5, 6, 7]).is_ok(), "{tasks:?}");
+        }
+        assert!(verify_start(&first, &[0, 1, 2, 3, 4, 5, 6, 7]).is_err());
     }
 
     #[test]

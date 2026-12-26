@@ -54,7 +54,7 @@ import shutil
 import sys
 import time
 
-from campaign_toolkit import allocation, descriptor, hostinfo
+from campaign_toolkit import allocation, descriptor, frequency, hostinfo
 from campaign_toolkit.campaign import load, run_spec
 from campaign_toolkit import record_run as _toolkit_record_run
 from campaign_toolkit.record_run import main as record_run_main
@@ -159,6 +159,180 @@ def _sub_second_sampling(interval=FREQ_SAMPLE_INTERVAL_S):
         yield
     finally:
         frequency.Sampler = original
+
+
+# The idle P-state reading of `scaling_cur_freq` is a CPU with nothing to do, not a clock
+# dip under load: on evo2 `scaling_min_freq` is 2,000,000 kHz and an idle CPU reports it. The
+# toolkit's sampler samples all measured CPUs every 0.2 s across the whole cell, including the
+# gaps between short rows, so those readings must not count as a floor breach.
+IDLE_PSTATE_SOURCE_NOTE = (
+    " (only busy CPUs counted: readings from CPUs idle at the sample, including the "
+    "scaling_min_freq idle P-state, are excluded)"
+)
+
+
+def _proc_stat_busy():
+    """Per-CPU (busy, total) jiffies from /proc/stat; empty when unreadable."""
+    try:
+        lines = pathlib.Path("/proc/stat").read_text().splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        if not line.startswith("cpu") or line.startswith("cpu "):
+            continue
+        parts = line.split()
+        if len(parts) < 9 or not parts[0][3:].isdigit():
+            continue
+        values = [int(v) for v in parts[1:9]]
+        busy = sum(values[i] for i in (0, 1, 2, 5, 6, 7))
+        out[int(parts[0][3:])] = (busy, sum(values))
+    return out
+
+
+def _busy_cpus_since(previous, current):
+    """CPUs busy for at least half the interval between two /proc/stat reads.
+
+    A CPU whose total jiffy delta is zero is kept (no evidence to exclude it).
+    """
+    busy = set()
+    for cpu, (cur_busy, cur_total) in current.items():
+        prev = previous.get(cpu)
+        if prev is None:
+            busy.add(cpu)
+            continue
+        total = cur_total - prev[1]
+        used = cur_busy - prev[0]
+        if total <= 0 or used * 2 >= total:
+            busy.add(cpu)
+    return busy
+
+
+def _scaling_min_khz(root, cpu):
+    text = hostinfo.read(root, f"{CPU}/cpu{cpu}/cpufreq/scaling_min_freq")
+    if text is None:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _busy_filtered_samples(samples):
+    """Return (filtered samples, excluded reading count, idle kHz values).
+
+    A sample tagged `_sampler_source == "sysfs"` has each CPU reading at or below that CPU's
+    `scaling_min_freq` replaced by None; samples without the tag or from APERF/MPERF pass
+    through unchanged. The raw sidecar keeps every reading; only the statistics drop the
+    idle P-state ones.
+    """
+    root = frequency.SYSFS_ROOT
+    idle_cache = {}
+
+    def idle_for(cpu):
+        if cpu not in idle_cache:
+            idle_cache[cpu] = _scaling_min_khz(root, cpu)
+        return idle_cache[cpu]
+
+    excluded = 0
+    idle_values = set()
+    out = []
+    for sample in samples:
+        freqs = sample.get("freq_khz") or {}
+        if sample.get("_sampler_source") != "sysfs":
+            out.append(sample)
+            continue
+        new_freqs = {}
+        changed = False
+        busy_cpus = sample.get("_busy_cpus")
+        for cpu, value in freqs.items():
+            idle = idle_for(cpu)
+            idle_pstate = value is not None and idle is not None and value <= idle
+            idle_cpu = busy_cpus is not None and int(cpu) not in set(busy_cpus)
+            if value is not None and (idle_pstate or idle_cpu):
+                excluded += 1
+                if idle_pstate:
+                    idle_values.add(int(idle))
+                new_freqs[cpu] = None
+                changed = True
+            else:
+                new_freqs[cpu] = value
+        out.append({**sample, "freq_khz": new_freqs} if changed else sample)
+    return out, excluded, sorted(idle_values)
+
+
+@contextlib.contextmanager
+def _busy_cpu_frequency():
+    """Count only busy CPUs in frequency statistics and say so in the manifest and report.
+
+    The toolkit stays pinned; this shim wraps the sampler and the statistics it feeds. A CPU
+    read at its `scaling_min_freq` idle P-state is excluded from `summarise`,
+    `below_floor_count` and `sample_minima`; the row records the excluded count and policy, and
+    the manifest's frequency source names the busy-only rule (which `report_run` prints).
+    """
+    original_sampler = frequency.Sampler
+    original_summarise = frequency.summarise
+    original_below = frequency.below_floor_count
+    original_minima = frequency.sample_minima
+    original_source = frequency.SOURCE
+
+    def sampler_with_source(*args, **kwargs):
+        sampler = original_sampler(*args, **kwargs)
+        original_take = sampler.take
+        original_reset = sampler.reset_window
+        previous = [_proc_stat_busy()]
+
+        def reset_window():
+            original_reset()
+            previous[0] = _proc_stat_busy()
+
+        def take():
+            current = _proc_stat_busy()
+            busy = _busy_cpus_since(previous[0], current)
+            previous[0] = current
+            sample = original_take()
+            sample["_sampler_source"] = (
+                "aperf_mperf" if getattr(sampler, "used_aperf_mperf", False) else "sysfs"
+            )
+            sample["_busy_cpus"] = sorted(busy)
+            return sample
+
+        sampler.take = take
+        sampler.reset_window = reset_window
+        return sampler
+
+    def summarise(samples):
+        filtered, excluded, idle_values = _busy_filtered_samples(samples)
+        stats = original_summarise(filtered)
+        if any(sample.get("_sampler_source") == "sysfs" for sample in samples):
+            stats["counted_cpus"] = "busy-only"
+            stats["idle_pstate_readings_excluded"] = excluded
+            if idle_values:
+                stats["idle_pstate_khz"] = (idle_values[0] if len(idle_values) == 1
+                                            else idle_values)
+        return stats
+
+    def below_floor_count(samples, min_freq_khz):
+        filtered, _, _ = _busy_filtered_samples(samples)
+        return original_below(filtered, min_freq_khz)
+
+    def sample_minima(samples):
+        filtered, _, _ = _busy_filtered_samples(samples)
+        return original_minima(filtered)
+
+    frequency.Sampler = sampler_with_source
+    frequency.summarise = summarise
+    frequency.below_floor_count = below_floor_count
+    frequency.sample_minima = sample_minima
+    frequency.SOURCE = original_source + IDLE_PSTATE_SOURCE_NOTE
+    try:
+        yield
+    finally:
+        frequency.Sampler = original_sampler
+        frequency.summarise = original_summarise
+        frequency.below_floor_count = original_below
+        frequency.sample_minima = original_minima
+        frequency.SOURCE = original_source
 
 
 @contextlib.contextmanager
@@ -727,7 +901,7 @@ def main(argv=None, root=None, host_root="/"):
             allow_os_shared(profile)
     apply_boost_judgement(host_root)
     started = time.time()
-    with _shim_help(), _recorded_layout(layout), _sub_second_sampling():
+    with _shim_help(), _recorded_layout(layout), _sub_second_sampling(), _busy_cpu_frequency():
         code = record_run_main(argv, root=root)
     if code == 0:
         lost = failed_cell_summary(descriptor.current().data_dir, started)

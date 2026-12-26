@@ -133,6 +133,11 @@ def main() -> int:
                     skip_rows += 1
                 else:
                     other_rows += 1
+                if st == "ok" and row.get("row") == f"lapack-{vendor}":
+                    live = (row.get("vendor_live_threads") or "").strip()
+                    if not live.isdigit() or not 1 <= int(live) <= int(threads_arg):
+                        sys.exit(f"ERROR: vendor row {csv_path.name} has vendor_live_threads="
+                                 f"{live!r}, expected 1..{threads_arg}")
     if ok_rows == 0 or other_rows:
         sys.exit(f"ERROR: unexpected CSV statuses ok={ok_rows} skipped={skip_rows} other={other_rows}")
 

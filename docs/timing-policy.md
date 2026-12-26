@@ -128,7 +128,10 @@ Vendor timing requires Linux and refuses a mask without exactly one CPU per work
 per-thread masks before and after timing, logs the initial `vendor_workers=tid:cpu|…` in the guard log,
 and fails rather than silently falling back. The starting team must be the full set of one worker per CPU;
 after a timed call the runtime may retire or restart workers, so the later check requires every live worker
-to stay on a distinct CPU of the mask while the library-reported budget is still read back unchanged. The child starts no Rayon pool: it forms the reference
+to stay on a distinct CPU of the mask while the library-reported budget is still read back unchanged.
+Fewer live vendor threads than requested is a fact to record, not a failure: the row carries the number of
+live vendor threads after the call in `vendor_live_threads`, and the page states that the vendor library
+chose fewer (more than requested, a stacked CPU, or a CPU outside the mask is still refused). The child starts no Rayon pool: it forms the reference
 products for its inputs and checks on the calling thread, outside the timed region, so the vendor
 team is the only set of threads in the process. It also reads back the maximum thread budget:
 `openblas_get_num_threads`, `mkl_get_max_threads`, or all three AOCL counts (OpenMP, BLIS,
@@ -289,6 +292,15 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   rows whose declared `observer` is empty (`16T` = `0-15` on `evo2`, `128T` on `ohtaka-cpu`, `112T`
   on `ohtaka-fat`), there is no free CPU on the host, so the sampler records `unobserved: true` and
   samples from the recorder's CPUs.
+- **Busy CPUs only:** a `scaling_cur_freq` reading at the CPU's `scaling_min_freq` (2,000,000 kHz
+  on `evo2`) is the idle P-state, not a clock dip under load: the sampler covers the whole cell,
+  including gaps between short rows, where measured CPUs have nothing to run. The harness shim
+  reads `/proc/stat` beside each sample and excludes readings from CPUs that were idle for at least
+  half the sampling interval (or are at `scaling_min_freq`), while keeping the raw readings in the
+  sidecar;
+  each row records `counted_cpus: busy-only`, `idle_pstate_readings_excluded` and the idle
+  `idle_pstate_khz`, and the manifest's frequency source and generated pages state that only busy
+  CPUs were counted.
 - **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
   `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below
   2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Any row with

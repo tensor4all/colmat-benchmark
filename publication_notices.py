@@ -184,6 +184,59 @@ def _policy_for(vendor):
     }
 
 
+def live_vendor_thread_facts(manifest, run_dir, vendor):
+    """How often a vendor chose fewer live workers than requested, from the CSV rows.
+
+    A kernel may retire workers after a timed call; the row records the live count in
+    `vendor_live_threads` while `vendor_threads` stays the requested budget. Returns None when
+    no vendor row recorded fewer live workers (or the column is absent).
+    """
+    if run_dir is None or vendor is None:
+        return None
+    fewer = 0
+    counts = {}
+    for rel in manifest.get('result_files') or ():
+        path = pathlib.Path(run_dir) / rel
+        try:
+            with path.open(newline='') as handle:
+                for row in csv.DictReader(handle):
+                    if row.get('row') != f'lapack-{vendor}' or row.get('status') != 'ok':
+                        continue
+                    raw = row.get('vendor_live_threads')
+                    if raw in (None, ''):
+                        continue
+                    try:
+                        live = int(raw)
+                        requested = int(row.get('threads') or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if requested and live < requested:
+                        fewer += 1
+                        counts.setdefault(requested, set()).add(live)
+        except OSError:
+            continue
+    if not fewer:
+        return None
+    return {'fewer': fewer, 'counts': counts}
+
+
+def _live_vendor_sentence(info, html_mode=False):
+    facts = info.get('live_threads')
+    if not facts:
+        return ''
+    parts = ', '.join(
+        f'{min(lives)} of {width} at {width}T'
+        for width, lives in sorted(facts['counts'].items())
+    )
+    label = html.escape(info['label']) if html_mode else info['label']
+    if html_mode:
+        return (f' {label} chose fewer live worker threads than requested in '
+                f'{facts["fewer"]} row(s) ({html.escape(parts)}); recorded per row in '
+                f'<code>vendor_live_threads</code>.')
+    return (f' {label} chose fewer live worker threads than requested in {facts["fewer"]} '
+            f'row(s) ({parts}); recorded per row in `vendor_live_threads`.')
+
+
 def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
     """Structured vendor-placement metadata for runs with >1T vendor rows, else None."""
     vendor = vendor_name(manifest)
@@ -202,6 +255,7 @@ def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budge
         'counts_text': ', '.join(f'{t}T' for t in counts),
         'harness': commit[:12] if commit else '',
         'policy': _policy_for(vendor),
+        'live_threads': live_vendor_thread_facts(manifest, run_dir, vendor),
     }
 
 
@@ -214,17 +268,18 @@ def vendor_placement_markdown(manifest, repo_root=ROOT, run_dir=None, measured_b
     policy = info['policy']
     harness = f", harness `{info['harness']}`" if info['harness'] else ''
     harness_paren = f" (harness `{info['harness']}`)" if info['harness'] else ''
+    live = _live_vendor_sentence(info)
     if info['pinned']:
         return (
             f"> Vendor thread placement: {policy['pinned_threads_md']}{harness_paren}; "
             f"thread counts: `{info['counts_text']}` ({policy['pinned_thread_setting_md']}); "
-            f"{policy['dynamic_md']}.\n\n"
+            f"{policy['dynamic_md']}.{live}\n\n"
         )
     return (
         f"> {UNPINNED_VENDOR_SENTENCE} "
         f"Vendor thread placement: none pinned ({info['label']} `{info['row']}`{harness}); "
         f"thread counts: `{info['counts_text']}` ({policy['thread_setting_md']}); "
-        f"{policy['dynamic_md']}.\n\n"
+        f"{policy['dynamic_md']}.{live}\n\n"
     )
 
 
@@ -239,19 +294,20 @@ def vendor_placement_html_item(manifest, repo_root=ROOT, run_dir=None, measured_
     row = html.escape(info['row'])
     counts = html.escape(info['counts_text'])
     harness = f" (harness <code>{html.escape(info['harness'])}</code>)" if info['harness'] else ''
+    live = _live_vendor_sentence(info, html_mode=True)
     if info['pinned']:
         return (
             f"vendor thread placement ({label} <code>{row}</code>): "
             f"{policy['pinned_threads_html']}{harness}; "
             f"thread counts <code>{counts}</code> ({policy['pinned_thread_setting_html']}); "
-            f"{policy['dynamic_html']}"
+            f"{policy['dynamic_html']}.{live}"
         )
     return (
         f"vendor thread placement ({label} <code>{row}</code>): "
         f"<strong>{html.escape(UNPINNED_VENDOR_SENTENCE)}</strong> "
         f"None pinned{harness}; "
         f"thread counts <code>{counts}</code> ({policy['thread_setting_html']}); "
-        f"{policy['dynamic_html']}"
+        f"{policy['dynamic_html']}.{live}"
     )
 
 
