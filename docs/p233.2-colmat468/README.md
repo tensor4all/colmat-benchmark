@@ -23,22 +23,28 @@ All 30 cells passed `sbatch --test-only` (dry-run job ids 4434–4463) before an
 
 ## Status
 
-Submitted 2026-12-27 01:11 JST (2026-12-26 16:11 UTC). Harvested at 2026-12-27 04:16 JST (2026-12-26 19:16 UTC) from `~/work/468-da138124/logs/` (single read of `squeue`, `scontrol show job 4487` and `/var/log/slurm/jobcomp.log`):
+Submitted 2026-12-27 01:11 JST (2026-12-26 16:11 UTC). Chain 4464–4493 harvested at 2026-12-27 04:41 JST (2026-12-26 19:41 UTC) from `~/work/468-da138124/logs/` and `/var/log/slurm/jobcomp.log`; repeat job 4852 harvested after its completion.
 
-- **Completed: 16** — jobs 4470–4485 (cells 07–22), `JobState=COMPLETED` with `ExitCode=0:0` in `jobcomp.log`; each has a `logs/<job>.compare.json` with `identity_differences: []`, and the faer control was outside its recorded baseline range in 0 of 16 cells.
-- **Running: 1** — job 4487 (cell 24, `lu` 1024 f64 4T f), listed `RUNNING` in `squeue` and `JobState=RUNNING` / `Reason=None` / `Dependency=(null)` in `scontrol show job 4487`, started 2026-12-27T04:11:59 JST; no `compare.json` yet, so it has no row.
-- **Failed: 1** — job 4486 (cell 23, `gemm` 2048 f64 8T f), `JobState=FAILED` with `ExitCode=75:0` in `jobcomp.log`; its `.err` records the evo2 idle gate refusing the cell after 8 attempts because cpus 8–15 were busy (exit 75), and no `compare.json` exists.
-- **Pending / never started: 12** — jobs 4464–4469 (cells 01–06) and 4488–4493 (cells 25–30), all listed `PENDING` with 0:00 elapsed in `squeue`.
+- **Completed in chain: 25** — jobs 4465, 4468, 4469, 4470–4485, 4487, 4488, 4489, 4491, 4492, 4493 (cells 02, 05–22, 24–26, 28–30), `JobState=COMPLETED` with `ExitCode=0:0` in `jobcomp.log`.
+- **Failed in chain: 5** — job 4486 (cell 23) `ExitCode=75:0` (idle gate host busy on cpus 8–15 after 8 attempts, exit 75); jobs 4464 (cell 01), 4466 (cell 03), 4467 (cell 04) and 4490 (cell 27) `ExitCode=1:0` (each has run data but no `compare.json`: `candidate_compare.py` refused because the faer control did not reproduce the baseline).
 - **Cancelled: 0.**
+- **Repeat of cell 23:** job `4852` (job name `p2332-23`, same `run.sbatch` arguments as cell 23) dry-ran as job `4851`, then submitted 2026-12-27 04:17:54 JST (2026-12-26 19:17:54 UTC) with `--dependency=afterany:4493`, the last pending job of the chain; `JobState=COMPLETED` with `ExitCode=0:0`, 2026-12-27T04:37:46–04:39:20 JST. Its row is recorded with job id `4852`.
+
+Job history read: at 2026-12-27 04:17 JST `squeue` listed 4464 `RUNNING`, 4465–4469 and 4488–4493 `PENDING` (`Dependency`), and 4852 `PENDING` (`Dependency`); `scontrol show job 4464` reported `JobState=RUNNING`, `StartTime=2026-12-27T04:17:20 JST`, `Dependency=(null)`, and `scontrol show job 4465/4469/4488/4493` reported `PENDING` with `afterany:4464`, `afterany:4468`, `afterany:4469`, and `afterany:4492` respectively, making 4493 the chain tail. `scontrol show job 4487` at 04:16 JST reported `RUNNING` since 04:11:59 JST (it completed at 04:17:20 JST). The final read at 04:40 JST showed 4493 and 4852 both left the queue and completed per `jobcomp.log`.
 
 No job was held, released or cancelled by this slot.
 
 ## Harvested cells
 
-Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. The faer control below is the unchanged row; the full compare records stay on evo2.
+Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. All 26 completed rows have `identity_differences: []`; every deciding faer control median reproduced the baseline (cell 25/job 4488 had 1 of 2 deciding control variants outside its own range, median ratio 0.985 reproduces; cell 11/job 4474 had its non-deciding api-inclusive control outside range). The faer control below is the deciding control; the full compare records stay on evo2.
+
+Cells 05, 06, 09, 10, 13, 14, 17, 18, 22, 29 and 30 completed with `frequency_below_floor: true` in the candidate manifest (recorded without failing the run); their rows are reported as recorded.
 
 | Cell | Job | Family | Shape | dtype | Threads | Order | Host | nproc | MHz | colmat baseline → candidate (ms) | candidate/baseline | faer control ratio |
 |---|---:|---|---|---|---:|---|---|---:|---:|---|---:|---:|
+| 02 | 4465 | `householder_apply` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2983.2605 | 3.57625 → 3.59018 | 1.009× | 0.990× |
+| 05 | 4468 | `householder_apply` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2976.446 | 13.2039 → 13.1561 | 0.989× | 0.968× |
+| 06 | 4469 | `householder_apply` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2979.566 | 7.52534 → 7.59224 | 1.009× | 0.999× |
 | 07 | 4470 | `qr_factor` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2970.264 | 4.80114 → 4.93978 | 1.029× | 0.996× |
 | 08 | 4471 | `qr_factor` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2977.261 | 3.95678 → 4.07621 | 1.030× | 0.994× |
 | 09 | 4472 | `qr_factor` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2966.679 | 12.6158 → 12.42 | 0.985× | 1.010× |
@@ -55,26 +61,23 @@ Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `ca
 | 20 | 4483 | `svd_values` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2984.8455 | 7.97069 → 8.58806 | 1.079× | 1.003× |
 | 21 | 4484 | `svd_values` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2977.304 | 18.5171 → 19.3511 | 1.045× | 1.007× |
 | 22 | 4485 | `svd_values` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2989.013 | 15.3556 → 16.1644 | 1.053× | 1.005× |
-
-All completed cells are `tall` regime, `f` order. Cell 22 (job 4485) completed with `frequency_below_floor: true` in its candidate manifest (one sample at 2000000 kHz, below `min_freq_khz` 2850000; manifest median 2989.013 MHz); its `compare.json` has `identity_differences: []` and its faer control is inside the recorded baseline range, so the row is reported as recorded.
+| 23 | 4852 | `gemm` | 2048 | f64 | 8 | f | EVO-X2 | 16 | 2969.8565 | 25.8411 → 25.7982 | 0.997× | 1.005× |
+| 24 | 4487 | `lu` | 1024 | f64 | 4 | f | EVO-X2 | 16 | 2978.9285 | 3.73105 → 3.73314 | 1.001× | 0.991× |
+| 25 | 4488 | `householder_apply` | 4096x256 | f64 | 1 | c | EVO-X2 | 16 | 2974.1165 | 13.4209 → 13.6665 | 1.018× | 0.948× |
+| 26 | 4489 | `householder_apply` | 4096x256 | f64 | 4 | c | EVO-X2 | 16 | 2986.3605 | 3.71558 → 3.7472 | 1.009× | 1.007× |
+| 28 | 4491 | `householder_apply` | 4096x256 | c64 | 1 | c | EVO-X2 | 16 | 2969.773 | 49.2162 → 49.2133 | 1.000× | 1.001× |
+| 29 | 4492 | `householder_apply` | 4096x256 | c64 | 4 | c | EVO-X2 | 16 | 2979.215 | 13.8254 → 13.7255 | 0.993× | 1.000× |
+| 30 | 4493 | `householder_apply` | 4096x256 | c64 | 8 | c | EVO-X2 | 16 | 2989.2645 | 9.07608 → 9.03268 | 1.000× | 0.994× |
 
 ## Missing cells
 
-A cell that did not complete gets no row. The 14 missing cells are:
+A cell that did not complete gets no row. The 4 missing cells are:
 
-| Cell | Job | Family | Shape | dtype | Threads | Regime | State | Record |
-|---|---:|---|---|---|---:|---|---|---|
-| 01 | 4464 | `householder_apply` | 4096x256 | f64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 02 | 4465 | `householder_apply` | 4096x256 | f64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 03 | 4466 | `householder_apply` | 4096x256 | f64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 04 | 4467 | `householder_apply` | 4096x256 | c64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 05 | 4468 | `householder_apply` | 4096x256 | c64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 06 | 4469 | `householder_apply` | 4096x256 | c64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 23 | 4486 | `gemm` | 2048 | f64 | 8 | gemm | FAILED | jobcomp: ExitCode=75:0; idle gate host busy on cpus 8–15 after 8 attempts (exit 75); no compare.json |
-| 24 | 4487 | `lu` | 1024 | f64 | 4 | lu | RUNNING | scontrol: JobState=RUNNING since 2026-12-27T04:11:59 JST; no compare.json yet |
-| 25 | 4488 | `householder_apply` | 4096x256 | f64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 26 | 4489 | `householder_apply` | 4096x256 | f64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 27 | 4490 | `householder_apply` | 4096x256 | f64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 28 | 4491 | `householder_apply` | 4096x256 | c64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 29 | 4492 | `householder_apply` | 4096x256 | c64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
-| 30 | 4493 | `householder_apply` | 4096x256 | c64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| Cell | Job | Family | Shape | dtype | Threads | Regime | Order | State | Record |
+|---|---:|---|---|---|---:|---|---|---|---|
+| 01 | 4464 | `householder_apply` | 4096x256 | f64 | 1 | target | f | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 0.907264 did not reproduce baseline; no compare.json |
+| 03 | 4466 | `householder_apply` | 4096x256 | f64 | 8 | target | f | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 1.034448 did not reproduce baseline; no compare.json |
+| 04 | 4467 | `householder_apply` | 4096x256 | c64 | 1 | target | f | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 0.971767 did not reproduce baseline; no compare.json |
+| 27 | 4490 | `householder_apply` | 4096x256 | f64 | 8 | target | c | FAILED | jobcomp: ExitCode=1:0; candidate_compare refused: faer control median ratio 1.051621 did not reproduce baseline; no compare.json |
+
+Cell 23's original job 4486 failed with exit 75, but its repeat job 4852 completed and is recorded as the cell 23 row.
