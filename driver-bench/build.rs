@@ -6,6 +6,7 @@ fn main() {
 	let pkg = std::env::var("CARGO_PKG_NAME").unwrap();
 	let (candidate, lib) = match pkg.as_str() {
 		"driver-bench-colmat-next" => ("colmat-next", "colmat-core"),
+		"driver-bench-gevd" => ("colmat-rs", "colmat"),
 		"driver-bench-colmat-rs" => ("colmat-rs", "colmat"),
 		other => panic!("unknown driver-bench crate {other}"),
 	};

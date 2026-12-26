@@ -219,7 +219,7 @@ files. Every record carries the revision it was built at.
 | `row_stride`, `col_stride` | the input's strides, in elements |
 | `flags` | `{"layout": "col-major"}` |
 | `candidate` | `colmat-next` or `colmat-rs` |
-| `width_requested`, `width_effective` | 1 and 1 (`Par::Seq`) |
+| `width_requested`, `width_effective` | the cell's thread/team width: 1 and 1 for the single-thread LLT/LU drivers (`Par::Seq`), `threads` and `threads` for the GEVD driver |
 | `isa` | the target architecture and the features the host offers, for example `aarch64+neon` or `x86_64+avx512f+avx2+fma` |
 | `toolchain` | `rustc -V` of the build |
 | `revisions` | `{candidate: commit}`, from `Cargo.lock` |
