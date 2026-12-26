@@ -1,6 +1,6 @@
 # p284.1: evo2 measurements for `tensor4all/colmat-rs#427` (bench-stage cells left by #315, #316, #166, #281)
 
-Status: all four planned cells have run jobs on `evo2` (see Job log). `#315` triangular_solve is complete at 1T/4T/8T (all 360 rows per thread `ok` and `PASS`); `#316` full_piv_lu is complete at 1T/4T/8T (all colmat/faer rows `ok` and `PASS`; 32 `lapack-mkl` cells per thread, 96 vendor cells in total, declared `skipped`); `#166` gemm MKL is complete at 1T/4T/8T and OpenBLAS at 1T/4T, but OpenBLAS 8T job `3864` ended `fail_rows=24` (only 12 of 36 rows pass; r1 and r3 below the 2850 MHz floor) and is not usable as published rows; `#281` LLT route is complete at 1T/4T (build job `4019`, route jobs `4021`/`4023`).
+Status: all four planned cells have run jobs on `evo2` (see Job log). A pinned 4T/8T re-record is in progress under campaign `p67.2-colmat82-427` on `evo2` (step p67.2). `#315` triangular_solve is complete at 1T/4T/8T (all 360 rows per thread `ok` and `PASS`); `#316` full_piv_lu is complete at 1T/4T/8T (all colmat/faer rows `ok` and `PASS`; 32 `lapack-mkl` cells per thread, 96 vendor cells in total, declared `skipped`); `#166` gemm MKL is complete at 1T/4T/8T and OpenBLAS at 1T/4T, but OpenBLAS 8T job `3864` ended `fail_rows=24` (only 12 of 36 rows pass; r1 and r3 below the 2850 MHz floor) and is not usable as published rows; `#281` LLT route is complete at 1T/4T (build job `4019`, route jobs `4021`/`4023`).
 
 ## Pinned revisions
 

@@ -1,6 +1,6 @@
 # p284.2: evo2 QR measurements for `tensor4all/colmat-rs#82`
 
-Status: complete — **24 of 24 QR cells COMPLETED** (cell jobs `3905`, `3973`–`3995`; build-verify job `3904`), all 24 cells guard `PASS` (576 of 576 recorded rows `freq_verdict=PASS`; the 72 `lapack-mkl` C-order rows are declared `skipped`).
+Status: complete — **24 of 24 QR cells COMPLETED** (cell jobs `3905`, `3973`–`3995`; build-verify job `3904`), all 24 cells guard `PASS` (576 of 576 recorded rows `freq_verdict=PASS`; the 72 `lapack-mkl` C-order rows are declared `skipped`). A pinned 4T/8T re-record is in progress under campaign `p67.2-colmat82-427` on `evo2` (step p67.2).
 
 ## Pinned revisions
 
