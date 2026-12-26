@@ -113,14 +113,16 @@ def main() -> int:
     lines.append(f"- colmat-rs pin: `{args.pin}` (contains #478 `8b04bff6`, #483 `11cdddaf`, #482 `d2053f32`)")
     if args.pr_url:
         lines.append(f"- Full rows, per-cell job ids and README: {args.pr_url}")
+    else:
+        lines.append("- Full rows, per-cell job ids and README: tensor4all/colmat-benchmark branch `bench/p281.2-438-x86-certified` (`data/probes/p281.2-colmat438/`)")
     lines.append("- Host: evo2 (`EVO-X2`, AMD Ryzen AI MAX+ 395, 16 logical CPUs, SMT off, boost=0, governor=performance, scaling_max_freq=3000000 kHz), x86-64 AVX-512.")
     lines.append("- Method: `nano_gemm::planless` and the general kernel (`private_gemm_x86::gemm`, runtime AVX-512) timed separately on the same column-major operands, 1 thread, best-of-9 timed loops, ns/row (`ns/call / m`). One cell = one `sbatch --exclusive` perf job; measured CPU 0, observer 8-15; in-cell MHz from `FreqSampler` (scaling_cur_freq fallback, idle 2,000,000 kHz samples excluded).")
     lines.append("- Grid: `k, n in 2..=4`, `m in {64, 128, 256, 257, 341, 342, 455, 456, 512, 513, 682, 683, 1024, 1025, 1638, 4096}`, `f64` and `c64`.")
     lines.append("")
     lines.append("### Gate-boundary cells (both sides of `m*n*k <= 16^3`)")
     lines.append("")
-    lines.append("| dtype | k | n | m below | nano ns/row below | general ns/row below | m above | nano ns/row above | general ns/row above | nano/general above |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("| colmat_sha | dtype | k | n | m below | nano ns/row below | general ns/row below | m above | nano ns/row above | general ns/row above | nano/general above |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for dtype in ("f64", "c64"):
         for k in (2, 3, 4):
             for n in (2, 3, 4):
@@ -129,29 +131,29 @@ def main() -> int:
                 rb = by_key[(dtype, k, n, below)]
                 ra = by_key[(dtype, k, n, above)]
                 lines.append(
-                    f"| `{dtype}` | {k} | {n} | {below} | {float(rb['nano_ns_per_row']):.3f} | "
+                    f"| `{args.pin}` | `{dtype}` | {k} | {n} | {below} | {float(rb['nano_ns_per_row']):.3f} | "
                     f"{float(rb['general_ns_per_row']):.3f} | {above} | {float(ra['nano_ns_per_row']):.3f} | "
                     f"{float(ra['general_ns_per_row']):.3f} | {float(ra['nano_over_general']):.3f} |"
                 )
     lines.append("")
     lines.append("### Per-cell job ids and frequency guard")
     lines.append("")
-    lines.append("| cell | sbatch job | host | nproc | threads | MHz min / median / max | freq source | active / idle samples | guard |")
-    lines.append("|---|---:|---|---:|---:|---|---|---:|---|")
+    lines.append("| colmat_sha | cell | sbatch job | host | nproc | threads | MHz min / median / max | freq source | active / idle samples | guard |")
+    lines.append("|---|---|---:|---|---:|---:|---|---|---:|---|")
     for c in cell_rows:
         lines.append(
-            f"| `{c['cell_id']}` | `{c['sbatch_job_id']}` | `{c['host']}` | {c['nproc']} | {c['threads']} | "
+            f"| `{c['colmat_sha']}` | `{c['cell_id']}` | `{c['sbatch_job_id']}` | `{c['host']}` | {c['nproc']} | {c['threads']} | "
             f"{c['mhz_min']} / {c['mhz_median']} / {c['mhz_max']} | `{c['freq_source']}` | "
             f"{c['active_samples']} / {c['idle_samples']} | `{c['freq_guard']}` |"
         )
     lines.append("")
     lines.append("<details><summary>Full rows (all m, both kernels)</summary>")
     lines.append("")
-    lines.append("| dtype | m | k | n | volume | gate | nano ns/row | general ns/row | nano/general | job | MHz median | guard |")
-    lines.append("|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---|")
+    lines.append("| colmat_sha | dtype | m | k | n | volume | gate | nano ns/row | general ns/row | nano/general | job | MHz median | guard |")
+    lines.append("|---|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---|")
     for r in all_rows:
         lines.append(
-            f"| `{r['dtype']}` | {r['m']} | {r['k']} | {r['n']} | {r['volume']} | `{r['volume_gate']}` | "
+            f"| `{r['colmat_sha']}` | `{r['dtype']}` | {r['m']} | {r['k']} | {r['n']} | {r['volume']} | `{r['volume_gate']}` | "
             f"{float(r['nano_ns_per_row']):.4f} | {float(r['general_ns_per_row']):.4f} | "
             f"{float(r['nano_over_general']):.3f} | `{r['sbatch_job_id']}` | {r['mhz_median']} | `{r['freq_guard']}` |"
         )
