@@ -34,6 +34,10 @@ Job history read: at 2026-12-27 04:17 JST `squeue` listed 4464 `RUNNING`, 4465â€
 
 No job was held, released or cancelled by this slot.
 
+### Repeat of cells 01, 03, 04 and 27
+
+On 2026-12-27 05:06 JST (2026-12-26 20:06 UTC) the four failed cells (01, 03, 04, 27) were dry-run with the same `run.sbatch` arguments and submitted once each, chained at the tail of the chain with `afterany` from job `4852`: dry-run jobs `4879`â€“`4882` all passed, live jobs `4883` (cell 01, `afterany:4852`), `4884` (cell 03, `afterany:4883`), `4885` (cell 04, `afterany:4884`) and `4886` (cell 27, `afterany:4885`). See `jobs.tsv` and `dry-runs.tsv`.
+
 ## Harvested cells
 
 Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `candidate_rev` (`da138124a6f7144757e1e0ee9d997188c6428f37`) first and `baseline_rev` (`64de0de38e1df81060ea2572d83521b9cc865b87`) second, host, candidate-manifest median MHz, nproc, thread count, colmat baseline/candidate medians (ms) and the rotation-averaged `candidate_over_baseline` ratio. Guard families (`qr_factor`, `qr`, `svd_thin`, `svd_values`) are present at 4T and 8T as their own rows. All 26 completed rows have `identity_differences: []`; every deciding faer control median reproduced the baseline (cell 25/job 4488 had 1 of 2 deciding control variants outside its own range, median ratio 0.985 reproduces; cell 11/job 4474 had its non-deciding api-inclusive control outside range). The faer control below is the deciding control; the full compare records stay on evo2.
