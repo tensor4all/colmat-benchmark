@@ -33,8 +33,13 @@ use colmat::linalg::evd::{ComputeEigenvectors, self_adjoint_evd, self_adjoint_ev
 use colmat::linalg::gevd::{
     self_adjoint_to_standard_in_place, self_adjoint_to_standard_in_place_scratch,
 };
+use colmat::complex::Complex;
+use colmat::hacks;
 use colmat::linalg::matmul::matmul;
+use colmat::linalg::matmul::triangular::{self, BlockStructure};
 use colmat::linalg::solvers::Llt;
+use colmat::linalg::triangular_solve::solve_lower_triangular_in_place;
+use colmat::mat::AsMatMut;
 use colmat::prelude::*;
 use colmat::traits::ComplexField;
 use colmat::traits::ext::ComplexFieldExt;
@@ -44,6 +49,158 @@ include!("../../common.rs");
 // The only block width the pinned public API exposes: colmat-rs ebac4406
 // keeps `BLOCK_SIZE = 64` private in `gevd::to_standard`.
 const BLOCK_WIDTH: usize = 64;
+
+// The block-width diagnostics mirror `gevd::to_standard::{blocked, unblocked}`
+// from tensor4all/colmat-rs `ebac44063cd95bf2a701f29536fe10fb1c409b8e` (adapted
+// there from LAPACK 3.12.1 `?sygst` / `?hegst`, BSD-3-Clause) with the block
+// size as a parameter. The BSD-3-Clause notice is in COPYING.LAPACK.BSD beside
+// this file. Width 64 stays on the pinned public API; widths 32 and 128 are
+// explicitly labelled benchmark-only variants of that revision.
+fn div_real<T: ComplexField<Real = f64>>(x: &T, s: &f64) -> T {
+    let re = x.real() / s;
+    if T::IS_REAL {
+        T::from_real_impl(&re)
+    } else {
+        let im = x.imag() / s;
+        if hacks::nonstatic_typeid::<T>() == hacks::nonstatic_typeid::<Complex<f64>>() {
+            // SAFETY: T and Complex<f64> have the same TypeId.
+            unsafe { hacks::coerce::<Complex<f64>, T>(Complex { re, im }) }
+        } else {
+            T::from_real_impl(&re) + T::from_f64_impl(-1.0).sqrt().mul_real(&im)
+        }
+    }
+}
+
+fn unblocked<T: ComplexField<Real = f64> + Copy>(mut a: MatMut<'_, T>, l: MatRef<'_, T>) {
+    let n = a.nrows();
+    for k in 0..n {
+        let lkk = l[(k, k)].real();
+        let akk = (a[(k, k)].real() / lkk) / lkk;
+        a[(k, k)] = T::from_real_impl(&akk);
+        if k + 1 == n {
+            break;
+        }
+        let ct = T::from_f64_impl(-0.5).mul_real(&akk);
+        let (_, _, bot_left, mut trailing) = a.rb_mut().split_at_mut(k + 1, k + 1);
+        let mut x = bot_left.col_mut(k);
+        let y = l.col(k).get(k + 1..);
+        zip!(x.rb_mut(), y).for_each(|unzip!(x, y)| {
+            *x = div_real(x, &lkk) + ct * y;
+        });
+        for j in 0..n - k - 1 {
+            let xj = x[j].conj();
+            let yj = y[j].conj();
+            zip!(
+                trailing.rb_mut().col_mut(j).get_mut(j..),
+                x.rb().get(j..),
+                y.get(j..)
+            )
+            .for_each(|unzip!(t, x, y)| {
+                *t = *t - x * yj - y * xj;
+            });
+        }
+        zip!(x.rb_mut(), y).for_each(|unzip!(x, y)| {
+            *x = *x + ct * y;
+        });
+        solve_lower_triangular_in_place(
+            l.get(k + 1.., k + 1..),
+            x.as_mat_mut(),
+            Par::Seq,
+        );
+    }
+}
+
+fn blocked_mirror<T: ComplexField<Real = f64> + Copy>(
+    mut a: MatMut<'_, T>,
+    l: MatRef<'_, T>,
+    block_size: usize,
+    mut par: Par<'_>,
+    stack: &mut MemStack,
+) {
+    let n = a.nrows();
+    if n <= block_size {
+        unblocked(a, l);
+        return;
+    }
+    let (mut full, _) =
+        unsafe { colmat::linalg::temp_mat_uninit::<T, _, _>(block_size, block_size, stack) };
+    let mut full = full.as_mat_mut();
+    let minus_half = T::from_f64_impl(-0.5);
+    let minus_one = T::from_f64_impl(-1.0);
+    let mut k0 = 0;
+    while k0 < n {
+        let bs = Ord::min(block_size, n - k0);
+        let k = k0 + bs;
+        unblocked(a.rb_mut().get_mut(k0..k, k0..k), l.get(k0..k, k0..k));
+        if k == n {
+            break;
+        }
+        let l11 = l.get(k0..k, k0..k);
+        let l21 = l.get(k.., k0..k);
+        let l22 = l.get(k.., k..);
+        let (top, bot) = a.rb_mut().get_mut(k0.., k0..).split_at_row_mut(bs);
+        let a11 = top.rb().get(.., ..bs);
+        let (a21, a22) = bot.split_at_col_mut(bs);
+        let mut a21 = a21;
+        let mut a22 = a22;
+
+        solve_lower_triangular_in_place(
+            l11.conjugate(),
+            a21.rb_mut().transpose_mut(),
+            par.reborrow(),
+        );
+
+        let mut full = full.rb_mut().get_mut(..bs, ..bs);
+        for j in 0..bs {
+            for i in j..bs {
+                full[(i, j)] = a11[(i, j)].copy();
+                full[(j, i)] = a11[(i, j)].conj();
+            }
+        }
+        let full = full.rb();
+
+        matmul(
+            a21.rb_mut(),
+            Accum::Add,
+            l21,
+            full,
+            minus_half,
+            par.reborrow(),
+        );
+        triangular::matmul(
+            a22.rb_mut(),
+            BlockStructure::TriangularLower,
+            Accum::Add,
+            a21.rb(),
+            BlockStructure::Rectangular,
+            l21.adjoint(),
+            BlockStructure::Rectangular,
+            minus_one,
+            par.reborrow(),
+        );
+        triangular::matmul(
+            a22.rb_mut(),
+            BlockStructure::TriangularLower,
+            Accum::Add,
+            l21,
+            BlockStructure::Rectangular,
+            a21.rb().adjoint(),
+            BlockStructure::Rectangular,
+            minus_one,
+            par.reborrow(),
+        );
+        matmul(
+            a21.rb_mut(),
+            Accum::Add,
+            l21,
+            full,
+            minus_half,
+            par.reborrow(),
+        );
+        solve_lower_triangular_in_place(l22, a21, par.reborrow());
+        k0 = k;
+    }
+}
 
 // Mirrors the private self_adjoint_gevd_reduce at ebac4406; the old whole
 // solve below calls the actual pinned public API, not this mirror. `block_width`
@@ -61,15 +218,17 @@ fn reduce<T: ComplexField<Real = f64> + Copy>(
     let mut c = Mat::zeros(n, n);
     c.copy_from_triangular_lower(a);
     if new {
-        assert_eq!(
-            block_width, BLOCK_WIDTH,
-            "only the pinned width-64 public reduction is implemented"
-        );
-        let mut mem = MemBuffer::new(self_adjoint_to_standard_in_place_scratch::<T>(
-            n,
-            par.shape(),
-        ));
-        self_adjoint_to_standard_in_place(c.as_mut(), l.L(), par, MemStack::new(&mut mem));
+        if block_width == BLOCK_WIDTH {
+            let mut mem = MemBuffer::new(self_adjoint_to_standard_in_place_scratch::<T>(
+                n,
+                par.shape(),
+            ));
+            self_adjoint_to_standard_in_place(c.as_mut(), l.L(), par, MemStack::new(&mut mem));
+        } else {
+            let nb = if n > block_width { block_width } else { 0 };
+            let mut mem = MemBuffer::new(colmat::linalg::temp_mat_scratch::<T>(nb, nb));
+            blocked_mirror(c.as_mut(), l.L(), block_width, par, MemStack::new(&mut mem));
+        }
     } else {
         for j in 0..n {
             for i in 0..j {
@@ -312,10 +471,7 @@ fn main() {
     assert!([256, 1024, 2048].contains(&n));
     assert!([1, 8, 16].contains(&threads));
     match block_width {
-        64 => {}
-        32 | 128 => panic!(
-            "block width {block_width} is pending: colmat-rs ebac4406 keeps BLOCK_SIZE = 64 private and exposes no block-width parameter for self_adjoint_to_standard_in_place"
-        ),
+        32 | 64 | 128 => {}
         _ => panic!("expected block width 32, 64 or 128"),
     }
     let verify_only = args.len() == 5;
