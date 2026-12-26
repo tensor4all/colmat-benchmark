@@ -8,10 +8,12 @@ set -euo pipefail
 
 WORK_DIR="$HOME/work/gevd-p301.1"
 HARNESS_DIR=""
+AFTER_BUILD=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --work-dir) WORK_DIR="$2"; shift 2 ;;
         --harness-dir) HARNESS_DIR="$2"; shift 2 ;;
+        --after-build) AFTER_BUILD="$2"; shift 2 ;;
         *) echo "ERROR: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -53,7 +55,7 @@ dry_run_and_submit() {
         cat "$dry_log" >&2
         exit 2
     fi
-    echo "dry run ok: $cell -> $(head -n 1 "$dry_log")"
+    echo "dry run ok: $cell -> $(head -n 1 "$dry_log")" >&2
     local jid
     jid=$(sbatch "${opts[@]}" "$SBATCH_SCRIPT")
     jid=${jid%%;*}
@@ -62,8 +64,13 @@ dry_run_and_submit() {
     printf '%s\n' "$jid"
 }
 
-prev=$(dry_run_and_submit "build" "build" "-" "-" "-" "-" "")
-echo "submitted build job_id=$prev"
+if [[ -n "$AFTER_BUILD" ]]; then
+    prev="$AFTER_BUILD"
+    echo "reusing build job_id=$prev"
+else
+    prev=$(dry_run_and_submit "build" "build" "-" "-" "-" "-" "")
+    echo "submitted build job_id=$prev"
+fi
 
 for spec in \
     "f64 256 1 64" "c64 256 1 64" \
