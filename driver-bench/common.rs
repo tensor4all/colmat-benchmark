@@ -226,6 +226,8 @@ struct Cell<'a> {
 	col_stride: isize,
 	scratch_bytes: usize,
 	residual: f64,
+	/// Thread/team width of the cell: 1 for the single-thread LLT/LU drivers.
+	width: usize,
 }
 
 /// The candidate name, the library revision it was built at (from `Cargo.lock`, by
@@ -244,7 +246,7 @@ fn emit(cell: &Cell<'_>, samples: &[u64], isa: &str) {
 			"{{\"schema\":\"driver-bench/1\",\"primitive\":{},\"dtype\":{},",
 			"\"m\":{n},\"n\":{n},\"k\":null,\"row_stride\":1,\"col_stride\":{},",
 			"\"flags\":{{\"layout\":\"col-major\"}},\"candidate\":{},",
-			"\"width_requested\":1,\"width_effective\":1,\"isa\":{},\"toolchain\":{},",
+			"\"width_requested\":{width},\"width_effective\":{width},\"isa\":{},\"toolchain\":{},",
 			"\"revisions\":{{{}:{}}},\"scratch_bytes\":{},\"residual\":{:e},\"rep\":{}"
 		),
 		js(cell.primitive),
@@ -259,6 +261,7 @@ fn emit(cell: &Cell<'_>, samples: &[u64], isa: &str) {
 		cell.residual,
 		rep,
 		n = cell.n,
+		width = cell.width,
 	);
 	for (i, ns) in samples.iter().enumerate() {
 		writeln!(out, "{head},\"sample\":{i},\"ns\":{ns}}}").unwrap();

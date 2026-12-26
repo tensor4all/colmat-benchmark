@@ -118,6 +118,7 @@ fn solve<T: ComplexField<Real = f64> + Copy>(
 fn run<T: ComplexField<Real = f64> + Copy>(
     dtype: &str,
     n: usize,
+    threads: usize,
     block_width: usize,
     make: impl Fn(C) -> T,
     mut par: Par<'_>,
@@ -161,7 +162,6 @@ fn run<T: ComplexField<Real = f64> + Copy>(
     let scale = scale * n as f64 * f64::EPSILON;
     assert!(reduction_error / scale <= RESIDUAL_LIMIT && eig_error / scale <= RESIDUAL_LIMIT);
     let one = make((1.0, 0.0));
-    let zero = make((0.0, 0.0));
     let mut au = Mat::zeros(n, n);
     matmul(
         au.as_mut(),
@@ -182,29 +182,51 @@ fn run<T: ComplexField<Real = f64> + Copy>(
     );
     let mut vector_error = 0.0_f64;
     let mut vector_scale = 0.0_f64;
-    let mut ortho_error = 0.0_f64;
     for j in 0..n {
-        let mut dot = zero;
         for i in 0..n {
             let scaled = bu[(i, j)].mul_real(&values[j]);
             let error = (au[(i, j)] - scaled).abs();
             assert!(error.is_finite());
             vector_error = vector_error.max(error);
             vector_scale = vector_scale.max(au[(i, j)].abs() + scaled.abs());
-            dot = dot + u[(i, j)].conj() * bu[(i, j)];
         }
-        let error = (dot - one).abs();
-        assert!(error.is_finite());
-        ortho_error = ortho_error.max(error);
+    }
+    let mut gram = Mat::zeros(n, n);
+    matmul(
+        gram.as_mut(),
+        Accum::Replace,
+        u.as_ref().adjoint(),
+        bu.as_ref(),
+        one,
+        par.reborrow(),
+    );
+    let mut ortho_diag_error = 0.0_f64;
+    let mut ortho_offdiag_error = 0.0_f64;
+    for j in 0..n {
+        for k in 0..n {
+            let error = if k == j {
+                (gram[(k, j)] - one).abs()
+            } else {
+                gram[(k, j)].abs()
+            };
+            assert!(error.is_finite());
+            if k == j {
+                ortho_diag_error = ortho_diag_error.max(error);
+            } else {
+                ortho_offdiag_error = ortho_offdiag_error.max(error);
+            }
+        }
     }
     let vector_scale = vector_scale * n as f64 * f64::EPSILON;
     let ortho_scale = n as f64 * f64::EPSILON;
     assert!(
         vector_error / vector_scale <= RESIDUAL_LIMIT
-            && ortho_error / ortho_scale <= RESIDUAL_LIMIT,
-        "gevd vectors: residual {:.3e}, B-orthonormality {:.3e}",
+            && ortho_diag_error / ortho_scale <= RESIDUAL_LIMIT
+            && ortho_offdiag_error / ortho_scale <= RESIDUAL_LIMIT,
+        "gevd vectors: residual {:.3e}, B-orthonormality diag {:.3e}, off-diag {:.3e}",
         vector_error / vector_scale,
-        ortho_error / ortho_scale
+        ortho_diag_error / ortho_scale,
+        ortho_offdiag_error / ortho_scale
     );
     if verify_only {
         return;
@@ -255,6 +277,7 @@ fn run<T: ComplexField<Real = f64> + Copy>(
                 col_stride: a.col_stride(),
                 scratch_bytes: 0,
                 residual: error / scale,
+                width: threads,
             },
             &samples,
             &isa,
@@ -297,10 +320,11 @@ fn main() {
     }
     let verify_only = args.len() == 5;
     let run_cell = |par: Par<'_>| match args[0].as_str() {
-        "f64" => run("f64", n, block_width, |v| v.0, par, verify_only),
+        "f64" => run("f64", n, threads, block_width, |v| v.0, par, verify_only),
         "c64" => run(
             "c64",
             n,
+            threads,
             block_width,
             |v| c64::new(v.0, v.1),
             par,

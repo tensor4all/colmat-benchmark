@@ -73,7 +73,7 @@ def main():
     for sample in samples:
         if (sample["revisions"]["colmat-rs"], sample["dtype"], sample["m"], sample["n"],
             sample["width_requested"], sample["width_effective"]) != (
-            "ebac44063cd95bf2a701f29536fe10fb1c409b8e", fmt, n, n, 1, 1
+            "ebac44063cd95bf2a701f29536fe10fb1c409b8e", fmt, n, n, threads, threads
         ):
             raise SystemExit("GEVD recorder: sample does not match the requested cell")
     with (out / "rows.jsonl").open("x") as rows:
