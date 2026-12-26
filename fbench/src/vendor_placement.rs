@@ -96,10 +96,13 @@ impl Placement {
     pub fn require(&self) -> Result<(), String> {
         vendor::require_threads(self.cpus.len())?;
         let actual = tasks()?;
-        verify(&actual, &self.cpus)?;
+        // A kernel may retire workers or restart them with new TIDs; the budget is the
+        // value the library reports, so require that every live worker is still on a
+        // distinct CPU of the mask, not that the initial set is unchanged.
+        verify_live(&actual, &self.cpus)?;
         if actual != self.initial && !self.restart_reported.get() {
             eprintln!(
-                "vendor workers restarted: {:?} -> {:?}",
+                "vendor workers changed: {:?} -> {:?}",
                 self.initial, actual
             );
             self.restart_reported.set(true);
@@ -117,6 +120,22 @@ impl Placement {
 }
 
 fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
+    verify_live(tasks, cpus)?;
+    if tasks.len() == cpus.len() {
+        Ok(())
+    } else {
+        Err(format!(
+            "vendor placement expected one thread per CPU {cpus:?}, found {tasks:?}"
+        ))
+    }
+}
+
+fn verify_live(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
+    if tasks.is_empty() {
+        return Err(format!(
+            "vendor placement expected live workers on CPUs {cpus:?}, found none"
+        ));
+    }
     let mut actual = Vec::with_capacity(tasks.len());
     for (_, mask) in tasks {
         match mask.as_slice() {
@@ -130,7 +149,7 @@ fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
         }
     }
     actual.sort_unstable();
-    if actual == cpus && tasks.len() == cpus.len() {
+    if actual.windows(2).all(|w| w[0] < w[1]) && actual.iter().all(|cpu| cpus.contains(cpu)) {
         Ok(())
     } else {
         Err(format!(
@@ -217,6 +236,16 @@ mod tests {
         for tasks in [&first, &first_restarted, &second, &second_restarted] {
             assert!(verify(tasks, &[0, 1, 2, 3]).is_ok(), "{tasks:?}");
         }
+    }
+
+    #[test]
+    fn retired_workers_must_stay_on_the_declared_cpus() {
+        // AOCL LU at 8T leaves the initial pool shrunk to four live workers (job 4167).
+        let shrunk = [(11, vec![0]), (12, vec![1]), (13, vec![2]), (14, vec![3])];
+        assert!(verify_live(&shrunk, &[0, 1, 2, 3, 4, 5, 6, 7]).is_ok());
+        assert!(verify(&shrunk, &[0, 1, 2, 3, 4, 5, 6, 7]).is_err());
+        assert!(verify_live(&[(11, vec![0]), (12, vec![4])], &[0, 1, 2, 3]).is_err());
+        assert!(verify_live(&[], &[0]).is_err());
     }
 
     #[test]
