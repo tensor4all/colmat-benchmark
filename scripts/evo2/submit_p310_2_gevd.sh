@@ -57,8 +57,12 @@ dry_run_and_submit() {
     fi
     echo "dry run ok: $cell -> $(head -n 1 "$dry_log")" >&2
     local jid
-    jid=$(sbatch "${opts[@]}" "$SBATCH_SCRIPT")
+    jid=$(sbatch "${opts[@]}" "$SBATCH_SCRIPT") || {
+        echo "ERROR: sbatch failed for $cell" >&2
+        exit 2
+    }
     jid=${jid%%;*}
+    [[ -n "$jid" ]] || { echo "ERROR: sbatch returned no job id for $cell" >&2; exit 2; }
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$PIN" "$cell" "$action" "$fmt" "$n" "$threads" "$width" "$variant" "$jid" "${dep:-none}" >> "$JOBS_TSV"
     printf '%s\n' "$jid"
