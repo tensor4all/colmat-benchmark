@@ -159,6 +159,10 @@ fn run<T: ComplexField<Real = f64> + Copy>(
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("driver-bench-gevd colmat-rs {LIB_REVISION}");
+        return;
+    }
     assert!(
         args.len() == 3 || (args.len() == 4 && args[3] == "--verify-only"),
         "usage: driver-bench-gevd <f64|c64> <256|1024|2048> <1|8> [--verify-only]"
