@@ -1402,10 +1402,8 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("threads=4 regimes=linalg-small,gemm-small", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
-    def test_legacy_suite_all_refuses_unrecorded_ql_polar_before_any_sbatch(self):
+    def test_suite_all_requires_history_unless_ql_polar_is_excluded(self):
         real_profile = json.loads((ROOT / "scripts/submit/hosts/evo2.json").read_text())
-        self.assertIn("colmat-kernels-ql-polar", real_profile["grid"]["suites_order"])
-        self.assertIn("colmat-kernels-ql-polar", real_profile["grid"]["suites"])
         fixture = Fixture(self)
         profile = json.loads(fixture.profile.read_text())
         profile["grid"]["suites_order"] = real_profile["grid"]["suites_order"]
@@ -1422,6 +1420,40 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         done = fixture.submit("--suite", "all", "--vendor", "mkl", "--dry-run")
         self.assertEqual(preflight_core.EXIT_WALLTIME, done.returncode, done.stderr)
         self.assertIn("cannot estimate walltime for suite=colmat-kernels-ql-polar", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+        # An excluded suite is not loaded or estimated, even if its grid is unavailable.
+        ql_yaml.unlink()
+        args = ("--suite", "all", "--vendor", "mkl", "--skip-suite", "colmat-kernels-ql-polar")
+        dry = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        receipt = fixture.root / "receipt"
+        lines = receipt.read_text().splitlines(keepends=True)
+        self.assertEqual(4, len(lines))
+        receipt.write_text("".join(lines[:-1]))
+        refused = fixture.submit("--min-queued", "4", *args)
+        self.assertEqual(2, refused.returncode, refused.stderr)
+        self.assertIn("no matching passing dry-run receipt", refused.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+        receipt.write_text("".join(lines))
+        done = fixture.submit(*args)
+        self.assertEqual(0, done.returncode, done.stderr)
+        smoke, *production = fixture.sbatch_calls()
+        self.assertTrue(smoke["smoke"])
+        self.assertEqual(sorted(f"--job-name=colmat-evo2-{cell}-mkl-{thread}t"
+                                for cell in ("small", "large") for thread in (1, 4)),
+                         sorted(arg for call in production for arg in call["argv"]
+                                if arg.startswith("--job-name=")))
+
+    def test_skip_suite_rejects_unknown_id_and_empty_selection(self):
+        fixture = Fixture(self)
+        for skip, error in (("unknown", "invalid choice"),
+                            ("colmat-kernels", "leaves no suites selected")):
+            with self.subTest(skip=skip):
+                done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                                      "--skip-suite", skip, "--dry-run")
+                self.assertEqual(2, done.returncode, done.stderr)
+                self.assertIn(error, done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
     def test_leftover_estimate_reports_each_thread_count_and_size(self):

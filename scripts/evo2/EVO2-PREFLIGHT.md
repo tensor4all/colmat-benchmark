@@ -104,8 +104,9 @@ the cap, preflight exits `4` with `alone requires` and prints no `split_plan` li
 
 `grid.suites_order` lists `colmat-kernels-ql-polar`, so `submit-evo2 --suite all` includes it. Until
 it has a recorded run for each selected vendor, that invocation stops at the walltime estimate
-before any `sbatch`; name the recorded suites (`--suite colmat-kernels,colmat-kernels-large`)
-instead.
+before any `sbatch`. Use `--suite all --skip-suite colmat-kernels-ql-polar` to plan and submit only
+small and large. Repeat `--skip-suite` to exclude multiple suite IDs, and use the same selection
+for the dry run and submission. Unknown suite IDs and an empty selection are errors.
 
 `submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite
 declared in `scripts/submit/hosts/evo2.json` (such as `colmat-kernels-ql-polar` / cell `ql-polar`)
