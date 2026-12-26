@@ -9,34 +9,57 @@
 #SBATCH -o /home/k0156/k015600/work/p306.1/logs/%x.%j.out
 #SBATCH -e /home/k0156/k015600/work/p306.1/logs/%x.%j.err
 #
-# p306.1: colmat-rs#80 Team32 scaling cells on ohtaka (one --exclusive job, one record).
+# p306.1: colmat-rs#80 Team32 scaling cells on ohtaka (one cell class per --exclusive job).
 #
-# Mode is required:
-#   sbatch ohtaka-team32.sbatch dry-run   # release build + one tiny --smoke cell + record + validation
-#   sbatch ohtaka-team32.sbatch real      # the 18 timing cells (only after the owner's new yes)
+# Mode is required (all-classes-in-one-job is disallowed):
+#   bash ohtaka-team32.sbatch prepare            # login node: cargo fetch against pinned Cargo.lock
+#   sbatch ... ohtaka-team32.sbatch dry-run      # release build + 1 --smoke cell + record + validation
+#   sbatch ... ohtaka-team32.sbatch real Seq     # 8 cells: n=128..1024 x {f64,c64}, 1T (CPU 0)
+#   sbatch ... ohtaka-team32.sbatch real Team8   # 8 cells: n=128..1024 x {f64,c64}, 8T (CPUs 0-7)
+#   sbatch ... ohtaka-team32.sbatch real Team32  # 2 cells: n=512,1024 x f64, 32T (CPUs 0-31)
 #
-# The dry run is submitted with its own overrides, e.g.:
-#   sbatch -p i8cpu -t 00:30:00 -J p306.1-dryrun \
-#     -o "$HOME/work/p306.1/logs/%x.%j.out" -e "$HOME/work/p306.1/logs/%x.%j.err" \
-#     ohtaka-team32.sbatch dry-run
+# Total across the three real jobs: 18 cells, chained with --dependency=afterany:<prev job id>
+# via data/probes/p306.1-colmat80/submit.sh (never afterok):
+#   bash data/probes/p306.1-colmat80/submit.sh prepare
+#   bash data/probes/p306.1-colmat80/submit.sh dry-run
+#   bash data/probes/p306.1-colmat80/submit.sh real   # only after the owner's explicit yes
 #
 # Before submitting, on the ohtaka login node (network; compute nodes have no DNS):
 #   git clone https://github.com/tensor4all/colmat-benchmark.git ~/work/p306.1/colmat-benchmark
 #   git -C ~/work/p306.1/colmat-benchmark checkout <this branch>
 #   git clone https://github.com/tensor4all/colmat-rs.git ~/work/p306.1/colmat-rs
 #   git -C ~/work/p306.1/colmat-rs checkout --detach 273503a6915e2e4e1c21dd1831b9cabb3df5716f
-#   bash ~/work/p306.1/colmat-benchmark/data/probes/p306.1-colmat80/ohtaka-team32.sbatch prepare
+#   bash ~/work/p306.1/colmat-benchmark/data/probes/p306.1-colmat80/submit.sh prepare
 #
 # The probe source is the existing colmat-rs#80 probe (p284.3/p287.1), built in release
-# against the pinned colmat-rs checkout. All cells run in this one --exclusive allocation;
+# against the pinned colmat-rs checkout. Each cell class runs in its own --exclusive allocation;
 # each cell is launched by srun with --ntasks=1 --cpus-per-task=<threads> --exact, and
 # the probe reads back Cpus_allowed_list from /proc/self/status for validation.
 set -u
 
 MODE="${1:-}"
+CELL_CLASS="${2:-}"
 case "$MODE" in
-    prepare|dry-run|real) ;;
-    *) echo "usage: $0 prepare|dry-run|real" >&2; exit 2 ;;
+    prepare|dry-run)
+        if [ -n "$CELL_CLASS" ]; then
+            echo "usage: $0 prepare | dry-run | real <Seq|Team8|Team32>" >&2
+            exit 2
+        fi
+        ;;
+    real)
+        case "$CELL_CLASS" in
+            Seq|Team8|Team32) ;;
+            *)
+                echo "ERROR: real mode requires one cell class: Seq, Team8, or Team32 (all-classes-in-one-job is disallowed)" >&2
+                echo "usage: $0 prepare | dry-run | real <Seq|Team8|Team32>" >&2
+                exit 2
+                ;;
+        esac
+        ;;
+    *)
+        echo "usage: $0 prepare | dry-run | real <Seq|Team8|Team32>" >&2
+        exit 2
+        ;;
 esac
 
 export PATH="$HOME/.cargo/bin:/usr/bin:/bin:$PATH"
@@ -63,7 +86,7 @@ export P306_ROOT="${P306_ROOT:-$HOME/work/p306.1}"
 
 PYTHON_BIN="${P306_PYTHON:-$HOME/venv-cb143/bin/python3}"
 if [ ! -x "$PYTHON_BIN" ]; then PYTHON_BIN="$(command -v python3)"; fi
-exec "$PYTHON_BIN" - "$MODE" <<'PY'
+exec "$PYTHON_BIN" - "$MODE" "$CELL_CLASS" <<'PY'
 import hashlib
 import json
 import math
@@ -78,7 +101,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MODE = sys.argv[1]
+CELL_CLASS = sys.argv[2] if len(sys.argv) > 2 else ""
 COLMAT_REV = "273503a6915e2e4e1c21dd1831b9cabb3df5716f"
+CROSS_CHECK_RTOL = 5e-10
+CELL_CLASSES = ("Seq", "Team8", "Team32")
+
 WORK = Path(os.environ["P306_ROOT"]).expanduser().resolve()
 REPO = Path(os.environ["REPO_ROOT"]).resolve()
 COLMAT = WORK / "colmat-rs"
@@ -265,12 +292,6 @@ fn main() {
 '''
 
 
-def sh(cmd, *, env=None, cwd=None, capture=False, check=False):
-    if capture:
-        return subprocess.run(cmd, env=env, cwd=cwd, text=True, capture_output=True)
-    return subprocess.run(cmd, env=env, cwd=cwd, check=check)
-
-
 def write_probe_sources():
     (PROBE / "src").mkdir(parents=True, exist_ok=True)
     (PROBE / "Cargo.toml").write_text(PROBE_CARGO)
@@ -337,7 +358,8 @@ def build():
     env["RUSTUP_TOOLCHAIN"] = "1.96.0"
     env["CARGO_BUILD_JOBS"] = str(os.cpu_count() or 1)
     env["PATH"] = str(Path.home() / ".cargo/bin") + ":" + env.get("PATH", "/usr/bin:/bin")
-    log = LOGS / f"build-probe.{os.environ.get('SLURM_JOB_ID', 'local')}.log"
+    job_id = os.environ.get("SLURM_JOB_ID", "local")
+    log = LOGS / f"build-probe.{job_id}.log"
     with open(log, "w") as fh:
         proc = subprocess.run(
             ["cargo", "build", "--release", "--offline", "--manifest-path", str(PROBE / "Cargo.toml")],
@@ -352,14 +374,37 @@ def build():
     if not built.exists():
         raise SystemExit(f"ERROR: build produced no {built}")
     BIN.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(built, BIN)
-    os.chmod(BIN, 0o755)
+    tmp_bin = BIN.with_name(f".{BIN.name}.tmp.{job_id}")
+    shutil.copy2(built, tmp_bin)
+    os.chmod(tmp_bin, 0o755)
+    os.replace(tmp_bin, BIN)
     print(f"BUILD OK: {BIN} sha256={sha256_file(BIN)} log={log}")
+
+
+def _matrices_valid():
+    manifest = MATRICES / "manifest.json"
+    if not manifest.exists():
+        return False
+    try:
+        data = json.loads(manifest.read_text())
+        recs = data.get("matrices", [])
+        if not recs:
+            return False
+        for rec in recs:
+            p = MATRICES / rec["path"]
+            if not p.exists() or sha256_file(p) != rec["sha256"]:
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def generate_matrices():
     MATRICES.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["python3", str(GENERATE), str(MATRICES)], text=True, capture_output=True)
+    if _matrices_valid():
+        print(f"MATRICES OK (cached): {MATRICES / 'manifest.json'}")
+        return
+    proc = subprocess.run([sys.executable, str(GENERATE), str(MATRICES)], text=True, capture_output=True)
     sys.stdout.write(proc.stdout)
     sys.stderr.write(proc.stderr)
     if proc.returncode != 0:
@@ -380,21 +425,40 @@ def expected_cpus(threads):
     return "0" if threads == 1 else f"0-{threads - 1}"
 
 
-def cell_list(mode):
+def class_cells(cell_class):
+    if cell_class == "Seq":
+        return [
+            (n, dtype, 0, "Seq", 1, "0")
+            for n in (128, 256, 512, 1024)
+            for dtype in ("f64", "c64")
+        ]
+    if cell_class == "Team8":
+        return [
+            (n, dtype, 8, "Team8", 8, "0-7")
+            for n in (128, 256, 512, 1024)
+            for dtype in ("f64", "c64")
+        ]
+    if cell_class == "Team32":
+        return [
+            (n, "f64", 32, "Team32", 32, "0-31")
+            for n in (512, 1024)
+        ]
+    raise SystemExit(f"ERROR: unknown cell class {cell_class!r}; expected one of {CELL_CLASSES}")
+
+
+ALL_REAL_CELLS = [cell for cls in CELL_CLASSES for cell in class_cells(cls)]
+assert len(ALL_REAL_CELLS) == 18, len(ALL_REAL_CELLS)
+
+
+def cell_list(mode, cell_class):
     if mode == "dry-run":
         return [(128, "f64", 0, "Seq", 1, "0")]
-    cells = []
-    for n in (128, 256, 512, 1024):
-        for dtype in ("f64", "c64"):
-            cells.append((n, dtype, 0, "Seq", 1, "0"))
-            cells.append((n, dtype, 8, "Team8", 8, "0-7"))
-            if n in (512, 1024) and dtype == "f64":
-                cells.append((n, dtype, 32, "Team32", 32, "0-31"))
-    assert len(cells) == 18, len(cells)
-    return cells
+    if mode == "real":
+        return class_cells(cell_class)
+    raise SystemExit(f"ERROR: unsupported mode {mode!r}")
 
 
-def run_cells(mode):
+def run_cells(mode, cell_class):
     job_id = os.environ.get("SLURM_JOB_ID", "")
     if not job_id:
         raise SystemExit("ERROR: SLURM_JOB_ID not set; refusing to run outside Slurm")
@@ -410,18 +474,24 @@ def run_cells(mode):
         raise SystemExit(f"ERROR: expected nproc=128, got {nproc}")
     host = platform.node()
 
-    run_root = WORK / ("dry-run" if mode == "dry-run" else "results")
-    run_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{mode}-j{job_id}"
-    run_dir = run_root / run_id
+    effective_class = "Seq" if mode == "dry-run" else cell_class
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if mode == "dry-run":
+        run_group = None
+        run_dir = WORK / "dry-run" / f"{ts}-dry-run-j{job_id}"
+    else:
+        run_group = os.environ.get("P306_RUN_GROUP", "").strip() or f"{ts}-j{job_id}"
+        run_dir = WORK / "results" / run_group / f"{effective_class}-j{job_id}"
+
     raw_dir = run_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     records_path = run_dir / "records.jsonl"
     if records_path.exists():
         records_path.unlink()
 
-    cells = cell_list(mode)
+    cells = cell_list(mode, effective_class)
     smoke = mode == "dry-run"
-    started = utc_now()
+    run_started = utc_now()
     for n, dtype, width, label, threads, cpus_expected in cells:
         tag = f"{n}-{dtype}-{label}"
         mat = MATRICES / f"n{n}-{dtype}.bin"
@@ -445,6 +515,7 @@ def run_cells(mode):
         ]
         if smoke:
             cmd.append("--smoke")
+        cell_started = utc_now()
         t0 = time.time()
         proc = subprocess.run(cmd, env=env, text=True, capture_output=True)
         elapsed = time.time() - t0
@@ -453,6 +524,7 @@ def run_cells(mode):
         row = {
             "colmat_sha": COLMAT_REV,
             "mode": mode,
+            "cell_class": effective_class,
             "status": "ok",
             "job_id": job_id,
             "host": host,
@@ -468,6 +540,8 @@ def run_cells(mode):
             "expected_cpus": cpus_expected,
             "smoke": smoke,
         }
+        if run_group is not None:
+            row["run_group"] = run_group
         if proc.returncode != 0:
             row["status"] = "failed"
             row["error"] = f"probe rc={proc.returncode} stderr={proc.stderr[-500:]}"
@@ -505,7 +579,7 @@ def run_cells(mode):
                     row["status"] = "failed"
                     row["error"] = f"affinity mismatch: got {cpus_allowed!r}, expected {cpus_expected!r}"
         row["wall_seconds"] = round(elapsed, 6)
-        row["started_at"] = started
+        row["started_at"] = cell_started
         row["finished_at"] = utc_now()
         with open(records_path, "a") as fh:
             fh.write(json.dumps(row) + "\n")
@@ -514,8 +588,10 @@ def run_cells(mode):
             break
 
     manifest = {
-        "schema": "p306.1-colmat80/1",
+        "schema": "p306.1-colmat80/2",
         "mode": mode,
+        "cell_class": effective_class,
+        "run_group": run_group,
         "dry_run": smoke,
         "colmat_sha": COLMAT_REV,
         "colmat_rs_checkout": str(COLMAT),
@@ -546,18 +622,20 @@ def run_cells(mode):
             "submit_dir": os.environ.get("SLURM_SUBMIT_DIR", ""),
             "partition": os.environ.get("SLURM_JOB_PARTITION", ""),
             "job_name": os.environ.get("SLURM_JOB_NAME", ""),
+            "dependency": os.environ.get("SLURM_JOB_DEPENDENCY", ""),
         },
-        "started_at": started,
+        "started_at": run_started,
         "finished_at": utc_now(),
     }
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
-    errors = validate(run_dir, cells, mode)
+    errors = validate(run_dir, cells, mode, effective_class)
     validation = {
         "ok": not errors,
         "errors": errors,
         "checked_at": utc_now(),
         "run_dir": str(run_dir),
+        "cell_class": effective_class,
         "colmat_sha": COLMAT_REV,
     }
     (run_dir / "validation.json").write_text(json.dumps(validation, indent=2) + "\n")
@@ -570,7 +648,33 @@ def run_cells(mode):
     return 0
 
 
-def validate(run_dir, cells, mode):
+def _load_seq_reference(group_dir):
+    seq_dirs = sorted(group_dir.glob("Seq-j*"), reverse=True)
+    for seq_dir in seq_dirs:
+        rec_path = seq_dir / "records.jsonl"
+        if not rec_path.exists():
+            continue
+        refs = {}
+        with open(rec_path) as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if (row.get("colmat_sha") == COLMAT_REV and row.get("status") == "ok" and
+                        row.get("width_label") == "Seq" and
+                        isinstance(row.get("pf_re"), (int, float)) and
+                        isinstance(row.get("pf_im"), (int, float))):
+                    refs[(row.get("n"), row.get("dtype"))] = row
+        if refs:
+            return rec_path, refs
+    return None, {}
+
+
+def validate(run_dir, cells, mode, cell_class):
     errors = []
     records_path = run_dir / "records.jsonl"
     manifest_path = run_dir / "manifest.json"
@@ -581,6 +685,8 @@ def validate(run_dir, cells, mode):
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("colmat_sha") != COLMAT_REV or not re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("colmat_sha", ""))):
         errors.append(f"manifest colmat_sha is not the pinned 40-hex revision: {manifest.get('colmat_sha')!r}")
+    if manifest.get("cell_class") != cell_class:
+        errors.append(f"manifest cell_class is {manifest.get('cell_class')!r}, expected {cell_class!r}")
     if manifest.get("binary_sha256") != sha256_file(BIN):
         errors.append("manifest binary_sha256 does not match the built binary")
     if manifest.get("job_id") != os.environ.get("SLURM_JOB_ID", ""):
@@ -606,7 +712,6 @@ def validate(run_dir, cells, mode):
         errors.append(f"records.jsonl has {len(rows)} rows, expected {len(cells)}")
     expected = {(n, dtype, width, label, threads, cpus) for n, dtype, width, label, threads, cpus in cells}
     seen = set()
-    by_nd = {}
     for idx, row in enumerate(rows, 1):
         keys = list(row.keys())
         if not keys or keys[0] != "colmat_sha":
@@ -614,6 +719,8 @@ def validate(run_dir, cells, mode):
         sha = row.get("colmat_sha")
         if sha != COLMAT_REV or not re.fullmatch(r"[0-9a-f]{40}", str(sha or "")):
             errors.append(f"row {idx}: colmat_sha is not the pinned 40-hex revision: {sha!r}")
+        if row.get("cell_class") != cell_class:
+            errors.append(f"row {idx}: cell_class {row.get('cell_class')!r} != {cell_class!r}")
         key = (row.get("n"), row.get("dtype"), row.get("width_arg"), row.get("width_label"),
                row.get("threads"), row.get("expected_cpus"))
         if key in seen:
@@ -634,6 +741,8 @@ def validate(run_dir, cells, mode):
         if not (isinstance(pf_re, (int, float)) and isinstance(pf_im, (int, float)) and
                 math.isfinite(pf_re) and math.isfinite(pf_im)):
             errors.append(f"row {idx}: non-finite Pfaffian {pf_re}/{pf_im}")
+        if not row.get("started_at") or not row.get("finished_at"):
+            errors.append(f"row {idx}: missing started_at/finished_at")
         if mode == "dry-run":
             if row.get("smoke") is not True:
                 errors.append(f"row {idx}: dry-run row is not a --smoke cell")
@@ -651,29 +760,40 @@ def validate(run_dir, cells, mode):
                 med = timing.get("median_seconds")
                 if not (isinstance(med, (int, float)) and med > 0):
                     errors.append(f"row {idx}: timing.median_seconds is not positive")
-            by_nd.setdefault((row.get("n"), row.get("dtype")), {})[row.get("width_label")] = row
     missing = expected - seen
     if missing:
         errors.append(f"missing cells: {sorted(missing)}")
 
-    if mode == "real":
-        cross = []
-        for (n, dtype), arms in sorted(by_nd.items()):
-            ref = arms.get("Seq")
-            if ref is None:
-                errors.append(f"no Seq row for n={n} dtype={dtype}")
-                continue
-            for label, row in sorted(arms.items()):
-                if label == "Seq":
+    if mode == "real" and cell_class != "Seq":
+        seq_path, refs = _load_seq_reference(run_dir.parent)
+        if not refs:
+            (run_dir / "cross_checks.json").write_text(json.dumps({
+                "status": "seq_reference_unavailable",
+                "rtol": CROSS_CHECK_RTOL,
+                "note": "no completed Seq job in run group yet; cross-check deferred",
+                "checks": [],
+            }, indent=2) + "\n")
+        else:
+            cross = []
+            for row in rows:
+                n, dtype, label = row.get("n"), row.get("dtype"), row.get("width_label")
+                ref = refs.get((n, dtype))
+                if ref is None:
+                    errors.append(f"no Seq reference row for n={n} dtype={dtype} in {seq_path}")
                     continue
                 diff = max(abs(row["pf_re"] - ref["pf_re"]), abs(row["pf_im"] - ref["pf_im"]))
                 scale = max(abs(row["pf_re"]), abs(row["pf_im"]),
                             abs(ref["pf_re"]), abs(ref["pf_im"]), 1e-300)
-                ok = diff <= 5e-10 * scale
+                ok = diff <= CROSS_CHECK_RTOL * scale
                 cross.append({"n": n, "dtype": dtype, "label": label, "match_seq": ok, "max_abs_diff": diff})
                 if not ok:
-                    errors.append(f"n={n} {dtype} {label} Pfaffian differs from Seq: {diff} > 5e-10*{scale}")
-        (run_dir / "cross_checks.json").write_text(json.dumps(cross, indent=2) + "\n")
+                    errors.append(f"n={n} {dtype} {label} Pfaffian differs from Seq: {diff} > {CROSS_CHECK_RTOL}*{scale}")
+            (run_dir / "cross_checks.json").write_text(json.dumps({
+                "status": "checked",
+                "rtol": CROSS_CHECK_RTOL,
+                "seq_records": str(seq_path),
+                "checks": cross,
+            }, indent=2) + "\n")
     return errors
 
 
@@ -685,5 +805,5 @@ require_checkout()
 write_probe_sources()
 generate_matrices()
 build()
-raise SystemExit(run_cells(MODE))
+raise SystemExit(run_cells(MODE, CELL_CLASS))
 PY
