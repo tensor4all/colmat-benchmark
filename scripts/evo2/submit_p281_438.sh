@@ -61,6 +61,25 @@ if [[ "$MODE" == "pilot" ]]; then
     exit 0
 fi
 
+# Chain submission is allowed only after the pilot cell has a published result
+# with this pin, this job id, and a PASS frequency guard on every row.
+pilot_tsv="$WORK_DIR/results/f64-k2n2.tsv"
+[[ -s "$pilot_tsv" ]] || {
+    echo "ERROR: pilot result missing ($pilot_tsv); refusing chain submission" >&2
+    exit 2
+}
+python3 - "$pilot_tsv" "$PIN" "$AFTER" <<'PILOTPY'
+import csv, sys
+path, pin, job = sys.argv[1:4]
+rows = list(csv.DictReader(open(path, newline="", encoding="utf-8"), delimiter="\t"))
+if not rows:
+    raise SystemExit("ERROR: pilot result has no rows; refusing chain submission")
+bad = [r for r in rows if r.get("colmat_sha") != pin or r.get("sbatch_job_id") != job
+       or r.get("freq_guard") != "PASS" or r.get("verify_ok") != "True" or r.get("status") != "ok"]
+if bad:
+    raise SystemExit(f"ERROR: pilot result not accepted (pin/job/guard/verify): {bad[0]}; refusing chain submission")
+PILOTPY
+
 prev=$AFTER
 for spec in \
     "f64 2 3" "f64 2 4" "f64 3 2" "f64 3 3" "f64 3 4" "f64 4 2" "f64 4 3" "f64 4 4" \

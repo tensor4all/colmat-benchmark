@@ -46,6 +46,8 @@ FINAL_COLUMNS = [
     "general_loops",
     "verify_ok",
     "isa",
+    "harness_rev",
+    "binary_sha256",
     "mhz_min",
     "mhz_median",
     "mhz_max",
@@ -56,20 +58,6 @@ FINAL_COLUMNS = [
     "freq_guard",
     "status",
 ]
-
-
-def parse_cpus(spec: str) -> list[int]:
-    out: list[int] = []
-    for part in spec.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "-" in part:
-            a, b = part.split("-", 1)
-            out.extend(range(int(a), int(b) + 1))
-        else:
-            out.append(int(part))
-    return out
 
 
 def main() -> int:
@@ -85,23 +73,31 @@ def main() -> int:
     ap.add_argument("--m-list", default=DEFAULT_M_LIST)
     ap.add_argument("--loops", type=int, default=9)
     ap.add_argument("--min-loop-ms", type=int, default=5)
+    ap.add_argument("--prime-ms", type=int, default=250)
     ap.add_argument("--cpus-measured", default="0")
     ap.add_argument("--cpus-observer", default="8-15")
+    ap.add_argument("--out-dir", default="")
+    ap.add_argument("--binary-sha", default="")
+    ap.add_argument("--harness-rev", default="")
     args = ap.parse_args()
 
     harness = pathlib.Path(args.harness)
     work_dir = pathlib.Path(args.work_dir)
-    results_dir = work_dir / "results"
+    results_dir = pathlib.Path(args.out_dir) if args.out_dir else work_dir / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
+    for suffix in (".tsv", ".raw.tsv", ".meta.json"):
+        existing = results_dir / f"{args.cell_id}{suffix}"
+        if existing.exists():
+            raise SystemExit(f"refusing to overwrite existing cell artifact {existing}")
 
     sys.path.insert(0, str(harness / "scripts"))
     from p100 import measure as p100_measure  # noqa: E402
 
-    measured_cpus = parse_cpus(args.cpus_measured)
+    measured_cpus = p100_measure.parse_cpus(args.cpus_measured)
     if len(measured_cpus) != 1:
         raise SystemExit(f"exactly one measured CPU expected, got {args.cpus_measured!r}")
     measured_cpu = measured_cpus[0]
-    observer_cpus = parse_cpus(args.cpus_observer)
+    observer_cpus = p100_measure.parse_cpus(args.cpus_observer)
 
     allocated_nproc = len(os.sched_getaffinity(0))
     os.sched_setaffinity(0, set(observer_cpus))
@@ -123,6 +119,8 @@ def main() -> int:
         str(args.loops),
         "--min-loop-ms",
         str(args.min_loop_ms),
+        "--prime-ms",
+        str(args.prime_ms),
     ]
 
     fs = p100_measure.FreqSampler([measured_cpu], interval=0.05)
@@ -191,6 +189,8 @@ def main() -> int:
                 "general_loops": args.loops,
                 "verify_ok": "True" if verify_ok else "False",
                 "isa": raw["isa"],
+                "harness_rev": args.harness_rev,
+                "binary_sha256": args.binary_sha,
                 "mhz_min": mhz_min,
                 "mhz_median": mhz_median,
                 "mhz_max": mhz_max,
@@ -218,6 +218,9 @@ def main() -> int:
         "m_list": args.m_list,
         "loops": args.loops,
         "min_loop_ms": args.min_loop_ms,
+        "prime_ms": args.prime_ms,
+        "harness_rev": args.harness_rev,
+        "binary_sha256": args.binary_sha,
         "sbatch_job_id": os.environ.get("SLURM_JOB_ID", ""),
         "host": socket.gethostname(),
         "nproc": allocated_nproc,

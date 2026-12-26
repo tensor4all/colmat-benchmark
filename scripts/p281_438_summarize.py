@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import pathlib
 import re
 import sys
@@ -14,6 +15,10 @@ from p281_438_run import FINAL_COLUMNS  # noqa: E402
 
 CELL_FILE = re.compile(r"^(f64|c64)-k\d+n\d+\.tsv$")
 DTYPE_ORDER = {"f64": 0, "c64": 1}
+EXPECTED_M = [64, 128, 256, 257, 341, 342, 455, 456, 512, 513, 682, 683, 1024, 1025, 1638, 4096]
+EXPECTED_LOOPS = 9
+EXPECTED_MIN_LOOP_MS = 5
+EXPECTED_PRIME_MS = 250
 
 CELL_COLUMNS = [
     "colmat_sha",
@@ -85,6 +90,45 @@ def main() -> int:
                 "rows": str(len(rows)),
             }
         )
+
+    # Validate that the accepted set is the complete declared grid and settings,
+    # not a partial/stale subset that would make the draft claim more than it has.
+    expected_cells = {(d, k, n) for d in ("f64", "c64") for k in (2, 3, 4) for n in (2, 3, 4)}
+    seen_cells: dict[tuple[str, int, int], dict[str, dict[str, str]]] = {}
+    for r in all_rows:
+        key = (r["dtype"], int(r["k"]), int(r["n"]))
+        seen_cells.setdefault(key, {})[int(r["m"])] = r
+    if set(seen_cells) != expected_cells:
+        raise SystemExit(
+            f"incomplete cell set: missing={sorted(expected_cells - set(seen_cells))} "
+            f"extra={sorted(set(seen_cells) - expected_cells)}"
+        )
+    if len(all_rows) != len(expected_cells) * len(EXPECTED_M):
+        raise SystemExit(f"expected {len(expected_cells) * len(EXPECTED_M)} rows, got {len(all_rows)}")
+    for key, by_m in seen_cells.items():
+        if sorted(by_m) != sorted(EXPECTED_M):
+            raise SystemExit(f"cell {key}: m grid mismatch; expected {EXPECTED_M}, got {sorted(by_m)}")
+        for m, r in by_m.items():
+            if r["verify_ok"] != "True" or r["status"] != "ok" or r["freq_guard"] != "PASS":
+                raise SystemExit(f"cell {key} m={m}: not accepted (verify={r['verify_ok']} status={r['status']} guard={r['freq_guard']})")
+    for c in cell_rows:
+        meta_path = results_dir / f"{c['cell_id']}.meta.json"
+        if not meta_path.is_file():
+            raise SystemExit(f"missing meta for {c['cell_id']}: {meta_path}")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta.get("colmat_sha") != args.pin:
+            raise SystemExit(f"{meta_path}: pin mismatch")
+        if meta.get("cell_id") != c["cell_id"] or meta.get("dtype") != c["dtype"] \
+                or int(meta.get("k", -1)) != int(c["k"]) or int(meta.get("n", -1)) != int(c["n"]):
+            raise SystemExit(f"{meta_path}: cell identity mismatch")
+        if meta.get("loops") != EXPECTED_LOOPS or meta.get("min_loop_ms") != EXPECTED_MIN_LOOP_MS \
+                or meta.get("prime_ms") != EXPECTED_PRIME_MS:
+            raise SystemExit(
+                f"{meta_path}: timing settings mismatch (loops={meta.get('loops')} "
+                f"min_loop_ms={meta.get('min_loop_ms')} prime_ms={meta.get('prime_ms')})"
+            )
+        if meta.get("freq_guard") != "PASS":
+            raise SystemExit(f"{meta_path}: freq_guard={meta.get('freq_guard')}")
 
     def row_key(r: dict[str, str]):
         return (DTYPE_ORDER[r["dtype"]], int(r["k"]), int(r["n"]), int(r["m"]))

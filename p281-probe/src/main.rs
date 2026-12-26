@@ -43,6 +43,19 @@ fn calibrate_reps(mut f: impl FnMut(), min_loop: Duration) -> usize {
     reps.clamp(1, 2_000_000) as usize
 }
 
+fn prime(prime_ms: u64) {
+    if prime_ms == 0 {
+        return;
+    }
+    let until = Instant::now() + Duration::from_millis(prime_ms);
+    let mut x = 0x1234_5678_9abc_def0_u64;
+    while Instant::now() < until {
+        for _ in 0..1024 {
+            x = black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+        }
+    }
+}
+
 fn best_and_median(samples: &[f64]) -> (f64, f64) {
     let mut sorted = samples.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -56,7 +69,7 @@ fn best_and_median(samples: &[f64]) -> (f64, f64) {
     (best, median)
 }
 
-fn run_f64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr: InstrSet, isa: &str) -> String {
+fn run_f64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, prime_ms: u64, instr: InstrSet, isa: &str) -> String {
     let mut a = vec![0.0f64; m * k];
     let mut b = vec![0.0f64; k * n];
     for j in 0..k {
@@ -139,20 +152,20 @@ fn run_f64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr
     let mut worst_nano = 0.0f64;
     let mut worst_gen = 0.0f64;
     for i in 0..m * n {
-        worst_nano = worst_nano.max((c_nano[i] - c_ref[i]).abs());
-        worst_gen = worst_gen.max((c_gen[i] - c_ref[i]).abs());
+        let d_nano = (c_nano[i] - c_ref[i]).abs();
+        let d_gen = (c_gen[i] - c_ref[i]).abs();
+        if !d_nano.is_finite() || d_nano > worst_nano {
+            worst_nano = if d_nano.is_finite() { d_nano } else { f64::INFINITY };
+        }
+        if !d_gen.is_finite() || d_gen > worst_gen {
+            worst_gen = if d_gen.is_finite() { d_gen } else { f64::INFINITY };
+        }
     }
-    let verify_ok = worst_nano < 1e-8 && worst_gen < 1e-8;
+    let verify_ok = worst_nano.is_finite() && worst_gen.is_finite() && worst_nano < 1e-8 && worst_gen < 1e-8;
 
-    for _ in 0..64 {
-        call_nano(&mut c_nano);
-        call_gen(&mut c_gen);
-    }
     let reps_nano = calibrate_reps(|| call_nano(&mut c_nano), min_loop);
-    let reps_gen = calibrate_reps(|| call_gen(&mut c_gen), min_loop);
-
+    prime(prime_ms);
     let mut nano_samples = Vec::with_capacity(loops);
-    let mut gen_samples = Vec::with_capacity(loops);
     for _ in 0..loops {
         let t0 = Instant::now();
         for _ in 0..reps_nano {
@@ -161,7 +174,12 @@ fn run_f64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr
         let dt = t0.elapsed();
         black_box(&c_nano);
         nano_samples.push(dt.as_nanos() as f64 / reps_nano as f64);
+    }
 
+    let reps_gen = calibrate_reps(|| call_gen(&mut c_gen), min_loop);
+    prime(prime_ms);
+    let mut gen_samples = Vec::with_capacity(loops);
+    for _ in 0..loops {
         let t0 = Instant::now();
         for _ in 0..reps_gen {
             call_gen(&mut c_gen);
@@ -190,7 +208,7 @@ fn run_f64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr
     )
 }
 
-fn run_c64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr: InstrSet, isa: &str) -> String {
+fn run_c64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, prime_ms: u64, instr: InstrSet, isa: &str) -> String {
     let mut a = vec![c64::new(0.0, 0.0); m * k];
     let mut b = vec![c64::new(0.0, 0.0); k * n];
     for j in 0..k {
@@ -273,20 +291,22 @@ fn run_c64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr
     let mut worst_nano = 0.0f64;
     let mut worst_gen = 0.0f64;
     for i in 0..m * n {
-        worst_nano = worst_nano.max((c_nano[i] - c_ref[i]).norm());
-        worst_gen = worst_gen.max((c_gen[i] - c_ref[i]).norm());
+        let e_nano = c_nano[i] - c_ref[i];
+        let e_gen = c_gen[i] - c_ref[i];
+        let d_nano = (e_nano.re * e_nano.re + e_nano.im * e_nano.im).sqrt();
+        let d_gen = (e_gen.re * e_gen.re + e_gen.im * e_gen.im).sqrt();
+        if !d_nano.is_finite() || d_nano > worst_nano {
+            worst_nano = if d_nano.is_finite() { d_nano } else { f64::INFINITY };
+        }
+        if !d_gen.is_finite() || d_gen > worst_gen {
+            worst_gen = if d_gen.is_finite() { d_gen } else { f64::INFINITY };
+        }
     }
-    let verify_ok = worst_nano < 1e-8 && worst_gen < 1e-8;
+    let verify_ok = worst_nano.is_finite() && worst_gen.is_finite() && worst_nano < 1e-8 && worst_gen < 1e-8;
 
-    for _ in 0..64 {
-        call_nano(&mut c_nano);
-        call_gen(&mut c_gen);
-    }
     let reps_nano = calibrate_reps(|| call_nano(&mut c_nano), min_loop);
-    let reps_gen = calibrate_reps(|| call_gen(&mut c_gen), min_loop);
-
+    prime(prime_ms);
     let mut nano_samples = Vec::with_capacity(loops);
-    let mut gen_samples = Vec::with_capacity(loops);
     for _ in 0..loops {
         let t0 = Instant::now();
         for _ in 0..reps_nano {
@@ -295,7 +315,12 @@ fn run_c64(m: usize, k: usize, n: usize, loops: usize, min_loop: Duration, instr
         let dt = t0.elapsed();
         black_box(&c_nano);
         nano_samples.push(dt.as_nanos() as f64 / reps_nano as f64);
+    }
 
+    let reps_gen = calibrate_reps(|| call_gen(&mut c_gen), min_loop);
+    prime(prime_ms);
+    let mut gen_samples = Vec::with_capacity(loops);
+    for _ in 0..loops {
         let t0 = Instant::now();
         for _ in 0..reps_gen {
             call_gen(&mut c_gen);
@@ -331,6 +356,7 @@ fn main() {
     let mut m_list: Vec<usize> = Vec::new();
     let mut loops = 9usize;
     let mut min_loop_ms = 5u64;
+    let mut prime_ms = 250u64;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -348,8 +374,9 @@ fn main() {
             }
             "--loops" => loops = args.next().expect("--loops value").parse().expect("loops"),
             "--min-loop-ms" => min_loop_ms = args.next().expect("--min-loop-ms value").parse().expect("ms"),
+            "--prime-ms" => prime_ms = args.next().expect("--prime-ms value").parse().expect("ms"),
             "--help" | "-h" => {
-                eprintln!("usage: p281-probe --dtype f64|c64 --k K --n N --m-list m1,m2,... [--loops N] [--min-loop-ms MS]");
+                eprintln!("usage: p281-probe --dtype f64|c64 --k K --n N --m-list m1,m2,... [--loops N] [--min-loop-ms MS] [--prime-ms MS]");
                 return;
             }
             other => {
@@ -375,9 +402,9 @@ fn main() {
     let min_loop = Duration::from_millis(min_loop_ms);
     for m in m_list {
         let line = if dtype == "f64" {
-            run_f64(m, k, n, loops, min_loop, instr, isa)
+            run_f64(m, k, n, loops, min_loop, prime_ms, instr, isa)
         } else {
-            run_c64(m, k, n, loops, min_loop, instr, isa)
+            run_c64(m, k, n, loops, min_loop, prime_ms, instr, isa)
         };
         println!("{line}");
     }
