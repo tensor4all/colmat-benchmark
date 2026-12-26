@@ -8,13 +8,23 @@ Already-built cell/vendors and already-recorded chunks are skipped on restart.
 PENDING time never counts toward a timeout (a queued job is not a slow job);
 the guard stops only on a failed terminal state, a nonzero exit code, or a
 record that does not validate, writing a GUARD-STOP marker plus a notifier
-line when one exists."""
+line when one exists.
+
+The faer/colmat/harness/toolkit source commits are checked against their
+remotes ONCE before the chain (retrying for up to 10 minutes), into local bare
+mirrors under remotes/.  Each measured cell fetches those mirrors via
+GIT_CONFIG_COUNT/insteadOf written to records/remote-git.env, so the record
+condition is still enforced per chunk without asking codeberg again for every
+cell; the timestamped result is written to records/remote-check.json and the
+chunk record."""
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +40,11 @@ SUBMIT_RECORD = ROOT / "records" / "submitted-chunks.json"
 BUILD_RECORD = ROOT / "records" / "submitted-builds.json"
 COLMAT = "7b9ad9af145a9ee61eff22def10fdc9453562398"
 HARNESS = "b21e217ba50db8272ba0fc9c7cb542c4bbf1168f"
+UPSTREAM = "0539947ffb757a739d7e703a7d2fa0c792a909c1"
+REMOTE_CHECK = ROOT / "records" / "remote-check.json"
+REMOTE_ENV = ROOT / "records" / "remote-git.env"
+MIRRORS = ROOT / "remotes"
+REMOTE_RETRY_SECONDS = 600
 EXPECTED_CPUS = {
     1: [0],
     4: [0, 1, 2, 3],
@@ -123,6 +138,159 @@ def rest_plan():
     return rest
 
 
+def plan_sources(plan):
+    """Unique checkout directories whose HEAD commits record_run checks on each chunk."""
+    sources = {}
+    for c in plan:
+        checkout = ROOT / "checkouts" / f"{c['cell']}-{c['vendor']}"
+        for name, directory, identity in (
+            ("library", checkout / "extern" / "colmat", "library"),
+            ("harness", checkout, "harness"),
+            ("upstream", checkout / "extern" / "upstream-faer", "upstream"),
+            ("toolkit", ROOT / "toolkit", "toolkit"),
+        ):
+            real = str(directory.resolve())
+            if real not in sources:
+                sources[real] = {"name": name, "identity": identity, "directory": real}
+    return list(sources.values())
+
+
+def git_objects_dir(directory):
+    res = run(["git", "-C", str(directory), "rev-parse", "--path-format=absolute",
+               "--git-path", "objects"])
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return str(pathlib.Path(directory) / ".git" / "objects")
+
+
+def check_remotes_once(plan):
+    """Check every source checkout's pinned commit against its remote once before the chain.
+
+    Fetches each unique remote into a local bare mirror with retries for up to
+    REMOTE_RETRY_SECONDS.  The result with its timestamp is written to
+    records/remote-check.json and records/remote-git.env (GIT_CONFIG_COUNT
+    insteadOf entries used by the measured cell), so each chunk's record_run
+    still verifies the commit is reachable but does not contact codeberg again.
+    Returns the record on success, None after writing a GUARD-STOP marker.
+    """
+    sources = plan_sources(plan)
+    record = {"checked_at": now(), "retry_seconds": REMOTE_RETRY_SECONDS, "ok": False,
+              "sources": {}, "remotes": {}}
+    for src in sources:
+        url = run(["git", "-C", src["directory"], "config", "--get", "remote.origin.url"])
+        if url.returncode != 0 or not url.stdout.strip():
+            reason = f"source {src['name']} at {src['directory']} has no origin remote URL"
+            save(REMOTE_CHECK, record)
+            stop_guard("-", "REMOTE", reason, stopped_on="remote-check")
+            return None
+        src["remote"] = url.stdout.strip()
+        head = run(["git", "-C", src["directory"], "rev-parse", "HEAD"])
+        if head.returncode != 0:
+            reason = f"cannot read HEAD of {src['name']} at {src['directory']}: {head.stderr.strip()}"
+            save(REMOTE_CHECK, record)
+            stop_guard("-", "REMOTE", reason, stopped_on="remote-check")
+            return None
+        src["commit"] = head.stdout.strip()
+        expected = {"library": COLMAT, "harness": HARNESS, "upstream": UPSTREAM}.get(src["name"])
+        if expected and src["commit"] != expected:
+            reason = (f"{src['name']} checkout {src['directory']} is at {src['commit']}, "
+                      f"expected pinned {expected}")
+            save(REMOTE_CHECK, record)
+            stop_guard("-", "REMOTE", reason, stopped_on="remote-check")
+            return None
+
+    mirrors = {}
+    MIRRORS.mkdir(parents=True, exist_ok=True)
+    for url in sorted({s["remote"] for s in sources}):
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", url).strip("-")[-60:]
+        digest = hashlib.sha1(url.encode()).hexdigest()[:10]
+        mirror = MIRRORS / f"{slug}-{digest}.git"
+        mirrors[url] = mirror
+        if not (mirror / "HEAD").is_file():
+            res = run(["git", "init", "--bare", "-q", str(mirror)])
+            if res.returncode != 0:
+                reason = f"cannot init mirror {mirror}: {res.stderr.strip()}"
+                save(REMOTE_CHECK, record)
+                stop_guard("-", "REMOTE", reason, stopped_on="remote-check")
+                return None
+        src = next(s for s in sources if s["remote"] == url)
+        objects = git_objects_dir(src["directory"])
+        alternates = mirror / "objects" / "info" / "alternates"
+        alternates.parent.mkdir(parents=True, exist_ok=True)
+        lines = alternates.read_text().splitlines() if alternates.is_file() else []
+        if objects not in lines:
+            lines.append(objects)
+            alternates.write_text("\n".join(lines) + "\n")
+
+        deadline = time.monotonic() + REMOTE_RETRY_SECONDS
+        attempt = 0
+        while True:
+            attempt += 1
+            error = ""
+            try:
+                res = run(["git", "-C", str(mirror), "fetch", "--quiet", "--prune", "--tags", url,
+                           "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"], timeout=60)
+                ok = res.returncode == 0
+                error = (res.stderr or res.stdout or "").strip()
+            except subprocess.TimeoutExpired:
+                ok = False
+                error = "fetch timed out after 60s"
+            if ok:
+                verified_at = now()
+                record["remotes"][url] = {"mirror": str(mirror), "verified_at": verified_at,
+                                          "ok": True, "attempts": attempt}
+                log(f"REMOTE CHECK fetch ok url={url} attempt={attempt} mirror={mirror} at={verified_at}")
+                break
+            remaining = deadline - time.monotonic()
+            log(f"REMOTE CHECK fetch failed url={url} attempt={attempt} "
+                f"remaining={max(0, int(remaining))}s err={error[:300]}")
+            if remaining <= 0:
+                record["remotes"][url] = {"mirror": str(mirror), "verified_at": None,
+                                          "ok": False, "attempts": attempt, "error": error}
+                save(REMOTE_CHECK, record)
+                stop_guard("-", "REMOTE",
+                           f"remote {url} unavailable after {REMOTE_RETRY_SECONDS}s "
+                           f"(attempt {attempt}: {error[:300]})", stopped_on="remote-check")
+                return None
+            time.sleep(min(10, remaining))
+
+    all_ok = True
+    for src in sources:
+        mirror = mirrors[src["remote"]]
+        refs_res = run(["git", "-C", str(mirror), "for-each-ref", "--contains", src["commit"],
+                        "refs/heads", "refs/tags"])
+        refnames = [line.split("\t", 1)[1] for line in refs_res.stdout.splitlines() if "\t" in line]
+        ok = refs_res.returncode == 0 and bool(refnames)
+        record["sources"][src["directory"]] = {
+            "name": src["name"], "identity": src["identity"], "directory": src["directory"],
+            "commit": src["commit"], "remote": src["remote"], "mirror": str(mirror),
+            "verified_at": record["remotes"][src["remote"]]["verified_at"],
+            "ok": ok, "refs": refnames[:20],
+        }
+        log(f"REMOTE CHECK source {src['name']} dir={src['directory']} commit={src['commit']} "
+            f"remote={src['remote']} ok={ok} refs={refnames[:3]}")
+        all_ok = all_ok and ok
+    record["checked_at"] = now()
+    record["ok"] = all_ok
+    save(REMOTE_CHECK, record)
+    if not all_ok:
+        bad = [f"{v['name']}@{v['directory']} commit {v['commit']}"
+               for v in record["sources"].values() if not v["ok"]]
+        stop_guard("-", "REMOTE", "pinned commit not on remote: " + "; ".join(bad),
+                   stopped_on="remote-check")
+        return None
+
+    env_lines = [f"export GIT_CONFIG_COUNT={len(mirrors)}"]
+    for i, (url, mirror) in enumerate(sorted(mirrors.items())):
+        key = "url." + "file://" + str(mirror) + ".insteadOf"
+        env_lines.append(f"export GIT_CONFIG_KEY_{i}={shlex.quote(key)}")
+        env_lines.append(f"export GIT_CONFIG_VALUE_{i}={shlex.quote(url)}")
+    REMOTE_ENV.write_text("\n".join(env_lines) + "\n")
+    log(f"REMOTE CHECK ok at {record['checked_at']}: {len(sources)} sources, "
+        f"{len(mirrors)} mirrors; wrote {REMOTE_ENV}")
+    return record
+
+
 def run(cmd, timeout=None):
     return subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
 
@@ -160,7 +328,9 @@ def campaign_submit(label, checkout, binary, script, script_args, *, time_limit,
     (ROOT / "logs" / f"campaign-submit-{tag}.log").write_text(
         f"$ {' '.join(cmd)}\nrc={res.returncode}\n--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}\n")
     if res.returncode != 0:
-        log(f"campaign-submit FAILED for {label} rc={res.returncode}: {res.stderr.strip()}")
+        reason = f"campaign-submit FAILED for {label} rc={res.returncode}: {res.stderr.strip()[:500]}"
+        log(reason)
+        stop_guard("-", "SUBMIT", reason, stopped_on=label)
         raise SystemExit(1)
     text = res.stdout.strip()
     try:
@@ -169,11 +339,15 @@ def campaign_submit(label, checkout, binary, script, script_args, *, time_limit,
         start = text.find("{")
         data = json.loads(text[start:]) if start >= 0 else None
     if not isinstance(data, dict):
-        log(f"campaign-submit returned non-JSON for {label}: {text[:400]}")
+        reason = f"campaign-submit returned non-JSON for {label}: {text[:400]}"
+        log(reason)
+        stop_guard("-", "SUBMIT", reason, stopped_on=label)
         raise SystemExit(1)
     job_id = str(data.get("job_id") or "").strip()
     if not job_id.isdigit():
-        log(f"campaign-submit did not return a numeric job_id for {label}: {job_id!r}")
+        reason = f"campaign-submit did not return a numeric job_id for {label}: {job_id!r}"
+        log(reason)
+        stop_guard("-", "SUBMIT", reason, stopped_on=label)
         raise SystemExit(1)
     log(f"SUBMITTED {label} via campaign-submit job_id={job_id} partition=perf walltime={time_limit}")
     return job_id
@@ -226,13 +400,49 @@ def validate_build(cell, vendor, quiet_missing=False):
     return True
 
 
-def validate_chunk(rec_label, threads, cell, vendor):
+def remote_check_problems(rc):
+    """Problems with a chunk record's once-per-checkout remote verification snapshot."""
+    if not isinstance(rc, dict):
+        return ["remote_check missing"]
+    problems = []
+    if rc.get("ok") is not True:
+        problems.append("remote_check.ok is not true")
+    if not rc.get("checked_at"):
+        problems.append("remote_check.checked_at missing")
+    sources = rc.get("sources")
+    if not isinstance(sources, dict) or not sources:
+        problems.append("remote_check.sources missing")
+        return problems
+    entries = [v for v in sources.values() if isinstance(v, dict)]
+    for name, expected in (("library", COLMAT), ("harness", HARNESS), ("upstream", UPSTREAM)):
+        matches = [v for v in entries if v.get("name") == name]
+        if not matches:
+            problems.append(f"remote_check source {name} missing")
+        for v in matches:
+            if v.get("ok") is not True:
+                problems.append(f"remote_check {name} {v.get('directory')} ok is not true")
+            if v.get("commit") != expected:
+                problems.append(f"remote_check {name} commit={v.get('commit')}")
+            if not v.get("verified_at"):
+                problems.append(f"remote_check {name} verified_at missing")
+    toolkit = [v for v in entries if v.get("name") == "toolkit"]
+    if not toolkit:
+        problems.append("remote_check source toolkit missing")
+    for v in toolkit:
+        if v.get("ok") is not True or not v.get("verified_at"):
+            problems.append("remote_check toolkit not verified")
+    return problems
+
+
+def validate_chunk(rec_label, threads, cell, vendor, require_remote_check=False):
     rec_path = ROOT / "records" / "chunks" / f"{rec_label}.json"
     if not rec_path.is_file():
         log(f"FAIL {rec_label}: missing chunk record {rec_path}")
         return False
     rec = json.loads(rec_path.read_text())
     problems = []
+    if require_remote_check:
+        problems.extend(remote_check_problems(rec.get("remote_check")))
     if rec.get("validated") is not True:
         problems.append("validated is not true")
     if rec.get("measurement_revision") != COLMAT:
@@ -287,6 +497,8 @@ def main():
     builds_rec = load(BUILD_RECORD)
     built = set()
     plan = rest_plan()
+    if check_remotes_once(plan) is None:
+        return 1
     total = len(plan) + len({(c["cell"], c["vendor"]) for c in plan})
     done = 0
     for c in plan:
@@ -361,7 +573,7 @@ def main():
         if state != "COMPLETED" or exit_code != "0:0":
             stop_guard(jid, state, f"chunk job {label} ended exit_code={exit_code}", stopped_on=label)
             return 1
-        if not validate_chunk(label, threads, cell, vendor):
+        if not validate_chunk(label, threads, cell, vendor, require_remote_check=True):
             stop_guard(jid, state, f"chunk {label} did not validate", stopped_on=label)
             return 1
         done += 1
