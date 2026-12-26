@@ -43,7 +43,7 @@ evo2_idle_gate "$HARNESS_DIR" "$allocated_cpus" python3
 
 if [[ ! -x "$WORK_DIR/bin/p281-probe" ]]; then
     echo "p281 build: cargo build --release --manifest-path $HARNESS_DIR/p281-probe/Cargo.toml (colmat pin $actual_sha)"
-    cargo build --release \
+    cargo build --release --locked \
         --manifest-path "$HARNESS_DIR/p281-probe/Cargo.toml" \
         --target-dir "$WORK_DIR/target"
     cp "$WORK_DIR/target/release/p281-probe" "$WORK_DIR/bin/p281-probe"
