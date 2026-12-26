@@ -23,14 +23,15 @@ All 30 cells passed `sbatch --test-only` (dry-run job ids 4434–4463) before an
 
 ## Status
 
-Submitted 2026-12-27 01:11 JST (2026-12-26 16:11 UTC). Harvested at 2026-12-27 04:09 JST (2026-12-26 19:09 UTC) from `~/work/468-da138124/logs/` (single read of `squeue`, `scontrol show job` and `/var/log/slurm/jobcomp.log`):
+Submitted 2026-12-27 01:11 JST (2026-12-26 16:11 UTC). Harvested at 2026-12-27 04:16 JST (2026-12-26 19:16 UTC) from `~/work/468-da138124/logs/` (single read of `squeue`, `scontrol show job 4487` and `/var/log/slurm/jobcomp.log`):
 
-- **Completed: 15** — jobs 4470–4484 (cells 07–21), `JobState=COMPLETED` with `ExitCode=0:0` in `jobcomp.log`; each has a `logs/<job>.compare.json` with `identity_differences: []`, and the faer control was outside its recorded baseline range in 0 of 15 cells.
-- **Running: 1** — job 4485 (cell 22, `svd_values` 4096x256 c64 8T f), `JobState=RUNNING` since 2026-12-27T04:06:33 JST; only `4485.out`/`4485.err` exist and no `compare.json`, so it has no row.
-- **Pending / never started: 14** — jobs 4464–4469 (cells 01–06) and 4486–4493 (cells 23–30), all listed `PENDING` with reason `Dependency`.
-- **Failed / cancelled: 0.**
+- **Completed: 16** — jobs 4470–4485 (cells 07–22), `JobState=COMPLETED` with `ExitCode=0:0` in `jobcomp.log`; each has a `logs/<job>.compare.json` with `identity_differences: []`, and the faer control was outside its recorded baseline range in 0 of 16 cells.
+- **Running: 1** — job 4487 (cell 24, `lu` 1024 f64 4T f), listed `RUNNING` in `squeue` and `JobState=RUNNING` / `Reason=None` / `Dependency=(null)` in `scontrol show job 4487`, started 2026-12-27T04:11:59 JST; no `compare.json` yet, so it has no row.
+- **Failed: 1** — job 4486 (cell 23, `gemm` 2048 f64 8T f), `JobState=FAILED` with `ExitCode=75:0` in `jobcomp.log`; its `.err` records the evo2 idle gate refusing the cell after 8 attempts because cpus 8–15 were busy (exit 75), and no `compare.json` exists.
+- **Pending / never started: 12** — jobs 4464–4469 (cells 01–06) and 4488–4493 (cells 25–30), all listed `PENDING` with 0:00 elapsed in `squeue`.
+- **Cancelled: 0.**
 
-The `scontrol show job` read at harvest time reported the dependency chain rewired as follows: 4464 `afterany:4487`, 4465–4469 chained on the previous id, 4486 `afterany:4485`, 4487 `afterany:4486`, 4488 `afterany:4469`, and 4489–4493 chained on the previous id. No job was held, released or cancelled by this slot.
+No job was held, released or cancelled by this slot.
 
 ## Harvested cells
 
@@ -53,25 +54,27 @@ Every completed cell is one row in [rows.tsv](rows.tsv) with the full 40-hex `ca
 | 19 | 4482 | `svd_values` | 4096x256 | f64 | 4 | f | EVO-X2 | 16 | 2972.3955 | 8.7101 → 9.34676 | 1.073× | 1.002× |
 | 20 | 4483 | `svd_values` | 4096x256 | f64 | 8 | f | EVO-X2 | 16 | 2984.8455 | 7.97069 → 8.58806 | 1.079× | 1.003× |
 | 21 | 4484 | `svd_values` | 4096x256 | c64 | 4 | f | EVO-X2 | 16 | 2977.304 | 18.5171 → 19.3511 | 1.045× | 1.007× |
+| 22 | 4485 | `svd_values` | 4096x256 | c64 | 8 | f | EVO-X2 | 16 | 2989.013 | 15.3556 → 16.1644 | 1.053× | 1.005× |
+
+All completed cells are `tall` regime, `f` order. Cell 22 (job 4485) completed with `frequency_below_floor: true` in its candidate manifest (one sample at 2000000 kHz, below `min_freq_khz` 2850000; manifest median 2989.013 MHz); its `compare.json` has `identity_differences: []` and its faer control is inside the recorded baseline range, so the row is reported as recorded.
 
 ## Missing cells
 
-A cell that did not complete gets no row. The 15 missing cells are:
+A cell that did not complete gets no row. The 14 missing cells are:
 
-| Cell | Job | Family | Shape | dtype | Threads | Order | State | Record |
+| Cell | Job | Family | Shape | dtype | Threads | Regime | State | Record |
 |---|---:|---|---|---|---:|---|---|---|
-| 01 | 4464 | `householder_apply` | 4096x256 | f64 | 1 | target | PENDING | Dependency=afterany:4487 |
-| 02 | 4465 | `householder_apply` | 4096x256 | f64 | 4 | target | PENDING | Dependency=afterany:4464 |
-| 03 | 4466 | `householder_apply` | 4096x256 | f64 | 8 | target | PENDING | Dependency=afterany:4465 |
-| 04 | 4467 | `householder_apply` | 4096x256 | c64 | 1 | target | PENDING | Dependency=afterany:4466 |
-| 05 | 4468 | `householder_apply` | 4096x256 | c64 | 4 | target | PENDING | Dependency=afterany:4467 |
-| 06 | 4469 | `householder_apply` | 4096x256 | c64 | 8 | target | PENDING | Dependency=afterany:4468 |
-| 22 | 4485 | `svd_values` | 4096x256 | c64 | 8 | tall | RUNNING | started 2026-12-27T04:06:33 JST; no compare.json yet |
-| 23 | 4486 | `gemm` | 2048 | f64 | 8 | gemm | PENDING | Dependency=afterany:4485 |
-| 24 | 4487 | `lu` | 1024 | f64 | 4 | lu | PENDING | Dependency=afterany:4486 |
-| 25 | 4488 | `householder_apply` | 4096x256 | f64 | 1 | target | PENDING | Dependency=afterany:4469 |
-| 26 | 4489 | `householder_apply` | 4096x256 | f64 | 4 | target | PENDING | Dependency=afterany:4488 |
-| 27 | 4490 | `householder_apply` | 4096x256 | f64 | 8 | target | PENDING | Dependency=afterany:4489 |
-| 28 | 4491 | `householder_apply` | 4096x256 | c64 | 1 | target | PENDING | Dependency=afterany:4490 |
-| 29 | 4492 | `householder_apply` | 4096x256 | c64 | 4 | target | PENDING | Dependency=afterany:4491 |
-| 30 | 4493 | `householder_apply` | 4096x256 | c64 | 8 | target | PENDING | Dependency=afterany:4492 |
+| 01 | 4464 | `householder_apply` | 4096x256 | f64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 02 | 4465 | `householder_apply` | 4096x256 | f64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 03 | 4466 | `householder_apply` | 4096x256 | f64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 04 | 4467 | `householder_apply` | 4096x256 | c64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 05 | 4468 | `householder_apply` | 4096x256 | c64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 06 | 4469 | `householder_apply` | 4096x256 | c64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 23 | 4486 | `gemm` | 2048 | f64 | 8 | gemm | FAILED | jobcomp: ExitCode=75:0; idle gate host busy on cpus 8–15 after 8 attempts (exit 75); no compare.json |
+| 24 | 4487 | `lu` | 1024 | f64 | 4 | lu | RUNNING | scontrol: JobState=RUNNING since 2026-12-27T04:11:59 JST; no compare.json yet |
+| 25 | 4488 | `householder_apply` | 4096x256 | f64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 26 | 4489 | `householder_apply` | 4096x256 | f64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 27 | 4490 | `householder_apply` | 4096x256 | f64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 28 | 4491 | `householder_apply` | 4096x256 | c64 | 1 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 29 | 4492 | `householder_apply` | 4096x256 | c64 | 4 | target | PENDING | squeue: PENDING, 0:00 (never started) |
+| 30 | 4493 | `householder_apply` | 4096x256 | c64 | 8 | target | PENDING | squeue: PENDING, 0:00 (never started) |
