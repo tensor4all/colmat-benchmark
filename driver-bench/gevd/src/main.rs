@@ -1,10 +1,39 @@
 //! Benchmark-only comparison of the two type-1 GEVD reductions.
+//!
+//! Adapted in part from `faer/src/linalg/solvers.rs` in tensor4all/colmat-rs
+//! (`ebac44063cd95bf2a701f29536fe10fb1c409b8e`, MIT License):
+//!
+//! MIT License
+//!
+//! Copyright (c) 2026 sarah quiñones el kazdadi
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy
+//! of this software and associated documentation files (the "Software"), to deal
+//! in the Software without restriction, including without limitation the rights
+//! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//! copies of the Software, and to permit persons to whom the Software is
+//! furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all
+//! copies or substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//! SOFTWARE.
 #![allow(dead_code)] // common.rs also serves the LLT/LU drivers.
+use colmat::Accum;
 use colmat::Side;
+use colmat::diag::Diag;
 use colmat::dyn_stack::{MemBuffer, MemStack};
+use colmat::linalg::evd::{ComputeEigenvectors, self_adjoint_evd, self_adjoint_evd_scratch};
 use colmat::linalg::gevd::{
     self_adjoint_to_standard_in_place, self_adjoint_to_standard_in_place_scratch,
 };
+use colmat::linalg::matmul::matmul;
 use colmat::linalg::solvers::Llt;
 use colmat::prelude::*;
 use colmat::traits::ComplexField;
@@ -63,9 +92,25 @@ fn solve<T: ComplexField<Real = f64> + Copy>(
     mut par: Par<'_>,
 ) -> (Vec<f64>, Mat<T>) {
     let (l, c) = reduce(a, b, true, block_width, par.reborrow());
-    let eigen = c.self_adjoint_eigen(Side::Lower, par.reborrow()).unwrap();
-    let values = eigen.S().column_vector().iter().map(|x| x.real()).collect();
-    let mut u = eigen.U().to_owned();
+    let n = c.nrows();
+    let mut s = Diag::zeros(n);
+    let mut u = Mat::zeros(n, n);
+    let mut mem = MemBuffer::new(self_adjoint_evd_scratch::<T>(
+        n,
+        ComputeEigenvectors::Yes,
+        par.shape(),
+        default(),
+    ));
+    self_adjoint_evd(
+        c.as_ref(),
+        s.as_mut(),
+        Some(u.as_mut()),
+        par.reborrow(),
+        MemStack::new(&mut mem),
+        default(),
+    )
+    .unwrap();
+    let values = s.column_vector().iter().map(|x| x.real()).collect();
     l.L().adjoint().solve_upper_triangular_in_place(&mut u, par);
     (values, u)
 }
@@ -93,7 +138,7 @@ fn run<T: ComplexField<Real = f64> + Copy>(
     let base = a
         .self_adjoint_generalized_eigen(&b, par.reborrow())
         .unwrap();
-    let (values, _) = solve(&a, &b, block_width, par.reborrow());
+    let (values, u) = solve(&a, &b, block_width, par.reborrow());
     let mut reduction_error = 0.0_f64;
     let mut scale = 0.0_f64;
     for j in 0..n {
@@ -115,6 +160,52 @@ fn run<T: ComplexField<Real = f64> + Copy>(
         .fold(0.0_f64, f64::max);
     let scale = scale * n as f64 * f64::EPSILON;
     assert!(reduction_error / scale <= RESIDUAL_LIMIT && eig_error / scale <= RESIDUAL_LIMIT);
+    let one = make((1.0, 0.0));
+    let zero = make((0.0, 0.0));
+    let mut au = Mat::zeros(n, n);
+    matmul(
+        au.as_mut(),
+        Accum::Replace,
+        a.as_ref(),
+        u.as_ref(),
+        one,
+        par.reborrow(),
+    );
+    let mut bu = Mat::zeros(n, n);
+    matmul(
+        bu.as_mut(),
+        Accum::Replace,
+        b.as_ref(),
+        u.as_ref(),
+        one,
+        par.reborrow(),
+    );
+    let mut vector_error = 0.0_f64;
+    let mut vector_scale = 0.0_f64;
+    let mut ortho_error = 0.0_f64;
+    for j in 0..n {
+        let mut dot = zero;
+        for i in 0..n {
+            let scaled = bu[(i, j)].mul_real(&values[j]);
+            let error = (au[(i, j)] - scaled).abs();
+            assert!(error.is_finite());
+            vector_error = vector_error.max(error);
+            vector_scale = vector_scale.max(au[(i, j)].abs() + scaled.abs());
+            dot = dot + u[(i, j)].conj() * bu[(i, j)];
+        }
+        let error = (dot - one).abs();
+        assert!(error.is_finite());
+        ortho_error = ortho_error.max(error);
+    }
+    let vector_scale = vector_scale * n as f64 * f64::EPSILON;
+    let ortho_scale = n as f64 * f64::EPSILON;
+    assert!(
+        vector_error / vector_scale <= RESIDUAL_LIMIT
+            && ortho_error / ortho_scale <= RESIDUAL_LIMIT,
+        "gevd vectors: residual {:.3e}, B-orthonormality {:.3e}",
+        vector_error / vector_scale,
+        ortho_error / ortho_scale
+    );
     if verify_only {
         return;
     }

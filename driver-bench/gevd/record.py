@@ -39,8 +39,15 @@ def main():
             "BLOCK_SIZE = 64 private and exposes no block-width parameter for "
             "self_adjoint_to_standard_in_place"
         )
-    out.mkdir(parents=True)
     row = derive_row(threads, l3_domains())
+    if not row["l3_local"] or not row["observer"]:
+        raise SystemExit(
+            f"GEVD recorder: {threads}T is not L3-local on this host "
+            f"(spans {row['l3_domains_spanned']} L3 domains, observer "
+            f"{row['observer'] or 'empty'}); refusing timing under the "
+            "one-domain-per-cell rule"
+        )
+    out.mkdir(parents=True)
     log = out / "guard.log"
     rc, meta = run_guarded(
         ["bash", "-ec", 'echo "measured_nproc=$(nproc)"; exec "$@"', "bash",
