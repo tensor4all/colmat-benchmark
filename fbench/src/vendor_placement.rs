@@ -49,6 +49,7 @@ pub fn prepare(cmd: &mut Command, workers: usize) -> Result<(), String> {
 pub struct Placement {
     cpus: Vec<usize>,
     initial: Vec<(i32, Vec<usize>)>,
+    restart_reported: std::cell::Cell<bool>,
 }
 
 impl Placement {
@@ -85,17 +86,23 @@ impl Placement {
         }
         let initial = self::tasks()?;
         verify(&initial, &cpus)?;
-        Ok(Self { cpus, initial })
+        Ok(Self {
+            cpus,
+            initial,
+            restart_reported: std::cell::Cell::new(false),
+        })
     }
 
     pub fn require(&self) -> Result<(), String> {
         vendor::require_threads(self.cpus.len())?;
         let actual = tasks()?;
-        if actual != self.initial {
-            return Err(format!(
-                "vendor thread placement changed: {:?} -> {actual:?}",
-                self.initial
-            ));
+        verify(&actual, &self.cpus)?;
+        if actual != self.initial && !self.restart_reported.get() {
+            eprintln!(
+                "vendor workers restarted: {:?} -> {:?}",
+                self.initial, actual
+            );
+            self.restart_reported.set(true);
         }
         Ok(())
     }
@@ -110,13 +117,18 @@ impl Placement {
 }
 
 fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
-    let mut actual: Vec<_> = tasks
-        .iter()
-        .filter_map(|(_, m)| match m.as_slice() {
-            [cpu] => Some(*cpu),
-            _ => None,
-        })
-        .collect();
+    let mut actual = Vec::with_capacity(tasks.len());
+    for (_, mask) in tasks {
+        match mask.as_slice() {
+            [cpu] => actual.push(*cpu),
+            _ => {
+                return Err(format!(
+                    "vendor placement expected one thread per CPU {cpus:?}, \
+                     found a thread with affinity {mask:?}"
+                ));
+            }
+        }
+    }
     actual.sort_unstable();
     if actual == cpus && tasks.len() == cpus.len() {
         Ok(())
@@ -176,11 +188,50 @@ mod tests {
     }
 
     #[test]
+    fn owner_exact_thread_lists_pass() {
+        // The two exact lists from the AOCL 4T run (job 4157): workers restarted on CPUs 2 and 3.
+        let first = [
+            (3593960, vec![0]),
+            (3593962, vec![1]),
+            (3593963, vec![2]),
+            (3593964, vec![3]),
+        ];
+        let first_restarted = [
+            (3593960, vec![0]),
+            (3593962, vec![1]),
+            (3594083, vec![2]),
+            (3594084, vec![3]),
+        ];
+        let second = [
+            (3594164, vec![0]),
+            (3594166, vec![1]),
+            (3594167, vec![2]),
+            (3594168, vec![3]),
+        ];
+        let second_restarted = [
+            (3594164, vec![0]),
+            (3594166, vec![1]),
+            (3594329, vec![2]),
+            (3594330, vec![3]),
+        ];
+        for tasks in [&first, &first_restarted, &second, &second_restarted] {
+            assert!(verify(tasks, &[0, 1, 2, 3]).is_ok(), "{tasks:?}");
+        }
+    }
+
+    #[test]
+    fn two_threads_on_one_cpu_fail() {
+        let stacked = [(11, vec![0]), (12, vec![0]), (13, vec![2]), (14, vec![3])];
+        assert!(verify(&stacked, &[0, 1, 2, 3]).is_err());
+    }
+
+    #[test]
     fn rejects_stacked_unbound_and_extra_workers() {
         let good = [(11, vec![7]), (12, vec![2])];
         assert!(verify(&good, &[2, 7]).is_ok());
         assert!(verify(&[(11, vec![2]), (12, vec![2])], &[2, 7]).is_err());
         assert!(verify(&[(11, vec![2, 7]), (12, vec![2])], &[2, 7]).is_err());
         assert!(verify(&[(11, vec![7]), (12, vec![2]), (13, vec![2, 7])], &[2, 7]).is_err());
+        assert!(verify(&[(11, vec![7]), (12, vec![2]), (13, vec![3])], &[2, 7]).is_err());
     }
 }
