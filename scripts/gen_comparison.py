@@ -394,7 +394,8 @@ def frequency_readings(record):
         # toolkit's own run page and the docs' "a floor is never inferred" (#255 review n2).
         floor = (f", floor {row['min_freq_khz']} kHz"
                  if row.get('min_freq_khz') is not None else ', no floor declared')
-        parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor})')
+        busy = ', busy CPUs only' if 'only busy CPUs counted' in str(record.get('source') or '') else ''
+        parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor}{busy})')
     return parts, any_observed
 
 
