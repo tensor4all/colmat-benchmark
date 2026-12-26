@@ -296,9 +296,10 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   on `evo2`) is the idle P-state, not a clock dip under load: the sampler covers the whole cell,
   including gaps between short rows, where measured CPUs have nothing to run. The harness shim
   reads `/proc/stat` beside each sample and excludes readings from CPUs that were idle for at least
-  half the sampling interval (or are at `scaling_min_freq`), while keeping the raw readings in the
-  sidecar; the manifest's frequency source and generated pages state that only busy CPUs were
-  counted (the pinned toolkit schema admits no extra manifest fields, so the rule is carried in
+  half the sampling interval, while keeping the raw readings in the sidecar; a 2.0 GHz idle-P-state
+  reading from a CPU that was not idle is kept and invalidates the row against the floor. The
+  manifest's frequency source and generated pages state that only busy CPUs were counted (the
+  pinned toolkit schema admits no extra manifest fields, so the rule is carried in
   `threads.frequency.source`, not in a per-row field).
 - **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
   `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below

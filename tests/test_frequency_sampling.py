@@ -103,6 +103,17 @@ class FrequencySamplingTest(unittest.TestCase):
                     self.assertIn("only busy CPUs counted", frequency.SOURCE)
                     status, problems = frequency.guard(EVO2_MIN_FREQ_KHZ, stats, cells=1)
                     self.assertEqual((status, problems), ("ok", []))
+                    # A busy CPU reading the 2.0 GHz idle P-state is not hidden as idle:
+                    # it stays in the statistics and invalidates the row against the floor.
+                    busy_low = [{"timestamp": 1.4, "temp_max_c": 45.0,
+                                 "_sampler_source": "sysfs", "_busy_cpus": [0],
+                                 "freq_khz": {"0": 2_000_000}}]
+                    low_stats = frequency.summarise(busy_low)
+                    self.assertEqual(low_stats["freq_khz"]["min"], 2_000_000)
+                    self.assertEqual(frequency.sample_minima(busy_low), [2_000_000])
+                    self.assertEqual(frequency.below_floor_count(busy_low, EVO2_MIN_FREQ_KHZ), 1)
+                    self.assertEqual(frequency.guard(EVO2_MIN_FREQ_KHZ, low_stats, cells=1)[0],
+                                     "below_min_freq")
                     # Untagged samples keep the toolkit's original counting.
                     untagged = [{"timestamp": 1.0, "temp_max_c": 45.0,
                                  "freq_khz": {"0": 2_000_000}}]
