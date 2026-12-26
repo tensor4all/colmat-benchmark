@@ -114,6 +114,16 @@ class FrequencySamplingTest(unittest.TestCase):
                     self.assertEqual(frequency.below_floor_count(busy_low, EVO2_MIN_FREQ_KHZ), 1)
                     self.assertEqual(frequency.guard(EVO2_MIN_FREQ_KHZ, low_stats, cells=1)[0],
                                      "below_min_freq")
+                    # Unknown activity (no busy mask) is not treated as idle: the reading stays.
+                    unknown = [{"timestamp": 1.5, "temp_max_c": 45.0,
+                                "_sampler_source": "sysfs", "_busy_cpus": None,
+                                "freq_khz": {"0": 2_000_000}}]
+                    self.assertEqual(frequency.summarise(unknown)["freq_khz"]["min"], 2_000_000)
+                    # An APERF/MPERF sample bypasses the sysfs idle filter unchanged.
+                    aperf = [{"timestamp": 1.6, "temp_max_c": 45.0,
+                              "_sampler_source": "aperf_mperf", "_busy_cpus": [0],
+                              "freq_khz": {"0": 2_000_000}}]
+                    self.assertEqual(frequency.summarise(aperf)["freq_khz"]["min"], 2_000_000)
                     # Untagged samples keep the toolkit's original counting.
                     untagged = [{"timestamp": 1.0, "temp_max_c": 45.0,
                                  "freq_khz": {"0": 2_000_000}}]

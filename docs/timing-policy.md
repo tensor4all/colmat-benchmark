@@ -293,22 +293,24 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   on `ohtaka-fat`), there is no free CPU on the host, so the sampler records `unobserved: true` and
   samples from the recorder's CPUs.
 - **Busy CPUs only:** a `scaling_cur_freq` reading at the CPU's `scaling_min_freq` (2,000,000 kHz
-  on `evo2`) is the idle P-state, not a clock dip under load: the sampler covers the whole cell,
-  including gaps between short rows, where measured CPUs have nothing to run. The harness shim
-  reads `/proc/stat` beside each sample and excludes readings from CPUs that were idle for at least
-  half the sampling interval, while keeping the raw readings in the sidecar; a 2.0 GHz idle-P-state
-  reading from a CPU that was not idle is kept and invalidates the row against the floor. The
-  manifest's frequency source and generated pages state that only busy CPUs were counted (the
-  pinned toolkit schema admits no extra manifest fields, so the rule is carried in
-  `threads.frequency.source`, not in a per-row field).
+  on `evo2`) can be the idle P-state rather than a clock dip under load: the sampler covers the
+  whole cell, including gaps between short rows, where measured CPUs have nothing to run. The
+  harness shim reads `/proc/stat` beside each sample and excludes readings from CPUs that were idle
+  for more than half the sampling interval (busy for less than half), while keeping the raw
+  readings in the sidecar; a 2.0 GHz reading from a CPU that was not idle is kept and marks the row
+  `below_min_freq` against the floor. The manifest's frequency source and generated pages state
+  that only busy CPUs were counted (the pinned toolkit schema admits no extra manifest fields, so
+  the rule is carried in `threads.frequency.source`, not in a per-row field).
 - **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
   `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below
-  2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Any row with
-  a sample below `min_freq_khz` (or with no readable frequency sample when `min_freq_khz` is
-  declared and `cells > 0`) sets `threads.frequency.ok: false`, causes `record_run.py` to exit
-  non-zero, and is refused by `scripts/publish_report.py`. A profile with no floor and a host that
-  exposes no `cpufreq` sysfs (such as `ohtaka-cpu` compute nodes) stays allowed and reports
-  frequency as not observable — a floor is never inferred.
+  2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Under the
+  pinned toolkit (`764e6654`) a sample below `min_freq_khz` is recorded as `status:
+  below_min_freq` and `frequency_below_floor: true` without failing the cell or blocking
+  publication; only a row with no readable frequency sample when `min_freq_khz` is declared and
+  `cells > 0` sets `threads.frequency.ok: false`, causes `record_run.py` to exit non-zero, and is
+  refused by `scripts/publish_report.py`. A profile with no floor and a host that exposes no
+  `cpufreq` sysfs (such as `ohtaka-cpu` compute nodes) stays allowed and reports frequency as not
+  observable — a floor is never inferred.
 - **Historical runs:** runs recorded under `campaign-toolkit` `0a2ff1bf` or earlier (including the
   2026-12-11 `evo2-zen5-16c-smt-off` 0.35.0 record) predate `campaign_toolkit.frequency` and carry
   neither `<csv>.freq.csv` nor `threads.frequency`; they are not retrofitted, `validate_run.py`

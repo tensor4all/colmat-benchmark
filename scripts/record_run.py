@@ -208,16 +208,6 @@ def _busy_cpus_since(previous, current):
     return busy
 
 
-def _scaling_min_khz(root, cpu):
-    text = hostinfo.read(root, f"{CPU}/cpu{cpu}/cpufreq/scaling_min_freq")
-    if text is None:
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
-
-
 def _busy_filtered_samples(samples):
     """Drop frequency readings from CPUs that were idle at the sample.
 
