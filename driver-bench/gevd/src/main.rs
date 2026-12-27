@@ -582,7 +582,7 @@ fn main() {
     }
     assert!(
         args.len() == 4 || (args.len() == 5 && args[4] == "--verify-only"),
-        "usage: driver-bench-gevd <f64|c64> <256|1024|2048> <1|4|8|16> <32|64|128> [--verify-only]"
+        "usage: driver-bench-gevd <f64|c64> <256|384|512|768|1024|2048> <1|4|8|16> <32|64|128> [--verify-only]"
     );
     if args.len() == 4 {
         assert!(
@@ -598,7 +598,7 @@ fn main() {
     let n = args[1].parse().unwrap();
     let threads = args[2].parse().unwrap();
     let block_width: usize = args[3].parse().unwrap();
-    assert!([256, 1024, 2048].contains(&n));
+    assert!([256, 384, 512, 768, 1024, 2048].contains(&n));
     assert!([1, 4, 8, 16].contains(&threads));
     match block_width {
         32 | 64 | 128 => {}

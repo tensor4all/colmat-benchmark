@@ -24,6 +24,11 @@ rather than being implied by the other arm's page.
 | `colmat-470-merged` | `minisforum-p-core` (optional) | - | - | - | - | - | missing | - |
 | `colmat-470-merged` | `zen2-cpu` (optional) | - | - | - | - | - | missing | - |
 | `colmat-470-merged` | `zen2-64-smt-off` (optional) | - | - | - | - | - | missing | - |
+| `colmat-496-guards` | `evo2-zen5-16c` (optional) | - | - | - | - | - | missing | - |
+| `colmat-496-guards` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |
+| `colmat-496-guards` | `minisforum-p-core` (optional) | - | - | - | - | - | missing | - |
+| `colmat-496-guards` | `zen2-cpu` (optional) | - | - | - | - | - | missing | - |
+| `colmat-496-guards` | `zen2-64-smt-off` (optional) | - | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |
@@ -108,7 +113,7 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-factor` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-gemm` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
-| `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-16 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-16 | declaration-changed | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-qr` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-fat-small` | `ohtaka-fat` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | current; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-small/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-small/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-fat-xlarge` | `ohtaka-fat` (optional) | `mkl` | - | - | - | - | missing | - |
