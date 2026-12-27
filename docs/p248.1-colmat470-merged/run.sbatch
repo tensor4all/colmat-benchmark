@@ -16,7 +16,7 @@ family=$1 shape=$2 dtype=$3 threads=$4 regime=$5 cell_id=${6:-} run=${7:-}
 printf 'cell_id=%s run=%s\n' "$cell_id" "$run"
 printf 'candidate=%s\nbaseline=%s\npr_head=%s\n' "$candidate" "$baseline" "$pr_head"
 [[ "$candidate" =~ ^[0-9a-f]{40}$ && "$baseline" =~ ^[0-9a-f]{40}$ && "$pr_head" =~ ^[0-9a-f]{40}$ ]] || { echo "ERROR: revisions must be full 40-hex" >&2; exit 2; }
-expected_harness=6f51a4b07dd77a1c8f90ae55b61fd10ee5e7df16
+expected_harness=64f1fdb86b3a5a0883e19f7b303c9028d4fb3755
 expected_toolkit=764e66540baf6577ccf2da340e620173637961b9
 expected_upstream=0539947ffb757a739d7e703a7d2fa0c792a909c1
 [[ $(git -C "$h" rev-parse HEAD) == "$expected_harness" ]] || { echo "ERROR: harness head mismatch" >&2; exit 2; }
