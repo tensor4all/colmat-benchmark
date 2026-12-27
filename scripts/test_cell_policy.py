@@ -87,11 +87,10 @@ class CellPolicy(unittest.TestCase):
         with self.assertRaises(SystemExit):
             record_run.cell_policy_env("s", handle.name)
 
-    def test_the_ohtaka_large_declaration_is_valid_and_omits_what_it_names(self):
+    def test_the_ohtaka_large_declaration_is_valid_and_omits_nothing(self):
         caps, omit = record_run.cell_policy_env("faer-kernels-ohtaka-large", ROOT / "benchmarks" / "cell_policy.yaml")
-        self.assertIn("full_piv_lu|8192|*|lapack-*=", omit)
-        self.assertNotIn("colmat", omit)
-        self.assertIn("extrapolated, not measured", omit)
+        self.assertEqual("", omit)
+        self.assertIn("*|*|*=1500", caps)
 
     def test_every_cap_fires_inside_the_slice(self):
         """A cap at or above the 1800 s allocation never fires: the wall removes the cell with no row."""
