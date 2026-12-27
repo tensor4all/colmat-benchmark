@@ -70,6 +70,68 @@ class FrequencySamplingTest(unittest.TestCase):
             with self.subTest(manifest=manifest.relative_to(ROOT)):
                 self.assertEqual(validate_run.validate(manifest), [])
 
+    def test_busy_cpu_frequency_excludes_idle_pstate_readings(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import record_run as shim
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            for cpu in range(4):
+                path = tmp / frequency.CPU / f"cpu{cpu}" / "cpufreq" / "scaling_min_freq"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("2000000\n")
+            samples = [
+                {"timestamp": 1.0, "temp_max_c": 45.0, "_sampler_source": "sysfs",
+                 "_busy_cpus": [0],
+                 "freq_khz": {"0": 2_965_000, "1": 2_000_000, "2": 2_000_000, "3": 2_000_000}},
+                {"timestamp": 1.2, "temp_max_c": 45.0, "_sampler_source": "sysfs",
+                 "_busy_cpus": [0, 1, 2, 3],
+                 "freq_khz": {"0": 2_975_000, "1": 2_980_000, "2": 2_970_000, "3": 2_968_000}},
+            ]
+            original_root = frequency.SYSFS_ROOT
+            frequency.SYSFS_ROOT = str(tmp)
+            try:
+                with shim._busy_cpu_frequency():
+                    stats = frequency.summarise(samples)
+                    self.assertEqual(stats["freq_khz"]["min"], 2_965_000)
+                    self.assertEqual(stats["sample_count"], 2)
+                    # The pinned toolkit schema forbids extra manifest fields; the rule is in SOURCE.
+                    self.assertNotIn("counted_cpus", stats)
+                    self.assertNotIn("idle_pstate_readings_excluded", stats)
+                    self.assertEqual(frequency.below_floor_count(samples, EVO2_MIN_FREQ_KHZ), 0)
+                    self.assertEqual(frequency.sample_minima(samples), [2_965_000, 2_968_000])
+                    self.assertIn("only busy CPUs counted", frequency.SOURCE)
+                    status, problems = frequency.guard(EVO2_MIN_FREQ_KHZ, stats, cells=1)
+                    self.assertEqual((status, problems), ("ok", []))
+                    # A busy CPU reading the 2.0 GHz idle P-state is not hidden as idle:
+                    # it stays in the statistics and invalidates the row against the floor.
+                    busy_low = [{"timestamp": 1.4, "temp_max_c": 45.0,
+                                 "_sampler_source": "sysfs", "_busy_cpus": [0],
+                                 "freq_khz": {"0": 2_000_000}}]
+                    low_stats = frequency.summarise(busy_low)
+                    self.assertEqual(low_stats["freq_khz"]["min"], 2_000_000)
+                    self.assertEqual(frequency.sample_minima(busy_low), [2_000_000])
+                    self.assertEqual(frequency.below_floor_count(busy_low, EVO2_MIN_FREQ_KHZ), 1)
+                    self.assertEqual(frequency.guard(EVO2_MIN_FREQ_KHZ, low_stats, cells=1)[0],
+                                     "below_min_freq")
+                    # Unknown activity (no busy mask) is not treated as idle: the reading stays.
+                    unknown = [{"timestamp": 1.5, "temp_max_c": 45.0,
+                                "_sampler_source": "sysfs", "_busy_cpus": None,
+                                "freq_khz": {"0": 2_000_000}}]
+                    self.assertEqual(frequency.summarise(unknown)["freq_khz"]["min"], 2_000_000)
+                    # An APERF/MPERF sample bypasses the sysfs idle filter unchanged.
+                    aperf = [{"timestamp": 1.6, "temp_max_c": 45.0,
+                              "_sampler_source": "aperf_mperf", "_busy_cpus": [0],
+                              "freq_khz": {"0": 2_000_000}}]
+                    self.assertEqual(frequency.summarise(aperf)["freq_khz"]["min"], 2_000_000)
+                    # Untagged samples keep the toolkit's original counting.
+                    untagged = [{"timestamp": 1.0, "temp_max_c": 45.0,
+                                 "freq_khz": {"0": 2_000_000}}]
+                    self.assertEqual(frequency.summarise(untagged)["freq_khz"]["min"], 2_000_000)
+            finally:
+                frequency.SYSFS_ROOT = original_root
+                self.assertNotIn("only busy CPUs counted", frequency.SOURCE)
+
     def test_evo2_frequency_observer_stays_off_measured_cores_on_1t_to_8t(self):
         profile = self.evo2_profile()
         expected = {

@@ -54,6 +54,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import family_matrix  # noqa: E402
 import gen_comparison  # noqa: E402
+import merged_runs  # noqa: E402
 import publication_notices  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -247,8 +248,11 @@ def _declared_orders(manifest):
     return ' and '.join(names.get(o, o.upper()) for o in orders) + ' order only'
 
 
-def _observer_note(manifest):
+def _observer_note(manifest, run_dir=None):
     """The observer-unavailable caveat for `provenance_html`, or None when an observer was reserved."""
+    by_budget = gen_comparison.observer_by_budget(manifest, run_dir)
+    if by_budget:
+        return f'observer, per thread budget: {by_budget}'
     threads = manifest.get('threads') or {}
     observer = threads.get('observer') or {}
     caveat = observer.get('caveat')
@@ -362,7 +366,8 @@ def provenance_html(arms, folded=False, repo=None):
     runs = {vendor: load(arm / 'run.yaml') for vendor, arm in arms.items()}
     if not runs:
         return ''
-    first = runs.get('mkl') or next(iter(runs.values()))
+    lead = 'mkl' if 'mkl' in runs else next(iter(runs))
+    first = runs[lead]
     lib, up = first['library'], first['upstream']
     threads = '/'.join(str(t) for t in first['threads']['counts'])
     dtypes = ', '.join(first['run_spec']['dtypes'])
@@ -377,11 +382,11 @@ def provenance_html(arms, folded=False, repo=None):
         # Each arm states the commit that recorded it: the runs of one publication can be recorded
         # at different commits (a data commit between them), and a single shared value would deny
         # what the page's own withheld-comparison note says.
-        f"one row per engine: {'; '.join(_vendor_text(runs))}",
+        f"one row per engine: {'; '.join(_vendor_text(runs, arms))}",
         f"the recorded suite's declared grid (<code>{html.escape(str(first.get('suite_id') or 'recorded suite'))}</code>): "
         f"{html.escape(dtypes)} at {threads}T, {html.escape(orders)}, every declared regime",
     ]
-    obs_note = _observer_note(first)
+    obs_note = _observer_note(first, arms[lead])
     if obs_note:
         items.append(obs_note)
     items.extend(_frequency_note(runs))
@@ -422,7 +427,7 @@ def provenance_html(arms, folded=False, repo=None):
     return out + ('</details>' if folded else '</section>')
 
 
-def _vendor_text(runs):
+def _vendor_text(runs, arms=None):
     """`MKL 2026.2 …` / `OpenBLAS 0.3.32 (dispatch Cooperlake) …` for each arm present."""
     out = []
     for vendor, run in runs.items():
@@ -432,7 +437,13 @@ def _vendor_text(runs):
             text += f" ({html.escape(str(v['linkage']))})"
         if v.get('corename'):
             text += f", dispatch <code>{html.escape(str(v['corename']))}</code>"
-        text += f", recorded by harness <code>{html.escape(str(run['harness']['commit']))}</code>"
+        groups = merged_runs.grouped(
+            merged_runs.budget_identity(run, (arms or {}).get(vendor)), 'harness_commit')
+        if len(groups) > 1:
+            text += ', recorded by harness ' + ', '.join(
+                f'<code>{html.escape(str(commit))}</code> at {merged_runs.label(counts)}' for commit, counts in groups)
+        else:
+            text += f", recorded by harness <code>{html.escape(str(run['harness']['commit']))}</code>"
         out.append(text)
     return out
 

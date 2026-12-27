@@ -18,7 +18,10 @@ measured, the revision of library/upstream/harness/toolkit, and the cell grid), 
 a run that differs in any of those is refused with the field named rather than
 joined into a table that claims more than was measured. The harness is the measured
 harness, not the commit that happened to hold it: two arms recorded either side of a
-commit that only adds recorded data are one identity (`harness_identity_same`).
+commit that only adds recorded data are one identity (`harness_identity_same`). A harness that did
+change is refused, unless the exact pair of commits is listed in `REVIEWED_HARNESS_CHANGES` as
+changed outside the timed call only; the page then names both harnesses and the change, and prints
+how the rows both arms measured agree.
 
 It is a view over recorded data, not a new measurement: a cell that one arm does
 not carry is shown as a dash, and the per-arm Markdown pages plus their manifests
@@ -51,6 +54,7 @@ COLMAT, FAER = 'colmat', 'faer'
 CAMPAIGN = pathlib.Path(__file__).resolve().parents[1]
 if str(CAMPAIGN) not in sys.path:
     sys.path.insert(0, str(CAMPAIGN))
+import merged_runs  # noqa: E402
 import publication_notices  # noqa: E402
 
 
@@ -92,6 +96,24 @@ FAIR_HARNESS = '695232be7c1dc43b56e518ae1b7ce813e045e005'
 # `docs/measurement-audit-2026-11-06.md`, and the two cannot drift apart unnoticed.
 WITHDRAWN_VENDOR_FAMILIES = frozenset({'lu', 'full_piv_lu', 'solve', 'cholesky', 'qr_factor',
                                        'qr', 'svd_values', 'svd_thin', 'eigh'})
+
+# Pairs of harness commits whose measured paths differ, reviewed as different outside the timed call
+# only. Exact commits, never a range or a path pattern: a harness commit that is not listed here is
+# refused as before. An entry admits a pair to `require_reviewed_change`, which still asks the data.
+_RESTARTED = ('the check of the vendor worker threads before and after the timed call accepts a full team '
+              'whose threads were restarted on the same CPUs, where the older harness stopped with an error')
+_SHRUNK = ('the check of the vendor worker threads before and after the timed call accepts a team that was '
+           'restarted or shrank and stayed on its own CPUs, where the older harness stopped with an error, '
+           'and the number of live workers is written to a new CSV column')
+_PINNED_HARNESS = 'b21e217ba50db8272ba0fc9c7cb542c4bbf1168f'
+REVIEWED_HARNESS_CHANGES = {
+    frozenset({_PINNED_HARNESS, 'ddb251afe9280b9e146564889ec8cf325162712d'}): _RESTARTED,
+    frozenset({_PINNED_HARNESS, 'ab39658f140be79f406e1c48cacec6b523c0b233'}): _SHRUNK,
+    frozenset({_PINNED_HARNESS, '06905cbfb8cbace247b71dbe9541ba58997b2c1e'}): _SHRUNK,
+}
+# How far the rows both arms measured (`colmat` and `faer`, the same code in both) may sit apart, as
+# the median ratio per thread budget, for a reviewed change to be joined: the campaign's control rule.
+REVIEWED_CHANGE_TOLERANCE = 0.02
 
 # What makes two runs "the same host". A ratio taken across hosts is not a vendor
 # comparison, so the identity is checked before anything is joined. Every published
@@ -267,6 +289,69 @@ def harness_identity_same(before, after):
     return not candidate_compare.candidate_module_same_code(before, after, ROOT)
 
 
+def shared_row_ratios(reference, arm, count):
+    """Per cell and row both arms measured at one budget (`colmat`, `faer`): arm over reference."""
+    at = KEY.index('threads')
+    return [arm['cells'][key][row] / rows[row]
+            for key, rows in reference['cells'].items() if key[at] == count and key in arm['cells']
+            for row in (COLMAT, FAER) if rows.get(row) and arm['cells'][key].get(row)]
+
+
+def require_reviewed_change(reference, arm, count, before, after):
+    """None when a listed harness change may be joined at this budget, else why it may not.
+
+    The listing says the timed call is the same code; the two binaries are still two builds. So the
+    rows both arms measured have to agree, or the difference is not outside the clock after all.
+    """
+    if frozenset({before, after}) not in REVIEWED_HARNESS_CHANGES:
+        return 'the measured harness differs'
+    ratios = shared_row_ratios(reference, arm, count)
+    if not ratios:
+        return 'a reviewed harness change, but the arms share no row to check it with'
+    median = statistics.median(ratios)
+    if abs(median - 1) > REVIEWED_CHANGE_TOLERANCE:
+        return f'a reviewed harness change, but the rows both arms measured differ by a median of {median:.3f}'
+    return None
+
+
+def harness_differences(reference, arm, shared):
+    """(refusals, notes) of the harness each shared budget was measured with in two arms."""
+    mine = merged_runs.budget_identity(reference['manifest'], reference.get('run_dir'))
+    theirs = merged_runs.budget_identity(arm['manifest'], arm.get('run_dir'))
+    pairs = {}
+    for count in sorted(shared, key=int):
+        pairs.setdefault((mine[count]['harness_commit'], theirs[count]['harness_commit']), []).append(count)
+    refusals, notes = [], []
+    for (before, after), counts in pairs.items():
+        if before == after:
+            continue
+        if harness_identity_same(before, after):
+            print(f"harness commits {before[:12]} ({reference['label']}) and {after[:12]} ({arm['label']}) "
+                  f"carry identical build inputs ({', '.join(candidate_compare.HARNESS_PATHS)}); the "
+                  "difference is outside the measured harness")
+            continue
+        for count in counts:
+            why = require_reviewed_change(reference, arm, count, before, after)
+            if why is None:
+                notes.append(dict(count=count, before=before, after=after,
+                                  change=REVIEWED_HARNESS_CHANGES[frozenset({before, after})],
+                                  ratios=shared_row_ratios(reference, arm, count)))
+            else:
+                refusals.append(f"harness.commit[{count} thread]: {reference['label']} {before} vs "
+                                f"{arm['label']} {after} ({why})")
+    return refusals, notes
+
+
+def observer_differences(reference, arm, shared):
+    """The shared budgets the two arms measured under different observers."""
+    mine = merged_runs.budget_identity(reference['manifest'], reference.get('run_dir'))
+    theirs = merged_runs.budget_identity(arm['manifest'], arm.get('run_dir'))
+    return [f"threads.observer.affinity[{count} thread]: {reference['label']} "
+            f"{mine[count]['observer'].get('affinity')} vs {arm['label']} {theirs[count]['observer'].get('affinity')}"
+            for count in sorted(shared, key=int)
+            if mine[count]['observer'].get('affinity') != theirs[count]['observer'].get('affinity')]
+
+
 def cpu_sets(manifest):
     """The thread count -> CPUs map an arm measured on."""
     return {str(count): str(cpus)
@@ -394,7 +479,8 @@ def frequency_readings(record):
         # toolkit's own run page and the docs' "a floor is never inferred" (#255 review n2).
         floor = (f", floor {row['min_freq_khz']} kHz"
                  if row.get('min_freq_khz') is not None else ', no floor declared')
-        parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor})')
+        busy = ', busy CPUs only' if 'only busy CPUs counted' in str(record.get('source') or '') else ''
+        parts.append(f'{html.escape(str(count))}T: {reading} ({where}{floor}{busy})')
     return parts, any_observed
 
 
@@ -576,8 +662,10 @@ def require_one_protocol(arms):
     and the cell grid are one. Two runs on two machines, or under two timing policies, would make
     it false while the table looked the same, so a difference is refused with every differing
     field named on both sides -- those are what would have to be re-measured for the comparison to
-    be real. The harness revision is compared as its measured paths (`harness_identity_same`): two
-    arms recorded either side of a data commit are one harness, a change to the harness is refused.
+    be real. The harness revision is compared as its measured paths (`harness_identity_same`), per
+    thread budget: two arms recorded either side of a data commit are one harness, and a change to the
+    harness is refused unless it is a listed, data-checked one (`harness_differences`), which is left
+    on the arm as `harness_notes` for the page to state.
     """
     reference = arms[0]
     label = reference['label']
@@ -603,26 +691,23 @@ def require_one_protocol(arms):
         if other_host != identity:
             differences.append(f'host: {describe_host(identity)} vs {describe_host(other_host)}')
         other = protocol_identity(arm['manifest'], other_label)
-        same_harness = (protocol['harness.commit'] == other['harness.commit']
-                        or harness_identity_same(protocol['harness.commit'],
-                                                 other['harness.commit']))
-        # A harness change under a measured path is still a difference: the commits are one identity
-        # only when every path the binary is built from is identical.
+        other_cpus = cpu_sets(arm['manifest'])
+        # A merged run has a harness and an observer per thread budget, so both are compared per
+        # budget the arms share. A harness change under a measured path is still a difference, unless
+        # that exact pair of commits is listed as reviewed and the arms' common rows agree.
+        merged = any(merged_runs.load_record(a.get('run_dir')) for a in (reference, arm))
+        per_budget = {'harness.commit', 'threads.observer.affinity'} if merged else {'harness.commit'}
         differences += [f'{field}: {label} {protocol[field]} vs {other_label} {other[field]}'
                         for field in protocol if protocol[field] != other[field]
-                        and not (field == 'harness.commit' and same_harness)]
-        if same_harness and protocol['harness.commit'] != other['harness.commit']:
-            print(f"harness commits {protocol['harness.commit'][:12]} ({label}) and "
-                  f"{other['harness.commit'][:12]} ({other_label}) carry identical build inputs "
-                  f"({', '.join(candidate_compare.HARNESS_PATHS)}); the difference is outside the "
-                  "measured harness")
-        other_cpus = cpu_sets(arm['manifest'])
+                        and field not in per_budget]
         # Only the budgets both arms were asked for, and both recorded (above): a leftover entry for
         # a thread count neither arm measured says nothing about these numbers, and the budget both
         # measured has to be the same CPUs or "one page, two arms" compares two thread counts.
         shared = budgets(reference) & budgets(arm)
         if not shared:
             differences.append('threads.cpu_sets: no thread budget measured by both arms')
+        refusals, arm['harness_notes'] = harness_differences(reference, arm, shared)
+        differences += refusals + (observer_differences(reference, arm, shared) if merged else [])
         for count in sorted(shared, key=lambda value: (not value.isdigit(), value.zfill(3))):
             if cpus[count] != other_cpus[count]:
                 differences.append(f'threads.cpu_sets[{count} thread]: {label} {cpus[count]} '
@@ -749,8 +834,26 @@ def vendor_ratio_cell(r, field):
     return f'<td{cls(r[field])}>{fmt(r[field])}</td>'
 
 
-def observer_text(manifest):
+def observer_by_budget(manifest, run_dir):
+    """A merged run's observer, stated per thread budget (HTML), or None when one statement holds."""
+    if merged_runs.load_record(run_dir) is None:
+        return None
+    apart, shared = merged_runs.observer_split(merged_runs.budget_identity(manifest, run_dir))
+    if not (apart and shared):
+        return None
+    return '; '.join(
+        [f'at {merged_runs.label(counts)} the observer ran on <code>{html.escape(str(cpus))}</code>, off the '
+         'measured cores' for cpus, counts in apart]
+        + [f'at {merged_runs.label(counts)} it was <strong>unavailable</strong> ({html.escape(caveat)}), so '
+           f'the recorder shared the measured cores (affinity <code>{html.escape(str(cpus))}</code>, weaker '
+           'guard evidence)' for cpus, caveat, counts in shared])
+
+
+def observer_text(manifest, run_dir=None):
     """Observer summary for the joined comparison header, including any unavailable-observer caveat."""
+    by_budget = observer_by_budget(manifest, run_dir)
+    if by_budget:
+        return f'observer per thread budget: {by_budget}'
     threads = manifest.get('threads') or {}
     observer = threads.get('observer') or {}
     affinity = html.escape(str(observer.get('affinity')))
@@ -772,6 +875,56 @@ def observer_text(manifest):
     return f'observer {affinity} (unavailable: {html.escape(str(caveat))}{detail})'
 
 
+def harness_line(arms):
+    """The harness of every arm, per thread budget where it differs, and any reviewed change (HTML).
+
+    The arms can name different harness commits; printing only the MKL arm's would describe the page
+    with a revision only one arm was recorded at.
+    """
+    names = {'mkl': 'MKL', 'openblas': 'OpenBLAS', 'aocl': 'AOCL'}
+    groups = [merged_runs.grouped(merged_runs.budget_identity(arm['manifest'], arm['run_dir']), 'harness_commit')
+              for arm in arms]
+    if len({commit for group in groups for commit, _ in group}) == 1:
+        return f'<code>{groups[0][0][0][:12]}</code>'
+    texts = []
+    for arm, group in zip(arms, groups):
+        commits = (f'<code>{group[0][0][:12]}</code>' if len(group) == 1 else
+                   ', '.join(f'<code>{commit[:12]}</code> at {merged_runs.label(counts)}' for commit, counts in group))
+        texts.append(f"{names.get(arm['label'], arm['label'])} arm {commits}")
+    out = '; '.join(texts)
+    notes = [(arm, note) for arm in arms for note in arm.get('harness_notes') or []]
+    if not notes:
+        return out + ' (identical measured harness paths)'
+    return out + ' (<a href="#harness-change">not one harness</a>)'
+
+
+def harness_change_html(arms):
+    """The visible note for budgets joined across a reviewed harness change, or ''."""
+    names = {'mkl': 'MKL', 'openblas': 'OpenBLAS', 'aocl': 'AOCL'}
+    out = ''
+    for arm in arms[1:]:
+        notes = arm.get('harness_notes') or []
+        if not notes:
+            continue
+        name, first = names.get(arm['label'], arm['label']), names.get(arms[0]['label'], arms[0]['label'])
+        changes = {}
+        for note in notes:
+            changes.setdefault(note['change'], []).append(note)
+        said = '; '.join(
+            'at ' + ', '.join(f"{n['count']}T (<code>{n['after'][:12]}</code>)" for n in same)
+            + f', {html.escape(change)}' for change, same in changes.items())
+        agree = ', '.join(f"{note['count']}T {statistics.median(note['ratios']):.4f} "
+                          f"({len(note['ratios'])} rows)" for note in notes)
+        out += (f'<p class="withdrawn" id="harness-change"><strong>The {name} arm was not measured by the same '
+                f'harness as the {first} arm at {merged_runs.label([n["count"] for n in notes])}.</strong> '
+                f'The {first} arm\'s harness is <code>{notes[0]["before"][:12]}</code>. What changed: {said}. '
+                'The timed call, its priming and its input preparation are unchanged in the source, but the '
+                'binaries are separate builds. The rows both arms measured (<code>colmat</code> and '
+                f'<code>faer</code>) agree between them: median {name} arm over {first} arm {agree}; the '
+                f'join is refused beyond {REVIEWED_CHANGE_TOLERANCE:.0%}.</p>\n')
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--mkl', required=True, help='run directory of the three-engine arm')
@@ -788,11 +941,11 @@ def main(argv=None):
     arms = [mkl, ob] + ([ao] if ao else [])
     require_recorded_allocation(arms)
     identity = require_one_protocol(arms)
-    # `require_one_protocol` accepts a pair only when one harness measured both arms: the same
-    # commit, or two commits whose measured harness paths are identical. So whether these ratios
-    # were measured on one contract is asked once, of the MKL arm's manifest.
+    # Whether these ratios were measured on one contract is asked of every harness an arm was
+    # measured with: a joined arm can carry a reviewed harness change, or one per thread budget.
     harness = (mkl['manifest'].get('harness') or {}).get('commit')
-    fair = fair_harness(harness)
+    fair = all(fair_harness(commit) for commit in dict.fromkeys(
+        c for arm in arms for c in merged_runs.harness_commits(arm['manifest'], arm['run_dir'])))
 
     keys = sorted(set(mkl['cells']) | set(ob['cells']) | (set(ao['cells']) if ao else set()))
     rows = []
@@ -878,17 +1031,7 @@ def main(argv=None):
     reduction = "last of the run's process-set CSVs"
     title = (f"{current_suite(library['suite_id'])} on {library['target_profile']} - colmat against faer, OpenBLAS"
              + (", MKL and AOCL" if ao else " and MKL"))
-    # The arms can name two harness commits (one identity, see `harness_identity_same`); printing
-    # only the MKL arm's would describe the page with a revision only one arm was recorded at.
-    ob_harness = (ob['manifest'].get('harness') or {}).get('commit')
-    harness_text = (f"<code>{harness[:12]}</code>" if ob_harness == harness else
-                    f"<code>{harness[:12]}</code> (MKL arm) and <code>{ob_harness[:12]}</code> "
-                    "(OpenBLAS arm), which carry identical measured harness paths")
-    if ao:
-        ao_harness = (ao['manifest'].get('harness') or {}).get('commit')
-        if ao_harness != harness:
-            harness_text += (f"; AOCL arm <code>{str(ao_harness)[:12]}</code>, identical measured "
-                             "harness paths")
+    harness_text = harness_line(arms)
     ao_vendor = ''
     ao_recorded = ''
     if ao:
@@ -933,14 +1076,14 @@ colmat is faster; the cells outside 0.95-1.05 are tinted.</p>
  <li>upstream: <code>{library['upstream']['commit']}</code> ({html.escape(str(library['upstream'].get('ref')))})</li>
  <li>MKL: {html.escape(str(mkl['manifest']['vendor'].get('name')))} {html.escape(str(mkl['manifest']['vendor'].get('version')))} ({html.escape(str(mkl['manifest']['vendor'].get('linkage')))})</li>
  <li>OpenBLAS: {html.escape(str(ob['manifest']['vendor'].get('name')))} {html.escape(str(ob['manifest']['vendor'].get('version')))} ({html.escape(str(ob['manifest']['vendor'].get('linkage')))})</li>{ao_vendor}
- <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; {observer_text(library)}; one host: {html.escape(describe_host(identity))}</li>
+ <li>hardware profile: <code>{library['target_profile']}</code>; measured CPUs {html.escape(str(library['threads']['cpu_sets']))}; {observer_text(library, mkl['run_dir'])}; one host: {html.escape(describe_host(identity))}</li>
  {allocation_html}
  {frequency_html}{vendor_placement_block}
  <li>timing policy: v{timing['version']}, {calls}, {timing['statistic']}, priming {timing['minimum_untimed_priming_ms']} ms; guards: idle {guards['idle_window_seconds']} s, max {guards['max_busy_percent']}% busy, {guards['attempts']} attempts</li>
  <li>recorded: <code>{library['timestamp']}</code> (MKL arm) and <code>{ob['manifest']['timestamp']}</code> (OpenBLAS arm){ao_recorded}</li>
  <li>harness {harness_text}, toolkit <code>{library['toolkit']['commit'][:12]}</code></li>
 </ul>
-{withdrawn_html}
+{harness_change_html(arms)}{withdrawn_html}
 {control_html}
 <p class="note">The two arms are joined on one host under one measurement protocol: the host, the
 machine's power state, the idle guard, the timing policy, the CPU set of every thread budget each

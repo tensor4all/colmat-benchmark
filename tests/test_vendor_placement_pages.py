@@ -76,6 +76,30 @@ def _vendor_run(run_dir, vendor, widths, harness=PINNED_HARNESS, status='ok'):
 
 
 class VendorPlacementPagesTest(unittest.TestCase):
+    def test_live_vendor_threads_fewer_than_requested_are_named_in_the_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            (run_dir / 'run0.csv').write_text(
+                'regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,'
+                'status,note,samples_ms,rayon_threads,vendor_threads,profile,'
+                'vendor_workspace,vendor_live_threads\n'
+                'linalg-tall,lu,f64,f,1024,64,,1,lapack-aocl,8,0.1,100,ok,,'
+                '"[0.1]",8,8,evo2-zen5-16c-smt-off,,4\n')
+            manifest = _manifest('aocl', threads=(8,), harness=PINNED_HARNESS)
+            manifest['result_files'] = ['run0.csv']
+            facts = publication_notices.live_vendor_thread_facts(manifest, run_dir, 'aocl')
+            self.assertEqual(facts, {'fewer': 1, 'counts': {8: {4}}})
+            info = publication_notices.vendor_placement_info(
+                manifest, repo_root=ROOT, run_dir=run_dir)
+            self.assertEqual(info['live_threads'], facts)
+            md = publication_notices.vendor_placement_markdown(
+                manifest, repo_root=ROOT, run_dir=run_dir)
+            self.assertIn('AOCL chose fewer live worker threads than requested in 1 row(s) '
+                          '(4 of 8 at 8T)', md)
+            html_item = publication_notices.vendor_placement_html_item(
+                manifest, repo_root=ROOT, run_dir=run_dir)
+            self.assertIn('<code>vendor_live_threads</code>', html_item)
+
     def test_check_alias_uses_ci_arguments(self):
         with mock.patch.object(publication_notices.check_generated, 'page_header'), \
              mock.patch.object(publication_notices.check_generated, 'main', return_value=0) as check:

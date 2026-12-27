@@ -191,7 +191,8 @@ class Arm:
                           if below_timing_baseline(self.manifest) else 1.0)
         rows = report_run.read_rows([self.run_dir / f for f in self.manifest['result_files']])
         self.best, _, self.within, _ = report_run.best_per_case(rows, self.manifest['timing_policy'])
-        self.fair = gen_comparison.fair_harness(self.manifest['harness']['commit'])
+        self.fair = all(gen_comparison.fair_harness(commit) for commit in
+                        gen_comparison.merged_runs.harness_commits(self.manifest, self.run_dir))
         self.vendor_row = VENDOR_ROWS.get(self.vendor)
         # (family, shape, dtype, threads) -> (best key, {current engine name: recorded row name})
         self.cells = {}

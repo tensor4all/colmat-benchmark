@@ -126,7 +126,12 @@ the process mask, and the page states how and identifies the harness revision
 
 Vendor timing requires Linux and refuses a mask without exactly one CPU per worker. The child reads back the
 per-thread masks before and after timing, logs the initial `vendor_workers=tid:cpu|…` in the guard log,
-and fails rather than silently falling back. The child starts no Rayon pool: it forms the reference
+and fails rather than silently falling back. The starting team must be the full set of one worker per CPU;
+after a timed call the runtime may retire or restart workers, so the later check requires every live worker
+to stay on a distinct CPU of the mask while the library-reported budget is still read back unchanged.
+Fewer live vendor threads than requested is a fact to record, not a failure: the row carries the number of
+live vendor threads after the call in `vendor_live_threads`, and the page states that the vendor library
+chose fewer (more than requested, a stacked CPU, or a CPU outside the mask is still refused). The child starts no Rayon pool: it forms the reference
 products for its inputs and checks on the calling thread, outside the timed region, so the vendor
 team is the only set of threads in the process. It also reads back the maximum thread budget:
 `openblas_get_num_threads`, `mkl_get_max_threads`, or all three AOCL counts (OpenMP, BLIS,
@@ -287,14 +292,25 @@ measured CPUs held their clock under load. Under `campaign-toolkit` `20a2d845` (
   rows whose declared `observer` is empty (`16T` = `0-15` on `evo2`, `128T` on `ohtaka-cpu`, `112T`
   on `ohtaka-fat`), there is no free CPU on the host, so the sampler records `unobserved: true` and
   samples from the recorder's CPUs.
+- **Busy CPUs only:** a `scaling_cur_freq` reading at the CPU's `scaling_min_freq` (2,000,000 kHz
+  on `evo2`) can be the idle P-state rather than a clock dip under load: the sampler covers the
+  whole cell, including gaps between short rows, where measured CPUs have nothing to run. The
+  harness shim reads `/proc/stat` beside each sample and excludes readings from CPUs that were idle
+  for more than half the sampling interval (busy for less than half), while keeping the raw
+  readings in the sidecar; a 2.0 GHz reading from a CPU that was not idle is kept and marks the row
+  `below_min_freq` against the floor. The manifest's frequency source and generated pages state
+  that only busy CPUs were counted (the pinned toolkit schema admits no extra manifest fields, so
+  the rule is carried in `threads.frequency.source`, not in a per-row field).
 - **Acceptance floor (`min_freq_khz`):** a profile may declare `min_freq_khz` in
   `benchmarks/profiles.yaml`; `evo2-zen5-16c-smt-off` sets `min_freq_khz: 2850000` (no sample below
-  2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Any row with
-  a sample below `min_freq_khz` (or with no readable frequency sample when `min_freq_khz` is
-  declared and `cells > 0`) sets `threads.frequency.ok: false`, causes `record_run.py` to exit
-  non-zero, and is refused by `scripts/publish_report.py`. A profile with no floor and a host that
-  exposes no `cpufreq` sysfs (such as `ohtaka-cpu` compute nodes) stays allowed and reports
-  frequency as not observable — a floor is never inferred.
+  2.85 GHz under the 3.0 GHz OS cap; its six recorded cells held at least 2.965 GHz). Under the
+  pinned toolkit (`764e6654`) a sample below `min_freq_khz` is recorded as `status:
+  below_min_freq` and `frequency_below_floor: true` without failing the cell or blocking
+  publication; only a row with no readable frequency sample when `min_freq_khz` is declared and
+  `cells > 0` sets `threads.frequency.ok: false`, causes `record_run.py` to exit non-zero, and is
+  refused by `scripts/publish_report.py`. A profile with no floor and a host that exposes no
+  `cpufreq` sysfs (such as `ohtaka-cpu` compute nodes) stays allowed and reports frequency as not
+  observable — a floor is never inferred.
 - **Historical runs:** runs recorded under `campaign-toolkit` `0a2ff1bf` or earlier (including the
   2026-12-11 `evo2-zen5-16c-smt-off` 0.35.0 record) predate `campaign_toolkit.frequency` and carry
   neither `<csv>.freq.csv` nor `threads.frequency`; they are not retrofitted, `validate_run.py`

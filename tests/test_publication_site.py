@@ -78,6 +78,17 @@ def current_run_dir(suite, vendor):
     return None
 
 
+# What the p276.2 chunks recorded (data/results/evo2-zen5-16c-smt-off/colmat-kernels/*p276.2-small-*).
+OBSERVER_BY_BUDGET = (
+    'at 1T, 4T, 8T the observer ran on <code>8-15</code>, off the measured cores; at 16T it was '
+    '<strong>unavailable</strong> (no CPU lies outside the measured L3 domains), so the recorder shared '
+    'the measured cores (affinity <code>0-15</code>, weaker guard evidence)')
+AOCL_HARNESSES = (('b21e217ba50db8272ba0fc9c7cb542c4bbf1168f', '1T'),
+                  ('ddb251afe9280b9e146564889ec8cf325162712d', '4T'),
+                  ('ab39658f140be79f406e1c48cacec6b523c0b233', '8T'),
+                  ('06905cbfb8cbace247b71dbe9541ba58997b2c1e', '16T'))
+
+
 class PublicationSiteTest(unittest.TestCase):
     def test_the_pin_is_the_revision_every_current_page_records(self):
         pin = rev_file_value((ROOT / gen_site.PIN).read_text())
@@ -243,15 +254,15 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertIn('Tag <code>v0.35.0</code> names this revision.', published)
         self.assertNotIn('No tag names this revision', published)
         self.assertIn('No tag names this revision.', zen5)
-        # Provenance reports the recorded small-suite thread budgets (1/4/8/16T) and discloses that
-        # observer unavailability applied to 1T-8T as well (recorder sharing a measured core).
+        # Provenance reports the recorded small-suite thread budgets (1/4/8/16T).
         self.assertIn('at 1/4/8/16T', published)
-        self.assertIn('at 1T&ndash;8T the observer is also unavailable for the whole invocation, '
-                      'so the recorder shared a measured core (weaker guard evidence)', published)
-        # Historical evo2 manifests predate threads.frequency and state "not recorded" out loud,
-        # once per group of arms that share the record (the arms are separate runs).
-        self.assertIn('frequency evidence (mkl, aocl, openblas arms): <strong>not recorded</strong>',
-                      published)
+        # The re-record ran one job per thread budget, so only 16T had no CPU left for the observer.
+        self.assertIn(OBSERVER_BY_BUDGET, published)
+        self.assertNotIn('unavailable for the whole invocation', published)
+        # The pinned re-record carries per-arm frequency evidence; the arms' records differ, so
+        # each arm states its own record rather than borrowing a neighbour's.
+        for arm in ('mkl', 'aocl', 'openblas'):
+            self.assertIn(f'CPU frequency evidence ({arm} arm)', published)
         self.assertNotIn('joined comparison', zen5)
         self.assertNotIn('<h2>Current', index)
         pages = {(p['suite'], p['vendor']): p for p in current_pages()}
@@ -273,13 +284,22 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertNotIn('The four-way view is withheld', index)
         self.assertIn(f'href="{comparison}"', index)
         joined = (ROOT / 'result' / comparison).read_text()
-        for column in ('colmat MKL (ms)', 'colmat OpenBLAS (ms)', 'MKL (ms)', 'OpenBLAS (ms)'):
+        # All three arms: the AOCL arm must not drop out of the joined page (a refusal to join it is
+        # only a line on stderr, so nothing else here would notice).
+        for column in ('colmat MKL (ms)', 'colmat OpenBLAS (ms)', 'MKL (ms)', 'OpenBLAS (ms)',
+                       'colmat AOCL (ms)', 'AOCL (ms)', 'AOCL/colmat'):
             self.assertIn(f'<th>{column}</th>', joined)
         self.assertIn('<tr><td class="k">', joined)
-        self.assertIn('at 1T&ndash;8T the observer is unavailable for the whole invocation, '
-                      'so the recorder shared a measured core (weaker guard evidence)', joined)
-        self.assertIn('CPU frequency evidence (mkl, openblas, aocl arms): <strong>not recorded</strong>',
-                      joined)
+        self.assertIn(OBSERVER_BY_BUDGET, joined)
+        self.assertNotIn('unavailable for the whole invocation', joined)
+        for arm in ('mkl', 'openblas', 'aocl'):
+            self.assertIn(f'CPU frequency evidence ({arm} arm)', joined)
+        # The AOCL chunks were measured by four harness commits; both pages name each with its budget,
+        # and the joined page says that they are not the MKL arm's harness.
+        for page, width in ((published, 40), (joined, 12)):
+            for commit, budget in AOCL_HARNESSES:
+                self.assertIn(f'<code>{commit[:width]}</code> at {budget}', page)
+        self.assertIn('The AOCL arm was not measured by the same harness as the MKL arm at 4T, 8T, 16T.', joined)
         images = re.findall(r'<img src="([^"]+)"', index)
         self.assertTrue(images)
         for image in images:
