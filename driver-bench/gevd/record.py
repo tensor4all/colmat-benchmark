@@ -31,7 +31,7 @@ def main():
     n = int(n_arg)
     threads = int(threads_arg)
     width = int(width_arg)
-    if n not in (256, 1024, 2048) or threads not in (1, 4, 8, 16):
+    if n not in (256, 384, 512, 768, 1024, 2048) or threads not in (1, 4, 8, 16):
         raise SystemExit(f"GEVD recorder: unsupported cell {fmt} n={n} threads={threads}")
     if width not in (32, 64, 128):
         raise SystemExit(f"GEVD recorder: unsupported block width {width}")
