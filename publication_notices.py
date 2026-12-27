@@ -13,6 +13,9 @@ from campaign_toolkit.campaign import page_source, record_pages
 from campaign_toolkit.publish_report import page_header as _base_page_header
 
 ROOT = pathlib.Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import merged_runs  # noqa: E402
 
 UNPINNED_FAER_NOTICE = '> faer workers were not pinned; to be measured again.\n\n'
 RE_RECORD_NOTICE = ('> These rows were re-recorded with pinned worker threads, '
@@ -144,9 +147,9 @@ def vendor_pinned(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None)
     counts = {str(t) for t in thread_counts(manifest, measured_budgets)}
     if vendor is None or run_dir is None or not counts:
         return False
-    commit = str((manifest.get('harness') or {}).get('commit') or '').strip()
-    if _commit_vendor_placement_state(str(pathlib.Path(repo_root).resolve()), commit) is False:
-        return False
+    for commit in merged_runs.harness_commits(manifest, run_dir):
+        if _commit_vendor_placement_state(str(pathlib.Path(repo_root).resolve()), str(commit or '').strip()) is False:
+            return False
 
     covered = set()
     for result in manifest.get('result_files') or ():
@@ -239,6 +242,12 @@ def _live_vendor_sentence(info, html_mode=False):
             f'row(s) ({parts}); recorded per row in `vendor_live_threads`.')
 
 
+def harness_by_budget(manifest, run_dir):
+    """[(short commit, '1T, 4T')] when a merged run's budgets have different harnesses, else []."""
+    groups = merged_runs.grouped(merged_runs.budget_identity(manifest, run_dir), 'harness_commit')
+    return [(commit[:12], merged_runs.label(counts)) for commit, counts in groups] if len(groups) > 1 else []
+
+
 def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
     """Structured vendor-placement metadata for runs with >1T vendor rows, else None."""
     vendor = vendor_name(manifest)
@@ -256,6 +265,7 @@ def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budge
         'counts': counts,
         'counts_text': ', '.join(f'{t}T' for t in counts),
         'harness': commit[:12] if commit else '',
+        'harness_by_budget': harness_by_budget(manifest, run_dir),
         'policy': _policy_for(vendor),
         'live_threads': live_vendor_thread_facts(manifest, run_dir, vendor),
     }
@@ -270,6 +280,9 @@ def vendor_placement_markdown(manifest, repo_root=ROOT, run_dir=None, measured_b
     policy = info['policy']
     harness = f", harness `{info['harness']}`" if info['harness'] else ''
     harness_paren = f" (harness `{info['harness']}`)" if info['harness'] else ''
+    if info['harness_by_budget']:
+        by_budget = '; '.join(f'`{commit}` at {counts}' for commit, counts in info['harness_by_budget'])
+        harness, harness_paren = f', harness {by_budget}', f' (harness {by_budget})'
     live = _live_vendor_sentence(info)
     if info['pinned']:
         return (
@@ -296,6 +309,9 @@ def vendor_placement_html_item(manifest, repo_root=ROOT, run_dir=None, measured_
     row = html.escape(info['row'])
     counts = html.escape(info['counts_text'])
     harness = f" (harness <code>{html.escape(info['harness'])}</code>)" if info['harness'] else ''
+    if info['harness_by_budget']:
+        harness = ' (harness ' + '; '.join(f'<code>{html.escape(commit)}</code> at {counts}'
+                                           for commit, counts in info['harness_by_budget']) + ')'
     live = _live_vendor_sentence(info, html_mode=True)
     if info['pinned']:
         return (
@@ -332,7 +348,7 @@ def header_for(run_rel, root=ROOT):
     manifest_path = run_dir / 'run.yaml'
     if manifest_path.is_file():
         manifest = yaml.safe_load(manifest_path.read_text()) or {}
-        if 'merged from p276.2 chunks' in str(manifest.get('command') or ''):
+        if (merged_runs.load_record(run_dir) or {}).get('re_record'):
             out += RE_RECORD_NOTICE
         out += vendor_placement_markdown(manifest, repo_root=root, run_dir=run_dir)
     return out
@@ -346,6 +362,8 @@ def main(argv=None, root=ROOT):
         argv = ['--base', 'origin/main', '--no-index']
     if argv != ['--write']:
         check_generated.page_header = header
+        # A merged run's report states harness, binary and observer per thread budget.
+        check_generated.report_run.render = merged_runs.render
         return check_generated.main(argv=argv, root=root)
     d = descriptor.set_root(root)
     for page in record_pages(root / d.data['result_dir']):

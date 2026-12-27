@@ -213,8 +213,9 @@ def _busy_filtered_samples(samples):
 
     A sample tagged `_sampler_source == "sysfs"` carries `_busy_cpus`, the CPUs busy for at
     least half of the sampling interval; each reading from a CPU not in that set is replaced
-    by None. A 2.0 GHz idle P-state reading from a CPU that was not idle is kept, so it counts
-    against the declared floor and invalidates the row instead of being hidden as idle.
+    by None. A 2.0 GHz idle P-state reading from a CPU that was not idle is kept, so it is recorded
+    as a sample below the declared floor instead of being hidden as idle. Under the pinned toolkit
+    that is a warning on the page; it does not invalidate the row (docs/timing-policy.md).
     Samples without the tag or from APERF/MPERF pass through unchanged. The raw sidecar keeps
     every reading. The pinned toolkit schema allows no extra manifest fields, so the busy-only
     rule is stated in the manifest's frequency `source` string.
@@ -247,8 +248,8 @@ def _busy_cpu_frequency():
     The toolkit stays pinned; this shim wraps the sampler and the statistics it feeds. A CPU
     that was idle at the sample is excluded from `summarise`, `below_floor_count` and
     `sample_minima`; a busy CPU reading the 2.0 GHz idle P-state stays in the statistics and
-    fails the declared floor. The manifest's frequency source names the busy-only rule
-    (which `report_run` prints).
+    is recorded as below the declared floor (a warning, not a failure). The manifest's frequency
+    source names the busy-only rule (which `report_run` prints).
     """
     original_sampler = frequency.Sampler
     original_summarise = frequency.summarise

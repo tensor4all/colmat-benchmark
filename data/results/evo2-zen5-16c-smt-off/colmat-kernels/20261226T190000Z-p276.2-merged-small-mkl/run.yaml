@@ -8,11 +8,12 @@ command: '/home/shinaoka/work/tenferro-bench-weekly/p276.2/checkouts/small-mkl/s
   evo2-zen5-16c-smt-off colmat-kernels --vendor mkl --checkout /home/shinaoka/work/tenferro-bench-weekly/p276.2/checkouts/small-mkl/extern/colmat
   --upstream /home/shinaoka/work/tenferro-bench-weekly/p276.2/checkouts/small-mkl/extern/upstream-faer
   --reps 5 --aa 3 --prime-ms 250 --no-publish --threads 16 --label p276.2-small-mkl-t16-b
-  --regimes linalg-small,linalg-mid ; merged from p276.2 chunks: 20261225T210942Z-p276.2-small-mkl-t1-a,
-  20261225T214952Z-p276.2-small-mkl-t1-b, 20261225T224453Z-p276.2-small-mkl-t4-a,
-  20261225T232840Z-p276.2-small-mkl-t4-b, 20261226T002313Z-p276.2-small-mkl-t8-a,
-  20261226T004633Z-p276.2-small-mkl-t8-b, 20261226T012047Z-p276.2-small-mkl-t16-a,
-  20261226T015556Z-p276.2-small-mkl-t16-b'
+  --regimes linalg-small,linalg-mid ; merged by scripts/merge_chunks.py from chunks:
+  20261225T210942Z-p276.2-small-mkl-t1-a, 20261225T214952Z-p276.2-small-mkl-t1-b,
+  20261225T224453Z-p276.2-small-mkl-t4-a, 20261225T232840Z-p276.2-small-mkl-t4-b,
+  20261226T002313Z-p276.2-small-mkl-t8-a, 20261226T004633Z-p276.2-small-mkl-t8-b,
+  20261226T012047Z-p276.2-small-mkl-t16-a, 20261226T015556Z-p276.2-small-mkl-t16-b;
+  harness, binary and observer per thread budget are in merge.json'
 library:
   url: https://github.com/tensor4all/colmat-rs
   commit: 7b9ad9af145a9ee61eff22def10fdc9453562398
@@ -1128,10 +1129,10 @@ threads:
         frequency_below_floor: true
         below_floor_count: 2176
   observer:
-    affinity: 0-15
-    free_cpus: ''
+    affinity: 8-15 at 1T, 4T, 8T; 0-15 at 16T
+    free_cpus: 8-15 at 1T, 4T, 8T; none at 16T
     source: os.sched_getaffinity(0) in the recording process
-    caveat: 'observer unavailable: no CPU lies outside the measured L3 domains'
+    caveat: 'at 16T only: no CPU lies outside the measured L3 domains'
   env:
     OPENBLAS_NUM_THREADS: null
     MKL_NUM_THREADS: null

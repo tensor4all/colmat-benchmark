@@ -8,11 +8,12 @@ command: '/home/shinaoka/work/tenferro-bench-weekly/p276.2/checkouts/small-aocl/
   evo2-zen5-16c-smt-off colmat-kernels --vendor aocl --checkout /home/shinaoka/work/tenferro-bench-weekly/p276.2/checkouts/small-aocl/extern/colmat
   --upstream /home/shinaoka/work/tenferro-bench-weekly/p276.2/checkouts/small-aocl/extern/upstream-faer
   --reps 5 --aa 3 --prime-ms 250 --no-publish --threads 16 --label p276.2-small-aocl-t16-b
-  --regimes linalg-small,linalg-mid ; merged from p276.2 chunks: 20261226T023658Z-p276.2-small-aocl-t1-a,
-  20261226T032617Z-p276.2-small-aocl-t1-b, 20261226T054721Z-p276.2-small-aocl-t4-a,
-  20261226T061822Z-p276.2-small-aocl-t4-b, 20261226T073712Z-p276.2-small-aocl-t8-a,
-  20261226T083509Z-p276.2-small-aocl-t8-b, 20261226T090846Z-p276.2-small-aocl-t16-a,
-  20261226T093246Z-p276.2-small-aocl-t16-b'
+  --regimes linalg-small,linalg-mid ; merged by scripts/merge_chunks.py from chunks:
+  20261226T023658Z-p276.2-small-aocl-t1-a, 20261226T032617Z-p276.2-small-aocl-t1-b,
+  20261226T054721Z-p276.2-small-aocl-t4-a, 20261226T061822Z-p276.2-small-aocl-t4-b,
+  20261226T073712Z-p276.2-small-aocl-t8-a, 20261226T083509Z-p276.2-small-aocl-t8-b,
+  20261226T090846Z-p276.2-small-aocl-t16-a, 20261226T093246Z-p276.2-small-aocl-t16-b;
+  harness, binary and observer per thread budget are in merge.json'
 library:
   url: https://github.com/tensor4all/colmat-rs
   commit: 7b9ad9af145a9ee61eff22def10fdc9453562398
@@ -229,9 +230,8 @@ threads:
   frequency:
     interval_s: 0.2
     source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
-      /sys/class/hwmon/hwmon*/temp*_input (chunked re-record: busy-CPU-only counting
-      in chunks recorded at harness b76ad861 and later, all-CPU readings in earlier
-      chunks; see the chunk manifests)'
+      /sys/class/hwmon/hwmon*/temp*_input (chunked re-record: all-CPU readings at
+      1T, 4T, busy-CPU-only counting at 8T, 16T; see the chunk manifests)'
     ok: true
     frequency_below_floor: true
     below_floor_count: 2774
@@ -879,10 +879,10 @@ threads:
         frequency_below_floor: true
         below_floor_count: 555
   observer:
-    affinity: 0-15
-    free_cpus: ''
+    affinity: 8-15 at 1T, 4T, 8T; 0-15 at 16T
+    free_cpus: 8-15 at 1T, 4T, 8T; none at 16T
     source: os.sched_getaffinity(0) in the recording process
-    caveat: 'observer unavailable: no CPU lies outside the measured L3 domains'
+    caveat: 'at 16T only: no CPU lies outside the measured L3 domains'
   env:
     OPENBLAS_NUM_THREADS: null
     MKL_NUM_THREADS: null
