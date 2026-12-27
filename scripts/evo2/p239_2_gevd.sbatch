@@ -35,12 +35,13 @@ if [[ "$ACTION" == "build" ]]; then
     cargo build --release --locked \
         --manifest-path "$HARNESS_DIR/driver-bench/gevd/Cargo.toml" \
         --target-dir "$WORK_DIR/target"
-    cp "$WORK_DIR/target/release/driver-bench-gevd" "$WORK_DIR/bin/driver-bench-gevd"
-    sha256sum "$WORK_DIR/bin/driver-bench-gevd"
-    "$WORK_DIR/bin/driver-bench-gevd" --version
+    bin="$WORK_DIR/target/release/driver-bench-gevd"
+    "$bin" --version
     for n in 384 512 768; do
-        "$WORK_DIR/bin/driver-bench-gevd" f64 "$n" 1 64 --verify-only
+        "$bin" f64 "$n" 1 64 --verify-only
     done
+    cp "$bin" "$WORK_DIR/bin/driver-bench-gevd"
+    sha256sum "$WORK_DIR/bin/driver-bench-gevd"
     exit 0
 fi
 

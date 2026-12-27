@@ -41,11 +41,11 @@ export_spec_for() {
     printf '%s\n' "$spec"
 }
 
-dry_run_one() {
+build_sbatch_opts() {
     local cell=$1 action=$2 fmt=$3 n=$4 threads=$5 width=$6 dep=$7
     local export_spec
     export_spec=$(export_spec_for "$action" "$fmt" "$n" "$threads" "$width")
-    local -a opts=(
+    SBATCH_OPTS=(
         --parsable
         -p perf
         -t 00:30:00
@@ -55,10 +55,15 @@ dry_run_one() {
         --export="$export_spec"
     )
     if [[ -n "$dep" ]]; then
-        opts+=(--dependency="afterany:${dep}")
+        SBATCH_OPTS+=(--dependency="afterany:${dep}")
     fi
+}
+
+dry_run_one() {
+    local cell=$1 action=$2 fmt=$3 n=$4 threads=$5 width=$6 dep=$7
+    build_sbatch_opts "$cell" "$action" "$fmt" "$n" "$threads" "$width" "$dep"
     local dry_log="$WORK_DIR/logs/dry/${cell}.log"
-    if ! sbatch --test-only "${opts[@]}" "$SBATCH_SCRIPT" > "$dry_log" 2>&1; then
+    if ! sbatch --test-only "${SBATCH_OPTS[@]}" "$SBATCH_SCRIPT" > "$dry_log" 2>&1; then
         echo "ERROR: dry run failed for $cell; see $dry_log" >&2
         cat "$dry_log" >&2
         exit 2
@@ -70,24 +75,11 @@ submit_one() {
     local cell=$1 action=$2 fmt=$3 n=$4 threads=$5 width=$6 run=$7 dep=$8
     local variant="-"
     if [[ "$action" == "cell" ]]; then
-        if [[ "$width" == "64" ]]; then variant="pinned-public-api"; else variant="benchmark-mirror"; fi
+        variant="pinned-public-api"
     fi
-    local export_spec
-    export_spec=$(export_spec_for "$action" "$fmt" "$n" "$threads" "$width")
-    local -a opts=(
-        --parsable
-        -p perf
-        -t 00:30:00
-        --job-name="p239.2-${cell}"
-        --chdir="$HARNESS_DIR"
-        --output="$WORK_DIR/logs/${cell}-%j.out"
-        --export="$export_spec"
-    )
-    if [[ -n "$dep" ]]; then
-        opts+=(--dependency="afterany:${dep}")
-    fi
+    build_sbatch_opts "$cell" "$action" "$fmt" "$n" "$threads" "$width" "$dep"
     local jid
-    jid=$(sbatch "${opts[@]}" "$SBATCH_SCRIPT") || {
+    jid=$(sbatch "${SBATCH_OPTS[@]}" "$SBATCH_SCRIPT") || {
         echo "ERROR: sbatch failed for $cell" >&2
         exit 2
     }
@@ -100,7 +92,7 @@ submit_one() {
 
 # 1. Dry-run every job before any live sbatch. The dependency id in the dry run
 # is the current queue tail (or absent), so the exact sbatch options are checked.
-dry_dep="$AFTER"
+dry_dep="${AFTER_BUILD:-$AFTER}"
 if [[ -z "$AFTER_BUILD" ]]; then
     dry_run_one "build" "build" "-" "-" "-" "-" "$dry_dep"
 fi

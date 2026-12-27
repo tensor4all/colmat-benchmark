@@ -18,9 +18,12 @@ no cell was refused.
 
 - Pin: `ebac44063cd95bf2a701f29536fe10fb1c409b8e`.
 - Harness: `colmat-benchmark` branch `p239.2-gevd-crossover-rows`, commit
-  `7e540cd59dce9cb290cf3a872322e24fd0a4c202`; the binary SHA-256 recorded with
-  every row is
-  `f21cae8380daf6f070d0740543a7924491e9af7a86da655a51c8997397442e72`.
+  `7e540cd59dce9cb290cf3a872322e24fd0a4c202` (the measured harness commit); the
+  binary SHA-256 recorded with every row is
+  `f21cae8380daf6f070d0740543a7924491e9af7a86da655a51c8997397442e72`. A later
+  commit on the PR head only moves the build job's binary copy after its
+  verify-only gate and deduplicates the submit script's sbatch options; it does
+  not change measurement code or any recorded row.
 - Build job `5796`: release build of `driver-bench/gevd` at the pin, followed by
   `--verify-only` checks at `n = 384, 512, 768` (f64, 1T, width 64), all
   passing before any timing cell.
