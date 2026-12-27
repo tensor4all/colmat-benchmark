@@ -304,7 +304,7 @@ The `#315` cells were run with harness `cde6f6f0` per the probe job log; the cel
 | `3862` | `EVO-X2` | 16 | `openblas` | `16x240x4096` | `f64` | `f` | 1 | `0.354999` | `0.355079` | `0.628711` | `0.5646` | `0.5648` | `0.9998` | `2965.580` / `2974.267` / `2988.863` | ok | — |
 | `3863` | `EVO-X2` | 16 | `openblas` | `16x240x4096` | `f64` | `f` | 4 | `0.096367` | `0.406248` | `0.170454` | `0.5654` | `2.3833` | `0.2372` | `2913.202` / `2967.988` / `3001.764` | ok | Our harness did not pin the vendor workers for these rows. |
 
-Job `3864` (OpenBLAS 8T) failed the frequency guard: r1 `mhz_min=2847.845`, r3 `2789.775` vs the 2850 MHz floor, so 24 of 36 rows fail and only r2 (12/36 rows) passes; its four 8T OpenBLAS cells are excluded from the table above and are **not** publishable (kept only in the job log and this failure note).
+8T vendor cells are withheld because job 3864 failed the frequency guard (< 2850 MHz).
 
 ### #281 LLT packed-vs-generic route (`llt_route_bench`, f64, 1T/4T)
 
