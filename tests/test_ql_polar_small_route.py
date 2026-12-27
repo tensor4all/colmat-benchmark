@@ -27,7 +27,7 @@ M = load()
 
 class PlanTest(unittest.TestCase):
     def test_six_families_are_declared_on_the_small_square_grid(self):
-        plan = M.load_plan(ROOT, M.DEFAULT_PROFILE)
+        plan = M.load_plan(ROOT)
         self.assertEqual(plan["families"], ["ql", "rq", "lq", "qp3", "polar_svd", "polar_qdwh"])
         self.assertEqual(plan["orders"], ["c", "f"])
         self.assertEqual(plan["observer"], "8-15")
@@ -35,7 +35,7 @@ class PlanTest(unittest.TestCase):
     def test_missing_family_is_refused(self):
         with mock.patch.object(M, "FAMILIES", ("ql", "not_a_family")):
             with self.assertRaises(SystemExit) as ctx:
-                M.load_plan(ROOT, M.DEFAULT_PROFILE)
+                M.load_plan(ROOT)
             self.assertEqual(ctx.exception.code, 2)
 
 
@@ -52,8 +52,10 @@ class SubmitTest(unittest.TestCase):
             f"#!{sys.executable}\n"
             "import json, os, pathlib, sys\n"
             "args = sys.argv[1:]\n"
+            "env = {k: os.environ.get(k) for k in (\n"
+            "    'EVO2_PYTHON', 'EVO2_PROFILE', 'EVO2_RECORDER_TASKSET')}\n"
             "with open(os.environ['FAKE_SBATCH_LOG'], 'a') as fh:\n"
-            "    fh.write(json.dumps(args) + '\\n')\n"
+            "    fh.write(json.dumps({'args': args, 'env': env}) + '\\n')\n"
             "if '--test-only' in args:\n"
             "    sys.exit(0)\n"
             "counter = pathlib.Path(os.environ['FAKE_SBATCH_COUNTER'])\n"
@@ -74,7 +76,8 @@ class SubmitTest(unittest.TestCase):
         patches = [mock.patch.dict(os.environ, env, clear=False)]
         if validate:
             patches.append(mock.patch.object(M, "validate_checkout", lambda *a: None))
-            patches.append(mock.patch.object(M, "check_toolkit", lambda *a: None))
+            patches.append(mock.patch.object(M.core, "check_toolkit_import",
+                                             lambda *a: ("python3", "allocated")))
         for p in patches:
             p.start()
         try:
@@ -95,7 +98,8 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         calls = self.calls()
         self.assertEqual(len(calls), 6)
-        for family, call in zip(M.FAMILIES, calls):
+        for family, record in zip(M.FAMILIES, calls):
+            call = record["args"]
             self.assertEqual(call[0], "--test-only")
             self.assertIn("--exclusive", call)
             self.assertIn(f"--job-name=colmat84-{family}-mkl-1t", call)
@@ -105,7 +109,8 @@ class SubmitTest(unittest.TestCase):
             self.assertEqual(call[call.index("--threads") + 1], "1")
             self.assertEqual(call[call.index("--regimes") + 1], "ql-polar-square")
             self.assertIn("--no-publish", call)
-            self.assertIn("EVO2_RECORDER_TASKSET=8-15", " ".join(call))
+            self.assertEqual(record["env"]["EVO2_RECORDER_TASKSET"], "8-15")
+            self.assertEqual(record["env"]["EVO2_PROFILE"], M.PROFILE)
             self.assertFalse(any(a.startswith("--dependency=") for a in call))
         self.assertIn("dry-run PASS: 6 ql-polar cells", out)
         self.assertFalse((self.work / "jobs.tsv").exists())
@@ -113,7 +118,7 @@ class SubmitTest(unittest.TestCase):
     def test_submit_chains_afterany_and_records_ids(self):
         code, out, err = self.run_route("--submit")
         self.assertEqual(code, 0, err)
-        calls = self.calls()
+        calls = [record["args"] for record in self.calls()]
         self.assertEqual(len(calls), 12)
         self.assertTrue(all("--test-only" in c for c in calls[:6]))
         live = calls[6:]
@@ -135,6 +140,31 @@ class SubmitTest(unittest.TestCase):
         bad = self.tmp / "projects" / "workers" / "evo-w13" / "colmat-benchmark"
         with self.assertRaises(SystemExit) as ctx:
             M.main(["--work-dir", str(bad), "--dry-run"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_existing_jobs_tsv_even_empty_refuses_submit(self):
+        (self.work / "jobs.tsv").write_text("")
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_route("--submit")
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(len(self.calls()), 6)  # dry-run only; no live sbatch
+
+    def test_ambient_sbatch_dependency_is_refused(self):
+        with mock.patch.dict(os.environ, {"SBATCH_DEPENDENCY": "afterok:1"}):
+            with self.assertRaises(SystemExit) as ctx:
+                M.main(["--work-dir", str(self.work), "--dry-run"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_results_and_evidence_symlinks_outside_work_dir_are_refused(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        with self.assertRaises(SystemExit) as ctx:
+            M.require_inside(outside, self.work, "results directory")
+        self.assertEqual(ctx.exception.code, 2)
+        evidence = self.work / "ql-polar-mkl" / "failed-evidence"
+        evidence.symlink_to(outside)
+        with self.assertRaises(SystemExit) as ctx:
+            M.check_evidence_destinations(evidence, self.work)
         self.assertEqual(ctx.exception.code, 2)
 
 
