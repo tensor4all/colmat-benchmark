@@ -46,7 +46,7 @@ def job_state(jid):
 
 
 def find_run(arm, cell, jid):
-    found = sorted(RESULTS.glob(f"*/*{arm}-{cell}-{jid}*/run.yaml"))
+    found = sorted(RESULTS.glob(f"*{arm}-{cell}-{jid}*/run.yaml"))
     return found[0] if len(found) == 1 else None
 
 
