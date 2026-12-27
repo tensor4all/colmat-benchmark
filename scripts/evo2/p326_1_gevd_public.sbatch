@@ -46,6 +46,7 @@ if [[ "$ACTION" == "build" ]]; then
         mkdir -p "$build_dir/driver-bench"
         cp -a "$HARNESS_DIR/driver-bench/gevd" "$build_dir/driver-bench/gevd"
         cp "$HARNESS_DIR/driver-bench/build.rs" "$HARNESS_DIR/driver-bench/common.rs" "$build_dir/driver-bench/"
+        cp -a "$HARNESS_DIR/next-probes" "$build_dir/next-probes"
         python3 - "$build_dir/driver-bench/gevd/Cargo.toml" "$sha" <<'PY'
 import pathlib, re, sys
 path = pathlib.Path(sys.argv[1])
