@@ -74,6 +74,7 @@ class SubmitTest(unittest.TestCase):
         patches = [mock.patch.dict(os.environ, env, clear=False)]
         if validate:
             patches.append(mock.patch.object(M, "validate_checkout", lambda *a: None))
+            patches.append(mock.patch.object(M, "check_toolkit", lambda *a: None))
         for p in patches:
             p.start()
         try:

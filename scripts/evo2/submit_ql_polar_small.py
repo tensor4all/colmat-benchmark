@@ -130,6 +130,29 @@ def validate_checkout(harness_dir, checkout):
         die(f"extern/upstream-faer HEAD {actual_upstream} != {upstream_ref} {expected_upstream}")
 
 
+def check_toolkit(args, harness_dir):
+    probe = """\
+import sys
+from campaign_toolkit import allocation, descriptor
+descriptor.set_root(sys.argv[1])
+name = sys.argv[2]
+for declared in descriptor.current().profiles():
+    if declared.get("name") == name:
+        value = declared.get("placement", "allocated")
+        if value not in allocation.PLACEMENTS:
+            raise SystemExit(f"profile {name!r} declares invalid placement {value!r}")
+        print(value)
+        break
+else:
+    raise SystemExit(f"profile {name!r} is not declared by {sys.argv[1]}")
+"""
+    result = subprocess.run([args.python, "-c", probe, str(harness_dir), args.profile],
+                            text=True, capture_output=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        die(f"campaign_toolkit import/placement gate failed under {args.python}: {detail}", 8)
+
+
 def build_argv(args, checkout, observer, family, *, test_only, dependency):
     sbatch = os.environ.get("SBATCH_BIN", "sbatch")
     script = checkout / "scripts" / "evo2" / "run.sbatch"
@@ -211,6 +234,7 @@ def main(argv=None):
 
     plan = load_plan(harness_dir, args.profile)
     validate_checkout(harness_dir, checkout)
+    check_toolkit(args, harness_dir)
     (work_dir / "logs").mkdir(parents=True, exist_ok=True)
     (work_dir / "dry").mkdir(parents=True, exist_ok=True)
 
