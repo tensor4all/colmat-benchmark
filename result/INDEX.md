@@ -19,6 +19,11 @@ rather than being implied by the other arm's page.
 
 | suite | profile | vendor | fork/upstream | version | date | coverage | status | page |
 |---|---|---|---|---|---|---|---|---|
+| `colmat-470-merged` | `evo2-zen5-16c` (optional) | - | - | - | - | - | missing | - |
+| `colmat-470-merged` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |
+| `colmat-470-merged` | `minisforum-p-core` (optional) | - | - | - | - | - | missing | - |
+| `colmat-470-merged` | `zen2-cpu` (optional) | - | - | - | - | - | missing | - |
+| `colmat-470-merged` | `zen2-64-smt-off` (optional) | - | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |

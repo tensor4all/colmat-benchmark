@@ -22,9 +22,9 @@ manifest median MHz and nproc are recorded on every row of `rows.tsv`.
   repeats (`retry-jobs.tsv`, 5278-5288 and 5402-5404) = 86 attempts.
 - **Accepted:** 71 of 72 cell-runs (`rows.tsv`); all accepted rows have `identity_differences: []`.
   Cell 36 runs 1 and 2 (`qp3` 1656x772 c64 8T, jobs `5391`, `5392`) are accepted with the faer
-  control 2.2 to 2.7 % faster in the candidate in all four runs (originals `5391`/`5392`,
-  repeats `5403`/`5404`), a difference of the two builds rather than noise; no fifth run. Their
-  observed colmat ratios are 0.803-0.813x.
+  control 2.2 to 2.7 % faster in the candidate in all four runs (originals `5391` 0.9789, `5392`
+  0.9739; repeats `5403` 0.9775, `5404` 0.9773), a difference of the two builds rather than
+  noise; no fifth run. Their observed colmat ratios are 0.803-0.813x.
 - **Refused (1 cell-run):**
   - cell 17 run 2 (job `5120`, `householder_apply` 4096x256 f64 4T): faer control median
     `0.9588` refused; repeat `5279` also refused (`1.0255`). No row accepted; `rows.tsv`
