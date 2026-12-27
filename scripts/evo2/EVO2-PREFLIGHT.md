@@ -147,6 +147,20 @@ scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl 
   `data/results` and default `failed-evidence` paths must stay inside the campaign work-root, so
   results and evidence are not mirrored or written outside the campaign directory.
 
+The six-cell first small set of #84 (`ql`, `rq`, `lq`, `qp3`, `polar_svd`, `polar_qdwh` on the
+small square shape `64`, `f64`, `1T`, both orders, one vendor arm) uses
+`scripts/evo2/submit_ql_polar_small.py`: one `--exclusive` `scripts/evo2/run.sbatch ql-polar`
+job per family, each filtering the existing suite with `--regimes ql-polar-square --shapes 64
+--dtypes f64 --threads 1 --families <family> --no-publish`. `--dry-run` validates the suite,
+profile, pins and checkout, then runs `sbatch --test-only` for all six jobs; `--submit` repeats
+that dry run and chains the six jobs with `afterany` (never `afterok`). The checkout lives under
+`--work-dir` (`ql-polar-<vendor>`) and writes its results there.
+
+```sh
+python3 scripts/evo2/submit_ql_polar_small.py --work-dir ~/work/p14.23-colmat84 --vendor mkl --dry-run
+python3 scripts/evo2/submit_ql_polar_small.py --work-dir ~/work/p14.23-colmat84 --vendor mkl --submit
+```
+
 Per-thread production plan for `colmat-kernels-ql-polar` (`cell=ql-polar`, profile
 `evo2-zen5-16c-smt-off`, `--aa 3`, per-job `--time <= 12:00:00`, pinned baseline
 `pins/colmat.rev` = `7b9ad9af145a9ee61eff22def10fdc9453562398`,
