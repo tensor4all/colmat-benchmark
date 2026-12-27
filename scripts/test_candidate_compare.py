@@ -236,13 +236,24 @@ class CandidateCliTest(unittest.TestCase):
         self.assertIn('slower in both runs', result.stdout)
         self.assertIn('1.030 and 1.030', result.stdout)
 
+    def test_two_run_report_refuses_the_same_candidate_directory_twice(self):
+        first = self.make_run('candidate-same', fork_ms=10.3)
+        result = subprocess.run(
+            [sys.executable, str(self.script), '--baseline', str(self.baseline),
+             '--baseline', str(self.baseline), '--candidate', str(first), '--candidate', str(first),
+             '--checkout', str(self.checkout)], capture_output=True, text=True, check=False,
+            env={**os.environ, 'PYTHONHASHSEED': '0'}, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('same candidate run directory', result.stdout)
+        self.assertNotIn('over 2 runs', result.stdout)
+
     def test_two_run_fixed_inputs_match_the_helper_boundaries(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
         import candidate_compare
 
         def line(ratios, control):
-            return candidate_compare.outcome_line('cell', ratios, control, control='faer')
+            return candidate_compare.candidate.two_run_line('cell', ratios, control, control='faer')
 
         self.assertIn('slower in both runs', line([1.04, 1.04], 1.01))
         self.assertIn('faster in both runs', line([0.96, 0.96], 1.01))

@@ -86,11 +86,6 @@ def control_verdict(controls):
     return abs(statistics.median(row['ratio'] for row in primary) - 1.0) <= tolerance, primary
 
 
-def outcome_line(cell, ratios, control_ratio, control='control'):
-    """One report line for a cell compared in two runs; the rule is the toolkit's."""
-    return candidate.two_run_line(cell, ratios, control_ratio, control=control)
-
-
 def compare_pair(args, baseline, candidate_run, prefix=''):
     """Validate and compare one baseline/candidate pair; None when a gate refuses it."""
     for label, run_dir in (('baseline', baseline), ('candidate', candidate_run)):
@@ -181,6 +176,9 @@ def compare(args):
                                              'fork': rows}, indent=2) + '\n')
         return 0
     first, second = results
+    if first['candidate'].resolve() == second['candidate'].resolve():
+        print('refused: the two runs name the same candidate run directory')
+        return 1
     if first['candidate_commit'] != second['candidate_commit'] or \
             first['baseline_commit'] != second['baseline_commit']:
         print('refused: the two runs do not measure the same baseline and candidate revisions')
@@ -206,7 +204,7 @@ def compare(args):
     for cell in sorted(first_rows):
         ratios = [first_rows[cell]['rotation_averaged_ratio'],
                   second_rows[cell]['rotation_averaged_ratio']]
-        line = outcome_line(cell, ratios, control_ratio, control=args.control_engine)
+        line = candidate.two_run_line(cell, ratios, control_ratio, control=args.control_engine)
         two_run.append({'cell': cell, 'ratios': ratios, 'line': line})
         print(f'  {line}')
     if args.json:
