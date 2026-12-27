@@ -1,6 +1,6 @@
 schema_version: 1
 id: colmat-470-merged
-description: 'colmat-rs #470 local test merge: column-pivoted QR guard set and claimed regressions'
+description: 'colmat-rs #470 local test merge: column-pivoted QR cells and claimed regressions'
 invalidated_by:
 - faer/src/**
 - faer-traits/src/**
@@ -27,11 +27,11 @@ family_groups:
   - qp3
 workloads:
   name: '#470 local test merge guard set'
-  description: 'colmat-rs #470 local test merge: column-pivoted QR guard set and claimed regressions'
+  description: 'colmat-rs #470 local test merge: column-pivoted QR cells and claimed regressions'
   source: Existing fbench adapters
   known_blind_spots:
   - Only equal basis and target widths for householder_apply.
-  - F order only; guards at 4096x256, householder_apply at 4096x256 and 8192x512, qp3 claimed cells at 32 f32 and 512 f64.
+  - F order only; guards at 4096x256, householder_apply at 4096x256 and 8192x512, qp3 at 32 f32, 512 f64 and 1656x772 f64/c64.
 engines_doc:
   colmat:
     provider: colmat
@@ -96,13 +96,16 @@ engines_doc:
       and MKL.
 runs:
 - threads:
+  - 1
   - 4
   - 8
   cpu_sets:
     evo2-zen5-16c:
+    - '1'
     - 0-3
     - 0-7
     evo2-zen5-16c-smt-off:
+    - '0'
     - 0-3
     - 0-7
   dtypes:
@@ -136,5 +139,6 @@ runs:
     n:
     - '32'
     - '512'
+    - 1656x772
     batch:
     - 1
