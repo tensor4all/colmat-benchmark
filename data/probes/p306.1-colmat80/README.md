@@ -72,7 +72,36 @@ Total elapsed: 794 s; total node-hours: **0.2206** (elapsed × 1 node per job). 
 every cell ran on runtime lane `pulp::x86::v3::V3` (`f64_lanes=4`, `c64_lanes=2`). The run group is
 `~/work/p306.1/results/20261226T235049Z/` on ohtaka.
 
+Production provenance (committed under `production/`):
+
+- Harness commit: `7a4ab9f96d18fb72d9384c425d8b42551fa08924` (the `colmat-benchmark` checkout on
+  ohtaka at submission; its working tree also carried uncommitted edits to `ohtaka-team32.sbatch`
+  and `submit.sh` reducing the wall-time limits to 20 min for Seq/Team8 and 15 min for Team32; the
+  scripts committed in this directory are the branch versions with 24 h limits).
+- Probe binary SHA-256 (from each job's `manifest.json`, identical for all three jobs and matching
+  the binary on ohtaka): `9d6c32be0fee1d8ddf7a55b4c0922a2853c34144814ae2faabd4a62704029e1a`
+  — Seq (job `3286645`), Team8 (job `3286646`), Team32 (job `3286647`).
+- Production records copied verbatim from the ohtaka run group:
+  `production/Seq-j3286645/{manifest.json,records.jsonl,validation.json}`,
+  `production/Team8-j3286646/{manifest.json,records.jsonl,validation.json,cross_checks.json}`,
+  `production/Team32-j3286647/{manifest.json,records.jsonl,validation.json,cross_checks.json}`.
+  The raw per-cell `.out`/`.err`/`.affinity` files are not copied; `records.jsonl` carries the same
+  cell values, affinity and timing fields.
+
+Frequency, boost and governor were not sampled or recorded by this probe: `rows.tsv` has an `mhz`
+column and `jobs.tsv` has `mhz`, `cpufreq_boost` and `governor` columns, all with the explicit
+value `unrecorded` for every row/job. No nominal clock or later-measured clock is substituted. On
+the `ohtaka-cpu` profile boost and governor cannot be read on the compute node (the node exposes no
+`cpufreq` sysfs) and are unrecorded, and the profile declares the host frequency not observable
+(`docs/timing-policy.md`, `benchmarks/profiles.yaml`).
+
 `vs Seq` is the Team median divided by the Seq median at the same `n` and dtype (lower is faster).
+These ratios are cross-node: Seq (job `3286645`) ran on `c20u10n4`, while Team8 (job `3286646`)
+and Team32 (job `3286647`) ran on `c13u12n1`.
+
+L3 locality: `ohtaka-cpu` has 4-CPU L3 domains (16 MiB per 4-core CCX), so rows above 1T are not
+L3-local; the 8T Team8 rows span 2 L3 domains and the 32T Team32 rows span 8
+(`benchmarks/profiles.yaml`).
 
 | Cell class | Threads | Job | n | dtype | CPUs | Median (ms) | q25–q75 (ms) | vs Seq | Pfaffian (re, im) |
 |---|---:|---|---:|---|---|---:|---:|---:|---|
@@ -97,14 +126,19 @@ every cell ran on runtime lane `pulp::x86::v3::V3` (`f64_lanes=4`, `c64_lanes=2`
 
 ## Files
 
-- `README.md`: provenance, dry-run Slurm accounting (job `3285453`), and production chain layout.
+- `README.md`: provenance, dry-run Slurm accounting (job `3285453`), production chain layout,
+  and the production harvest (jobs `3286645`–`3286647`) including the frequency, boost, governor,
+  cross-node and L3-locality caveats.
 - `manifest.json`: dry-run manifest from ohtaka job `3285453`.
 - `records.jsonl`: dry-run `--smoke` record from ohtaka job `3285453` (`timing: null`).
 - `validation.json`: passing validation receipt (`ok: true`, `errors: []`) from job `3285453`.
+- `production/`: production harvest copied from ohtaka run group `20261226T235049Z`: each job's
+  `manifest.json`, `records.jsonl` and `validation.json`, plus `cross_checks.json` for Team8 and
+  Team32.
 - `ohtaka-team32.sbatch`: single-class Slurm worker script (`prepare | dry-run | real <Seq|Team8|Team32>`).
 - `submit.sh`: submission helper (`[--no-submit] prepare | dry-run | real`) that emits the
   3-job `afterany` dependency chain.
 - `rows.tsv`: 18 harvested real-run cell rows (one per cell) with identity, affinity, runtime
-  lane, Pfaffian value and timing statistics.
+  lane, Pfaffian value and timing statistics; `mhz` is `unrecorded` on every row.
 - `jobs.tsv`: the three production jobs with chain dependency, state, exit code, elapsed,
-  node-hours and node accounting.
+  node-hours, node accounting and `mhz`/`cpufreq_boost`/`governor` = `unrecorded`.
