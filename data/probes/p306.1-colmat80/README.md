@@ -1,10 +1,10 @@
 273503a6915e2e4e1c21dd1831b9cabb3df5716f
 
-# p306.1: colmat-rs#80 Team32 ohtaka probe scripts and dry-run record
+# p306.1: colmat-rs#80 Team32 ohtaka probe scripts, dry-run record and production harvest
 
-> **No timed benchmark numbers are measured or claimed in this PR.** Only the ohtaka dry-run
-> smoke record (job `3285453`, `--smoke`, `timing: null`) and the production sbatch/submit scripts
-> are committed here. The 3-job real run is submitted only after the owner's explicit yes.
+> The ohtaka dry-run smoke record (job `3285453`, `--smoke`, `timing: null`) and the production
+> sbatch/submit scripts were committed first. The 3-job real chain `3286645`–`3286647` completed
+> on 2026-12-27 and its 18 timed cells are harvested below and in [rows.tsv](rows.tsv).
 
 ## Pin and provenance
 
@@ -53,6 +53,48 @@ job is disallowed.
 Total: **18 cells**. Estimated real-run consumption across all three jobs is **~0.15–0.25 node-h**
 (well under the 2 node-hour budget on ohtaka).
 
+## Production run harvest (jobs 3286645–3286647)
+
+The chain `3286645` (Seq) → `3286646` (Team8) → `3286647` (Team32) was submitted on
+2026-12-27 08:50 JST with `-p F1cpu -N 1 -n 1 -c 128 --exclusive` and `afterany` dependencies.
+All three jobs finished `COMPLETED` with exit code `0:0`. All 18 cells have `status=ok`,
+`affinity_ok=true`, per-job `validation.json` `ok=true` (`errors: []`), and every Team8/Team32
+Pfaffian value matches its Seq reference within `rtol=5e-10` (max abs diff `0.0`).
+
+| JobID | JobName | Partition | State | ExitCode | Elapsed | Node-hours | AllocNodes | AllocCPUS | NodeList | Start (JST) | End (JST) |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|
+| `3286645` | `p306.1-colmat80-Seq` | `F1cpu` | `COMPLETED` | `0:0` | `00:03:41` | 0.0614 | 1 | 128 | `c20u10n4` | `2026-12-27T08:50:56` | `2026-12-27T08:54:37` |
+| `3286646` | `p306.1-colmat80-Team8` | `F1cpu` | `COMPLETED` | `0:0` | `00:03:58` | 0.0661 | 1 | 128 | `c13u12n1` | `2026-12-27T08:54:46` | `2026-12-27T08:58:44` |
+| `3286647` | `p306.1-colmat80-Team32` | `F1cpu` | `COMPLETED` | `0:0` | `00:05:35` | 0.0931 | 1 | 128 | `c13u12n1` | `2026-12-27T08:59:09` | `2026-12-27T09:04:44` |
+
+Total elapsed: 794 s; total node-hours: **0.2206** (elapsed × 1 node per job). Every host was an
+`AMD EPYC 7702 64-Core Processor` (`nproc=128`, `profile=ohtaka-cpu`, `placement=allocated`) and
+every cell ran on runtime lane `pulp::x86::v3::V3` (`f64_lanes=4`, `c64_lanes=2`). The run group is
+`~/work/p306.1/results/20261226T235049Z/` on ohtaka.
+
+`vs Seq` is the Team median divided by the Seq median at the same `n` and dtype (lower is faster).
+
+| Cell class | Threads | Job | n | dtype | CPUs | Median (ms) | q25–q75 (ms) | vs Seq | Pfaffian (re, im) |
+|---|---:|---|---:|---|---|---:|---:|---:|---|
+| `Seq` | 1T | `3286645` | 128 | `f64` | `0` | 0.113001 | 0.112868–0.113048 | 1.000 | 4.69469e-11, 0 |
+| `Seq` | 1T | `3286645` | 128 | `c64` | `0` | 0.224054 | 0.223988–0.224425 | 1.000 | -0.10303, 0.1828 |
+| `Seq` | 1T | `3286645` | 256 | `f64` | `0` | 0.773934 | 0.773610–0.774401 | 1.000 | 2.10457e-21, 0 |
+| `Seq` | 1T | `3286645` | 256 | `c64` | `0` | 1.439212 | 1.438184–1.440967 | 1.000 | 0.0293959, 0.0465569 |
+| `Seq` | 1T | `3286645` | 512 | `f64` | `0` | 5.585020 | 5.583908–5.592478 | 1.000 | 8.7321e-42, 0 |
+| `Seq` | 1T | `3286645` | 512 | `c64` | `0` | 10.187660 | 10.176153–10.197136 | 1.000 | 0.00179725, 0.0651647 |
+| `Seq` | 1T | `3286645` | 1024 | `f64` | `0` | 43.032282 | 43.026951–43.053745 | 1.000 | -2.99228e-79, 0 |
+| `Seq` | 1T | `3286645` | 1024 | `c64` | `0` | 80.678964 | 80.613921–80.789051 | 1.000 | -0.000887948, -0.0036635 |
+| `Team8` | 8T | `3286646` | 128 | `f64` | `0-7` | 0.079858 | 0.079783–0.079913 | 0.707 | 4.69469e-11, 0 |
+| `Team8` | 8T | `3286646` | 128 | `c64` | `0-7` | 0.165574 | 0.165205–0.166139 | 0.739 | -0.10303, 0.1828 |
+| `Team8` | 8T | `3286646` | 256 | `f64` | `0-7` | 0.507121 | 0.506871–0.509639 | 0.655 | 2.10457e-21, 0 |
+| `Team8` | 8T | `3286646` | 256 | `c64` | `0-7` | 0.830651 | 0.829887–0.834988 | 0.577 | 0.0293959, 0.0465569 |
+| `Team8` | 8T | `3286646` | 512 | `f64` | `0-7` | 2.853386 | 2.852679–2.854438 | 0.511 | 8.7321e-42, 0 |
+| `Team8` | 8T | `3286646` | 512 | `c64` | `0-7` | 4.286397 | 4.275158–4.296456 | 0.421 | 0.00179725, 0.0651647 |
+| `Team8` | 8T | `3286646` | 1024 | `f64` | `0-7` | 15.670871 | 15.659639–15.698305 | 0.364 | -2.99228e-79, 0 |
+| `Team8` | 8T | `3286646` | 1024 | `c64` | `0-7` | 24.896684 | 24.753292–25.273295 | 0.309 | -0.000887948, -0.0036635 |
+| `Team32` | 32T | `3286647` | 512 | `f64` | `0-31` | 2.211923 | 2.210792–2.213217 | 0.396 | 8.7321e-42, 0 |
+| `Team32` | 32T | `3286647` | 1024 | `f64` | `0-31` | 8.584539 | 8.546954–8.637948 | 0.199 | -2.99228e-79, 0 |
+
 ## Files
 
 - `README.md`: provenance, dry-run Slurm accounting (job `3285453`), and production chain layout.
@@ -62,3 +104,7 @@ Total: **18 cells**. Estimated real-run consumption across all three jobs is **~
 - `ohtaka-team32.sbatch`: single-class Slurm worker script (`prepare | dry-run | real <Seq|Team8|Team32>`).
 - `submit.sh`: submission helper (`[--no-submit] prepare | dry-run | real`) that emits the
   3-job `afterany` dependency chain.
+- `rows.tsv`: 18 harvested real-run cell rows (one per cell) with identity, affinity, runtime
+  lane, Pfaffian value and timing statistics.
+- `jobs.tsv`: the three production jobs with chain dependency, state, exit code, elapsed,
+  node-hours and node accounting.
