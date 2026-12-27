@@ -67,9 +67,17 @@ and `5336` (cell 24 run 2, `qr` c64 8T). See
 The three 4T cells were repeated once as jobs `5396`–`5398` (COMPLETED, rows
 harvested); cell 24 run 2 (`5336`) was not repeated and remains missing.
 
-**Decision (owner, 2026-12-27 11:15): colmat-rs#496 was REVERTED on these rows.**
-Every guard at 4T/8T was slower in both runs (c64 3–4 %, f64 1–2 %, control
-reproduces); a refused cell stays refused.
+**Decision (owner, 2026-12-27 11:15): colmat-rs#496 was REVERTED on these rows,
+and the revert stands after the three 4T repeats.** c64 `qr_factor` gained 1–2 %
+at 4T and 8T (cell 17 median 0.9828, cell 18 median 0.9895); every other guard
+lost or stayed: c64 `qr` was ~0.9 % faster / flat (cell 23 median 0.9906, with
+8T run 2 job `5336` missing), c64 `svd_values` / `svd_thin` regressed 2.5–3.8 %
+(1.0287 / 1.0380 and 1.0252 / 1.0343), and all f64 guards regressed 0.7–1.7 %
+(`svd_values` 1.0115 / 1.0146, `svd_thin` 1.0070 / 1.0088, `qr_factor`
+1.0168 / 1.0169, `qr` 1.0169 / 1.0123; `qr` f64 8T slower within spread). The
+four refused chain jobs are in [failed-cells.tsv](failed-cells.tsv); the three
+refused 4T cells were repeated once (`5396`–`5398`) and harvested, while cell 24
+run 2 (`5336`) stays missing.
 
 ## Files
 
@@ -121,7 +129,7 @@ beyond spread in both runs" when `min(r1, r2) - 1 > spread`.
 | 21 | `qr` | 4096x256 | f64 | 8 | guards | 5329 (1.0048) | 5330 (1.0197) | 1.0123 | 0.0150 | false |
 | 22 | `qr` | 4096x256 | c64 | 1 | guards | 5331 (0.9882) | 5332 (1.0034) | 0.9958 | 0.0152 | false |
 | 23 | `qr` | 4096x256 | c64 | 4 | guards | 5398 (0.9888) | 5334 (0.9923) | 0.9906 | 0.0035 | false |
-| 24 | `qr` | 4096x256 | c64 | 8 | guards | 5335 (0.9908); run 2 refused (`5336`) | — | — | — | — |
+| 24 | `qr` | 4096x256 | c64 | 8 | guards | 5335 (0.9908) | refused (5336) | — | — | — |
 | 25 | `panel` | 1024x256 | f64 | 4 | target | 5337 (0.7035) | 5338 (0.7046) | 0.7040 | 0.0011 | false |
 | 26 | `panel` | 1024x256 | f64 | 8 | target | 5339 (0.7178) | 5340 (0.7218) | 0.7198 | 0.0040 | false |
 | 27 | `panel` | 4096x256 | f64 | 4 | target | 5341 (0.8715) | 5342 (0.8641) | 0.8678 | 0.0073 | false |

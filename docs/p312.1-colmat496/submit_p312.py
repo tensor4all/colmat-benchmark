@@ -142,7 +142,7 @@ def submit(after_jobid):
             if (cell["cell_id"], run) in done:
                 continue
             dep = f"afterany:{prev}"
-            jid, tlim = submit_one(cell, run, prev)
+            jid, tlim = submit_one(cell, run, dep)
             with JOBS_TSV.open("a") as fh:
                 fh.write("\t".join([cell["cell_id"], str(run), jid, dep, cell["family"],
                                     cell["shape"], cell["dtype"], cell["threads"], cell["regime"],
