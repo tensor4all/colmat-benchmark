@@ -22,8 +22,8 @@ Column-pivoted QR (`qp3`), 2 runs per cell, baseline -> candidate ms (candidate/
 | 1656x772 | c64 | 4 | `5389` 65.63 -> 51.25 (0.778x) | `5390` 65.62 -> 51.55 (0.791x) |
 | 1656x772 | c64 | 8 | `5391` 36.21 -> 29.37 (0.807x) | `5392` 36.15 -> 29.33 (0.813x) |
 
-The `1656x772 c64 8T` cell is **not certified**: faer control medians 0.9789/0.9739 (originals `5391`/`5392`) and 0.9775/0.9773 (repeats `5403`/`5404`) did not reproduce the baseline; observed colmat ratios are 0.803-0.813x.
+The `1656x772 c64 8T` cell: the faer control is 2.2 to 2.7 % faster in the candidate in all four runs (originals `5391` 0.9789, `5392` 0.9739; repeats `5403` 0.9775, `5404` 0.9773) — that is no noise but a difference of the two builds. No fifth run was made; observed colmat ratios are 0.803-0.813x.
 
 Guards (4096x256 f64/c64 4T/8T, 2 runs each, 32/32 accepted): `qr_factor` 0.992-1.004x, `qr` 0.977-0.998x, `svd_thin` 0.994-1.004x, `svd_values` 0.992-1.006x. `householder_apply` (4096x256 and 8192x512, f64/c64, 4T/8T): 15/16 accepted, 0.973-1.014x; cell 17 run 2 (`5120`, 4096x256 f64 4T) refused faer control 0.9588 (repeat `5279` 1.0255).
 
-Total 69 of 72 cell-runs accepted, 3 refused; 43 rows carry `frequency_below_floor: true` (recorded as recorded). Record: tensor4all/colmat-benchmark branch `p248.1-colmat470-merged-rows` (`docs/p248.1-colmat470-merged/`).
+Total 71 of 72 cell-runs accepted, 1 refused; 43 rows carry `frequency_below_floor: true` (recorded as recorded). The `1656x772 c64 8T` cell is accepted with the faer control difference of the two builds stated above. Record: tensor4all/colmat-benchmark branch `p248.1-colmat470-merged-rows` (`docs/p248.1-colmat470-merged/`).

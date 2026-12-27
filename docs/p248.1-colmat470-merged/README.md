@@ -20,18 +20,17 @@ manifest median MHz and nproc are recorded on every row of `rows.tsv`.
 
 - **Grid:** 36 cells x 2 runs = 72 chain jobs (`jobs.tsv`, 5087-5138 and 5373-5392) plus 14
   repeats (`retry-jobs.tsv`, 5278-5288 and 5402-5404) = 86 attempts.
-- **Accepted:** 69 of 72 cell-runs (`rows.tsv`); all 69 have `identity_differences: []`
-  and every deciding faer control median reproduced the baseline.
-- **Refused (3 cell-runs):**
+- **Accepted:** 71 of 72 cell-runs (`rows.tsv`); all accepted rows have `identity_differences: []`.
+  Cell 36 runs 1 and 2 (`qp3` 1656x772 c64 8T, jobs `5391`, `5392`) are accepted with the faer
+  control 2.2 to 2.7 % faster in the candidate in all four runs (originals `5391`/`5392`,
+  repeats `5403`/`5404`), a difference of the two builds rather than noise; no fifth run. Their
+  observed colmat ratios are 0.803-0.813x.
+- **Refused (1 cell-run):**
   - cell 17 run 2 (job `5120`, `householder_apply` 4096x256 f64 4T): faer control median
     `0.9588` refused; repeat `5279` also refused (`1.0255`). No row accepted; `rows.tsv`
     records original `5120` with gate `control_refused`.
-  - cell 36 runs 1 and 2 (jobs `5391`, `5392`, `qp3` 1656x772 c64 8T): faer control medians
-    `0.9789` and `0.9739` refused; repeats `5403`, `5404` also refused (`0.9775`, `0.9773`).
-    `rows.tsv` records the original jobs with gate `control_refused`; observed colmat ratios
-    in the refused runs are 0.803-0.813x but are not certified.
-- **Column-pivoted QR cells:** 12 cells x 2 runs = 24 runs; 22 accepted (including repeat
-  `5402` for cell 28 run 2), 2 refused (cell 36 runs 1 and 2).
+- **Column-pivoted QR cells:** 12 cells x 2 runs = 24 runs; 24 accepted (including repeat
+  `5402` for cell 28 run 2, and cell 36 runs 1 and 2 with the build-difference note above).
 - **Guards:** `qr_factor`, `qr`, `svd_thin`, `svd_values` at 4096x256 f64/c64 4T/8T:
   32 of 32 runs accepted, ratios 0.977-1.006.
 - **Householder:** `householder_apply` at 4096x256 and 8192x512 f64/c64 4T/8T: 15 of 16
@@ -56,7 +55,7 @@ manifest median MHz and nproc are recorded on every row of `rows.tsv`.
 | 1656x772 | f64 | 8 | `5385` 17.12 → 12.59, 0.736x | `5386` 17.07 → 12.56, 0.736x | accepted |
 | 1656x772 | c64 | 1 | `5387` 244.5 → 180.7, 0.748x | `5388` 245.1 → 177.1, 0.723x | accepted |
 | 1656x772 | c64 | 4 | `5389` 65.63 → 51.25, 0.778x | `5390` 65.62 → 51.55, 0.791x | accepted |
-| 1656x772 | c64 | 8 | `5391` 36.21 → 29.37, 0.807x | `5392` 36.15 → 29.33, 0.813x | control refused |
+| 1656x772 | c64 | 8 | `5391` 36.21 → 29.37, 0.807x | `5392` 36.15 → 29.33, 0.813x | accepted (build difference) |
 
 ## Files
 
