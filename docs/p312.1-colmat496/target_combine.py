@@ -2,6 +2,7 @@
 """Combine the two arm records of one target cell into one result JSON."""
 import argparse
 import json
+import os
 import pathlib
 import socket
 
@@ -41,6 +42,7 @@ def main():
         'dtype': args.dtype,
         'threads': int(args.threads),
         'host': socket.gethostname(),
+        'nproc': os.cpu_count(),
         'mhz': mhz_after,
         'mhz_min': mhz_min,
         'frequency_below_floor': bool(mhz_min < FLOOR_KHZ / 1000.0),
