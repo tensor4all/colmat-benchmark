@@ -11,8 +11,13 @@
 ## Grid
 
 32 cells x 2 independent runs = 64 `sbatch -p bench --exclusive` jobs, chained with
-`afterany` from job `5138` (the tail of the p248.1 #470 chain; the first job is
-`5203`, dependency `afterany:5138`).
+`afterany` from job `5138` (the tail of the p248.1 #470 chain; the live chain is
+`5289`–`5352`, first job `5289` with dependency `afterany:5138`). An earlier
+submission `5203`–`5266` failed before any measurement because the baseline and
+candidate checkouts were git worktrees (`build_for_faer_rev.sh` requires a `.git`
+directory); all its jobs were cancelled and the checkouts replaced with normal
+clones. That attempt is kept in
+[jobs-attempt1-failed-checkout-worktree.tsv](jobs-attempt1-failed-checkout-worktree.tsv).
 
 1. Guards (24 cells, 48 jobs): `svd_values`, `svd_thin`, `qr_factor`, `qr` at
    1T/4T/8T, f64/c64, shape 4096x256, order f. Each job runs baseline and candidate
@@ -41,4 +46,4 @@ job`: `01:15:00` for guards, `00:30:00` for targets.
 
 ## Status
 
-Chain submitted 2026-12-27 09:24 JST; rows pending.
+Chain submitted 2026-12-27 09:59 JST (jobs `5289`–`5352`); rows pending.
