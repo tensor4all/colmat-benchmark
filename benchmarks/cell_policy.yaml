@@ -26,12 +26,3 @@ faer-kernels-ohtaka-large:
     # a measured one, and it is lower than the flat 3600 s default on purpose. The earlier per-shape
     # entries (3600 s at 4096, 7200 s at 8192) could not fire inside the slice and are gone.
     - {family: "*", shape: "*", threads: "*", seconds: 1500}
-  omitted:
-    # #190: the VENDOR row only. Its `full_piv_lu` route is LAPACK `?getc2` (unblocked, level-2); a 2048
-    # cell on 16T exceeded 3600 s (#189). colmat's blocked `full_piv_lu` is a different route with about
-    # n^3 * 2/3 flops and is not omitted: it runs under the cap above. The 8192 figure is an
-    # extrapolation (n^3 from the 2048 datum), not a measurement. The list is not exhaustive: `eigh`,
-    # `svd_thin` and `svd_values` at 8192 are at risk too (the suite's 8192 note) and are not omitted,
-    # only capped, for want of evidence either way.
-    - {family: full_piv_lu, shape: "8192", threads: "*", row: "lapack-*",
-       reason: "vendor full_piv_lu (?getc2, unblocked) at 8192 is not run: extrapolated, not measured, from a 2048 cell on 16T that exceeded 3600 s (#189) with cost scaling as n^3, so it would not fit a 30-minute allocation, see #190"}
