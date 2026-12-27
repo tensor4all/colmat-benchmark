@@ -28,13 +28,15 @@ DTYPE = "f64"
 THREADS = "1"
 FAMILIES = ("ql", "rq", "lq", "qp3", "polar_svd", "polar_qdwh")
 PROFILE = "evo2-zen5-16c-smt-off"
+MAX_WALLTIME_SEC = 43200  # 12:00:00 bench partition ceiling
 REFUSED_ENV = (
     "EVO2_CHECKOUT", "EVO2_WORK_ROOT", "EVO2_FORK_CHECKOUT", "EVO2_UPSTREAM_CHECKOUT",
     "EVO2_SCRIPTS_DIR", "EVO2_HOST_ROOT", "EVO2_EVIDENCE_ROOT",
-    "EVO2_OUTPUT_ROOT", "PINNED_EVIDENCE_DIR", "SBATCH_DEPENDENCY",
+    "EVO2_OUTPUT_ROOT", "PINNED_EVIDENCE_DIR", "SBATCH_DEPENDENCY", "FBENCH_ORDER",
 )
 
 sys.path.insert(0, str(ROOT / "scripts" / "submit"))
+import evo2_submit_guard as submit_guard  # noqa: E402
 import preflight_core as core  # noqa: E402
 
 
@@ -121,6 +123,17 @@ def require_inside(path, work_dir, what):
     return real
 
 
+def validate_walltime(raw):
+    try:
+        seconds = submit_guard.parse_slurm_time_sec(raw, allow_unlimited=False)
+    except submit_guard.GuardError as exc:
+        die(exc.message, core.EXIT_USAGE)
+    if seconds > MAX_WALLTIME_SEC:
+        die(f"--time {raw!r} ({seconds}s) exceeds the 12:00:00 ({MAX_WALLTIME_SEC}s) "
+            f"bench ceiling", core.EXIT_USAGE)
+    return seconds
+
+
 def check_evidence_destinations(root, work_dir):
     try:
         real_root = require_inside(root, work_dir, "evidence directory")
@@ -163,6 +176,9 @@ def validate_checkout(harness_dir, checkout, work_dir):
     upstream_dir = checkout / "extern" / "upstream-faer"
     if not (colmat_dir / ".git").exists() or not (upstream_dir / ".git").exists():
         die(f"{checkout} is missing the extern/colmat and extern/upstream-faer checkouts")
+    for label, repo in (("extern/colmat", colmat_dir), ("extern/upstream-faer", upstream_dir)):
+        if git(repo, "status", "--porcelain", "--untracked-files=no"):
+            die(f"{label} {repo} has uncommitted tracked changes; commit or revert before submitting")
     actual_colmat = git(colmat_dir, "rev-parse", "HEAD")
     if actual_colmat != colmat_rev:
         die(f"extern/colmat HEAD {actual_colmat} != pins/colmat.rev {colmat_rev}")
@@ -171,6 +187,8 @@ def validate_checkout(harness_dir, checkout, work_dir):
     if actual_upstream != expected_upstream:
         die(f"extern/upstream-faer HEAD {actual_upstream} != {upstream_ref} {expected_upstream}")
     require_inside(checkout / "data" / "results", work_dir, "results directory")
+    require_inside(checkout / "data" / "results" / PROFILE / SUITE_ID, work_dir,
+                   "record directory")
     check_evidence_destinations(checkout / "failed-evidence", work_dir)
 
 
@@ -236,6 +254,7 @@ def main(argv=None):
     for name in REFUSED_ENV:
         if name in os.environ:
             die(f"refusing ambient {name}={os.environ[name]!r}")
+    validate_walltime(args.time)
     work_dir = pathlib.Path(args.work_dir).expanduser().resolve()
     if "/projects/workers/" in str(work_dir) or str(work_dir).endswith("/projects/workers"):
         die(f"refusing --work-dir inside a worker slot: {work_dir}")
@@ -250,7 +269,7 @@ def main(argv=None):
         if not found:
             die(f"python interpreter not found: {args.python}", 8)
         python_path = pathlib.Path(found)
-    args.python = str(python_path.resolve())
+    args.python = os.path.abspath(str(python_path))
 
     plan = load_plan(harness_dir)
     validate_checkout(harness_dir, checkout, work_dir)
@@ -283,15 +302,20 @@ def main(argv=None):
     for family in plan["families"]:
         named = cell_job(args, checkout, family, None)
         argv, cwd = call_core(core.build_sbatch_argv, profile, named, filter_args(family))
-        argv = [argv[0], "--test-only", *argv[1:]]
+        argv = [a for a in argv if a != "--parsable"]
+        argv.insert(1, "--test-only")
         log = work_dir / "dry" / f"{family}.test-only.log"
         env = clean_env()
         env.update(job_env)
-        result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
+        try:
+            result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
+        except OSError as exc:
+            die(f"cannot run sbatch --test-only for {family}: {exc}", core.EXIT_SUBMIT)
         log.write_text(f"$ {' '.join(argv)}\nrc={result.returncode}\n--- stdout ---\n"
                        f"{result.stdout}\n--- stderr ---\n{result.stderr}\n")
         if result.returncode != 0:
-            die(f"sbatch --test-only failed for {family} (see {log}): {result.stderr.strip()}")
+            die(f"sbatch --test-only failed for {family} (see {log}): {result.stderr.strip()}",
+                core.EXIT_SUBMIT)
     print(f"dry-run PASS: {len(plan['families'])} ql-polar cells tested with sbatch --test-only",
           flush=True)
     if args.dry_run:

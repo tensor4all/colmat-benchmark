@@ -72,12 +72,17 @@ class SubmitTest(unittest.TestCase):
             "FAKE_SBATCH_LOG": str(self.log),
             "FAKE_SBATCH_COUNTER": str(self.counter),
         }
+        self.toolkit_profiles = []
+
+        def fake_toolkit(profile, *args):
+            self.toolkit_profiles.append(profile)
+            return ("python3", "allocated")
+
         out, err = io.StringIO(), io.StringIO()
         patches = [mock.patch.dict(os.environ, env, clear=False)]
         if validate:
             patches.append(mock.patch.object(M, "validate_checkout", lambda *a: None))
-            patches.append(mock.patch.object(M.core, "check_toolkit_import",
-                                             lambda *a: ("python3", "allocated")))
+            patches.append(mock.patch.object(M.core, "check_toolkit_import", fake_toolkit))
         for p in patches:
             p.start()
         try:
@@ -101,6 +106,7 @@ class SubmitTest(unittest.TestCase):
         for family, record in zip(M.FAMILIES, calls):
             call = record["args"]
             self.assertEqual(call[0], "--test-only")
+            self.assertNotIn("--parsable", call)
             self.assertIn("--exclusive", call)
             self.assertIn(f"--job-name=colmat84-{family}-mkl-1t", call)
             self.assertEqual(call[call.index("--families") + 1], family)
@@ -135,6 +141,49 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual([r.split("\t")[5] for r in rows[1:]],
                          [str(n) for n in range(5000, 5006)])
         self.assertIn("submitted family=ql job_id=5000", out)
+
+    def test_symlinked_python_preserves_venv_path(self):
+        venv_bin = self.tmp / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        venv_python = venv_bin / "python3"
+        venv_python.symlink_to(pathlib.Path(sys.executable).resolve())
+        self.assertNotEqual(venv_python.resolve(), venv_python)
+        code, out, err = self.run_route("--dry-run", "--python", str(venv_python))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.toolkit_profiles[-1]["toolkit"]["python"], str(venv_python))
+        calls = self.calls()
+        self.assertTrue(calls)
+        self.assertEqual(calls[0]["env"]["EVO2_PYTHON"], str(venv_python))
+
+    def test_invalid_or_over_ceiling_time_is_refused_before_sbatch(self):
+        for bad in ("not-a-duration", "12:00:01", "13:00:00", "UNLIMITED"):
+            with self.subTest(time=bad):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.run_route("--dry-run", "--time", bad)
+                self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_ambient_fbench_order_is_refused(self):
+        with mock.patch.dict(os.environ, {"FBENCH_ORDER": "f"}):
+            with self.assertRaises(SystemExit) as ctx:
+                M.main(["--work-dir", str(self.work), "--dry-run"])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_test_only_oserror_exits_through_die(self):
+        env = {
+            "SBATCH_BIN": str(self.fake),
+            "FAKE_SBATCH_LOG": str(self.log),
+            "FAKE_SBATCH_COUNTER": str(self.counter),
+        }
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(M, "validate_checkout", lambda *a: None), \
+                mock.patch.object(M.core, "check_toolkit_import",
+                                  lambda *a: ("python3", "allocated")), \
+                mock.patch.object(M.subprocess, "run", side_effect=OSError("boom")):
+            with self.assertRaises(SystemExit) as ctx:
+                M.main(["--work-dir", str(self.work), "--vendor", "mkl", "--dry-run"])
+        self.assertEqual(ctx.exception.code, M.core.EXIT_SUBMIT)
 
     def test_worker_slot_work_dir_is_refused(self):
         bad = self.tmp / "projects" / "workers" / "evo-w13" / "colmat-benchmark"
