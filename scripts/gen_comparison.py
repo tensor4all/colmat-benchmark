@@ -100,15 +100,16 @@ WITHDRAWN_VENDOR_FAMILIES = frozenset({'lu', 'full_piv_lu', 'solve', 'cholesky',
 # Pairs of harness commits whose measured paths differ, reviewed as different outside the timed call
 # only. Exact commits, never a range or a path pattern: a harness commit that is not listed here is
 # refused as before. An entry admits a pair to `require_reviewed_change`, which still asks the data.
-_LIVE_TEAM = ('the check of the vendor worker threads before and after the timed call accepts a team that '
-              'was restarted or shrank and stayed on its own CPUs, where the older harness stopped with '
-              'an error')
-_LIVE_COLUMN = _LIVE_TEAM + ', and the number of live workers is written to a new CSV column'
+_RESTARTED = ('the check of the vendor worker threads before and after the timed call accepts a full team '
+              'whose threads were restarted on the same CPUs, where the older harness stopped with an error')
+_SHRUNK = ('the check of the vendor worker threads before and after the timed call accepts a team that was '
+           'restarted or shrank and stayed on its own CPUs, where the older harness stopped with an error, '
+           'and the number of live workers is written to a new CSV column')
 _PINNED_HARNESS = 'b21e217ba50db8272ba0fc9c7cb542c4bbf1168f'
 REVIEWED_HARNESS_CHANGES = {
-    frozenset({_PINNED_HARNESS, 'ddb251afe9280b9e146564889ec8cf325162712d'}): _LIVE_TEAM,
-    frozenset({_PINNED_HARNESS, 'ab39658f140be79f406e1c48cacec6b523c0b233'}): _LIVE_COLUMN,
-    frozenset({_PINNED_HARNESS, '06905cbfb8cbace247b71dbe9541ba58997b2c1e'}): _LIVE_COLUMN,
+    frozenset({_PINNED_HARNESS, 'ddb251afe9280b9e146564889ec8cf325162712d'}): _RESTARTED,
+    frozenset({_PINNED_HARNESS, 'ab39658f140be79f406e1c48cacec6b523c0b233'}): _SHRUNK,
+    frozenset({_PINNED_HARNESS, '06905cbfb8cbace247b71dbe9541ba58997b2c1e'}): _SHRUNK,
 }
 # How far the rows both arms measured (`colmat` and `faer`, the same code in both) may sit apart, as
 # the median ratio per thread budget, for a reviewed change to be joined: the campaign's control rule.
@@ -908,9 +909,10 @@ def harness_change_html(arms):
         name, first = names.get(arm['label'], arm['label']), names.get(arms[0]['label'], arms[0]['label'])
         changes = {}
         for note in notes:
-            changes.setdefault((note['after'], note['change']), []).append(note['count'])
-        said = '; '.join(f'at {merged_runs.label(counts)} (<code>{after[:12]}</code>), {html.escape(change)}'
-                         for (after, change), counts in changes.items())
+            changes.setdefault(note['change'], []).append(note)
+        said = '; '.join(
+            'at ' + ', '.join(f"{n['count']}T (<code>{n['after'][:12]}</code>)" for n in same)
+            + f', {html.escape(change)}' for change, same in changes.items())
         agree = ', '.join(f"{note['count']}T {statistics.median(note['ratios']):.4f} "
                           f"({len(note['ratios'])} rows)" for note in notes)
         out += (f'<p class="withdrawn" id="harness-change"><strong>The {name} arm was not measured by the same '
