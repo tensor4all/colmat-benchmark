@@ -49,21 +49,23 @@ The three refused 4T guard cell-runs were dry-run once (`5393`–`5395`, all PAS
 of the chain with `afterany`: `5396` (cell 11 run 2, `afterany:5352`), `5397`
 (cell 17 run 1, `afterany:5396`) and `5398` (cell 23 run 1, `afterany:5397`);
 see [jobs-repeats.tsv](jobs-repeats.tsv) and the tail of [jobs.tsv](jobs.tsv).
-No other cell was repeated.
+All three repeats completed on 2026-12-27 (`5396` 00:01:44, `5397` 00:02:03,
+`5398` 00:01:42) and their rows were harvested. No other cell was repeated.
 
 ## Status
 
-Chain `5289`–`5352` completed on 2026-12-27 around 12:00 JST. Harvested rows:
-**60 rows** (44 guard rows + 16 target rows) from the 64 chain cell-runs, all
-with `identity_differences: []` and every guard row with
-`faer_control_reproduces: true`; 17 rows carry `frequency_below_floor: true`
+Chain `5289`–`5352` completed on 2026-12-27 around 12:00 JST; the three repeat
+jobs `5396`–`5398` completed at 13:20 JST. Harvested rows:
+**63 rows** (47 guard rows + 16 target rows) from the 64 chain cell-runs and the
+three repeats, all with `identity_differences: []` and every guard row with
+`faer_control_reproduces: true`; 20 rows carry `frequency_below_floor: true`
 as recorded. Four guard cell-runs were refused by `candidate_compare` on a faer
 control jump (no `compare.json`): jobs `5310` (cell 11 run 2, `svd_thin` c64 4T),
 `5321` (cell 17 run 1, `qr_factor` c64 4T), `5333` (cell 23 run 1, `qr` c64 4T)
 and `5336` (cell 24 run 2, `qr` c64 8T). See
 [failed-cells.tsv](failed-cells.tsv) and [cell-status.tsv](cell-status.tsv).
-The three 4T cells were repeated once as jobs `5396`–`5398` (pending at
-handoff); cell 24 run 2 (`5336`) was not repeated.
+The three 4T cells were repeated once as jobs `5396`–`5398` (COMPLETED, rows
+harvested); cell 24 run 2 (`5336`) was not repeated and remains missing.
 
 **Decision (owner, 2026-12-27 11:15): colmat-rs#496 was REVERTED on these rows.**
 Every guard at 4T/8T was slower in both runs (c64 3–4 %, f64 1–2 %, control
@@ -71,7 +73,7 @@ reproduces); a refused cell stays refused.
 
 ## Files
 
-- [rows.tsv](rows.tsv): 60 harvested rows (44 guard + 16 target) with the full
+- [rows.tsv](rows.tsv): 63 harvested rows (47 guard + 16 target) with the full
   candidate/baseline revisions, job id, cell id, run, host, MHz, nproc, family,
   shape, dtype, threads, regime, order, medians, ratios, faer control, frequency
   floor, identity differences and run directory names.
@@ -79,7 +81,7 @@ reproduces); a refused cell stays refused.
   `slower_beyond_spread_both` classification.
 - [failed-cells.tsv](failed-cells.tsv): the four refused chain jobs.
 - [cell-status.tsv](cell-status.tsv): Slurm state and harvest status for all 64
-  chain jobs.
+  chain jobs plus the three repeat jobs (67 jobs).
 - [jobs.tsv](jobs.tsv): live chain `5289`–`5352` plus the three repeat jobs
   `5396`–`5398`; [jobs-repeats.tsv](jobs-repeats.tsv) is the repeat-only copy.
 - [dry-runs.tsv](dry-runs.tsv): 64 chain dry runs;
@@ -106,19 +108,19 @@ beyond spread in both runs" when `min(r1, r2) - 1 > spread`.
 | 8 | `svd_thin` | 4096x256 | f64 | 4 | guards | 5303 (1.0073) | 5304 (1.0068) | 1.0070 | 0.0005 | true |
 | 9 | `svd_thin` | 4096x256 | f64 | 8 | guards | 5305 (1.0099) | 5306 (1.0077) | 1.0088 | 0.0022 | true |
 | 10 | `svd_thin` | 4096x256 | c64 | 1 | guards | 5307 (1.0113) | 5308 (1.0090) | 1.0102 | 0.0023 | true |
-| 11 | `svd_thin` | 4096x256 | c64 | 4 | guards | 5309 (1.0265); run 2 refused (`5310`), repeat `5396` pending | — | — | — | — |
+| 11 | `svd_thin` | 4096x256 | c64 | 4 | guards | 5309 (1.0265) | 5396 (1.0239) | 1.0252 | 0.0026 | true |
 | 12 | `svd_thin` | 4096x256 | c64 | 8 | guards | 5311 (1.0331) | 5312 (1.0354) | 1.0343 | 0.0023 | true |
 | 13 | `qr_factor` | 4096x256 | f64 | 1 | guards | 5313 (1.0101) | 5314 (1.0104) | 1.0102 | 0.0003 | true |
 | 14 | `qr_factor` | 4096x256 | f64 | 4 | guards | 5315 (1.0167) | 5316 (1.0169) | 1.0168 | 0.0003 | true |
 | 15 | `qr_factor` | 4096x256 | f64 | 8 | guards | 5317 (1.0214) | 5318 (1.0124) | 1.0169 | 0.0090 | true |
 | 16 | `qr_factor` | 4096x256 | c64 | 1 | guards | 5319 (0.9962) | 5320 (0.9914) | 0.9938 | 0.0049 | false |
-| 17 | `qr_factor` | 4096x256 | c64 | 4 | guards | — | 5322 (0.9838); run 1 refused (`5321`), repeat `5397` pending | — | — | — |
+| 17 | `qr_factor` | 4096x256 | c64 | 4 | guards | 5397 (0.9818) | 5322 (0.9838) | 0.9828 | 0.0020 | false |
 | 18 | `qr_factor` | 4096x256 | c64 | 8 | guards | 5323 (1.0001) | 5324 (0.9789) | 0.9895 | 0.0212 | false |
 | 19 | `qr` | 4096x256 | f64 | 1 | guards | 5325 (1.0049) | 5326 (1.0042) | 1.0045 | 0.0007 | true |
 | 20 | `qr` | 4096x256 | f64 | 4 | guards | 5327 (1.0133) | 5328 (1.0205) | 1.0169 | 0.0072 | true |
 | 21 | `qr` | 4096x256 | f64 | 8 | guards | 5329 (1.0048) | 5330 (1.0197) | 1.0123 | 0.0150 | false |
 | 22 | `qr` | 4096x256 | c64 | 1 | guards | 5331 (0.9882) | 5332 (1.0034) | 0.9958 | 0.0152 | false |
-| 23 | `qr` | 4096x256 | c64 | 4 | guards | — | 5334 (0.9923); run 1 refused (`5333`), repeat `5398` pending | — | — | — |
+| 23 | `qr` | 4096x256 | c64 | 4 | guards | 5398 (0.9888) | 5334 (0.9923) | 0.9906 | 0.0035 | false |
 | 24 | `qr` | 4096x256 | c64 | 8 | guards | 5335 (0.9908); run 2 refused (`5336`) | — | — | — | — |
 | 25 | `panel` | 1024x256 | f64 | 4 | target | 5337 (0.7035) | 5338 (0.7046) | 0.7040 | 0.0011 | false |
 | 26 | `panel` | 1024x256 | f64 | 8 | target | 5339 (0.7178) | 5340 (0.7218) | 0.7198 | 0.0040 | false |
@@ -131,9 +133,12 @@ beyond spread in both runs" when `min(r1, r2) - 1 > spread`.
 
 ## Missing cells
 
+Only cell 24 run 2 remains missing after the three repeats. The four refused
+chain jobs are:
+
 | Cell | Run | Job | Family | dtype | Threads | State | Note |
 |---:|---:|---:|---|---|---:|---|---|
-| 11 | 2 | 5310 | `svd_thin` | c64 | 4 | FAILED | faer control median ratio 0.946311 did not reproduce the baseline; no `compare.json`; repeat `5396` submitted (`afterany:5352`) |
-| 17 | 1 | 5321 | `qr_factor` | c64 | 4 | FAILED | faer control median ratio 0.958574 did not reproduce the baseline; no `compare.json`; repeat `5397` submitted (`afterany:5396`) |
-| 23 | 1 | 5333 | `qr` | c64 | 4 | FAILED | faer control median ratio 0.761812 did not reproduce the baseline; no `compare.json`; repeat `5398` submitted (`afterany:5397`) |
+| 11 | 2 | 5310 | `svd_thin` | c64 | 4 | FAILED | faer control median ratio 0.946311 did not reproduce the baseline; no `compare.json`; repeated as `5396` (COMPLETED, row harvested, ratio 1.0239) |
+| 17 | 1 | 5321 | `qr_factor` | c64 | 4 | FAILED | faer control median ratio 0.958574 did not reproduce the baseline; no `compare.json`; repeated as `5397` (COMPLETED, row harvested, ratio 0.9818) |
+| 23 | 1 | 5333 | `qr` | c64 | 4 | FAILED | faer control median ratio 0.761812 did not reproduce the baseline; no `compare.json`; repeated as `5398` (COMPLETED, row harvested, ratio 0.9888) |
 | 24 | 2 | 5336 | `qr` | c64 | 8 | FAILED | faer control median ratio 0.751510 did not reproduce the baseline; no `compare.json`; not repeated |
