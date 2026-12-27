@@ -45,7 +45,7 @@ def run_one(role: str, binary: Path, expected_sha: str, out: Path, fmt: str, n: 
          str(binary), fmt, str(n), str(threads), str(width)],
         row["measured"], log, profile=DEFAULT_PROFILE, harness=ROOT,
         observer_spec=row["observer"] or None,
-        env_extra={"PINNED_RETRIES": "1", "PINNED_WAIT": "0", "GEVD_RECORDED": "1"},
+        env_extra={"PINNED_RETRIES": "3", "PINNED_WAIT": "10", "GEVD_RECORDED": "1"},
     )
     text = log.read_text()
     print(f"=== {role} ===\n{text}", end="")
