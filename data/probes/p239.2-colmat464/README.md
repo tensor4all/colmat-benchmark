@@ -1,40 +1,66 @@
 ebac44063cd95bf2a701f29536fe10fb1c409b8e
 
-# p239.2 — colmat-rs#464 GEVD reduction vs whole solve
+# p239.2 — colmat-rs#464 GEVD old/new reduction and whole-solve cells on evo2
 
-Measured library: `tensor4all/colmat-rs` `ebac44063cd95bf2a701f29536fe10fb1c409b8e`.
-Harness: `tensor4all/colmat-benchmark` branch `p274.1-gevd-comparison-driver`
-`cbf187d6a3e200f7abbc3cca94d3d2eaa7540b17` (not merged to `main`; `main` is
-`bb94d6fa42d24042bb49a4455042845ffb3b4e51` and has no `driver-bench/gevd`).
+Measured library: `tensor4all/colmat-rs`
+`ebac44063cd95bf2a701f29536fe10fb1c409b8e` (full 40-hex revision the driver
+builds against, recorded first). It is not `main`: `ebac4406` is the #463 merge
+commit and is contained in `main` (`e20d626887797c83243d8979ae690237d29e1b5c`
+was 25 commits ahead and 0 behind at collection time; no branch-only changes).
 
-## Recorded row
+Status: complete. The crossover grid (`n = 384, 512, 768` × `threads = 1, 4, 8`
+× `{f64, c64}`, block width 64, two independent runs per cell) ran as 36 cell
+jobs plus one build job on `EVO-X2` (`evo2`), one `sbatch --exclusive` `perf`
+job per cell. Every job was dry-run with `sbatch --test-only` before
+submission; the chain uses `afterany` and was appended behind the queue tail
+(`5758`). All 36 cells completed with exit code `0` and frequency guard `PASS`;
+no cell was refused.
 
-The only recorded cell is the width-64 `f64` `n=256` `1T` pilot, job `4144` on `EVO-X2`
-(`bench` partition, requested walltime `00:30:00`, cell wall `11.836` s, `nproc=16`, measured
-CPU set `0`, observer `8-15`, median MHz `2974.909`, frequency verdict `PASS`). Its two rows
-(reduction alone and whole solve) are in [rows.tsv](rows.tsv); the cell metadata is
-[pilot-4144-cell.json](pilot-4144-cell.json). Raw samples remain on `evo2` under
-`~/work/p239.2-gevd/results/4144/`.
+- Pin: `ebac44063cd95bf2a701f29536fe10fb1c409b8e`.
+- Harness: `colmat-benchmark` branch `p239.2-gevd-crossover-rows`, commit
+  `7e540cd59dce9cb290cf3a872322e24fd0a4c202` (the measured harness commit); the
+  binary SHA-256 recorded with every row is
+  `f21cae8380daf6f070d0740543a7924491e9af7a86da655a51c8997397442e72`. A later
+  commit on the PR head only moves the build job's binary copy after its
+  verify-only gate and deduplicates the submit script's sbatch options; it does
+  not change measurement code or any recorded row.
+- Build job `5796`: release build of `driver-bench/gevd` at the pin, followed by
+  `--verify-only` checks at `n = 384, 512, 768` (f64, 1T, width 64), all
+  passing before any timing cell.
+- Cell jobs `5797`–`5832`: 18 cells × 2 runs, 4 arms per cell (old/new ×
+  reduce/solve) = 144 rows.
+- Grid: `n = 384, 512, 768`; `threads = 1, 4, 8`; `dtype = f64, c64`; block
+  width 64 (`pinned-public-api`, the public `self_adjoint_to_standard_in_place`
+  path).
+- Host/protocol per row: host `EVO-X2`, allocated `nproc=16` (profile
+  `evo2-zen5-16c-smt-off`), `measured_nproc` 1/4/8, measured CPU sets `0`,
+  `0-3`, `0,1,2,3,4,5,6,7` (all L3-local in the 0–7 domain), observer CPUs
+  `8-15`, measured MHz (`mhz_min` / `mhz_median` / `mhz_max`), cell wall time,
+  sample count and spread (`min_ns` / `max_ns` / `median_ns`), per-arm
+  residual, and `freq_verdict = PASS` for every cell.
+- Raw results remain on evo2 under
+  `~/work/p239.2-colmat464/results/<job_id>/` (`cell.json`, `rows.jsonl`,
+  `guard.log`); submitted jobs are listed in [jobs.tsv](jobs.tsv).
 
-No job was submitted from this slot. The pilot cell was already recorded before this slot
-started and was not duplicated.
+## Files
 
-## Cells not run and why
+- [rows.tsv](rows.tsv): 144 rows, one per harness arm (old/new × reduce/solve)
+  with pin first, job id, host, nproc, measured CPU set, observer CPUs, MHz,
+  arm, median/min/max ns, samples, per-arm residual, and frequency verdict.
+- [cells.tsv](cells.tsv): 36 cells (18 configurations × 2 runs), with per-cell
+  old/new medians and new/old ratios for reduction and whole solve.
+- [jobs.tsv](jobs.tsv): build and cell -> sbatch job id -> `afterany`
+  dependency chain (including the reused queue-tail dependency `5758`).
+- [draft-comment.md](draft-comment.md): link comment for colmat-rs#464.
+- [pilot-rows.tsv](pilot-rows.tsv) and
+  [pilot-4144-cell.json](pilot-4144-cell.json): the earlier p239.2 width-64
+  `f64` `n=256` `1T` pilot row (job `4144`), kept unchanged; it predates the
+  per-arm residual schema used in [rows.tsv](rows.tsv).
 
-The requested grid is `f64`/`c64` x `n=256/1024/2048` x threads `1`/`16` at width 64, plus
-width `32` and `128` diagnostics at `n=1024`. Every cell except the recorded `f64 256 1T`
-pilot did not run because the available driver does not support it without a source edit:
+## Residual field
 
-- **All non-pilot timing cells:** `driver-bench/gevd/src/main.rs` allows timing only for
-  `args == ["f64", "256", "1"]` with `GEVD_RECORDED=1` and a positive `SLURM_JOB_ID`; every
-  other timing invocation aborts in `main`.
-- **All 16T cells:** the driver accepts only threads `1` or `8`
-  (`assert!([256, 1024, 2048].contains(&n) && [1, 8].contains(&threads))`).
-- **Width 32/128 diagnostics:** the driver has no block-width argument. The width is the
-  private constant `BLOCK_SIZE: usize = 64` in colmat-rs
-  `faer/src/linalg/gevd/to_standard.rs` at `ebac4406`, so it cannot be selected from the
-  driver at the pinned revision.
-
-These code limits agree with `docs/preflight/p274.1-gevd-driver.md` (width diagnostics not
-implemented; 16T blocked) and `docs/preflight/p239.2-gevd.md` (16T not L3-local), but not with
-the lead brief's requirement to pass block width as a driver argument and run 16T.
+Reduction arms (`gevd-reduce-old`, `gevd-reduce-new`) report
+`||A - L C L^H||_F / ||A||_F` from that arm's `L` and `C`; solve arms
+(`gevd-solve-old`, `gevd-solve-new`) report
+`max_j ||A u_j - lambda_j B u_j||_2 / (||A u_j||_2 + |lambda_j| ||B u_j||_2)`
+from that arm's eigenpairs, as emitted by the gevd recorder at this pin.
