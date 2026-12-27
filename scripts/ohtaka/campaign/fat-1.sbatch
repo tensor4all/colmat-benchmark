@@ -15,9 +15,9 @@
 # benchmarks/profiles.yaml). The recorder is pinned to NUMA node 3 (the observer CPUs of the 16-64T
 # rows) so that its own work and the build stay off every core the row measures.
 #
-# The walltime is 24:00:00 and it is measured, not estimated: the 2026-12-15 fat job (3257241) hit
-# TimeLimit at 24:00. The three suites run small -> c64 -> large for the same reason cpu-1 and cpu-2
-# order theirs: what fits is finished first.
+# The walltime is 24:00:00, the F2fat queue limit. The 2026-12-16 fat job (3257241) did not reach
+# it: it ended after 15 h 37 min with a validation error. The three suites run small -> c64 -> large
+# for the same reason cpu-1 and cpu-2 order theirs: what fits is finished first.
 #
 # Run one queue per job: `scripts/ohtaka/campaign/submit.sh --queue fat-1`.
 set -u

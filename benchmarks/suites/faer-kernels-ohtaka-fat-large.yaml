@@ -35,12 +35,12 @@ required_profiles: []
 optional_profiles:
   - ohtaka-fat
 
-# The twelve families the landing page compares (`scripts/family_matrix.py::FAMILY_ORDER`), the
-# same set the zen5 suites declare minus `eig` and `upgrade_factor`, which the harness does not
-# implement (always `skipped`) and the page does not show. Grouped by the shapes a family can take,
-# so a population only names families that are defined on its shapes: `square` holds the families
-# that are square by definition (`cholesky`, `solve`, `triangular_solve`, `eigh`) and `full_piv_lu`,
-# whose vendor route `?getc2` is square only (#133); none of them is put in a rectangular
+# Eleven of the twelve families the landing page compares (`scripts/family_matrix.py::FAMILY_ORDER`),
+# the same set the zen5 suites declare minus `eig` and `upgrade_factor`, which the harness does not
+# implement (always `skipped`) and the page does not show, and minus `full_piv_lu`, omitted from this
+# suite (see `known_blind_spots`). Grouped by the shapes a family can take, so a population only
+# names families that are defined on its shapes: `square` holds the families that are square by
+# definition (`cholesky`, `solve`, `triangular_solve`, `eigh`); none of them is put in a rectangular
 # population, so no rectangular cell is left for the harness to discover as a skip.
 family_groups:
   gemm:
@@ -51,7 +51,6 @@ family_groups:
     - cholesky
     - solve
     - triangular_solve
-    - full_piv_lu
     - eigh
   decompose:
     - qr_factor
@@ -89,14 +88,14 @@ workloads:
     - "`gemm` covers the tall class's two Householder legs (a 16-wide basis and a 240-column target over 4096 rows: the reduction and the write-back) beside a vendor `?gemm` on the same leg. A single leg beside a vendor gemm is a diagnostic reference, not the equivalent implementation of the whole update, and the row is labelled accordingly."
     - "`householder_apply` measures block apply and the one-block sequence form as two distinct rows, labelled with basis width min(m,n) and target width n. QR fixture preparation is outside timing. Independently varied basis/target widths and multi-panel sequences are not covered."
     - "Allocation performed inside the measured call stays inside the clock. The fork's two row splits allocate their partial buffers inside the public call, and the public scratch function does not expose them; the campaign reports that as it is instead of changing faer's API to make the boundary look cleaner."
-    - "`cholesky`, `eigh`, `solve` and `triangular_solve` are measured on square shapes only: the matrix they factor or solve with is square by definition (self-adjoint for the first two, a triangular factor for the last). `lu` and `full_piv_lu` are not gated that way -- they take the declared rectangular shapes too, with `min(m, n)` pivots and a trapezoidal `L` or `U`, which is what `dgetrf` does as well -- so a rectangular LU cell is measured beside its square one."
-    - "`full_piv_lu` is declared on square shapes only, because its vendor route is LAPACK `?getc2`, which is square only (#133); the faer rows would take a rectangular shape, but a rectangular cell would have no vendor opponent. `?getc2` is also the unblocked, level-2 routine against colmat's blocked `full_piv_lu`, with no vendor-blocked alternative, so the vendor row does not scale with the thread budget the way the faer row does: that row measures the route, not a like-for-like algorithm (`fbench info` prints it as `route_difference.full_piv_lu`)."
-    - "Rectangular shapes (the tall and wide populations) carry only the families defined on them: `lu`, `qr_factor`, `qr`, `svd_values`, `svd_thin`, and `householder_apply` on the tall shape. `cholesky`, `solve`, `triangular_solve`, `eigh` and `full_piv_lu` are square-only here and appear in the square populations alone; `householder_apply` is not declared on the wide shape, as in the zen5 suites."
-    - "`householder_apply`, `triangular_solve` and `full_piv_lu` vendor routes (`?larfb`/`?ormqr`, `?trsm`, `?getc2`) take the operands the faer rows built: reflectors, `T` (`?larft`) and the triangular factor are prepared outside timing, so the vendor row times the apply or solve alone, as the faer rows do (`docs/reliable-measurement.md`)."
+    - "`cholesky`, `eigh`, `solve` and `triangular_solve` are measured on square shapes only: the matrix they factor or solve with is square by definition (self-adjoint for the first two, a triangular factor for the last). `lu` is not gated that way -- it takes the declared rectangular shapes too, with `min(m, n)` pivots and a trapezoidal `L` or `U`, which is what `dgetrf` does as well -- so a rectangular LU cell is measured beside its square one."
+    - "`full_piv_lu` is omitted from this suite: its vendor route is MKL's `?getc2`, an unblocked (level-2) routine that takes 230-316 s per call at 8192 and does not scale with the thread budget. In the 2026-12-16 large run it took 4.1 h of the 8.9 h of timed calls, leaving about 4.8 h without it. A fat-large page recorded without it is not comparable with earlier fat-large pages that include it; the small suite (`faer-kernels-ohtaka-fat-small`) still carries `full_piv_lu`."
+    - "Rectangular shapes (the tall and wide populations) carry only the families defined on them: `lu`, `qr_factor`, `qr`, `svd_values`, `svd_thin`, and `householder_apply` on the tall shape. `cholesky`, `solve`, `triangular_solve` and `eigh` are square-only here and appear in the square populations alone; `householder_apply` is not declared on the wide shape, as in the zen5 suites."
+    - "`householder_apply` and `triangular_solve` vendor routes (`?larfb`/`?ormqr`, `?trsm`) take the operands the faer rows built: reflectors, `T` (`?larft`) and the triangular factor are prepared outside timing, so the vendor row times the apply or solve alone, as the faer rows do (`docs/reliable-measurement.md`)."
     - "BLIS, sparse, iterative and GPU arms are later declarations, not machinery built now."
     - "Timing baseline: record this suite at the frozen v2 settings (`--reps 5 --prime-ms 250`, `docs/protocol-v2-baseline.md`). The 2026-11-22 ohtaka-fat pages (`faer-kernels-ohtaka-fat-gemm`, `-qr`, `-factor`) were recorded at 3 reps and 100 ms and are below that baseline, so they are not comparable with this page; a job that should be compared with the other v2 pages is recorded at `--reps 5 --prime-ms 250`."
     - "A 4096/8192 grid is not a 30-minute queue's work: the 8192 tier needs a 24-hour allocation (`F2fat`), one invocation per suite, and the page is one run (a later partial run replaces, not completes, an earlier one). The 16384 and 32768 tiers of the zen5 suites do not exist on this profile."
-    - "Coverage is the declared grid only (see `runs`): the twelve families the landing page compares (gemm, lu, cholesky, solve, qr_factor, qr, eigh, svd_thin, svd_values, full_piv_lu, triangular_solve, householder_apply) at the sizes and thread budgets of this suite, f64 and F order only. `eig` (the non-symmetric eigensolver) and `upgrade_factor` are not declared: the harness implements neither for any row."
+    - "Coverage is the declared grid only (see `runs`): eleven of the twelve families the landing page compares (gemm, lu, cholesky, solve, qr_factor, qr, eigh, svd_thin, svd_values, triangular_solve, householder_apply) at the sizes and thread budgets of this suite, f64 and F order only. `full_piv_lu` is omitted from this suite (see above). `eig` (the non-symmetric eigensolver) and `upgrade_factor` are not declared: the harness implements neither for any row."
     - "The boundary population is 4095 and 4097, the zen5 boundary diagnostic moved up to this suite's tier; it stays at or below 4096. The 8191/8193 pair is not declared."
 
 # The verification census (`fbench verify`) recomputes each case's reference with a cache-blocked
