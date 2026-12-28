@@ -6,13 +6,27 @@ this file is what the generator produces.
 Every page not selected for the index's Cells table, newest first and grouped by the
 revisions it measured. The current pages are in [INDEX.md](INDEX.md).
 
-- Reference fork revision (`pins/colmat.rev`): `7b9ad9af145a9ee61eff22def10fdc9453562398`
+- Reference fork revision (`pins/colmat.rev`): `ab8af9df84e730a7fffcbe39fb53e5db096a528d`
 - Reference upstream revision (`pins/upstream-faer.rev`): `faer-v0.24.4`
-- Newest recorded run: `2026-12-26T18:12:25.971270Z`
+- Newest recorded run: `2026-12-28T17:26:01.129259Z`
 - Every page below is one `(suite, hardware profile, fork revision, upstream revision,
   vendor arm)` and carries its commits, its hardware and the vendor library it linked.
 
 ## Older pages
+
+### `7b9ad9af145a/0539947ffb75`: version 0.35.0, upstream faer-v0.24.4
+
+| suite | profile | vendor | fork/upstream | version | date | coverage | status | page |
+|---|---|---|---|---|---|---|---|---|
+| `colmat-kernels` | `evo2-zen5-16c-smt-off` | `aocl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-26 | full | stale | [result/evo2-zen5-16c-smt-off/colmat-kernels/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md) |
+| `colmat-kernels` | `evo2-zen5-16c-smt-off` | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-26 | full | stale | [result/evo2-zen5-16c-smt-off/colmat-kernels/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `colmat-kernels` | `evo2-zen5-16c-smt-off` | `openblas` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-25 | full | stale | [result/evo2-zen5-16c-smt-off/colmat-kernels/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c-smt-off` | `aocl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-26 | partial | stale | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c-smt-off` | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-26 | partial | stale | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `colmat-kernels-large` | `evo2-zen5-16c-smt-off` | `openblas` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-26 | partial | stale | [result/evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-large/7b9ad9af145a-0539947ffb75-openblas-timing-v2.md) |
+| `faer-kernels-ohtaka-fat-c64` | `ohtaka-fat` | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | stale; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-c64/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-fat-large` | `ohtaka-fat` | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-16 | declaration-changed | stale; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-large/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-fat-small` | `ohtaka-fat` | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-15 | full | stale; **boost-on** (CPU boost was enabled: not comparable with boost-off pages) | [result/ohtaka-fat/faer-kernels-ohtaka-fat-small/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](ohtaka-fat/faer-kernels-ohtaka-fat-small/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
 
 ### `81560db94498/0539947ffb75`: version 0.34.0, upstream faer-v0.24.4
 
