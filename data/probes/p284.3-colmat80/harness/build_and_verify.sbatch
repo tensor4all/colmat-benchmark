@@ -7,7 +7,10 @@
 #SBATCH -t 00:30:00
 set -euo pipefail
 
-WORK_ROOT="${1:?usage: build_and_verify.sbatch WORK_ROOT}"
+DRY=0
+if [[ "${1:-}" == --dry-run ]]; then DRY=1; shift; fi
+
+WORK_ROOT="${1:?usage: build_and_verify.sbatch [--dry-run] WORK_ROOT}"
 COLMAT_SHA="54ab1f080431b31f670b0c3ee62e0d9bdc46dee3"
 PFAPACK_SHA="5ad8a9b11020db5ac6acc9705408213ee67a1294"
 MVMC_SHA="74b157fd6f330abed6b86f92f43f96fc8419919f"
@@ -17,6 +20,27 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS FBENCH_TARGET_CPU FBENCH_TARGET_FEATURES
 export CARGO_BUILD_JOBS="$(nproc)"
 
 source "$WORK_ROOT/scripts/common.sh"
+
+if (( DRY )); then
+    evo2_check_host_cpu /
+    evo2_check_power_state / pre
+    test "$(git -C "$WORK_ROOT/colmat-rs" rev-parse HEAD)" = "$COLMAT_SHA"
+    test "$(git -C "$WORK_ROOT/pfapack" rev-parse HEAD)" = "$PFAPACK_SHA"
+    test "$(git -C "$WORK_ROOT/mvmc-rs" rev-parse HEAD)" = "$MVMC_SHA"
+    for f in harness/generate.py harness/smoke_verify.py harness/runner.f90 \
+             harness/colmat-probe/Cargo.toml harness/mvmc-probe/Cargo.toml \
+             scripts/common.sh scripts/idle_cpus.py; do
+        test -f "$WORK_ROOT/$f"
+    done
+    python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$WORK_ROOT/harness/generate.py"
+    python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$WORK_ROOT/harness/smoke_verify.py"
+    gfortran --version >/dev/null
+    RUSTUP_TOOLCHAIN=1.96.0 rustc --version >/dev/null
+    RUSTUP_TOOLCHAIN=1.96.0 cargo --version >/dev/null
+    echo "dry-run ok: kind=build-verify colmat_sha=$COLMAT_SHA host=$(hostname)"
+    exit 0
+fi
+
 evo2_check_slurm_and_partition perf ""
 evo2_check_host_cpu /
 evo2_check_power_state / pre
