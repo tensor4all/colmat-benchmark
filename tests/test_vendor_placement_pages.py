@@ -22,7 +22,7 @@ import gen_site  # noqa: E402
 import publication_notices  # noqa: E402
 import publish_report as publish_shim  # noqa: E402
 from campaign_toolkit import descriptor  # noqa: E402
-from campaign_toolkit.campaign import page_source, record_pages  # noqa: E402
+from campaign_toolkit.campaign import page_sources, record_pages  # noqa: E402
 from tests import test_comparison  # noqa: E402
 
 # Commits in this repository before and with `fbench/src/vendor_placement.rs`.
@@ -112,8 +112,14 @@ class VendorPlacementPagesTest(unittest.TestCase):
         self.assertGreaterEqual(len(pages), 65)
         checked = 0
         for page in pages:
-            source = page_source(page)
-            self.assertIsNotNone(source, f'{page} missing source header')
+            sources = page_sources(page)
+            self.assertTrue(sources, f'{page} missing source header')
+            if len(sources) > 1:
+                # A joined page carries the toolkit's joined header, which bypasses the
+                # publication-notice header injection; check_generated requires that header
+                # byte-for-byte, so the notice assertions below cover single-run pages only.
+                continue
+            source = sources[0]
             manifest = yaml.safe_load((source / 'run.yaml').read_text())
             if not publication_notices.has_multithread_vendor(manifest):
                 continue

@@ -28,7 +28,8 @@ PREVIOUS_PIN = '93da62172a96260ae3d5ed7481690f440f58d904'
 # arm here without its run would make this test assert a page that does not exist.
 RECORDED = {('colmat-kernels', 'mkl'), ('colmat-kernels', 'openblas'), ('colmat-kernels', 'aocl'),
             ('colmat-kernels-large', 'mkl'), ('colmat-kernels-large', 'openblas'),
-            ('colmat-kernels-large', 'aocl')}
+            ('colmat-kernels-large', 'aocl'), ('colmat-kernels-ql-polar', 'mkl'),
+            ('colmat-kernels-ql-polar', 'aocl')}
 
 
 def unrecorded_throughput_runs():
@@ -692,10 +693,10 @@ class LandingPageTest(unittest.TestCase):
             self.assertIn(f'{m["total"]["win"]} / {m["total"]["tie"]} / {m["total"]["lose"]} '
                           f'(win / tie / lose', self.index)
             self.assertIn(f"{m['arch']} (vs {gen_site._vendors(m['compared'])}", headline)
-        # the denominator is the 13 families the machines recorded, not the 9 any machine compared
-        self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 13 families compared)', headline)
+        # the denominator is the 19 families the machines recorded, not the families one machine compared
+        self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 19 families compared)', headline)
         fat_families = len(self.machines['ohtaka-fat']['families'])
-        self.assertIn(f'Intel Cascade Lake (vs MKL, {fat_families} of 13 families compared)', headline)
+        self.assertIn(f'Intel Cascade Lake (vs MKL, {fat_families} of 19 families compared)', headline)
         self.assertIn('<code>lu</code>', headline)
         # the subline states the cell rule comparable() applies: every dimension, not n alone
         self.assertIn('F order, f64/c64, every dimension &ge; 256 &middot;', self.index)
@@ -725,14 +726,14 @@ class LandingPageTest(unittest.TestCase):
         self.assertIn('EPYC 7702P &middot; 64 cores', tile)
         self.assertIn('vs MKL (OpenBLAS, AOCL not measured)', tile)
         # keyaki was measured at the previous pin: its tile says how far behind, never "current pin"
-        self.assertIn('<b>9 of 13 families compared</b> &middot; 16&ndash;60 threads &middot; 2026-11-22 &middot; '
+        self.assertIn('<b>9 of 19 families compared</b> &middot; 16&ndash;60 threads &middot; 2026-11-22 &middot; '
                       '<span class="badge">older pin:', tile)
         self.assertNotIn('current pin', tile)
         published = self.index.split(f'<div class="tile" id="{PUBLISHED}">', 1)[1].split('<div class="tile"', 1)[0]
         self.assertIn('AMD Zen 5', published)
         self.assertIn('Ryzen AI MAX+ 395 &middot; 16 cores', published)
         # the 16T row measures every core: it is listed with the machine and never counted
-        self.assertRegex(published, r'<b>\d+ of 13 families compared</b> &middot; 1&ndash;8 threads &middot; '
+        self.assertRegex(published, r'<b>\d+ of 19 families compared</b> &middot; 1&ndash;8 threads &middot; '
                                     r'[0-9-]+ &middot; current pin')
         self.assertIn('16T row measures every core (no observing CPU left); listed, not counted', published)
         # the os-shared 64T run is listed with its machine and never counted
@@ -741,7 +742,7 @@ class LandingPageTest(unittest.TestCase):
         ohtaka = self.index.split('<div class="tile" id="ohtaka-fat">', 1)[1].split('</div>\n', 1)[0]
         self.assertIn('vs MKL (OpenBLAS not measured)', ohtaka)      # AOCL is an AMD-host arm
         fat_families = len(self.machines['ohtaka-fat']['families'])
-        self.assertIn(f'<b>{fat_families} of 13 families compared</b>', ohtaka)
+        self.assertIn(f'<b>{fat_families} of 19 families compared</b>', ohtaka)
         # the 112T row measures every core: it is listed with the machine and never counted
         self.assertIn('16&ndash;64 threads', ohtaka)
         self.assertIn('112T row measures every core', ohtaka)
@@ -828,29 +829,24 @@ class LandingPageTest(unittest.TestCase):
         # the page-wide matrix: the strictest view's, one column per recorded machine
         body = self.strictest().split('<table class="share">', 1)[1].split('</table>', 1)[0]
         rows = dict(re.findall(r'<th scope="row">([^<]+)</th>(.*?)</tr>', body))
-        # every family a machine recorded is a row: the three zen5 and keyaki record without a
-        # vendor row are dashed "no vendor cell", not left out of the table
-        self.assertEqual(list(rows), list(gen_site.family_matrix.FAMILY_ORDER))
-        no_vendor = ('full_piv_lu', 'triangular_solve', 'householder_apply')
+        # every family a machine recorded is a row, in family_matrix's declared order; a family
+        # recorded without a vendor row is dashed "no vendor cell", not left out of the table
+        fm = gen_site.family_matrix
+        self.assertEqual(set(rows), set(fm.universe(list(self.machines.values()))))
+        self.assertEqual(list(rows), list(fm.family_order(rows)))
         for family, cells in rows.items():
             tds = re.findall(r'<td class="([^"]+)"[^>]*>(?:<a [^>]*>)?([^<]*)<', cells)
             # columns in profile order: zen5, evo2, evo2-smt-off, ohtaka-cpu, keyaki, ohtaka-fat
-            for cls, text in (tds[0], tds[4]):
-                self.assertEqual((cls, text) == ('na', 'no vendor cell'), family in no_vendor, family)
-                self.assertEqual((cls, text) == ('na', 'not measured'), family == 'eig', family)
-            # evo2 (81560db9) was recorded with the vendor routes of #133 (getc2, trsm) and without
-            # eig, so householder_apply is "no vendor cell" and eig is "not measured"
-            self.assertEqual(tds[1] == ('na', 'no vendor cell'), family == 'householder_apply', family)
-            self.assertEqual(tds[1] == ('na', 'not measured'), family == 'eig', family)
-            # evo2-zen5-16c-smt-off (7b9ad9af) also measured eig, so only householder_apply is dashed
-            self.assertEqual(tds[2] == ('na', 'no vendor cell'), family == 'householder_apply', family)
-            self.assertNotEqual(tds[2], ('na', 'not measured'), family)
-            # Ohtaka's recordings change with each publication: "not measured" means none
-            # of the arms at the displayed pin recorded the family.
-            for column, profile in ((3, 'ohtaka-cpu'), (5, 'ohtaka-fat')):
-                recorded = {f for a in self.machines[profile]['arms'] for f in a.recorded}
-                self.assertEqual(tds[column] == ('na', 'not measured'), family not in recorded,
-                                 (profile, family))
+            for column, profile in ((0, 'zen5-cpu'), (1, 'evo2-zen5-16c'), (2, PUBLISHED),
+                                    (3, 'ohtaka-cpu'), (4, 'keyaki-64'), (5, 'ohtaka-fat')):
+                machine = self.machines[profile]
+                recorded = {f for a in machine['arms'] for f in a.recorded}
+                if family not in recorded:
+                    self.assertEqual(tds[column], ('na', 'not measured'), (profile, family))
+                elif family not in machine['families']:
+                    self.assertEqual(tds[column], ('na', 'no vendor cell'), (profile, family))
+                else:
+                    self.assertIn(tds[column][0], ('w', 't', 'l'), (profile, family))
         self.assertIn('title="no vendor cell (recorded; no vendor row at the cells colmat recorded)"',
                       rows['full_piv_lu'])
         self.assertIn('no row inside the cell rule', rows['householder_apply'])
@@ -1289,8 +1285,9 @@ class LandingPageTest(unittest.TestCase):
                     counts = self.machines[profile]['faer']['families'][family]
                     self.assertIn(cls, ('w', 't', 'l'), (profile, text))
                     self.assertTrue(text.startswith(f'{fm.percentages(counts)[0]}%'), (profile, text))
-        # every family is a row of the matrix, so the section covers 12 of 12
-        self.assertEqual(list(rows), list(fm.FAMILY_ORDER))
+        # every recorded family is a row of the matrix, so the section covers all of them
+        self.assertEqual(set(rows), set(fm.universe(list(self.machines.values()))))
+        self.assertEqual(list(rows), list(fm.family_order(rows)))
         # householder_apply is recorded but has no row inside the cell rule: the cell says so with
         # the faer wording, and the family is not hidden
         self.assertIn('<td class="na" title="no faer cell (recorded; no row inside the cell rule',

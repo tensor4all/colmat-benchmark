@@ -116,9 +116,12 @@ def _conditions(record):
     return lines
 
 
-def render(manifest, suite, rows, run_dir):
-    """The toolkit's report, with per-budget harness, binary, observer and guard lines if merged."""
-    text = _toolkit_render(manifest, suite, rows, run_dir)
+def render(manifest, suite, rows, run_dir, **kwargs):
+    """The toolkit's report, with per-budget harness, binary, observer and guard lines if merged.
+
+    Extra keyword arguments (a joined page's `source_runs`) pass through to the toolkit's render.
+    """
+    text = _toolkit_render(manifest, suite, rows, run_dir, **kwargs)
     record = load_record(run_dir)
     if record is None:
         return text
