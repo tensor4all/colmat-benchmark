@@ -62,16 +62,19 @@ carry the submission and retry records.
 
 Host `EVO-X2`, profile `evo2-zen5-16c-smt-off`, nproc 16, SMT off, boost=0, governor `performance`,
 `scaling_max_freq=3000000` kHz. Every run's `threads.allocation.ok` and `threads.frequency.ok` are true
-and no run has `failed_cells`; the 16T runs record below-floor frequency samples (min 2.0 GHz idle
-dips, `below_floor_count` in each `run.yaml`) while active-only MHz median is ~2.97 GHz (idle
-2,000,000 kHz samples excluded from `rows.tsv`). 22 of the 24 runs used harness
+and no run has `failed_cells`; the 4T, 8T and 16T runs record below-floor frequency samples (1T runs
+have none; per-run `below_floor_count` in `run.yaml` is 19-96 at 4T/8T and 23-176 at 16T). Every
+below-floor sample across all 24 runs is an exact 2,000,000 kHz idle P-state dip, and no active sample
+is below 2,850,000 kHz; active-only MHz median is ~2.97 GHz (idle 2,000,000 kHz samples excluded from
+`rows.tsv`). 22 of the 24 runs used harness
 `8237bb8201f196ad799a0f0598a8930057ef8da7` (the branch base); the aocl-16t before/after pair used harness
 `eb5509c3976afe7b48d8090cf6605e40765cc2b8` (p276.2, whose pinned-workers change is needed for aocl-16t
 `gemm-small`). All 24 runs used toolkit `764e66540baf6577ccf2da340e620173637961b9`; see the
 `TOOLKIT-NOTE.md` in the aocl-16t directories.
 
-Per-cell totals: sum of the median process times over the 104 gemm cases per engine; after/before,
-positive means slower after.
+Per-cell totals: for each engine, sum the 104 gemm case process times within each round and take
+the median of those three `aa` round totals (`median_r(sum_c total_ms)`); after/before, positive
+means slower after. (Sums of per-case medians, as derivable from `case-ratios.tsv`, differ slightly.)
 
 | cell | job | colmat before → after (ms) | colmat | faer | vendor | 3% band |
 |---|---:|---|---:|---:|---:|---|
