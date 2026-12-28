@@ -1,5 +1,6 @@
 """Tests for vendor thread placement notices and settings on generated pages."""
 import contextlib
+import html
 import io
 import pathlib
 import subprocess
@@ -22,7 +23,7 @@ import gen_site  # noqa: E402
 import publication_notices  # noqa: E402
 import publish_report as publish_shim  # noqa: E402
 from campaign_toolkit import descriptor  # noqa: E402
-from campaign_toolkit.campaign import page_source, record_pages  # noqa: E402
+from campaign_toolkit.campaign import page_sources, record_pages  # noqa: E402
 from tests import test_comparison  # noqa: E402
 
 # Commits in this repository before and with `fbench/src/vendor_placement.rs`.
@@ -101,10 +102,17 @@ class VendorPlacementPagesTest(unittest.TestCase):
             self.assertIn('<code>vendor_live_threads</code>', html_item)
 
     def test_check_alias_uses_ci_arguments(self):
-        with mock.patch.object(publication_notices.check_generated, 'page_header'), \
-             mock.patch.object(publication_notices.check_generated, 'main', return_value=0) as check:
-            self.assertEqual(publication_notices.main(['--check']), 0)
-        check.assert_called_once_with(argv=['--base', 'origin/main', '--no-index'], root=ROOT)
+        original = publication_notices._publish_report.joined_page_header
+        try:
+            with mock.patch.object(publication_notices.check_generated, 'page_header'), \
+                 mock.patch.object(publication_notices.check_generated, 'main', return_value=0) as check:
+                self.assertEqual(publication_notices.main(['--check']), 0)
+            check.assert_called_once_with(argv=['--base', 'origin/main', '--no-index'], root=ROOT)
+            joined_header = publication_notices._publish_report.joined_page_header
+            self.assertIs(joined_header.func, publication_notices.joined_header_for)
+            self.assertEqual(joined_header.keywords, {'root': ROOT})
+        finally:
+            publication_notices._publish_report.joined_page_header = original
 
     def test_all_published_multithread_vendor_pages_emit_neutral_notice_and_settings(self):
         d = descriptor.set_root(ROOT)
@@ -112,14 +120,17 @@ class VendorPlacementPagesTest(unittest.TestCase):
         self.assertGreaterEqual(len(pages), 65)
         checked = 0
         for page in pages:
-            source = page_source(page)
-            self.assertIsNotNone(source, f'{page} missing source header')
-            manifest = yaml.safe_load((source / 'run.yaml').read_text())
-            if not publication_notices.has_multithread_vendor(manifest):
+            sources = page_sources(page)
+            self.assertTrue(sources, f'{page} missing source header')
+            runs = [(yaml.safe_load((source / 'run.yaml').read_text()), source)
+                    for source in sources]
+            if not any(publication_notices.has_multithread_vendor(manifest)
+                       for manifest, _ in runs):
                 continue
             checked += 1
             text = page.read_text()
-            pinned = publication_notices.vendor_pinned(manifest, repo_root=ROOT, run_dir=source)
+            pinned = all(publication_notices.vendor_pinned(manifest, repo_root=ROOT, run_dir=source)
+                         for manifest, source in runs)
             if pinned:
                 self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, text, str(page))
                 self.assertIn('pinned one per CPU', text, str(page))
@@ -130,6 +141,32 @@ class VendorPlacementPagesTest(unittest.TestCase):
             self.assertIn('thread counts:', text, str(page))
             self.assertIn('vendor dynamic thread adjustment is unchanged', text, str(page))
         self.assertGreaterEqual(checked, 65)
+
+    def test_joined_header_injects_vendor_placement_notice_for_constituent_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for name, width in (('run1', 1), ('run4', 4)):
+                _vendor_run(root / name, 'mkl', (width,), harness=UNPINNED_HARNESS)
+            header = publication_notices.joined_header_for(['run1', 'run4'], root=root)
+            self.assertTrue(header.startswith(
+                '<!-- generated from joined runs: run1, run4 by scripts/publish_report.py;'))
+            self.assertIn(publication_notices.UNPINNED_VENDOR_SENTENCE, header)
+            self.assertIn('none pinned', header)
+            self.assertIn('`1T, 4T`', header)
+            self.assertIn(f"harness `{UNPINNED_HARNESS[:12]}`", header)
+
+            # A 1T-only joined page has no >1T vendor rows, so it gets no placement notice.
+            self.assertNotIn('Vendor thread placement:',
+                             publication_notices.joined_header_for(['run1'], root=root))
+
+            for name, width in (('pinned1', 1), ('pinned4', 4)):
+                run_dir = _vendor_run(root / name, 'mkl', (width,), harness=PINNED_HARNESS)
+                _guard(run_dir, width)
+            pinned = publication_notices.joined_header_for(['pinned1', 'pinned4'], root=root)
+            self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, pinned)
+            self.assertIn('pinned one per CPU', pinned)
+            self.assertIn('`1T, 4T`', pinned)
+            self.assertIn(f"harness `{PINNED_HARNESS[:12]}`", pinned)
 
     def test_markdown_notice_covers_unpinned_pinned_and_single_thread_runs(self):
         # 1T-only vendor runs emit no >1T vendor placement notice.
@@ -275,7 +312,9 @@ class VendorPlacementPagesTest(unittest.TestCase):
                 vendor_data = {
                     'families': {'gemm': dict(counts, cells=[])},
                     'total': dict(counts),
-                    'threads': [1, 4, 8],
+                    # An unpinned arm shows only its single-thread row (the >1T rows are hidden
+                    # from the vendor pages), so its section carries no pinned-rows notice.
+                    'threads': [1, 4, 8] if harness == PINNED_HARNESS else [1],
                     'os_shared': [],
                     'date': '2026-12-25',
                     'commit': '7b9ad9af145a',
@@ -299,16 +338,19 @@ class VendorPlacementPagesTest(unittest.TestCase):
                 }
 
             sec_u = gen_site.vendor_section_html('mkl', [fake_machine(UNPINNED_HARNESS)], ['gemm'], {})
-            self.assertIn(publication_notices.UNPINNED_VENDOR_SENTENCE, sec_u)
+            self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, sec_u)
+            self.assertNotIn(gen_site.PINNED_MULTITHREAD_NOTICE, sec_u)
 
             sec_p = gen_site.vendor_section_html('mkl', [fake_machine(PINNED_HARNESS)], ['gemm'], {})
             self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, sec_p)
+            self.assertIn(html.escape(gen_site.PINNED_MULTITHREAD_NOTICE), sec_p)
 
     def test_publish_report_shim_installs_publication_notices_header(self):
         captured = {}
 
         def fake_main(argv, root=None):
             captured['header'] = publish_shim._toolkit_publish_report.page_header
+            captured['joined_header'] = publish_shim._toolkit_publish_report.joined_page_header
             captured['argv'] = argv
             captured['root'] = root
             return 0
@@ -319,6 +361,9 @@ class VendorPlacementPagesTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIs(captured['header'].func, publication_notices.header_for)
         self.assertEqual(captured['header'].keywords, {'root': ROOT})
+        self.assertIs(captured['joined_header'].func,
+                      publication_notices.joined_header_for)
+        self.assertEqual(captured['joined_header'].keywords, {'root': ROOT})
 
 
 if __name__ == '__main__':

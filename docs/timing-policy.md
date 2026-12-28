@@ -147,6 +147,9 @@ This applies whether or not the page also has a faer row. The replacement page
 names the placement and thread-count settings and states that vendor dynamic
 adjustment is unchanged. One new pinned recording is needed; the old/new medians
 comparison uses the existing recording for the old values and includes the vendor rows.
+The published vendor pages show only the pinned multi-thread rows (single-thread rows
+are unaffected) and state the placement once; the landing page carries the old/new
+median tables per library for the pinned re-record.
 
 ## Statistic and repetitions
 

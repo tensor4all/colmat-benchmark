@@ -5,13 +5,15 @@
 #SBATCH -c 16
 #SBATCH --exclusive
 #SBATCH -t 00:30:00
-# One p310.2 GEVD action per exclusive evo2 perf job: either the release build
-# or one (dtype, n, threads, block width) cell recorded by driver-bench/gevd/record.py.
+# One GEVD action per exclusive evo2 perf job: either the release build or one
+# (dtype, n, threads, block width) cell recorded by driver-bench/gevd/record.py.
+# GEVD_PROBE names the probe (for log lines) and GEVD_WORK_DIR is its data dir.
 set -euo pipefail
 
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export CARGO_BUILD_JOBS=4
 
+PROBE=${GEVD_PROBE:?GEVD_PROBE is required}
 ACTION=${GEVD_ACTION:?GEVD_ACTION is required}
 WORK_DIR=${GEVD_WORK_DIR:?GEVD_WORK_DIR is required}
 HARNESS_DIR=${GEVD_HARNESS_DIR:?GEVD_HARNESS_DIR is required}
@@ -25,7 +27,7 @@ evo2_check_power_state / before
 profile=$(evo2_detect_profile /)
 allocated_cpus=$(evo2_read_allocated_cpus /)
 harness_rev=$(git -C "$HARNESS_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
-echo "p310.2 gevd job init: job=${SLURM_JOB_ID:-unset} action=$ACTION profile=$profile allocated_cpus=$allocated_cpus nproc=$(nproc) host=$(hostname) harness_rev=$harness_rev"
+echo "$PROBE gevd job init: job=${SLURM_JOB_ID:-unset} action=$ACTION profile=$profile allocated_cpus=$allocated_cpus nproc=$(nproc) host=$(hostname) harness_rev=$harness_rev"
 
 mkdir -p "$WORK_DIR/bin" "$WORK_DIR/target" "$WORK_DIR/results" "$WORK_DIR/logs" "$WORK_DIR/failed-evidence"
 
@@ -55,7 +57,7 @@ evo2_idle_gate "$HARNESS_DIR" "$allocated_cpus" python3
 rc=0
 "$PYTHON_BIN" "$HARNESS_DIR/driver-bench/gevd/record.py" \
     "$BIN" "$WORK_DIR/results" "$FMT" "$N" "$THREADS" "$WIDTH" || rc=$?
-echo "p310.2 gevd cell: job=${SLURM_JOB_ID:-unset} fmt=$FMT n=$N threads=$THREADS width=$WIDTH rc=$rc"
+echo "$PROBE gevd cell: job=${SLURM_JOB_ID:-unset} fmt=$FMT n=$N threads=$THREADS width=$WIDTH rc=$rc"
 
 post_ok=1
 if ! (evo2_idle_gate "$HARNESS_DIR" "$allocated_cpus" python3); then
@@ -70,7 +72,7 @@ if [[ "$post_ok" -ne 1 ]]; then
     if [[ -d "$WORK_DIR/results/${SLURM_JOB_ID:-nojob}" ]]; then
         mv "$WORK_DIR/results/${SLURM_JOB_ID:-nojob}" "$fail_dir/result"
     fi
-    echo "ERROR: post-measurement idle/power drift after p310.2 gevd job=${SLURM_JOB_ID:-unset}" >&2
+    echo "ERROR: post-measurement idle/power drift after $PROBE gevd job=${SLURM_JOB_ID:-unset}" >&2
     exit 2
 fi
 exit "$rc"
