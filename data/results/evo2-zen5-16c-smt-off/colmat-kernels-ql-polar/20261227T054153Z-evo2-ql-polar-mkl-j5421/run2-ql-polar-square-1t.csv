@@ -1,0 +1,10 @@
+regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,status,note,samples_ms,rayon_threads,vendor_threads,profile,vendor_workspace,freq_min_khz,freq_mean_khz,temp_c
+ql-polar-square,polar_svd,f64,c,64,64,,1,lapack-mkl,1,,,skipped,"polar_svd in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major",,1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,c,64,64,,1,colmat,1,0.453636,453.636000,ok,cond=well,"[0.453636, 0.45616500000000004, 0.453146, 0.455886, 0.453075]",1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,c,64,64,,1,colmat,1,0.303460,303.460000,ok,cond=ill,"[0.30346, 0.303021, 0.30525, 0.30373, 0.303121]",1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,c,64,64,,1,faer,1,,,skipped,polar_svd has no upstream faer 0.24 route; the faer row is skipped,,1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,f,64,64,,1,lapack-mkl,1,0.505484,505.484000,ok,cond=well,"[0.5054540000000001, 0.506824, 0.5048640000000001, 0.506974, 0.5054839999999999]",1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,f,64,64,,1,lapack-mkl,1,0.375698,375.698000,ok,cond=ill,"[0.375248, 0.37741800000000003, 0.375068, 0.375698, 0.377108]",1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,f,64,64,,1,colmat,1,0.454025,454.025000,ok,cond=well,"[0.45544599999999996, 0.452525, 0.454726, 0.452946, 0.454025]",1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,f,64,64,,1,colmat,1,0.306731,306.731000,ok,cond=ill,"[0.30451, 0.30702, 0.306731, 0.30472000000000005, 0.30698]",1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
+ql-polar-square,polar_svd,f64,f,64,64,,1,faer,1,,,skipped,polar_svd has no upstream faer 0.24 route; the faer row is skipped,,1,1,evo2-zen5-16c-smt-off,,2964191,2975300.75,37.0
