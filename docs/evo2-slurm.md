@@ -150,3 +150,23 @@ post-measurement power drift occurs, which exits `2`):
   under the same Slurm/host/power/idle/allocated-placement gates, writing output directly to
   `${EVO2_OUTPUT_ROOT:-/bench-ram}/<job id>/tuning/gemm-f64` with active-cell CPU frequency
   sampling and running `scripts/tune_analyze.py` on the saved data.
+
+## evo2 queue order (owner's order, staged 2026-12-27 JST)
+
+Nobody submits to `evo2` without adding or updating a line in this table. Release a group only after
+the earlier group has ended; held groups stay held until then.
+
+| order | step | job ids | purpose |
+| --- | --- | --- | --- |
+| 1 | p276.2 | `4630` | Last p276.2 chunk (`p276.2-large-aocl-t16-c`); let it run before the held groups. |
+| 2 | p299.1 | `4311`–`4324`, `4350` | strided-rs#590 p299.1 cells and repeats of failed `4309`/`4315`/`4317`; only `4350` (repeat of `4309`) is in the queue, no repeat of `4315`/`4317` is queued. Released; `nice=0` on `4318`–`4324` and `4350`. At 02:58 JST `4311`–`4321` finished/failed, `4322` running, `4323`–`4324` and `4350` pending. |
+| 3 | p233.2 | `4464`–`4493` (held) | colmat-rs#468 adoption pair (`64de0de3` baseline vs `da138124` candidate), target `householder_apply` plus tall guards. 4T/8T cells first: `4465` `4466` `4468` `4469` `4470`–`4487` `4489` `4490` `4492` `4493` (tall guard families `4470`–`4485`; the jobs form one `afterany` chain, so `4464` runs first until the chain is changed). |
+| 4 | #470 | none in queue | colmat-rs#470 adoption cells; no job matching #470 was in the evo2 queue at staging, so nothing was held or released. |
+| 5 | p310.2 | none in queue | p310.2 GEVD residual cells; no matching job was in the evo2 queue at staging, so nothing was held or released. |
+| 6 | p281.5 | `4617` `4619` `4621` `4623` `4625` `4627` `4629` (held); `4607`–`4615` completed | colmat-rs#438 full-matmul before `7b9ad9af` / after `8b04bff6` on the evo2 small gemm grid. Not a p276.2 repeat: p276.2 has only the before revision `7b9ad9af` at earlier harness revisions (`b21e217b`, `ddb251af`, `ab39658f`, `06905cbf` per cell), while p281.5 adds the after revision at harness `8237bb82`. |
+| 7 | hh143 | `4633`–`4696` (held) | tlinalg-rs#143 control/blocked/recursive/coarse cells; last in the order. |
+
+Staging read-back at 2026-12-27 02:58 JST: `4633`–`4696`, `4464`–`4493`, and `4617` `4619` `4621`
+`4623` `4625` `4627` `4629` are `JobHeldUser`; `4630` is pending (Resources, not held); `4615` completed;
+`4318`–`4321` completed, `4322` running, and `4323`–`4324` and `4350` pending with `nice=0`;
+`scontrol top` on a p233.2 guard id (`4470`) was refused with `Access/permission denied` for this slot.

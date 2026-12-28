@@ -104,8 +104,9 @@ the cap, preflight exits `4` with `alone requires` and prints no `split_plan` li
 
 `grid.suites_order` lists `colmat-kernels-ql-polar`, so `submit-evo2 --suite all` includes it. Until
 it has a recorded run for each selected vendor, that invocation stops at the walltime estimate
-before any `sbatch`; name the recorded suites (`--suite colmat-kernels,colmat-kernels-large`)
-instead.
+before any `sbatch`. Use `--suite all --skip-suite colmat-kernels-ql-polar` to plan and submit only
+small and large. Repeat `--skip-suite` to exclude multiple suite IDs, and use the same selection
+for the dry run and submission. Unknown suite IDs and an empty selection are errors.
 
 `submit-evo2` needs an earlier run (walltime) and `sacct` (smoke verdict). For a new suite
 declared in `scripts/submit/hosts/evo2.json` (such as `colmat-kernels-ql-polar` / cell `ql-polar`)
@@ -145,6 +146,20 @@ scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl 
   refused with exit `2` before any `sbatch`) for this entry point, and each checkout's resolved
   `data/results` and default `failed-evidence` paths must stay inside the campaign work-root, so
   results and evidence are not mirrored or written outside the campaign directory.
+
+The six-cell first small set of #84 (`ql`, `rq`, `lq`, `qp3`, `polar_svd`, `polar_qdwh` on the
+small square shape `64`, `f64`, `1T`, both orders, one vendor arm) uses
+`scripts/evo2/submit_ql_polar_small.py`: one `--exclusive` `scripts/evo2/run.sbatch ql-polar`
+job per family, each filtering the existing suite with `--regimes ql-polar-square --shapes 64
+--dtypes f64 --threads 1 --families <family> --no-publish`. `--dry-run` validates the suite,
+profile, pins and checkout, then runs `sbatch --test-only` for all six jobs; `--submit` repeats
+that dry run and chains the six jobs with `afterany` (never `afterok`). The checkout lives under
+`--work-dir` (`ql-polar-<vendor>`) and writes its results there.
+
+```sh
+python3 scripts/evo2/submit_ql_polar_small.py --work-dir ~/work/p14.23-colmat84 --vendor mkl --dry-run
+python3 scripts/evo2/submit_ql_polar_small.py --work-dir ~/work/p14.23-colmat84 --vendor mkl --submit
+```
 
 Per-thread production plan for `colmat-kernels-ql-polar` (`cell=ql-polar`, profile
 `evo2-zen5-16c-smt-off`, `--aa 3`, per-job `--time <= 12:00:00`, pinned baseline

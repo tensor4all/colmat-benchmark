@@ -101,6 +101,7 @@ where
 				col_stride: a.col_stride(),
 				scratch_bytes: req.size_bytes(),
 				residual,
+				width: 1,
 			};
 			emit(&cell, &samples, &isa);
 		} else {
@@ -148,6 +149,7 @@ where
 				col_stride: a.col_stride(),
 				scratch_bytes: req.size_bytes(),
 				residual,
+				width: 1,
 			};
 			emit(&cell, &samples, &isa);
 		}

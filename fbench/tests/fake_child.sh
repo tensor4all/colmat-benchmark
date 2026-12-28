@@ -1,7 +1,7 @@
 #!/bin/sh
 # A fake cell child for the parent/child tests. It speaks the parent's protocol and uses `from=` to
 # resume where a killed child stopped, so one script can stand at every variant position.
-# A `RESULT` line has six fields: RESULT, index, status, note, samples, workspace (empty here).
+# A `RESULT` line has seven fields: RESULT, index, status, note, samples, workspace, live (all empty here).
 #
 #   FAKE_MODE=fast             every variant measures, then exit 0
 #              hang             sleep before the first result, so only the parent's kill ends it
@@ -29,11 +29,11 @@ case "$mode" in
     hang) exec sleep 300 ;;
     kill_self) kill -KILL $$ ;;
     crash_first) exit 3 ;;
-    bad_result) printf 'RESULT\t%s\tok\t\t1.0\t\textra\n' "$from"; exit 0 ;;
-    bad_numbers) printf 'RESULT\t%s\tok\t\tgarbage\t\n' "$from"; exit 0 ;;
-    nan_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\tNaN\t\n' "$n" "$from"; exit 0 ;;
-    inf_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\tinf\t\n' "$n" "$from"; exit 0 ;;
-    neg_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\t-1.0\t\n' "$n" "$from"; exit 0 ;;
+    bad_result) printf 'RESULT\t%s\tok\t\t1.0\t\t\textra\n' "$from"; exit 0 ;;
+    bad_numbers) printf 'RESULT\t%s\tok\t\tgarbage\t\t\n' "$from"; exit 0 ;;
+    nan_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\tNaN\t\t\n' "$n" "$from"; exit 0 ;;
+    inf_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\tinf\t\t\n' "$n" "$from"; exit 0 ;;
+    neg_sample) printf 'COUNT\t%s\nRESULT\t%s\tok\t\t-1.0\t\t\n' "$n" "$from"; exit 0 ;;
     huge_line) head -c 20000000 /dev/zero | tr '\0' A; exec sleep 300 ;;
     skip_on_respawn)
         [ "$from" -eq 0 ] && { printf 'COUNT\t%s\n' "$n"; exec sleep 300; }
@@ -47,7 +47,7 @@ last=$n
 while [ "$i" -lt "$last" ]; do
     ws=
     if [ "$mode" = workspace ] && [ "$i" -eq 1 ]; then ws='ldswork=4;swork_cols=12;iwork=10'; fi
-    printf 'RESULT\t%s\tok\t\t1.0\t%s\n' "$i" "$ws"
+    printf 'RESULT\t%s\tok\t\t1.0\t%s\t\n' "$i" "$ws"
     i=$((i + 1))
 done
 case "$mode" in

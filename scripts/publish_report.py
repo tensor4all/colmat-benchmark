@@ -55,12 +55,16 @@ def run_publish(argv=None, root=None):
     if refused:
         return refused
     original = _toolkit_publish_report.page_header
+    original_joined = _toolkit_publish_report.joined_page_header
     _toolkit_publish_report.page_header = functools.partial(
         publication_notices.header_for, root=root)
+    _toolkit_publish_report.joined_page_header = functools.partial(
+        publication_notices.joined_header_for, root=root)
     try:
         return main(toolkit_argv(argv), root=root)
     finally:
         _toolkit_publish_report.page_header = original
+        _toolkit_publish_report.joined_page_header = original_joined
 
 
 if __name__ == '__main__':

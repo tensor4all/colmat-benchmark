@@ -42,6 +42,15 @@ MSR_MPERF = 0xE8
 MSR_MASK = (1 << 64) - 1
 ORIG_AFFINITY = sorted(os.sched_getaffinity(0))
 ALLOC_NPROC = len(ORIG_AFFINITY)
+QUIET_HOST_LOADAVG_TARGET = 0.35
+QUIET_HOST_LOADAVG_HARD_LIMIT = 0.50
+QUIET_HOST_MAX_WAIT_S = 600
+QUIET_HOST_POLL_S = 10
+LLT281_BUILD_ENV_SCRUB = (
+    "BENCH_BUILD_PROFILE", "FBENCH_FORK_EXTRA_FEATURES", "FBENCH_OPENBLAS_SYSTEM",
+    "FBENCH_TARGET_CPU", "FBENCH_TARGET_FEATURES", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN",
+)
 
 
 def load_profile_thread_rows(profile_name: str = DEFAULT_PROFILE,
@@ -81,6 +90,46 @@ def set_affinity(cpus: list[int] | None) -> None:
 
 def nproc_now() -> int:
     return ALLOC_NPROC
+
+
+def _read_loadavg_1m() -> float:
+    try:
+        return float(pathlib.Path("/proc/loadavg").read_text().split()[0])
+    except (OSError, ValueError, IndexError) as exc:
+        raise SystemExit(f"quiet-host wait failed: cannot read 1-minute loadavg from /proc/loadavg: {exc}")
+
+
+def _wait_quiet_host(*, deadline: float | None = None, started: float | None = None,
+                     target: float = QUIET_HOST_LOADAVG_TARGET,
+                     max_wait_s: float = QUIET_HOST_MAX_WAIT_S,
+                     poll_s: float = QUIET_HOST_POLL_S) -> tuple[float, float]:
+    """Wait for a quiet host; return (loadavg_1m, seconds waited in this call)."""
+    call_start = time.monotonic()
+    start = call_start if started is None else started
+    limit_time = call_start + max_wait_s if deadline is None else deadline
+    while True:
+        load = _read_loadavg_1m()
+        if load <= target:
+            return load, time.monotonic() - call_start
+        now = time.monotonic()
+        if now >= limit_time:
+            raise SystemExit(
+                f"quiet-host wait failed: loadavg_1m={load:.2f} exceeds limit {target:.2f} "
+                f"(hard ceiling {QUIET_HOST_LOADAVG_HARD_LIMIT:.2f}) after {now - start:.0f}s"
+            )
+        time.sleep(min(poll_s, max(0.0, limit_time - now)))
+
+
+def _git_rev(path: pathlib.Path) -> str:
+    try:
+        rev = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"],
+                                      text=True).strip()
+        dirty = subprocess.check_output(
+            ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"],
+            text=True).strip()
+        return f"{rev}-dirty" if dirty else rev
+    except Exception as exc:
+        raise SystemExit(f"cannot resolve harness revision in {path}: {exc}")
 
 
 def read_freq_khz(cpus: list[int], cpu_root: pathlib.Path | None = None) -> dict[str, int]:
@@ -496,6 +545,8 @@ class CellStore:
                 "freq_threshold_khz": meta.get("freq_threshold_khz", FREQ_THRESHOLD_KHZ),
                 "freq_verdict": meta.get("freq_verdict", "UNMEASURED"),
                 "freq_active_samples_khz": meta.get("freq_active_samples_khz", []),
+                "repo_rev": meta.get("repo_rev"),
+                "harness_rev": meta.get("harness_rev"),
                 "rows": len(data.get("rows", [])),
             }
         payload = {"schema": "p100-measure-manifest/1", **(extra or {}), "cells": cells}
@@ -527,6 +578,68 @@ def _cell_gate(store: CellStore, cell_id: str, only_fail: bool) -> tuple[bool, d
     if meta.get("freq_verdict") == "PASS":
         return False, meta, rows
     return True, meta, rows
+
+
+LLT281_PARAM_FLAGS = (("n", "--n"), ("bs", "--bs"), ("reps", "--reps"),
+                      ("warmup", "--warmup"))
+
+
+def _saved_llt281_params(meta: dict) -> dict[str, str]:
+    """Timing parameters recorded in a saved cell (metadata or its command line)."""
+    saved = {key: str(meta[key]) for key, _ in LLT281_PARAM_FLAGS
+             if meta.get(key) is not None}
+    cmd = meta.get("cmd")
+    if cmd:
+        try:
+            parts = shlex.split(cmd)
+        except ValueError:
+            parts = []
+        for key, flag in LLT281_PARAM_FLAGS:
+            if key not in saved and flag in parts:
+                idx = parts.index(flag)
+                if idx + 1 < len(parts):
+                    saved[key] = parts[idx + 1]
+    return saved
+
+
+def _require_saved_cell_params(cell_id: str, meta: dict, expected: dict[str, str]) -> None:
+    saved = _saved_llt281_params(meta)
+    for key, value in expected.items():
+        if key in saved and saved[key] != str(value):
+            raise SystemExit(
+                f"refusing to reuse saved cell {cell_id}: recorded {key}={saved[key]!r} "
+                f"!= current {key}={str(value)!r}"
+            )
+
+
+def _require_saved_cell_provenance(cell_id: str, meta: dict, rows: list[dict],
+                                   repo_rev: str, harness_rev: str) -> None:
+    """Fail closed unless every recorded revision matches both current revisions.
+
+    The match is exact: a README-only harness commit changes HEAD and rejects reuse.
+    A dirty revision is refused because its suffix does not identify the edit.
+    """
+    if repo_rev.endswith("-dirty") or harness_rev.endswith("-dirty"):
+        raise SystemExit(
+            f"refusing to reuse saved cell {cell_id}: dirty revision "
+            f"repo_rev={repo_rev!r} harness_rev={harness_rev!r}"
+        )
+    for field, expected in (("repo_rev", repo_rev), ("harness_rev", harness_rev)):
+        recorded = []
+        if meta.get(field) is not None:
+            recorded.append(meta[field])
+        recorded.extend(row.get(field) for row in rows)
+        if not recorded:
+            raise SystemExit(
+                f"refusing to reuse saved cell {cell_id}: no recorded {field} "
+                f"(current {expected!r})"
+            )
+        for value in recorded:
+            if value != expected:
+                raise SystemExit(
+                    f"refusing to reuse saved cell {cell_id}: recorded {field}={value!r} "
+                    f"!= current {expected!r}"
+                )
 
 
 def write_rows_csv(path: pathlib.Path, rows: list[dict]) -> None:
@@ -675,55 +788,89 @@ def cmd_colmat_llt_281(a) -> int:
     profile_cpus, profile_obs = load_profile_thread_rows(a.profile)
     env = os.environ.copy()
     env["CARGO_BUILD_JOBS"] = str(nproc_now())
+    for var in LLT281_BUILD_ENV_SCRUB:
+        env.pop(var, None)
     build_log = out / "build.log"
-    with FreqSampler(parse_cpus(profile_cpus[min(int(x) for x in a.threads.split(","))])) as fs:
-        proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
-                               "--features", "bench-internals", "--example", "llt_route_bench"],
-                              cwd=repo, env=env, text=True, capture_output=True)
-    bmeta = fs.stats()
-    build_log.write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
-    if proc.returncode != 0:
-        raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
-    rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
-    binp = repo / "target/release/examples/llt_route_bench"
-    rows = []
-    for t in [int(x) for x in a.threads.split(",")]:
-        cpus = profile_cpus[t]
-        obs_spec = profile_obs.get(t)
-        for kind, extra in [("check", []), ("route", ["--reps", str(a.reps), "--warmup", str(a.warmup),
-                                                      "--n", a.n, "--bs", a.bs])]:
-            cid = f"llt-{kind}-t{t}"
-            run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
-            if not run:
-                store.summary(cid, saved_meta, "skip")
+    quiet_waited = 0.0
+    quiet_load = None
+
+    def wait_quiet() -> None:
+        nonlocal quiet_waited, quiet_load
+        remaining = max(0.0, QUIET_HOST_MAX_WAIT_S - quiet_waited)
+        now = time.monotonic()
+        # Count only waiting time; build and measurement time do not consume the budget.
+        load, waited = _wait_quiet_host(max_wait_s=remaining, started=now - quiet_waited)
+        quiet_load = load
+        quiet_waited += waited
+
+    try:
+        wait_quiet()  # top of the cell, before any build
+        with FreqSampler(parse_cpus(profile_cpus[min(int(x) for x in a.threads.split(","))])) as fs:
+            proc = subprocess.run(["cargo", "build", "--release", "-p", "colmat",
+                                   "--features", "bench-internals", "--example", "llt_route_bench"],
+                                  cwd=repo, env=env, text=True, capture_output=True)
+        bmeta = fs.stats()
+        build_log.write_text(proc.stdout + "\n=== stderr ===\n" + proc.stderr)
+        if proc.returncode != 0:
+            raise SystemExit(f"llt_route_bench build failed rc={proc.returncode}")
+        wait_quiet()  # after the build, even when cargo is a no-op
+        rev = _git_rev(repo)
+        harness_rev = _git_rev(ROOT)
+        print(f"llt_route_bench rev-first: harness={harness_rev} colmat={rev}", flush=True)
+        binp = repo / "target/release/examples/llt_route_bench"
+        rows = []
+        for t in [int(x) for x in a.threads.split(",")]:
+            cpus = profile_cpus[t]
+            obs_spec = profile_obs.get(t)
+            for kind, extra in [("check", []), ("route", ["--reps", str(a.reps), "--warmup", str(a.warmup),
+                                                          "--n", a.n, "--bs", a.bs])]:
+                cid = f"llt-{kind}-t{t}"
+                run, saved_meta, saved_rows = _cell_gate(store, cid, only_fail)
+                if not run:
+                    _require_saved_cell_provenance(cid, saved_meta or {}, saved_rows,
+                                                   rev, harness_rev)
+                    if kind == "route":
+                        _require_saved_cell_params(cid, saved_meta or {}, {
+                            "n": a.n, "bs": a.bs,
+                            "reps": str(a.reps), "warmup": str(a.warmup),
+                        })
+                    store.summary(cid, saved_meta, "skip")
+                    if kind == "route":
+                        rows.extend(saved_rows)
+                    continue
+                wait_quiet()  # top of the executable cell
+                cmd = [str(binp), kind, str(t), *extra]
+                log = out / f"{kind}-t{t}.log"
+                rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
+                meta = {**meta, "repo_rev": rev, "harness_rev": harness_rev}
                 if kind == "route":
-                    rows.extend(saved_rows)
-                continue
-            cmd = [str(binp), kind, str(t), *extra]
-            log = out / f"{kind}-t{t}.log"
-            rc, meta = run_guarded(cmd, cpus, log, profile=a.profile, observer_spec=obs_spec)
-            write_json(out / f"{kind}-t{t}.json", meta)
-            if rc != 0:
-                raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
-            cell_rows: list[dict] = []
-            if kind == "route":
-                text = log.read_text()
-                for line in text.splitlines():
-                    if not line.startswith("route "):
-                        continue
-                    d = {"repo_rev": rev, "cell_id": cid, "line": line,
-                         "threads_req": t, "cpus": cpus, "nproc": meta["nproc"],
-                         "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0",
-                         **_cell_row_fields(meta)}
-                    for k, v in re.findall(r"(\w+)=([^\s]+)", line):
-                        d[f"f_{k}"] = v
-                    cell_rows.append(d)
-            store.save(cid, meta, cell_rows)
-            store.summary(cid, meta, "run")
-            rows.extend(cell_rows)
-    write_json(out / "rows.json", {"rev": rev, "build": bmeta, "rows": rows})
+                    meta.update({"n": a.n, "bs": a.bs,
+                                 "reps": str(a.reps), "warmup": str(a.warmup)})
+                write_json(out / f"{kind}-t{t}.json", meta)
+                if rc != 0:
+                    raise SystemExit(f"llt_route_bench {kind} t={t} failed rc={rc}")
+                cell_rows: list[dict] = []
+                if kind == "route":
+                    text = log.read_text()
+                    for line in text.splitlines():
+                        if not line.startswith("route "):
+                            continue
+                        d = {"repo_rev": rev, "harness_rev": harness_rev, "cell_id": cid, "line": line,
+                             "threads_req": t, "cpus": cpus, "nproc": meta["nproc"],
+                             "run_wall_s": meta["wall_s"], "governor": "performance", "boost": "0",
+                             **_cell_row_fields(meta)}
+                        for k, v in re.findall(r"(\w+)=([^\s]+)", line):
+                            d[f"f_{k}"] = v
+                        cell_rows.append(d)
+                store.save(cid, meta, cell_rows)
+                store.summary(cid, meta, "run")
+                rows.extend(cell_rows)
+    finally:
+        if quiet_load is not None:
+            print(f"quiet-host wait: loadavg_1m={quiet_load:.2f} after {quiet_waited:.0f}s", flush=True)
+    write_json(out / "rows.json", {"rev": rev, "harness_rev": harness_rev, "build": bmeta, "rows": rows})
     write_rows_csv(out / "rows.csv", rows)
-    store.write_manifest({"job": "colmat-llt-281", "repo_rev": rev})
+    store.write_manifest({"job": "colmat-llt-281", "repo_rev": rev, "harness_rev": harness_rev})
     fails = [r for r in rows if r.get("freq_verdict") == "FAIL"]
     unmeasured = [r for r in rows if r.get("freq_verdict") == "UNMEASURED"]
     print(f"done rows={len(rows)} fail_rows={len(fails)} unmeasured_rows={len(unmeasured)}", flush=True)

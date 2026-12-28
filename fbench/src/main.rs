@@ -614,8 +614,11 @@ struct Record {
     note: String,
     profile: String,
     /// `vendor_workspace`: what a vendor `?trsyl3` op's `LDSWORK = -1` query returned
-    /// (`Op::workspace`), empty on every other row. Last column, so no existing column moves.
+    /// (`Op::workspace`), empty on every other row.
     vendor_workspace: String,
+    /// `vendor_live_threads`: how many vendor threads were alive after the timed call, or
+    /// empty on non-vendor rows. Last column, so no existing column moves.
+    vendor_live_threads: Option<usize>,
 }
 
 impl Record {
@@ -654,6 +657,9 @@ impl Record {
                 .unwrap_or_default(),
             self.profile.clone(),
             self.vendor_workspace.clone(),
+            self.vendor_live_threads
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
         ];
         fields
             .iter()
@@ -818,9 +824,14 @@ fn child_main(spec_text: &str) -> ExitCode {
         );
         None
     };
-    let check_threads = || match &vendor_placement {
-        Some(placed) => placed.require(),
-        None => require_threads(spec.threads),
+    let check_threads = || -> Result<usize, String> {
+        match &vendor_placement {
+            Some(placed) => placed.require(),
+            None => {
+                require_threads(spec.threads)?;
+                Ok(spec.threads)
+            }
+        }
     };
     let configured = Instant::now();
     let ops = match ops_for(&spec.row, spec.dtype, &spec.family, spec.case, spec.order) {
@@ -861,6 +872,7 @@ fn child_main(spec_text: &str) -> ExitCode {
             eprintln!("before {} {}: {e}", spec.row, spec.family);
             return ExitCode::from(2);
         }
+
         let mut phases = timing::Phases::default();
         let measured = measure_row(
             &spec.row,
@@ -887,13 +899,19 @@ fn child_main(spec_text: &str) -> ExitCode {
                 ms(phases.restore)
             );
         }
-        if let Err(e) = check_threads() {
-            eprintln!("after {} {}: {e}", spec.row, spec.family);
-            return ExitCode::from(2);
-        }
+        let live_vendor_threads = match check_threads() {
+            Ok(n) => vendor_placement.is_some().then_some(n),
+            Err(e) => {
+                eprintln!("after {} {}: {e}", spec.row, spec.family);
+                return ExitCode::from(2);
+            }
+        };
+        let live = live_vendor_threads
+            .map(|n| n.to_string())
+            .unwrap_or_default();
         let line = match measured {
             Ok(samples) => format!(
-                "RESULT\t{index}\tok\t{}\t{}\t{}",
+                "RESULT\t{index}\tok\t{}\t{}\t{}\t{live}",
                 op.note,
                 samples
                     .iter()
@@ -902,7 +920,7 @@ fn child_main(spec_text: &str) -> ExitCode {
                     .join(","),
                 op.workspace
             ),
-            Err(e) => format!("RESULT\t{index}\tfailed\t{}; {e}\t\t{}", op.note, op.workspace),
+            Err(e) => format!("RESULT\t{index}\tfailed\t{}; {e}\t\t{}\t{live}", op.note, op.workspace),
         };
         println!("{line}");
         let _ = std::io::stdout().flush();
@@ -911,9 +929,11 @@ fn child_main(spec_text: &str) -> ExitCode {
 }
 
 /// How many fields a `RESULT` line has:
-/// `RESULT<TAB>index<TAB>status<TAB>note<TAB>samples<TAB>workspace`, the last being
-/// `Op::workspace` (empty on every op but the vendor `?trsyl3` rows).
-const RESULT_FIELDS: usize = 6;
+/// `RESULT<TAB>index<TAB>status<TAB>note<TAB>samples<TAB>workspace<TAB>live_vendor_threads`,
+/// where workspace is `Op::workspace` (empty on every op but the vendor `?trsyl3` rows) and
+/// live_vendor_threads is the number of live vendor threads after the timed call (empty on
+/// non-vendor rows).
+const RESULT_FIELDS: usize = 7;
 
 /// One variant as the child reported it.
 struct CellResult {
@@ -921,6 +941,7 @@ struct CellResult {
     note: String,
     samples: Vec<f64>,
     workspace: String,
+    live_vendor_threads: Option<usize>,
 }
 
 /// A `RESULT` line, checked. The child is the only writer of these, so a line that does not have the
@@ -971,11 +992,23 @@ fn parse_result(fields: &[&str], expected: usize, reps: usize) -> Result<CellRes
             ));
         }
     }
+    let live_vendor_threads = if fields[6].is_empty() {
+        None
+    } else {
+        let n: usize = fields[6]
+            .parse()
+            .map_err(|e| format!("RESULT live_vendor_threads {:?}: {e}", fields[6]))?;
+        if n == 0 {
+            return Err("RESULT live_vendor_threads is zero".to_owned());
+        }
+        Some(n)
+    };
     Ok(CellResult {
         status,
         note: fields[3].to_owned(),
         samples,
         workspace: fields[5].to_owned(),
+        live_vendor_threads,
     })
 }
 
@@ -1152,13 +1185,14 @@ fn run_build_in_child(
         from,
     };
     // One row per variant, whether it was measured, cut or rejected.
-    let emit_row = |records: &mut Vec<Record>,
-                    all_ok: &mut bool,
-                    index: usize,
-                    status: &'static str,
-                    note: String,
-                    samples: Vec<f64>,
-                    workspace: String| {
+    let emit_row_live = |records: &mut Vec<Record>,
+                         all_ok: &mut bool,
+                         index: usize,
+                         status: &'static str,
+                         note: String,
+                         samples: Vec<f64>,
+                         workspace: String,
+                         live_vendor_threads: Option<usize>| {
         if status != "ok" && status != "skipped" {
             *all_ok = false;
         }
@@ -1176,7 +1210,17 @@ fn run_build_in_child(
             status,
             note,
             workspace,
+            live_vendor_threads,
         );
+    };
+    let emit_row = |records: &mut Vec<Record>,
+                    all_ok: &mut bool,
+                    index: usize,
+                    status: &'static str,
+                    note: String,
+                    samples: Vec<f64>,
+                    workspace: String| {
+        emit_row_live(records, all_ok, index, status, note, samples, workspace, None);
     };
 
     let mut from = 0usize;
@@ -1242,7 +1286,7 @@ fn run_build_in_child(
                             drop(handle.reader);
                             if let Some(previous) = held.take() {
                                 let samples = previous.samples.clone();
-                                emit_row(
+                                emit_row_live(
                                     records,
                                     all_ok,
                                     expected - 1,
@@ -1250,6 +1294,7 @@ fn run_build_in_child(
                                     previous.note,
                                     samples,
                                     previous.workspace,
+                                    previous.live_vendor_threads,
                                 );
                             }
                             let note = fields.get(1).unwrap_or(&"");
@@ -1276,7 +1321,7 @@ fn run_build_in_child(
                             Ok(result) => {
                                 if let Some(previous) = held.take() {
                                     let samples = previous.samples.clone();
-                                    emit_row(
+                                    emit_row_live(
                                         records,
                                         all_ok,
                                         expected - 1,
@@ -1284,6 +1329,7 @@ fn run_build_in_child(
                                         previous.note,
                                         samples,
                                         previous.workspace,
+                                        previous.live_vendor_threads,
                                     );
                                 }
                                 held = Some(result);
@@ -1295,7 +1341,7 @@ fn run_build_in_child(
                                 drop(handle.reader);
                                 if let Some(previous) = held.take() {
                                     let samples = previous.samples.clone();
-                                    emit_row(
+                                    emit_row_live(
                                         records,
                                         all_ok,
                                         expected - 1,
@@ -1303,6 +1349,7 @@ fn run_build_in_child(
                                         previous.note,
                                         samples,
                                         previous.workspace,
+                                        previous.live_vendor_threads,
                                     );
                                 }
                                 emit_row(
@@ -1327,7 +1374,7 @@ fn run_build_in_child(
                             drop(handle.reader);
                             if let Some(previous) = held.take() {
                                 let samples = previous.samples.clone();
-                                emit_row(
+                                emit_row_live(
                                     records,
                                     all_ok,
                                     expected - 1,
@@ -1335,6 +1382,7 @@ fn run_build_in_child(
                                     previous.note,
                                     samples,
                                     previous.workspace,
+                                    previous.live_vendor_threads,
                                 );
                             }
                             emit_row(
@@ -1381,7 +1429,7 @@ fn run_build_in_child(
                         (Some(n), previous) if expected < n => {
                             if let Some(previous) = previous {
                                 let samples = previous.samples.clone();
-                                emit_row(
+                                emit_row_live(
                                     records,
                                     all_ok,
                                     expected - 1,
@@ -1389,6 +1437,7 @@ fn run_build_in_child(
                                     previous.note,
                                     samples,
                                     previous.workspace,
+                                    previous.live_vendor_threads,
                                 );
                             }
                             emit_row(
@@ -1443,7 +1492,7 @@ fn run_build_in_child(
                                 ),
                             };
                             let samples = previous.samples.clone();
-                            emit_row(
+                            emit_row_live(
                                 records,
                                 all_ok,
                                 expected - 1,
@@ -1451,6 +1500,7 @@ fn run_build_in_child(
                                 note,
                                 if status == "ok" { samples } else { Vec::new() },
                                 previous.workspace,
+                                (status == "ok").then_some(previous.live_vendor_threads).flatten(),
                             );
                         }
                         // Nothing was reported: the child died before its first result.
@@ -1566,6 +1616,7 @@ fn main() -> ExitCode {
                                         "skipped",
                                         note.clone(),
                                         String::new(),
+                                        None,
                                     );
                                 }
                             }
@@ -1605,6 +1656,7 @@ fn main() -> ExitCode {
                                     "skipped",
                                     format!("omitted by the suite's declaration: {reason}"),
                                     String::new(),
+                                    None,
                                 );
                                 continue;
                             }
@@ -1670,6 +1722,7 @@ fn main() -> ExitCode {
                                         "skipped",
                                         note,
                                         String::new(),
+                                        None,
                                     );
                                     continue;
                                 }
@@ -1711,6 +1764,7 @@ fn main() -> ExitCode {
                                             "ok",
                                             ops.note.clone(),
                                             ops.workspace.clone(),
+                                            None,
                                         );
                                     }
                                     Err(e) => {
@@ -1730,6 +1784,7 @@ fn main() -> ExitCode {
                                             "failed",
                                             e,
                                             ops.workspace.clone(),
+                                            None,
                                         );
                                     }
                                 }
@@ -1759,7 +1814,7 @@ fn main() -> ExitCode {
         .as_ref()
         .expect("run or verification census needs --csv");
     let mut text = String::from(
-        "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,status,note,samples_ms,rayon_threads,vendor_threads,profile,vendor_workspace\n",
+        "regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,status,note,samples_ms,rayon_threads,vendor_threads,profile,vendor_workspace,vendor_live_threads\n",
     );
     for record in &records {
         text.push_str(&record.line());
@@ -1820,6 +1875,7 @@ fn emit(
     status: &'static str,
     note: String,
     workspace: String,
+    live_vendor_threads: Option<usize>,
 ) {
     let rayon_threads = rayon::current_num_threads();
     // When built without a linked vendor library (`--vendor none`), there is no separate vendor
@@ -1849,6 +1905,7 @@ fn emit(
         note,
         profile: args.profile.clone(),
         vendor_workspace: workspace,
+        vendor_live_threads: live_vendor_threads,
     });
 }
 
@@ -1944,6 +2001,7 @@ mod tests {
             "ok",
             String::new(),
             String::new(),
+            None,
         );
         assert_eq!(records[0].total_ms, Some(1.0));
         assert!(records[0].line().contains(",ok,,\"[3.0, 1.0, 2.0]\","));
@@ -1956,14 +2014,16 @@ mod tests {
         assert_eq!(records[0].samples_ms, [3.0, 1.0, 2.0]);
         records[0].rayon_threads = 17;
         records[0].vendor_threads = Some(19);
-        assert!(records[0].line().ends_with(",17,19,,"));
+        assert!(records[0].line().ends_with(",17,19,,,"));
         // The profile column is the recorder's declaration, passed down through the
         // environment; without one the column is empty, never a guess.
         records[0].profile = "zen2-64-smt-off".to_owned();
-        assert!(records[0].line().ends_with(",17,19,zen2-64-smt-off,"));
-        // `vendor_workspace` is the last column: empty here, and carried verbatim when set.
+        assert!(records[0].line().ends_with(",17,19,zen2-64-smt-off,,"));
+        // `vendor_workspace` is carried verbatim; `vendor_live_threads` is the last column.
         records[0].vendor_workspace = "ldswork=4;swork_cols=12;iwork=10".to_owned();
-        assert!(records[0].line().ends_with(",zen2-64-smt-off,ldswork=4;swork_cols=12;iwork=10"));
+        assert!(records[0].line().ends_with(",zen2-64-smt-off,ldswork=4;swork_cols=12;iwork=10,"));
+        records[0].vendor_live_threads = Some(4);
+        assert!(records[0].line().ends_with(",zen2-64-smt-off,ldswork=4;swork_cols=12;iwork=10,4"));
 
         // ... and `main`'s own wiring (argv -> Args -> Record) carries the profile from the
         // environment, so neither an empty `emit` nor a dropped env read stays invisible here.
@@ -1991,25 +2051,28 @@ mod tests {
             "skipped",
             String::new(),
             String::new(),
+            None,
         );
         assert_eq!(from_args[0].profile, "zen2-64-smt-off");
-        assert!(from_args[0].line().ends_with(",zen2-64-smt-off,"));
+        assert!(from_args[0].line().ends_with(",zen2-64-smt-off,,"));
         std::env::remove_var("FBENCH_PROFILE");
     }
 
-    /// A `RESULT` line carries the op's `vendor_workspace` verbatim as its sixth field, empty for
-    /// every op that sized none. The old five-field line is refused: read as a row without a
-    /// workspace, it would silently empty the column for a vendor `?trsyl3` cell.
+    /// A `RESULT` line carries the op's `vendor_workspace` verbatim as its sixth field and
+    /// the live vendor thread count as its seventh. The old six-field line is refused: read as
+    /// a row without a live count, it would silently empty the column.
     #[test]
-    fn result_line_carries_the_workspace() {
-        let line = "RESULT\t0\tok\tblocked\t1.5,2.5\tldswork=4;swork_cols=12";
+    fn result_line_carries_the_workspace_and_live_vendor_threads() {
+        let line = "RESULT\t0\tok\tblocked\t1.5,2.5\tldswork=4;swork_cols=12\t4";
         let fields: Vec<&str> = line.split('\t').collect();
         let result = parse_result(&fields, 0, 2).unwrap();
         assert_eq!(result.note, "blocked");
         assert_eq!(result.workspace, "ldswork=4;swork_cols=12");
-        let empty: Vec<&str> = "RESULT\t0\tok\tunblocked\t1.5,2.5\t".split('\t').collect();
+        assert_eq!(result.live_vendor_threads, Some(4));
+        let empty: Vec<&str> = "RESULT\t0\tok\tunblocked\t1.5,2.5\t\t".split('\t').collect();
         assert_eq!(parse_result(&empty, 0, 2).unwrap().workspace, "");
-        let old: Vec<&str> = "RESULT\t0\tok\tblocked\t1.5,2.5".split('\t').collect();
+        assert_eq!(parse_result(&empty, 0, 2).unwrap().live_vendor_threads, None);
+        let old: Vec<&str> = "RESULT\t0\tok\tblocked\t1.5,2.5\t".split('\t').collect();
         assert!(parse_result(&old, 0, 2).is_err());
     }
 
@@ -2037,6 +2100,7 @@ mod tests {
             "ok",
             String::new(),
             String::new(),
+            None,
         );
         let expected_rayon = rayon::current_num_threads();
         assert_eq!(records[0].rayon_threads, expected_rayon);
@@ -2045,7 +2109,7 @@ mod tests {
             assert!(
                 records[0]
                     .line()
-                    .ends_with(&format!(",{expected_rayon},{expected_rayon},,")),
+                    .ends_with(&format!(",{expected_rayon},{expected_rayon},,,")),
                 "unexpected CSV line: {}",
                 records[0].line()
             );

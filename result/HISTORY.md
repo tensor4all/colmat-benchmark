@@ -8,7 +8,7 @@ revisions it measured. The current pages are in [INDEX.md](INDEX.md).
 
 - Reference fork revision (`pins/colmat.rev`): `7b9ad9af145a9ee61eff22def10fdc9453562398`
 - Reference upstream revision (`pins/upstream-faer.rev`): `faer-v0.24.4`
-- Newest recorded run: `2026-12-16T09:12:29.918443Z`
+- Newest recorded run: `2026-12-26T18:12:25.971270Z`
 - Every page below is one `(suite, hardware profile, fork revision, upstream revision,
   vendor arm)` and carries its commits, its hardware and the vendor library it linked.
 
@@ -27,7 +27,7 @@ revisions it measured. The current pages are in [INDEX.md](INDEX.md).
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-08 | full | stale | [result/ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-aocl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-aocl-timing-v2.md) |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-08 | full | stale | [result/ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-c64` | `ohtaka-cpu` | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | full | stale | [result/ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-openblas-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-c64/81560db94498-0539947ffb75-openblas-timing-v2.md) |
-| `faer-kernels-ohtaka-large` | `ohtaka-cpu` | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | partial | stale; **sub-frozen** (2 reps < 5) | [result/ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
+| `faer-kernels-ohtaka-large` | `ohtaka-cpu` | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-07 | declaration-changed | stale; **sub-frozen** (2 reps < 5) | [result/ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-large/81560db94498-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` | `aocl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-09 | full | stale | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-aocl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-aocl-timing-v2.md) |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` | `mkl` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-09 | full | stale | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-mkl-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-mkl-timing-v2.md) |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` | `openblas` | `81560db94498/0539947ffb75` | 0.34.0 | 2026-12-03 | full | stale | [result/ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-openblas-timing-v2.md](ohtaka-cpu/faer-kernels-ohtaka-small/81560db94498-0539947ffb75-openblas-timing-v2.md) |

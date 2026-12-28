@@ -98,3 +98,19 @@ structure of `faer/examples/gemm_microkernel.rs` from
 kept in the header of `probe_k1.rs`. The tables and `call_microkernel` API are used from
 `t4a-private-gemm-x86` 0.1.33 as an ordinary crates.io dependency (its own MIT notice remains
 in the crate); no assembly is copied into this repository.
+
+## Adapted from `colmat-rs` at `ebac4406`
+
+`driver-bench/gevd/src/main.rs` (the type-1 GEVD comparison driver, p274.1)
+mirrors `self_adjoint_gevd_reduce` and adapts the whole-solve sequence from
+`faer/src/linalg/solvers.rs` in `tensor4all/colmat-rs@ebac4406`. That repository
+is MIT (`Copyright (c) 2026 sarah quiñones el kazdadi`); the full copyright and
+permission notice is kept in the header of `driver-bench/gevd/src/main.rs`. The
+pinned reduction candidate itself is called through the public
+`linalg::gevd::self_adjoint_to_standard_in_place` API at width 64; the width
+32 and 128 diagnostics mirror `gevd::to_standard::{blocked, unblocked}` from the
+same revision (adapted there from LAPACK 3.12.1 `?sygst` / `?hegst`,
+BSD-3-Clause; its notice is kept in `driver-bench/gevd/COPYING.LAPACK.BSD`)
+with the block size as a parameter, and are labelled `benchmark-mirror`. The
+upstream checkout is unchanged; the adapted routines are included in the
+benchmark driver.

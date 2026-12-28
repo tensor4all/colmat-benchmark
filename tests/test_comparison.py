@@ -6,6 +6,7 @@ No build and no measurement is run: the runs are small manifest-plus-CSV fixture
 import csv
 import contextlib
 import io
+import json
 import re
 import pathlib
 import shutil
@@ -659,6 +660,55 @@ class ComparisonTest(unittest.TestCase):
                            host=other)
         self.assertIn('aocl arm', str(raised.exception))
 
+    # Two real commits of this repository: the pinned harness, and the one that measured AOCL at 16T.
+    PINNED = 'b21e217ba50db8272ba0fc9c7cb542c4bbf1168f'
+    LATER = '06905cbfb8cbace247b71dbe9541ba58997b2c1e'
+
+    def merged_aocl_page(self, colmat_ms, later=LATER):
+        """MKL at one harness; AOCL merged from a 1T chunk at that harness and an 8T chunk at `later`."""
+        same = {'harness': {'commit': self.PINNED}}
+        mkl = write_run(self.dir / 'mkl', 'mkl', [
+            cell('lu', row, ms, threads=t) for t in ('1', '8')
+            for row, ms in (('colmat', 10.0), ('faer', 12.0), ('lapack-mkl', 20.0))], **same)
+        ob = write_run(self.dir / 'openblas', 'openblas',
+                       [cell('lu', 'colmat', 10.0), cell('lu', 'lapack-openblas', 30.0)], **same)
+        ao = write_run(self.dir / 'aocl', 'aocl', [
+            cell('lu', row, ms, threads=t) for t, colmat in (('1', 10.0), ('8', colmat_ms))
+            for row, ms in (('colmat', colmat), ('lapack-aocl', 15.0))], harness={'commit': later})
+        observer = {'affinity': 'cpu_set 8-15'}
+        (ao / 'merge.json').write_text(json.dumps({
+            'schema': 'merged-run/1', 're_record': True, 'chunks': [],
+            'budgets': {'1': {'harness_commit': self.PINNED, 'binary_sha256': 'a' * 64, 'observer': observer},
+                        '8': {'harness_commit': later, 'binary_sha256': 'b' * 64, 'observer': observer}}}))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(gen_comparison, 'fair_harness', return_value=True):
+            gen_comparison.main(['--mkl', str(mkl), '--openblas', str(ob), '--aocl', str(ao),
+                                 '--out', str(self.out)])
+        return self.out.read_text()
+
+    def test_a_reviewed_harness_change_is_joined_and_named_at_its_budget(self):
+        page = self.merged_aocl_page(10.1)
+        self.assertIn('<th>AOCL (ms)</th>', page)
+        self.assertIn('The AOCL arm was not measured by the same harness as the MKL arm at 8T.', page)
+        self.assertIn(f'AOCL arm <code>{self.PINNED[:12]}</code> at 1T, <code>{self.LATER[:12]}</code> at 8T', page)
+        self.assertIn('median AOCL arm over MKL arm 8T 1.0100 (1 rows)', page)
+
+    def test_a_reviewed_harness_change_is_refused_when_the_common_rows_disagree(self):
+        with self.assertRaises(gen_comparison.PairingRefused) as raised:
+            self.merged_aocl_page(10.3)
+        message = str(raised.exception)
+        self.assertIn('harness.commit[8 thread]', message)
+        self.assertIn('differ by a median of 1.030', message)
+        self.assertNotIn('harness.commit[1 thread]', message)
+
+    def test_a_harness_change_nobody_listed_is_refused_at_its_budget(self):
+        # The same two trees apart, but a commit pair that is not in REVIEWED_HARNESS_CHANGES.
+        with mock.patch.object(gen_comparison, 'REVIEWED_HARNESS_CHANGES', {}), \
+                self.assertRaises(gen_comparison.PairingRefused) as raised:
+            self.merged_aocl_page(10.0)
+        self.assertIn('harness.commit[8 thread]', str(raised.exception))
+        self.assertIn('the measured harness differs', str(raised.exception))
+
     def test_without_an_aocl_arm_the_page_has_no_aocl_columns(self):
         page = self.generate([cell('lu', 'faer-fork', 10.0), cell('lu', 'lapack-mkl', 20.0)],
                              [cell('lu', 'faer-fork', 10.0), cell('lu', 'lapack-openblas', 20.0)])
@@ -858,6 +908,22 @@ class ComparisonTest(unittest.TestCase):
         })
         self.assertIn('<strong>recorded as not ok</strong>', cause_unknown)
         self.assertNotIn('below declared floor', cause_unknown)
+
+    def test_frequency_lines_say_busy_cpus_only_from_the_source(self):
+        line = gen_comparison.frequency_line({
+            'label': 'aocl',
+            'manifest': {'threads': {'frequency': {
+                'ok': True,
+                'source': 'sysfs (only busy CPUs counted: idle readings excluded)',
+                'rows': {'8': {
+                    'freq_khz': {'min': 2_965_000, 'mean': 2_975_000.0},
+                    'observer_cpus': '8-15',
+                    'unobserved': False,
+                    'min_freq_khz': 2_850_000,
+                }},
+            }}},
+        })
+        self.assertIn('busy CPUs only', line)
 
     def test_frequency_lines_state_one_group_per_shared_record_and_name_every_arm(self):
         # The arms are separate runs: arms whose record is the same share one line, and an arm
