@@ -1,5 +1,6 @@
 """Tests for vendor thread placement notices and settings on generated pages."""
 import contextlib
+import html
 import io
 import pathlib
 import subprocess
@@ -281,7 +282,9 @@ class VendorPlacementPagesTest(unittest.TestCase):
                 vendor_data = {
                     'families': {'gemm': dict(counts, cells=[])},
                     'total': dict(counts),
-                    'threads': [1, 4, 8],
+                    # An unpinned arm shows only its single-thread row (the >1T rows are hidden
+                    # from the vendor pages), so its section carries no pinned-rows notice.
+                    'threads': [1, 4, 8] if harness == PINNED_HARNESS else [1],
                     'os_shared': [],
                     'date': '2026-12-25',
                     'commit': '7b9ad9af145a',
@@ -305,10 +308,12 @@ class VendorPlacementPagesTest(unittest.TestCase):
                 }
 
             sec_u = gen_site.vendor_section_html('mkl', [fake_machine(UNPINNED_HARNESS)], ['gemm'], {})
-            self.assertIn(publication_notices.UNPINNED_VENDOR_SENTENCE, sec_u)
+            self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, sec_u)
+            self.assertNotIn(gen_site.PINNED_MULTITHREAD_NOTICE, sec_u)
 
             sec_p = gen_site.vendor_section_html('mkl', [fake_machine(PINNED_HARNESS)], ['gemm'], {})
             self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, sec_p)
+            self.assertIn(html.escape(gen_site.PINNED_MULTITHREAD_NOTICE), sec_p)
 
     def test_publish_report_shim_installs_publication_notices_header(self):
         captured = {}

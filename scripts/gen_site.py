@@ -36,6 +36,7 @@ the same rule as `gen_index --check`): a landing page that says nothing is recor
 the recordings sit in the history is the failure that rule exists to stop.
 """
 import argparse
+import csv
 import html
 import markdown
 import pathlib
@@ -806,8 +807,10 @@ def tile_html(m, families, chart_href, anchor=None, opponent=None):
         notes.append('<span class="badge" title="the index marks these pages not comparable with the '
                      'timing baseline">below the timing baseline: '
                      f'{html.escape("; ".join(m["below_baseline"]))}{margin}</span>')
-    if m['excluded']:
-        excluded = sorted({t for a in m['excluded'] for t in a.manifest['threads']['counts']})
+    visible_excluded = [a for a in m['excluded']
+                        if any(a.cell_visible(at) for at in a.cells)]
+    if visible_excluded:
+        excluded = sorted({t for a in visible_excluded for t in a.manifest['threads']['counts']})
         notes.append(f'<span class="sm">{"/".join(map(str, excluded))}T os-shared run listed, not counted</span>')
     if m.get('os_shared'):
         notes.append(f'<span class="sm">{"/".join(map(str, m["os_shared"]))}T row measures every core '
@@ -911,20 +914,16 @@ def opponent_headline_html(label, views, families):
     return f'<p class="headline">{" ".join(sentences)}</p>\n'
 
 
-def _has_unpinned_vendor_arm(vendor, views):
-    """True when any machine view in a vendor section carries an unpinned >1T arm for `vendor`."""
-    for view in views:
-        for arm in list(view.get('arms') or ()) + list(view.get('excluded') or ()):
-            if getattr(arm, 'vendor', None) != vendor:
-                continue
-            manifest = getattr(arm, 'manifest', None)
-            if not isinstance(manifest, dict):
-                continue
-            info = publication_notices.vendor_placement_info(
-                manifest, repo_root=ROOT, run_dir=getattr(arm, 'run_dir', None))
-            if info and not info['pinned']:
-                return True
-    return False
+PINNED_MULTITHREAD_NOTICE = (
+    "The multi-thread vendor rows are measured with threads pinned to the cell's CPU set; "
+    'single-thread rows are unaffected.'
+)
+
+
+def _shows_multithread_row(views):
+    """True when a vendor section shows a row above one thread (counted or listed os-shared)."""
+    return any(any(t > 1 for t in list(v.get('threads') or ()) + list(v.get('os_shared') or ()))
+               for v in views)
 
 
 def vendor_section_html(vendor, machines, families, chart_href):
@@ -935,13 +934,13 @@ def vendor_section_html(vendor, machines, families, chart_href):
     views = [v for v in (vendor_view(m, vendor) for m in machines) if v is not None]
     absent = [m for m in machines if m['profile'] not in {v['profile'] for v in views}]
     prefix = f'{vendor}-'
-    unpinned_notice = (
-        f'<p class="sm">{html.escape(publication_notices.UNPINNED_VENDOR_SENTENCE)}</p>\n'
-        if views and _has_unpinned_vendor_arm(vendor, views) else ''
+    notice = (
+        f'<p class="sm">{html.escape(PINNED_MULTITHREAD_NOTICE)}</p>\n'
+        if views and _shows_multithread_row(views) else ''
     )
     out = (f'<section class="vendor" id="{_vendor_anchor(vendor)}">\n<h2>vs {html.escape(label)}</h2>\n'
            + vendor_headline_html(vendor, views, families)
-           + unpinned_notice)
+           + notice)
     if views:
         out += ('<div class="tiles">\n'
                 + ''.join(tile_html(v, families, chart_href, anchor=prefix + v['profile'], opponent=opponent)
@@ -1035,6 +1034,109 @@ def regressions_html(machines):
             '<thead><tr><th>machine</th><th>family</th><th>cell</th><th>colmat ms</th>'
             '<th>faer ms</th><th>colmat / faer</th><th>page</th></tr></thead>\n<tbody>\n'
             + '\n'.join(rows) + '\n</tbody></table></div>\n')
+
+
+OLD_NEW_PROFILE = 'evo2-zen5-16c-smt-off'
+OLD_NEW_SUITES = ('colmat-kernels', 'colmat-kernels-large')
+OLD_NEW_LIBRARIES = ('colmat', 'faer', 'lapack-openblas', 'lapack-mkl', 'lapack-aocl')
+OLD_NEW_KEY = ('regime', 'family', 'dtype', 'order', 'm', 'n', 'k', 'batch', 'threads',
+               'note', 'row')
+
+
+def _old_new_run_dirs():
+    """{(suite, vendor): (old run dir before #388, new pinned merged run dir)}."""
+    old, new = {}, {}
+    listing = ROOT / 'benchmarks' / 'unpinned-faer-runs.txt'
+    for line in listing.read_text().splitlines():
+        parts = line.split()
+        if not parts or line.lstrip().startswith('#'):
+            continue
+        suite_dir = pathlib.Path(parts[0])
+        if suite_dir.parent.name != OLD_NEW_PROFILE:
+            continue
+        suite = suite_dir.name
+        for run in parts[1:]:
+            run_dir = ROOT / suite_dir / run
+            manifest = load(run_dir / 'run.yaml')
+            old[(suite, publication_notices.vendor_name(manifest))] = run_dir
+    for suite in OLD_NEW_SUITES:
+        for run_dir in sorted((ROOT / 'data' / 'results' / OLD_NEW_PROFILE / suite).iterdir()):
+            record = merged_runs.load_record(run_dir)
+            if record and record.get('re_record'):
+                manifest = load(run_dir / 'run.yaml')
+                new[(suite, publication_notices.vendor_name(manifest))] = run_dir
+    return old, new
+
+
+def _cell_medians(run_dir):
+    """{cell key: median of total_ms over the run's process sets} for status-ok rows."""
+    manifest = load(run_dir / 'run.yaml')
+    values = {}
+    for rel in manifest.get('result_files') or ():
+        with open(run_dir / rel, newline='') as handle:
+            for row in csv.DictReader(handle):
+                if row.get('status') != 'ok' or row.get('total_ms') in (None, ''):
+                    continue
+                key = tuple(row.get(column, '') for column in OLD_NEW_KEY)
+                values.setdefault(key, []).append(float(row['total_ms']))
+    return {key: statistics.median(items) for key, items in values.items()}
+
+
+def old_new_medians():
+    """Per-library rows joined old (unpinned, before #388) to new (pinned) on the cell key."""
+    old_dirs, new_dirs = _old_new_run_dirs()
+    rows = []
+    for suite in OLD_NEW_SUITES:
+        for arm in ('openblas', 'mkl', 'aocl'):
+            old_dir, new_dir = old_dirs.get((suite, arm)), new_dirs.get((suite, arm))
+            if old_dir is None or new_dir is None:
+                continue
+            old, new = _cell_medians(old_dir), _cell_medians(new_dir)
+            groups = {}
+            for key in sorted(set(old) & set(new)):
+                threads, library = key[8], key[10]
+                if library not in OLD_NEW_LIBRARIES:
+                    continue
+                groups.setdefault((int(threads), library), []).append((old[key], new[key]))
+            for (threads, library), pairs in sorted(groups.items()):
+                rows.append({
+                    'suite': suite, 'arm': arm, 'threads': threads, 'library': library,
+                    'cells': len(pairs),
+                    'old': statistics.median(old_value for old_value, _ in pairs),
+                    'new': statistics.median(new_value for _, new_value in pairs),
+                    'ratio': statistics.median(new_value / old_value for old_value, new_value in pairs),
+                })
+    return rows
+
+
+def pinned_old_new_html():
+    """The old/new median tables per library for the pinned re-record of the evo2 rows (#388)."""
+    rows = old_new_medians()
+    if not rows:
+        return ''
+    total = sum(row['cells'] for row in rows)
+    out = ('<h2 id="pinned-old-new">Pinned re-record: old and new medians per library</h2>\n'
+           f'<p class="sm">The 2026-12-11 <code>{OLD_NEW_PROFILE}</code> runs before #388 (unpinned '
+           'vendor workers) joined to the merged pinned p276.2 runs on the cell key; each cell is '
+           'the median of its process-set medians, the table median is over the joined cells and '
+           'the ratio is the median of per-cell new/old. '
+           f'{total} joined cells; the small <code>colmat-kernels</code> AOCL cells are included.</p>\n')
+    for library in OLD_NEW_LIBRARIES:
+        mine = [row for row in rows if row['library'] == library]
+        if not mine:
+            continue
+        out += (f'<h3 id="old-new-{html.escape(library)}">{html.escape(library)}</h3>\n'
+                '<div class="matrix-wrap"><table>\n'
+                '<thead><tr><th>suite</th><th>arm</th><th>threads</th><th>cells</th>'
+                '<th>old median (ms)</th><th>new median (ms)</th><th>new/old</th></tr></thead>\n'
+                '<tbody>\n')
+        for row in mine:
+            out += (f'<tr><td>{html.escape(row["suite"])}</td><td>{html.escape(row["arm"])}</td>'
+                    f'<td>{row["threads"]}T</td><td>{row["cells"]}</td>'
+                    f'<td>{row["old"]:.6g}</td><td>{row["new"]:.6g}</td>'
+                    f'<td>{row["ratio"]:.4f}</td></tr>\n')
+        out += '</tbody></table></div>\n'
+    return out
 
 
 def tabs_html(vendors):
@@ -1470,6 +1572,7 @@ def main(argv=None):
         + tabs_html(vendors)
         + faer_section_html(machines, families, chart_href)
         + ''.join(vendor_section_html(v, machines, families, chart_href) for v in vendors)
+        + pinned_old_new_html()
         + legend_html(unrecorded)
         + strictest_html(machines, families, chart_href)
         + '</section>\n'
