@@ -59,6 +59,12 @@ cell, each completed with exit code `0` and frequency guard `PASS`.
 - [draft-comment.md](draft-comment.md): link comment for colmat-rs#464.
 - [jobs.tsv](jobs.tsv): submitted build/cell -> sbatch job id -> `afterany`
   dependency chain (including the cancelled `4383` chain and the p310.2 chain).
+  The `script_sha256` column records the sbatch script sha256 at each submission:
+  `3742ebd7…` is `scripts/evo2/p301_1_gevd.sbatch` at revision `a457edf2`
+  (measured p301.1 chain) and `f3355ee0…` is `scripts/evo2/p310_2_gevd.sbatch` at
+  revision `9f502c4e` (p310.2 chain); both were consolidated into the shared
+  `scripts/evo2/gevd.sbatch` + `scripts/evo2/submit_gevd.sh`. The cancelled `4383`
+  chain has `-` because its pre-fix script text was not preserved.
 
 ## Residual field
 
