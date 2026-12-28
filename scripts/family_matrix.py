@@ -70,6 +70,7 @@ from campaign_toolkit.stack import rev_file_value
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gen_comparison  # noqa: E402
+import publication_notices  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIN_N = 256
@@ -194,6 +195,20 @@ class Arm:
         self.fair = all(gen_comparison.fair_harness(commit) for commit in
                         gen_comparison.merged_runs.harness_commits(self.manifest, self.run_dir))
         self.vendor_row = VENDOR_ROWS.get(self.vendor)
+        # A multi-thread row from a run whose vendor workers were not pinned is not comparable
+        # with the pinned rows and is not shown on the published vendor pages (#388, p276.3).
+        # Single-thread rows are unaffected.
+        self.vendor_pinned = (
+            publication_notices.vendor_pinned(
+                self.manifest, repo_root=ROOT, run_dir=self.run_dir)
+            if self.vendor_row else True
+        )
+        if not self.vendor_pinned:
+            self.os_shared = {t for t in self.os_shared if t <= 1}
+        self.threads = sorted({
+            int(t) for t in self.manifest['threads'].get('counts') or ()
+            if int(t) not in self.os_shared and (int(t) <= 1 or self.vendor_pinned)
+        })
         # (family, shape, dtype, threads) -> (best key, {current engine name: recorded row name})
         self.cells = {}
         # Every family the run recorded a row of, and those with a row inside the cell rule: a
@@ -210,6 +225,10 @@ class Arm:
             shape = (int(row['m']), int(row['n']), row.get('k') or '')
             at = (row['family'], shape, row['dtype'], int(row['threads']))
             self.cells.setdefault(at, (key, {}))[1][gen_comparison.engine(row['row'])] = row['row']
+
+    def cell_visible(self, at):
+        """Whether a cell is shown on the published pages: an unpinned arm's >1T rows are not."""
+        return self.vendor_row is None or self.vendor_pinned or int(at[3]) <= 1
 
     def median(self, at, engine):
         key, names = self.cells[at]
@@ -254,7 +273,7 @@ def outcome(verdict):
     return 'lose' if ratio > 1 else 'win'
 
 
-def tally(arms, opponent=None):
+def tally(arms, opponent=None, pinned_only=True):
     """({family: counts}, [vendors compared]) over the cells any of `arms` compared with the
     opponent.
 
@@ -268,12 +287,14 @@ def tally(arms, opponent=None):
     opponent row and the two medians each verdict came from.
     """
     if opponent is not None:
-        keys = sorted({at for arm in arms for at in arm.cells if arm.compares(at, opponent)},
-                      key=str)
+        keys = sorted({at for arm in arms for at in arm.cells
+                       if arm.compares(at, opponent)
+                       and (not pinned_only or arm.cell_visible(at))}, key=str)
         families, compared = {}, set()
         for at in keys:
             recording = min((arm for arm in arms
-                             if at in arm.cells and arm.compares(at, opponent)),
+                             if at in arm.cells and arm.compares(at, opponent)
+                             and (not pinned_only or arm.cell_visible(at))),
                             key=lambda a: (vendor_rank(a.vendor), a.suite))
             compared.add(recording.vendor)
             counts = families.setdefault(at[0], {**{r: 0 for r in RESULTS}, 'cells': []})
@@ -284,11 +305,13 @@ def tally(arms, opponent=None):
                                     'opponent_ms': recording.median(at, opponent),
                                     'row': opponent, 'page': recording.page})
         return families, sorted(compared, key=vendor_rank)
-    keys = sorted({at for arm in arms for at in arm.cells if arm.compares(at)}, key=str)
+    keys = sorted({at for arm in arms for at in arm.cells
+                   if arm.compares(at) and (not pinned_only or arm.cell_visible(at))}, key=str)
     families, compared = {}, set()
     for at in keys:
         candidates = [(arm.median(at, arm.vendor_row), arm) for arm in arms
-                      if at in arm.cells and arm.compares(at)]
+                      if at in arm.cells and arm.compares(at)
+                      and (not pinned_only or arm.cell_visible(at))]
         candidates = [(ms, arm) for ms, arm in candidates if ms]
         if not candidates:
             continue
@@ -317,12 +340,11 @@ def by_vendor(arms, pin=None):
     out = {}
     for vendor in sorted({a.vendor for a in arms}, key=vendor_rank):
         mine = [a for a in arms if a.vendor == vendor]
-        families, _ = tally(mine)
+        families, _ = tally(mine, pinned_only=True)
         newest = max(mine, key=lambda a: a.date)
         out[vendor] = {
             'families': families, 'total': total(families),
-            'threads': sorted({t for a in mine for t in a.manifest['threads']['counts']
-                               if t not in a.os_shared}),
+            'threads': sorted({t for a in mine for t in a.threads}),
             'os_shared': sorted({t for a in mine for t in a.os_shared}),
             'date': newest.date, 'commit': newest.commit,
             'behind': behind_pin(newest.commit, pin) if pin else None,
@@ -343,7 +365,7 @@ def by_faer(arms, pin=None):
     fields are the recording's own, as in `by_vendor`: `date` and `commit` of its newest arm,
     `behind` the pin when one is given, its thread rows, and its timing baseline.
     """
-    families, compared = tally(arms, opponent=FAER)
+    families, compared = tally(arms, opponent=FAER, pinned_only=True)
     newest = max(arms, key=lambda a: a.date)
     return {
         'families': families, 'total': total(families), 'compared': compared,
@@ -354,8 +376,7 @@ def by_faer(arms, pin=None):
         'arms': sorted({a.vendor for a in arms
                         if any(COLMAT in n and FAER in n for _, n in a.cells.values())},
                        key=vendor_rank),
-        'threads': sorted({t for a in arms for t in a.manifest['threads']['counts']
-                           if t not in a.os_shared}),
+        'threads': sorted({t for a in arms for t in a.threads}),
         'os_shared': sorted({t for a in arms for t in a.os_shared}),
         'date': newest.date, 'commit': newest.commit,
         'behind': behind_pin(newest.commit, pin) if pin else None,
@@ -373,7 +394,7 @@ def regressions(arms, opponent=FAER):
     These are the losses of the same tally the section counts: a cell inside the verdict's band is
     a tie and is not listed here, and neither is one the tally withdraws.
     """
-    families, _ = tally(arms, opponent=opponent)
+    families, _ = tally(arms, opponent=opponent, pinned_only=True)
     out = []
     for counts in families.values():
         for cell in counts['cells']:
@@ -496,7 +517,7 @@ def machines(order=None, pages=None):
             continue
         arms = [Arm(cell, page) for cell, page in pages[profile]]
         excluded = [Arm(cell, page) for cell, page in pages.get(profile + OS_SHARED_SUFFIX, [])]
-        families, compared = tally(arms)
+        families, compared = tally(arms, pinned_only=True)
         host = arms[0].manifest['host']
         arch, simd, model = architecture(host.get('cpu'))
         amd = 'AMD' in (host.get('cpu') or '')
@@ -512,8 +533,7 @@ def machines(order=None, pages=None):
             'vendors': by_vendor(arms, pin), 'amd': amd,
             'missing': sorted(missing, key=vendor_rank),
             'uncounted': [v for v in sorted({a.vendor for a in arms}, key=vendor_rank) if v not in compared],
-            'threads': sorted({t for a in arms for t in a.manifest['threads']['counts']
-                               if t not in a.os_shared}),
+            'threads': sorted({t for a in arms for t in a.threads}),
             'os_shared': sorted({t for a in arms for t in a.os_shared}),
             'date': newest.date, 'commit': newest.commit, 'behind': behind_pin(newest.commit, pin),
             'below_baseline': sorted({b for a in arms for b in a.below_baseline}),
@@ -587,7 +607,7 @@ def across_pins(history, machine_list):
             for vendor in {a.vendor for a in arms}:
                 mine = [a for a in arms if a.vendor == vendor]
                 per_vendor.setdefault(vendor, []).append({
-                    **pin_point(commit, max(a.date for a in mine), total(tally(mine)[0]),
+                    **pin_point(commit, max(a.date for a in mine), total(tally(mine, pinned_only=True)[0]),
                                 sorted({b for a in mine for b in a.below_baseline})),
                     'suites': sorted({a.suite for a in mine})})
         # The current pin goes through the same gate: a machine whose only recording has no

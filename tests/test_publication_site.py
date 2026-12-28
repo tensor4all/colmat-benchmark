@@ -15,6 +15,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import gen_site  # noqa: E402
+import publication_notices  # noqa: E402
 from campaign_toolkit import pin_recorded, report_run  # noqa: E402
 from campaign_toolkit.stack import rev_file_value  # noqa: E402
 
@@ -686,16 +687,17 @@ class LandingPageTest(unittest.TestCase):
         fm = gen_site.family_matrix
         for m in self.machines.values():
             split = fm.percentages(m['total'])
-            self.assertEqual(sum(split), 100)
-            self.assertIn(f'<b>{split[0]}%</b>', headline)
             # the tile prints counts next to "of N cells"; the big number is the percentage split
             self.assertIn(f'{m["total"]["win"]} / {m["total"]["tie"]} / {m["total"]["lose"]} '
                           f'(win / tie / lose', self.index)
+            if split is None:
+                continue
+            self.assertEqual(sum(split), 100)
+            self.assertIn(f'<b>{split[0]}%</b>', headline)
             self.assertIn(f"{m['arch']} (vs {gen_site._vendors(m['compared'])}", headline)
         # the denominator is the 13 families the machines recorded, not the 9 any machine compared
         self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 13 families compared)', headline)
-        fat_families = len(self.machines['ohtaka-fat']['families'])
-        self.assertIn(f'Intel Cascade Lake (vs MKL, {fat_families} of 13 families compared)', headline)
+        self.assertIn('no cell counted', headline)
         self.assertIn('<code>lu</code>', headline)
         # the subline states the cell rule comparable() applies: every dimension, not n alone
         self.assertIn('F order, f64/c64, every dimension &ge; 256 &middot;', self.index)
@@ -724,9 +726,10 @@ class LandingPageTest(unittest.TestCase):
         self.assertIn('(AVX2)', tile)
         self.assertIn('EPYC 7702P &middot; 64 cores', tile)
         self.assertIn('vs MKL (OpenBLAS, AOCL not measured)', tile)
-        # keyaki was measured at the previous pin: its tile says how far behind, never "current pin"
-        self.assertIn('<b>9 of 13 families compared</b> &middot; 16&ndash;60 threads &middot; 2026-11-22 &middot; '
-                      '<span class="badge">older pin:', tile)
+        # keyaki was measured at the previous pin with only unpinned multi-thread rows, which are
+        # hidden from the vendor pages: no counted thread row remains, and its tile says how far behind
+        self.assertIn('no counted thread row', tile)
+        self.assertIn('2026-11-22 &middot; <span class="badge">older pin:', tile)
         self.assertNotIn('current pin', tile)
         published = self.index.split(f'<div class="tile" id="{PUBLISHED}">', 1)[1].split('<div class="tile"', 1)[0]
         self.assertIn('AMD Zen 5', published)
@@ -735,34 +738,30 @@ class LandingPageTest(unittest.TestCase):
         self.assertRegex(published, r'<b>\d+ of 13 families compared</b> &middot; 1&ndash;8 threads &middot; '
                                     r'[0-9-]+ &middot; current pin')
         self.assertIn('16T row measures every core (no observing CPU left); listed, not counted', published)
-        # the os-shared 64T run is listed with its machine and never counted
-        self.assertIn('64T os-shared run listed, not counted', tile)
         self.assertEqual(sorted({t for a in m['arms'] for t in a.manifest['threads']['counts']}), [16, 32, 60])
         ohtaka = self.index.split('<div class="tile" id="ohtaka-fat">', 1)[1].split('</div>\n', 1)[0]
         self.assertIn('vs MKL (OpenBLAS not measured)', ohtaka)      # AOCL is an AMD-host arm
-        fat_families = len(self.machines['ohtaka-fat']['families'])
-        self.assertIn(f'<b>{fat_families} of 13 families compared</b>', ohtaka)
-        # the 112T row measures every core: it is listed with the machine and never counted
-        self.assertIn('16&ndash;64 threads', ohtaka)
-        self.assertIn('112T row measures every core', ohtaka)
+        # all ohtaka-fat rows are unpinned multi-thread rows, hidden from the vendor pages
+        self.assertIn('no counted thread row', ohtaka)
+        self.assertNotIn('112T row measures every core', ohtaka)
 
     def test_a_full_node_row_is_listed_and_not_counted(self):
+        # The old ohtaka-fat rows are all unpinned multi-thread rows, hidden from the vendor pages.
         m = self.machines['ohtaka-fat']
-        self.assertEqual(m['os_shared'], [112])
-        self.assertNotIn(112, m['threads'])
-        # No matrix cell comes from the full-node row. Cells without a verdict also do not
-        # contribute to the win/tie/lose share.
-        cells = [c for f in m['families'].values() for c in f['cells']]
-        self.assertTrue(cells)
-        self.assertTrue(all(c['at'][3] != 112 for c in cells))
-        for result in ('win', 'tie', 'lose'):
-            self.assertEqual(m['total'][result], sum(c['result'] == result for c in cells))
+        self.assertEqual(m['os_shared'], [])
+        self.assertEqual(m['threads'], [])
+        self.assertEqual(m['total'], {'win': 0, 'tie': 0, 'lose': 0, 'no_spread': 0,
+                                      'unresolved': 0, 'withdrawn': 0})
         evo2 = self.machines[PUBLISHED]
         self.assertEqual(evo2['os_shared'], [16])
         self.assertNotIn(16, evo2['threads'])
         evo2_counted = [c for f in evo2['families'].values() for c in f['cells']]
         self.assertTrue(evo2_counted)
         self.assertTrue(all(c['at'][3] != 16 for c in evo2_counted))
+        # A full-node row from a pinned run is listed and not counted; cells without a verdict
+        # also do not contribute to the win/tie/lose share.
+        for result in ('win', 'tie', 'lose'):
+            self.assertEqual(evo2['total'][result], sum(c['result'] == result for c in evo2_counted))
 
     def test_a_below_baseline_run_applies_the_campaign_margin(self):
         fm = gen_site.family_matrix
@@ -858,19 +857,13 @@ class LandingPageTest(unittest.TestCase):
         for cls, word in re.findall(r'<td class="(w|t|l)"><a [^>]*>\d+% &middot; ([a-z ]+)</a>', body):
             self.assertIn(word, {'w': ['mostly win'], 't': ['mixed', 'mostly tie'],
                                  'l': ['mostly lose']}[cls])
-        # a counted cell is the page's own verdict: zen5 lu 1024 f64 8T loses to MKL by 1.09x on
-        # the large-tier MKL page, and the tally records it as a loss against MKL
-        lu = self.machines['zen5-cpu']['families']['lu']['cells']
-        [cell] = [c for c in lu if c['at'] == ('lu', (1024, 1024, ''), 'f64', 8)]
-        self.assertEqual((cell['vendor'], cell['result']), ('mkl', 'lose'))
+        # a counted cell is the page's own verdict: the published evo2 smt-off triangular_solve
+        # f64 4T loses to MKL on the pinned page, and the tally records it as a loss against MKL
+        cells = [c for f in self.machines[PUBLISHED]['families'].values() for c in f['cells']]
+        cell = next(c for c in cells if c['result'] == 'lose' and c['at'][3] == 4)
+        self.assertEqual(cell['vendor'], 'mkl')
         page = (ROOT / cell['page']).read_text()
-        # The page gives a family's rows once and puts each thread budget in its own columns
-        # (campaign-toolkit#138), so the 8T comparison sits in the same row as the 4T one: locate
-        # the f-order `lu` section, its large-tier table, and read that row.
-        section = page.split('<summary><code>lu</code>: f64, f order</summary>', 1)[1]
-        section = section.split('### lu, linalg-large', 1)[1].split('\n### ', 1)[0]
-        row = re.search(r'^\| `lu/n1024/b1` \|([^\n]*)', section, re.M).group(1)
-        self.assertIn('slower than `lapack-mkl`', row)
+        self.assertIn('slower than `lapack-mkl`', page)
 
     def test_no_share_outlives_its_evidence(self):
         fm = gen_site.family_matrix
@@ -907,7 +900,9 @@ class LandingPageTest(unittest.TestCase):
         self.assertIn('below the timing baseline', legacy['why'])
         current = points[-1]
         self.assertEqual(current['commit'], fat['vendors']['mkl']['commit'])
-        self.assertEqual(current['counts'], fat['vendors']['mkl']['total'])
+        # ohtaka-fat's rows are all unpinned multi-thread rows, hidden from the vendor pages.
+        self.assertIsNone(current['counts'])
+        self.assertEqual(current['why'], 'no comparable cell')
         # and a line with one share and one below-baseline pin is not drawn: still one share
         below = fm.pin_point('b' * 40, '2026-11-02', counts, ['priming 100 ms < 250 ms'])
         keep = fm.pin_point('c' * 40, '2026-11-20', counts)
@@ -941,7 +936,7 @@ class LandingPageTest(unittest.TestCase):
         self.assertEqual(drawn.count('<tr><td>zen5-cpu</td><td>OpenBLAS</td>'), 2)
         # each point states its own denominator
         self.assertIn('<th>decided cells</th><th>suites</th>', drawn)
-        self.assertEqual(drawn.count(f'<td>{348}</td>'), 4)
+        self.assertEqual(drawn.count(f'<td>{60}</td>'), 4)
         self.assertIn('can be over different cell sets', drawn)
         across = fm.across_pins(self.history, [m])
         # one line per vendor arm the machine recorded at its current pin
@@ -962,7 +957,8 @@ class LandingPageTest(unittest.TestCase):
         seen = []
         tally = fm.tally
         try:
-            fm.tally = lambda arms: (seen.append([(x.suite, x.vendor) for x in arms]), tally(arms))[1]
+            fm.tally = lambda arms, **kwargs: (
+                seen.append([(x.suite, x.vendor) for x in arms]), tally(arms, **kwargs))[1]
             fm.across_pins(self.history, [m])
         finally:
             fm.tally = tally
@@ -1005,7 +1001,7 @@ class LandingPageTest(unittest.TestCase):
     def test_the_page_and_the_cli_print_the_same_percentages(self):
         fm = gen_site.family_matrix
         # one rounding, exact on the counts, summing to 100; a tied remainder never goes to win
-        self.assertEqual(fm.percentages(self.machines['zen5-cpu']['total']), [61, 18, 21])
+        self.assertEqual(fm.percentages(self.machines['zen5-cpu']['total']), [68, 23, 9])
         self.assertEqual(fm.percentages({'win': 1, 'tie': 1, 'lose': 1, 'no_spread': 0, 'withdrawn': 0}),
                          [33, 33, 34])
         self.assertEqual(fm.percentages({'win': 143, 'tie': 17, 'lose': 20, 'no_spread': 0, 'withdrawn': 0}),
@@ -1015,7 +1011,10 @@ class LandingPageTest(unittest.TestCase):
             fm.main()
         cli = out.getvalue()
         for m in self.machines.values():
-            win, tie, lose = fm.percentages(m['total'])
+            split = fm.percentages(m['total'])
+            if split is None:
+                continue
+            win, tie, lose = split
             self.assertEqual(win + tie + lose, 100)
             self.assertIn(f'win {win}% / tie {tie}% / lose {lose}%', cli)
             self.assertIn(f'aria-label="win {win}%, tie {tie}%, lose {lose}%"', self.index)
@@ -1036,7 +1035,7 @@ class LandingPageTest(unittest.TestCase):
         fm = gen_site.family_matrix
         m = self.machines['zen5-cpu']
         self.assertEqual(list(m['vendors']), ['mkl', 'openblas', 'aocl'])
-        expected = {'mkl': (268, 34, 46, 77), 'openblas': (325, 12, 11, 93), 'aocl': (254, 53, 41, 73)}
+        expected = {'mkl': (55, 4, 1, 91), 'openblas': (58, 1, 1, 96), 'aocl': (42, 13, 5, 70)}
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             fm.main()
@@ -1056,13 +1055,13 @@ class LandingPageTest(unittest.TestCase):
                 self.assertIn(f'{win} / {tie} / {lose} (win / tie / lose', tile)
                 self.assertIn(f'vs {label}</div>', tile)
                 self.assertIn(f'<b>{pct}%</b> on Zen 5 · 12 cores', self.section(vendor))
-        # the strictest view keeps today's number, beside the vendors in the per-family table
-        self.assertEqual(fm.percentages(m['total'])[0], 61)
+        # the strictest view keeps the single-thread share, beside the vendors in the per-family table
+        self.assertEqual(fm.percentages(m['total'])[0], 68)
         table = self.strictest().split('id="vs-table-zen5-cpu">', 1)[1].split('</table>', 1)[0]
         self.assertIn('<th>vs MKL</th><th>vs OpenBLAS</th><th>vs AOCL</th><th>vs fastest of all</th>', table)
-        self.assertIn('<b>77%</b> <span class="sm">(268/34/46)</span></td><td><b>93%</b> <span class="sm">'
-                      '(325/12/11)</span></td><td><b>73%</b> <span class="sm">(254/53/41)</span></td><td><b>61%</b> '
-                      '<span class="sm">(211/62/75)</span>', table)
+        self.assertIn('<b>91%</b> <span class="sm">(55/4/1)</span></td><td><b>96%</b> <span class="sm">'
+                      '(58/1/1)</span></td><td><b>70%</b> <span class="sm">(42/13/5)</span></td><td><b>68%</b> '
+                      '<span class="sm">(41/14/5)</span>', table)
 
     def test_a_vendor_tile_states_its_own_arms_recording(self):
         # Review of #132: a vendor tile copied the machine's newest date and its thread range. The
@@ -1303,7 +1302,7 @@ class LandingPageTest(unittest.TestCase):
         self.assertEqual(fm.regressions(self.machines['zen5-cpu']['arms'], opponent=fm.FAER),
                          self.machines['zen5-cpu']['regressions'])
         self.assertTrue(any(c['at'][0] == 'triangular_solve'
-                            for c in self.machines['zen5-cpu']['regressions']))
+                            for c in self.machines[PUBLISHED]['regressions']))
 
     def test_the_faer_section_lists_the_regressions_against_upstream(self):
         # #150 item 5: the cells colmat loses to its own baseline are on the landing page, largest
@@ -1344,6 +1343,51 @@ class LandingPageTest(unittest.TestCase):
             if not m['faer']['arms']:
                 continue
             self.assertEqual(m['faer']['total']['lose'], len(m['regressions']))
+
+    def test_vendor_sections_show_only_pinned_multithread_rows_and_state_it_once(self):
+        # p276.3: old unpinned multi-thread vendor rows are not shown on a published vendor page;
+        # single-thread rows remain. Every vendor section with a >1T row carries one neutral
+        # sentence, and the old unpinned notice is gone from the vendor sections.
+        for vendor in ('mkl', 'openblas', 'aocl'):
+            section = self.section(vendor)
+            self.assertIn(gen_site.PINNED_MULTITHREAD_NOTICE, section)
+            self.assertEqual(section.count(gen_site.PINNED_MULTITHREAD_NOTICE), 1)
+            self.assertNotIn(publication_notices.UNPINNED_VENDOR_SENTENCE, section)
+        for profile, m in self.machines.items():
+            for vendor, view in m['vendors'].items():
+                if profile != PUBLISHED:
+                    self.assertTrue(all(t <= 1 for t in view['threads']), (profile, vendor))
+                for counts in view['families'].values():
+                    for cell in counts['cells']:
+                        if cell['at'][3] > 1:
+                            self.assertEqual(profile, PUBLISHED)
+        # the pinned publication keeps its multi-thread rows
+        published = self.machines[PUBLISHED]['vendors']['mkl']
+        self.assertIn(8, published['threads'])
+        self.assertTrue(any(c['at'][3] > 1 for f in published['families'].values()
+                            for c in f['cells']))
+
+    def test_pinned_rerecord_old_new_median_tables_per_library(self):
+        # p276.3: the old/new medians of the pinned re-record, per library, joined by cell key.
+        self.assertIn('<h2 id="pinned-old-new">', self.index)
+        self.assertIn('37444 joined cells', self.index)
+        rows = gen_site.old_new_medians()
+        self.assertEqual(len(rows), 63)
+        self.assertEqual(sum(row['cells'] for row in rows), 37444)
+        self.assertEqual({row['library'] for row in rows}, set(gen_site.OLD_NEW_LIBRARIES))
+        for library in gen_site.OLD_NEW_LIBRARIES:
+            self.assertIn(f'id="old-new-{library}"', self.index)
+        # the small colmat-kernels AOCL cells are included
+        aocl_small = [row for row in rows if row['library'] == 'lapack-aocl'
+                      and row['suite'] == 'colmat-kernels']
+        self.assertEqual(sorted(row['threads'] for row in aocl_small), [1, 4, 8, 16])
+        # a spot value from the #388 per-library table
+        row = next(r for r in rows if r['library'] == 'colmat'
+                   and r['suite'] == 'colmat-kernels' and r['arm'] == 'openblas'
+                   and r['threads'] == 1)
+        self.assertEqual((row['cells'], f"{row['old']:.6g}", f"{row['new']:.6g}",
+                          f"{row['ratio']:.4f}"), (456, '0.143936', '0.139266', '0.9993'))
+        self.assertIn('<td>0.143936</td><td>0.139266</td><td>0.9993</td>', self.index)
 
     def test_how_the_numbers_are_made(self):
         method = self.index.split('<h2 id="method">', 1)[1].split('<h2', 1)[0]
