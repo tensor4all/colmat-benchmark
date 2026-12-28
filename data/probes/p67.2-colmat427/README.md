@@ -13,6 +13,9 @@ OpenBLAS 4T and `#281` rows are guard `PASS` and pinned.
 ## Pinned revisions
 
 - Measured library (`tensor4all/colmat-rs`): `0730beee6cd779b9af497b2be3a1465ba1dedb91`.
+- Branch-vs-main note: the pinned `colmat-rs` revision `0730beee6cd779b9af497b2be3a1465ba1dedb91`
+  is 24 commits behind `colmat-rs` `main` (`55f1b7752f9982662053ae572452309cb17a929a`)
+  (does not contain `main`).
 - Harness (`colmat-benchmark`): `bb94d6fa42d24042bb49a4455042845ffb3b4e51` (reused from
   `~/work/p67.2-colmat82-427/harness`; recorded in every cell manifest and row as `harness_rev`).
 - Upstream `faer` (`faer-v0.24.4`): `0539947ffb757a739d7e703a7d2fa0c792a909c1`.

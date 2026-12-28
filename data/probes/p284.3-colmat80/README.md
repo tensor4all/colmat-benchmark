@@ -10,8 +10,10 @@ Team32 scaling cells were skipped (held per owner: `evo2` has 16 physical cores)
 
 ## Pinned revisions
 
-- Measured library (`tensor4all/colmat-rs`): `54ab1f080431b31f670b0c3ee62e0d9bdc46dee3`
-  (`main` head read via `gh api repos/tensor4all/colmat-rs/commits/main` at step start).
+- Measured library (`tensor4all/colmat-rs`): `54ab1f080431b31f670b0c3ee62e0d9bdc46dee3`.
+- Branch-vs-main note: the pinned `colmat-rs` revision `54ab1f080431b31f670b0c3ee62e0d9bdc46dee3`
+  (the `main` head when the p284.3 probe was initialized) is 23 commits behind `colmat-rs` `main`
+  (`55f1b7752f9982662053ae572452309cb17a929a`) (does not contain `main`).
 - PfaPack reference source: `5ad8a9b11020db5ac6acc9705408213ee67a1294`.
 - `mvmc-rs` public API: `74b157fd6f330abed6b86f92f43f96fc8419919f`.
 - Harness: this directory's `harness/` at the branch head (the run used the dry-run-capable
