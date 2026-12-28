@@ -63,8 +63,8 @@ rather than being implied by the other arm's page.
 | `colmat-kernels-ql-polar` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-ql-polar` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |
 | `colmat-kernels-ql-polar` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
-| `colmat-kernels-ql-polar` | `evo2-zen5-16c-smt-off` (optional) | `mkl` | - | - | - | - | missing | - |
-| `colmat-kernels-ql-polar` | `evo2-zen5-16c-smt-off` (optional) | `aocl` | - | - | - | - | missing | - |
+| `colmat-kernels-ql-polar` | `evo2-zen5-16c-smt-off` (optional) | `mkl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-24 | full | current | [result/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/7b9ad9af145a-0539947ffb75-mkl-timing-v2.md) |
+| `colmat-kernels-ql-polar` | `evo2-zen5-16c-smt-off` (optional) | `aocl` | `7b9ad9af145a/0539947ffb75` | 0.35.0 | 2026-12-24 | full | current | [result/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md](evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/7b9ad9af145a-0539947ffb75-aocl-timing-v2.md) |
 | `colmat-kernels-ql-polar` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-ql-polar` | `minisforum-p-core` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-ql-polar` | `minisforum-p-core` (optional) | `aocl` | - | - | - | - | missing | - |

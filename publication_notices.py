@@ -9,8 +9,11 @@ import sys
 import yaml
 
 from campaign_toolkit import check_generated, descriptor
-from campaign_toolkit.campaign import page_source, record_pages
+from campaign_toolkit import publish_report as _publish_report
+from campaign_toolkit.campaign import page_sources, record_pages
 from campaign_toolkit.publish_report import page_header as _base_page_header
+
+_base_joined_page_header = _publish_report.joined_page_header
 
 ROOT = pathlib.Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -271,10 +274,8 @@ def vendor_placement_info(manifest, repo_root=ROOT, run_dir=None, measured_budge
     }
 
 
-def vendor_placement_markdown(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
-    """Markdown blockquote notice for published pages with >1T vendor rows, or '' for 1T-only/no-vendor."""
-    info = vendor_placement_info(manifest, repo_root=repo_root, run_dir=run_dir,
-                                 measured_budgets=measured_budgets)
+def _vendor_placement_markdown_from_info(info):
+    """Markdown blockquote notice for structured vendor-placement `info`, or '' when absent."""
     if info is None:
         return ''
     policy = info['policy']
@@ -296,6 +297,68 @@ def vendor_placement_markdown(manifest, repo_root=ROOT, run_dir=None, measured_b
         f"thread counts: `{info['counts_text']}` ({policy['thread_setting_md']}); "
         f"{policy['dynamic_md']}.{live}\n\n"
     )
+
+
+def vendor_placement_markdown(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
+    """Markdown blockquote notice for published pages with >1T vendor rows, or '' for 1T-only/no-vendor."""
+    info = vendor_placement_info(manifest, repo_root=repo_root, run_dir=run_dir,
+                                 measured_budgets=measured_budgets)
+    return _vendor_placement_markdown_from_info(info)
+
+
+def _joined_harness_by_budget(sources):
+    """[(short commit, '1T, 4T')] when the joined runs' budgets used different harnesses, else []."""
+    identity = {}
+    for manifest, run_dir in sources:
+        identity.update(merged_runs.budget_identity(manifest, run_dir))
+    groups = merged_runs.grouped(identity, 'harness_commit')
+    return [(commit[:12], merged_runs.label(counts)) for commit, counts in groups] if len(groups) > 1 else []
+
+
+def _joined_live_vendor_thread_facts(sources, vendor):
+    """Merge `live_vendor_thread_facts` over every constituent run of a joined page."""
+    fewer = 0
+    counts = {}
+    for manifest, run_dir in sources:
+        facts = live_vendor_thread_facts(manifest, run_dir, vendor)
+        if not facts:
+            continue
+        fewer += facts['fewer']
+        for width, lives in facts['counts'].items():
+            counts.setdefault(width, set()).update(lives)
+    return {'fewer': fewer, 'counts': counts} if fewer else None
+
+
+def _joined_vendor_placement_info(sources, repo_root=ROOT):
+    """Structured vendor-placement metadata over all constituent runs of a joined page."""
+    vendor = None
+    commit = ''
+    for manifest, _ in sources:
+        vendor = vendor or vendor_name(manifest)
+        commit = commit or str((manifest.get('harness') or {}).get('commit') or '').strip()
+    counts = sorted({t for manifest, _ in sources for t in thread_counts(manifest)})
+    if vendor is None or not any(t > 1 for t in counts):
+        return None
+    pinned = all(vendor_pinned(manifest, repo_root=repo_root, run_dir=run_dir)
+                 for manifest, run_dir in sources)
+    return {
+        'vendor': vendor,
+        'label': VENDOR_DISPLAY.get(vendor, vendor),
+        'row': f'lapack-{vendor}',
+        'pinned': pinned,
+        'counts': counts,
+        'counts_text': ', '.join(f'{t}T' for t in counts),
+        'harness': commit[:12] if commit else '',
+        'harness_by_budget': _joined_harness_by_budget(sources),
+        'policy': _policy_for(vendor),
+        'live_threads': _joined_live_vendor_thread_facts(sources, vendor),
+    }
+
+
+def joined_vendor_placement_markdown(sources, repo_root=ROOT):
+    """Vendor placement notice for a joined page, computed over every constituent run."""
+    return _vendor_placement_markdown_from_info(
+        _joined_vendor_placement_info(sources, repo_root=repo_root))
 
 
 def vendor_placement_html_item(manifest, repo_root=ROOT, run_dir=None, measured_budgets=None):
@@ -354,24 +417,49 @@ def header_for(run_rel, root=ROOT):
     return out
 
 
+def joined_header_for(run_rels, root=ROOT):
+    """Full publication header for a joined page: source comment plus vendor placement notice."""
+    root = pathlib.Path(root)
+    run_rels = [pathlib.Path(rel) for rel in run_rels]
+    out = _base_joined_page_header(run_rels)
+    sources = []
+    for run_rel in run_rels:
+        run_dir = root / run_rel
+        manifest_path = run_dir / 'run.yaml'
+        if manifest_path.is_file():
+            sources.append((yaml.safe_load(manifest_path.read_text()) or {}, run_dir))
+    if sources:
+        out += joined_vendor_placement_markdown(sources, repo_root=root)
+    return out
+
+
 def main(argv=None, root=ROOT):
     root = pathlib.Path(root)
     argv = sys.argv[1:] if argv is None else list(argv)
     header = functools.partial(header_for, root=root)
+    joined_header = functools.partial(joined_header_for, root=root)
     if argv == ['--check']:
         argv = ['--base', 'origin/main', '--no-index']
     if argv != ['--write']:
         check_generated.page_header = header
+        _publish_report.joined_page_header = joined_header
         # A merged run's report states harness, binary and observer per thread budget.
         check_generated.report_run.render = merged_runs.render
         return check_generated.main(argv=argv, root=root)
     d = descriptor.set_root(root)
+    _publish_report.joined_page_header = joined_header
+    check_generated.report_run.render = merged_runs.render
     for page in record_pages(root / d.data['result_dir']):
-        source = page_source(page)
-        if not source:
+        sources = page_sources(page)
+        if not sources:
             continue
-        run = source.relative_to(root)
-        expected = header(run).encode() + (source / 'report.md').read_bytes()
+        if len(sources) == 1:
+            run = sources[0].relative_to(root)
+            expected = header(run).encode() + (sources[0] / 'report.md').read_bytes()
+        else:
+            _, _, _, content = _publish_report.render_joined_page(
+                sources, exact_declaration=False, check_coverage=False)
+            expected = content.encode()
         if page.read_bytes() != expected:
             page.write_bytes(expected)
     return 0
