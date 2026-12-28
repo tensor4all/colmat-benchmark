@@ -372,9 +372,10 @@ def by_faer(arms, pin=None):
         # The families some arm recorded the faer row at, inside the cell rule: the faer section's
         # own "no faer cell" (a family outside the rule is dashed there, not counted as missing).
         'in_rule': {at[0] for a in arms for at in a.cells
-                    if COLMAT in a.cells[at][1] and FAER in a.cells[at][1]},
+                    if a.cell_visible(at) and COLMAT in a.cells[at][1] and FAER in a.cells[at][1]},
         'arms': sorted({a.vendor for a in arms
-                        if any(COLMAT in n and FAER in n for _, n in a.cells.values())},
+                        if any(a.cell_visible(at) and COLMAT in names and FAER in names
+                               for at, (_key, names) in a.cells.items())},
                        key=vendor_rank),
         'threads': sorted({t for a in arms for t in a.threads}),
         'os_shared': sorted({t for a in arms for t in a.os_shared}),

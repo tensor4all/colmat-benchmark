@@ -807,8 +807,10 @@ def tile_html(m, families, chart_href, anchor=None, opponent=None):
         notes.append('<span class="badge" title="the index marks these pages not comparable with the '
                      'timing baseline">below the timing baseline: '
                      f'{html.escape("; ".join(m["below_baseline"]))}{margin}</span>')
-    if m['excluded']:
-        excluded = sorted({t for a in m['excluded'] for t in a.manifest['threads']['counts']})
+    visible_excluded = [a for a in m['excluded']
+                        if any(a.cell_visible(at) for at in a.cells)]
+    if visible_excluded:
+        excluded = sorted({t for a in visible_excluded for t in a.manifest['threads']['counts']})
         notes.append(f'<span class="sm">{"/".join(map(str, excluded))}T os-shared run listed, not counted</span>')
     if m.get('os_shared'):
         notes.append(f'<span class="sm">{"/".join(map(str, m["os_shared"]))}T row measures every core '
