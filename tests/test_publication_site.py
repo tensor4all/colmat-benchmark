@@ -27,10 +27,11 @@ PREVIOUS_PIN = '93da62172a96260ae3d5ed7481690f440f58d904'
 # The arms this publication recorded: both suites on the MKL, OpenBLAS and AOCL arms.
 # `benchmarks/campaign.yaml` `figures.runs` declares the same six positions; adding an
 # arm here without its run would make this test assert a page that does not exist.
+# The ql-polar pages were recorded at the previous pin (7b9ad9af), so at the current pin
+# they are history, not current pages.
 RECORDED = {('colmat-kernels', 'mkl'), ('colmat-kernels', 'openblas'), ('colmat-kernels', 'aocl'),
             ('colmat-kernels-large', 'mkl'), ('colmat-kernels-large', 'openblas'),
-            ('colmat-kernels-large', 'aocl'), ('colmat-kernels-ql-polar', 'mkl'),
-            ('colmat-kernels-ql-polar', 'aocl')}
+            ('colmat-kernels-large', 'aocl')}
 
 
 def unrecorded_throughput_runs():
@@ -85,10 +86,8 @@ OBSERVER_BY_BUDGET = (
     'at 1T, 4T, 8T the observer ran on <code>8-15</code>, off the measured cores; at 16T it was '
     '<strong>unavailable</strong> (no CPU lies outside the measured L3 domains), so the recorder shared '
     'the measured cores (affinity <code>0-15</code>, weaker guard evidence)')
-AOCL_HARNESSES = (('b21e217ba50db8272ba0fc9c7cb542c4bbf1168f', '1T'),
-                  ('ddb251afe9280b9e146564889ec8cf325162712d', '4T'),
-                  ('ab39658f140be79f406e1c48cacec6b523c0b233', '8T'),
-                  ('06905cbfb8cbace247b71dbe9541ba58997b2c1e', '16T'))
+# The 2026-12-28 round recorded all three arms (MKL, OpenBLAS, AOCL) with one harness commit.
+HARNESS = '3efdd4cd1643c3cd96100d71d8921a7d98877744'
 
 
 class PublicationSiteTest(unittest.TestCase):
@@ -251,10 +250,10 @@ class PublicationSiteTest(unittest.TestCase):
         # folded and named for its profile rather than as a site-wide block.
         self.assertIn(html.escape(gen_site.limitation_text()), published)
         self.assertIn(f'<summary>Current {PUBLISHED} recordings: scope and provenance</summary>', published)
-        # #248: the pinned commit 7b9ad9af carries release tag v0.35.0, so provenance names the tag
-        # rather than claiming "No tag names this revision"; untagged older pins still say untagged.
-        self.assertIn('Tag <code>v0.35.0</code> names this revision.', published)
-        self.assertNotIn('No tag names this revision', published)
+        # #248: the pinned commit ab8af9df is an untagged development head, so provenance says no
+        # tag names it; a tagged older pin (7b9ad9af carried v0.35.0) says the tag.
+        self.assertIn('No tag names this revision.', published)
+        self.assertNotIn('Tag <code>v0.35.0</code> names this revision.', published)
         self.assertIn('No tag names this revision.', zen5)
         # Provenance reports the recorded small-suite thread budgets (1/4/8/16T).
         self.assertIn('at 1/4/8/16T', published)
@@ -296,12 +295,11 @@ class PublicationSiteTest(unittest.TestCase):
         self.assertNotIn('unavailable for the whole invocation', joined)
         for arm in ('mkl', 'openblas', 'aocl'):
             self.assertIn(f'CPU frequency evidence ({arm} arm)', joined)
-        # The AOCL chunks were measured by four harness commits; both pages name each with its budget,
-        # and the joined page says that they are not the MKL arm's harness.
+        # The 2026-12-28 round recorded all three arms with the same harness commit; both pages
+        # name it.
         for page, width in ((published, 40), (joined, 12)):
-            for commit, budget in AOCL_HARNESSES:
-                self.assertIn(f'<code>{commit[:width]}</code> at {budget}', page)
-        self.assertIn('The AOCL arm was not measured by the same harness as the MKL arm at 4T, 8T, 16T.', joined)
+            self.assertIn(f'<code>{HARNESS[:width]}</code>', page)
+        self.assertNotIn('The AOCL arm was not measured by the same harness', joined)
         images = re.findall(r'<img src="([^"]+)"', index)
         self.assertTrue(images)
         for image in images:
@@ -697,8 +695,8 @@ class LandingPageTest(unittest.TestCase):
             self.assertEqual(sum(split), 100)
             self.assertIn(f'<b>{split[0]}%</b>', headline)
             self.assertIn(f"{m['arch']} (vs {gen_site._vendors(m['compared'])}", headline)
-        # the denominator is the 19 families the machines recorded, not the families one machine compared
-        self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 19 families compared)', headline)
+        # the denominator is the 13 families the current pages recorded, not the families one machine compared
+        self.assertIn('AMD Zen 5 (vs MKL, OpenBLAS, AOCL, 9 of 13 families compared)', headline)
         self.assertIn('<code>gemm</code>', headline)
         # the subline states the cell rule comparable() applies: every dimension, not n alone
         self.assertIn('F order, f64/c64, every dimension &ge; 256 &middot;', self.index)
@@ -737,7 +735,7 @@ class LandingPageTest(unittest.TestCase):
         self.assertIn('AMD Zen 5', published)
         self.assertIn('Ryzen AI MAX+ 395 &middot; 16 cores', published)
         # the 16T row measures every core: it is listed with the machine and never counted
-        self.assertRegex(published, r'<b>\d+ of 19 families compared</b> &middot; 1&ndash;8 threads &middot; '
+        self.assertRegex(published, r'<b>\d+ of 13 families compared</b> &middot; 1&ndash;8 threads &middot; '
                                     r'[0-9-]+ &middot; current pin')
         self.assertIn('16T row measures every core (no observing CPU left); listed, not counted', published)
         self.assertEqual(sorted({t for a in m['arms'] for t in a.manifest['threads']['counts']}), [16, 32, 60])
@@ -910,9 +908,11 @@ class LandingPageTest(unittest.TestCase):
     def test_win_share_across_pins_starts_at_the_second_pin(self):
         index = self.index
         pins = index.split('<h2 id="pins">', 1)[1].split('<h2', 1)[0]
-        # every older zen5 pin was recorded before the fair harness: no second share yet
-        self.assertIn('appearing from the second pin', pins)
-        self.assertIn('vendor rows withdrawn', pins)
+        # evo2 now has two pins with shares (7b9ad9af and ab8af9df), so the section draws its
+        # lines and their table; the placeholder wording is covered below with synthetic points.
+        self.assertIn('<polyline', pins)
+        self.assertIn('evo2-zen5-16c-smt-off · vs MKL</text>', pins)
+        self.assertIn('table: the plotted numbers', pins)
         # with two pins the section draws the lines and their table
         fm = gen_site.family_matrix
         m = self.machines['zen5-cpu']

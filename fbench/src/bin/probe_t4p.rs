@@ -1,8 +1,8 @@
 //! Probe class T4p: team placement policy (`T4p-placement-policy`, #269/#281).
 //!
 //! Runs `colmat` `f64` GEMM on the same held `threadteam::Team` width under explicit
-//! `PinStrategy::Pack` (`close`), `PinStrategy::Spread` (`spread`), and `Pool::builder()`'s
-//! default strategy (`auto`), verifying naive `f64` GEMM correctness before priming or timing.
+//! `ProcBind::Close` (`close`), `ProcBind::Spread` (`spread`), and `Pool::builder()`'s
+//! default `[Auto, Close]` (`auto`), verifying naive `f64` GEMM correctness before priming or timing.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -110,15 +110,15 @@ fn run_policy_gemm(
         .threads(width)
         .acquire_timeout(Duration::from_secs(30));
     builder = match policy {
-        "close" => builder.pin_strategy(threadteam::PinStrategy::Pack),
-        "spread" => builder.pin_strategy(threadteam::PinStrategy::Spread),
-        "auto" => builder, // Pool::builder() default placement policy
+        "close" => builder.proc_bind(&[threadteam::ProcBind::Close]),
+        "spread" => builder.proc_bind(&[threadteam::ProcBind::Spread]),
+        "auto" => builder, // Pool::builder() default [Auto, Close] placement policy
         other => return Err(format!("unsupported placement_policy {other:?}")),
     };
     let pool = builder
         .build()
         .map_err(|e| format!("pool build failed: {e}"))?;
-    let actual_strategy = format!("{:?}", pool.pin_strategy());
+    let actual_strategy = format!("{:?}", pool.proc_bind());
     let team = pool
         .into_team(width)
         .map_err(|_| "into_team failed".to_owned())?;
