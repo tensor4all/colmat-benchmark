@@ -1,5 +1,7 @@
 <!-- generated from joined runs: data/results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/20261224T123643Z-evo2-ql-polar-mkl-j1932, data/results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/20261224T142129Z-evo2-ql-polar-mkl-j1933, data/results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/20261224T144751Z-evo2-ql-polar-mkl-j1934, data/results/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/20261224T145759Z-evo2-ql-polar-mkl-j1935 by scripts/publish_report.py; the archived runs above are the source of truth -->
 
+> Our harness did not pin the vendor workers for these rows. Vendor thread placement: none pinned (MKL `lapack-mkl`, harness `919509537435`); thread counts: `1T, 4T, 8T, 16T` (`omp_set_num_threads`, verified via `mkl_get_max_threads`); vendor dynamic thread adjustment is unchanged (`OMP_DYNAMIC` and `MKL_DYNAMIC` not overridden).
+
 # `colmat-kernels-ql-polar` on `evo2-zen5-16c-smt-off`
 
 ## Summary
