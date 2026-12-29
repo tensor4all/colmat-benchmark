@@ -86,6 +86,57 @@ pub fn time(reps: usize, target: Duration, mut f: impl FnMut()) -> f64 {
     per[per.len() / 2]
 }
 
+/// The time of `restore` in nanoseconds, to subtract from a loop of `restore` and `run`: what a
+/// second `restore` adds to that loop, the median over pairs of short loops at different stack
+/// depths.
+///
+/// It is not timed in a loop of its own, because the copy alone has two speeds on an Apple M1 Pro:
+/// 148 or 294 ns for 32 columns of 32 `f64`, in about one process in eight the slow one, while the
+/// loop with the call in it stays within 1 % (#272). Why is not known.
+pub fn restore_time(mut restore: impl FnMut(), mut run: impl FnMut()) -> f64 {
+    const LOOP: Duration = Duration::from_micros(50);
+    let mut lap = |copies: usize, iters: u64| {
+        let start = Instant::now();
+        for _ in 0..iters {
+            for _ in 0..copies {
+                restore();
+            }
+            run();
+        }
+        start.elapsed().as_nanos() as f64 / iters as f64
+    };
+    // the first laps warm the caches; the last gives the length of a loop
+    let ns = [1, 1, 16].map(|iters| lap(1, iters))[2].max(1.0);
+    let iters = (LOOP.as_nanos() as f64 / ns).ceil() as u64;
+    let pair = 2.0 * ns * iters as f64;
+    let pairs = ((2 * REPS) as f64 * TARGET.as_nanos() as f64 / pair).ceil() as usize;
+    let mut per: Vec<f64> = (0..pairs.max(REPS))
+        .map(|i| {
+            let mut t = [0.0; 2];
+            deeper(depth(i), &mut || {
+                // the order alternates
+                for k in [i % 2, 1 - i % 2] {
+                    t[k] = lap(k + 1, iters);
+                }
+            });
+            t[1] - t[0]
+        })
+        .collect();
+    per.sort_by(f64::total_cmp);
+    per[per.len() / 2]
+}
+
+/// Spins for a second, as `driver-bench` primes a cell: the first loops of a process can be slow.
+pub fn prime() {
+    let until = Instant::now() + Duration::from_secs(1);
+    let mut x = 0u64;
+    while Instant::now() < until {
+        for _ in 0..1000 {
+            x = black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+        }
+    }
+}
+
 /// The shape of one call. Fields a primitive does not have are zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Shape {

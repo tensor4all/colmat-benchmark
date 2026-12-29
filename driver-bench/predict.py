@@ -11,9 +11,16 @@ each set (`rep`) measuring every input once:
     predicted = kernel + fixed
     residual  = measured - predicted    (the driver's own time, and the model's error)
 
-The combination rule is provisional, pending #272: it is the one switch `RULE` below, and README.md
-says what it assumes. F2 has no stack check of its own for the driver: the "one stack check" is the
-`check` part of `gemm` at order 1, standing in for it.
+That is the first rule, `RULE` below. A run with `components/set*.own.jsonl` has the second one,
+`OWN_RULE`, beside it, and its table shows the residual of both:
+
+    kernel    = the same sum, with the operands and pivots where and as the driver has them
+    own       = calls x the driver's own time per call, measured at `OWN_RULE["orders"]` only
+    predicted = kernel + own            (`own` replaces `fixed`: both hold the plans)
+
+Both are provisional, pending #272, and README.md says what they assume. F2 has no stack check of
+its own for the driver: the "one stack check" is the `check` part of `gemm` at order 1, standing in
+for it.
 
 Calls a `trsm` or `gemmt` makes itself are inside its run time and are not added again. A cell is
 flagged when the [min, max] of the per-set medians of the measured time (not of the individual
@@ -41,6 +48,14 @@ RULE = {
     # paid once per factorization: (primitive, order, part) of F2. `gemm`'s order-1 `check` stands in
     # for the driver's stack check
     "per_factorization": ("gemm", 1, "check"),
+}
+
+# The second rule, for runs that hold the driver's own time (`probe_v_split --own`)
+OWN_RULE = {
+    # the orders the time per call is taken from, per driver; every other order checks it
+    "orders": (16, 24, 32, 48),
+    # the field of the kernel records: operands in one matrix, `swap_rows` on the driver's pivots
+    "kernel": "in_place",
 }
 
 
@@ -104,6 +119,31 @@ def predict_set(calls, kernels, f2):
     return kernel, fixed, by_primitive
 
 
+def parse_own(text):
+    """`probe_v_split --own` records -> {(driver, n): (calls, own ns)}: the driver less the replay
+    of its calls, plus what the replay costs by itself (the kernels in place are timed without it)."""
+    out = {}
+    for line in text.splitlines():
+        r = json.loads(line)
+        out[(r["driver"], r["n"])] = (r["calls"], r["whole"] - r["replay"] + r["overhead"])
+    return out
+
+
+def own_per_call(own, driver):
+    """The driver's own time per call, ns: the sum over `OWN_RULE["orders"]` over their calls."""
+    cells = [own[(driver, n)] for n in OWN_RULE["orders"]]
+    return sum(ns for _, ns in cells) / sum(count for count, _ in cells)
+
+
+def predict_set_own(driver, calls, in_place, own):
+    """One cell and one set by `OWN_RULE`: (kernel ns, own ns, {primitive: kernel ns})."""
+    by_primitive = defaultdict(float)
+    top = [call for role, call in calls if role == RULE["counted_role"]]
+    for call in top:
+        by_primitive[call.split()[0]] += in_place[call]
+    return sum(by_primitive.values()), len(top) * own_per_call(own, driver), by_primitive
+
+
 def count_table(calls):
     """Calls per primitive: outermost, and in brackets those nested in a `trsm` / `gemmt`."""
     lines = ["| driver | n | " + " | ".join(PRIMITIVES) + " |", "|---|---:|" + "---:|" * len(PRIMITIVES)]
@@ -155,6 +195,15 @@ def rule_line():
     )
 
 
+def own_rule_line():
+    orders = ", ".join(str(n) for n in OWN_RULE["orders"])
+    return (
+        f"Second rule PROVISIONAL, pending #272: kernel run of the `{RULE['counted_role']}` calls with the operands "
+        "in one matrix and the driver's pivots + calls x the driver's own time per call, which replaces the "
+        f"fixed cost. The time per call is taken from n = {orders} (\"used\" below); the other orders check it."
+    )
+
+
 def read_samples(run):
     """`samples.jsonl` of a run directory, or the `.gz` a committed run keeps."""
     path = run / "samples.jsonl"
@@ -184,6 +233,26 @@ def load(run):
     return calls, samples, sets, revisions
 
 
+def load_own(run, sets):
+    """{set: ({driver: {call: ns in place}}, {(driver, n): (calls, own ns)})}, or None for a run
+    of the first rule only. All sets have the records, or none has."""
+    paths = {rep: run / "components" / f"set{rep}.own.jsonl" for rep in sets}
+    have = [rep for rep, path in paths.items() if path.exists()]
+    if not have:
+        return None
+    if len(have) != len(sets):
+        raise ValueError(f"{run}: own-time records for sets {have} of {sorted(sets)}")
+    out = {}
+    for rep, path in paths.items():
+        in_place = defaultdict(dict)
+        for line in (run / "components" / f"set{rep}.kernels.jsonl").read_text().splitlines():
+            r = json.loads(line)
+            if OWN_RULE["kernel"] in r:
+                in_place[r["driver"]][r["call"]] = r[OWN_RULE["kernel"]]
+        out[rep] = (in_place, parse_own(path.read_text()))
+    return out
+
+
 def reference_line(run):
     path = Path(run) / "manifest.reference.json"
     if path.exists():
@@ -196,8 +265,70 @@ def revision_column(lines, rev):
     return ["| revision " + lines[0], "|---" + lines[1]] + [f"| `{rev}` " + line for line in lines[2:]]
 
 
+def own_tables(calls, samples, sets, owns, revisions):
+    """The second rule: both residuals per cell, its kernel time by primitive, and the own time
+    per order against the term."""
+    med = statistics.median
+    rev, comparison = revisions["colmat-next"], revisions.get("colmat-rs", "-")
+    main = [
+        "| driver | n | measured ns | first kernel ns | fixed ns | first residual ns | kernel ns | own ns "
+        "| predicted ns | residual ns | residual / measured | flagged | colmat-rs revision | next − rs ns |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|",
+    ]
+    parts = ["| driver | n | " + " | ".join(PRIMITIVES) + " |", "|---|---:|" + "---:|" * len(PRIMITIVES)]
+    check = [
+        "| driver | n | calls | own ns, measured | own ns, term | term − measured ns | order |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for (driver, n), cell in sorted(calls.items()):
+        rows, split = [], defaultdict(list)
+        for rep, (kernels, f2) in sorted(sets.items()):
+            ns = samples.get((driver, n, "colmat-next", rep))
+            if not ns:
+                continue
+            in_place, own = owns[rep]
+            k1, fixed, _ = predict_set(cell, kernels[driver], f2)
+            k2, term, by = predict_set_own(driver, cell, in_place[driver], own)
+            rs = samples.get((driver, n, "colmat-rs", rep))
+            m = med(ns)
+            rows.append(
+                {"measured": m, "k1": k1, "fixed": fixed, "r1": m - k1 - fixed, "k2": k2, "term": term,
+                 "predicted": k2 + term, "r2": m - k2 - term, "own": own[(driver, n)][1],
+                 "gap": m - med(rs) if rs else None}
+            )
+            for p in PRIMITIVES:
+                split[p].append(by.get(p, 0.0))
+        if not rows:
+            continue
+        col = {key: [row[key] for row in rows] for key in rows[0]}
+        m, r = med(col["measured"]), med(col["r2"])
+        gap = "-" if None in col["gap"] else f"{med(col['gap']):.0f}"
+        cols = [f"{med(col[key]):.0f}" for key in ("measured", "k1", "fixed", "r1", "k2", "term", "predicted", "r2")]
+        main.append(
+            f"| {driver} | {n} | " + " | ".join(cols) + f" | {percent(r / m)} "
+            f"| {judge(col['measured'], col['predicted'])} | `{comparison}` | {gap} |"
+        )
+        parts.append(f"| {driver} | {n} | " + " | ".join(f"{med(split[q]):.0f}" for q in PRIMITIVES) + " |")
+        off = med([a - b for a, b in zip(col["term"], col["own"])])
+        count = sum(role == RULE["counted_role"] for role, _ in cell)
+        check.append(
+            f"| {driver} | {n} | {count} | {med(col['own']):.0f} | {med(col['term']):.0f} | {off:.0f} "
+            f"| {'used' if n in OWN_RULE['orders'] else 'check'} |"
+        )
+    rates = ", ".join(
+        f"{d} {med([own_per_call(own, d) for _, own in owns.values()]):.1f}" for d in sorted({d for d, _ in calls})
+    )
+    return "\n".join(
+        [own_rule_line(), "", *revision_column(main, rev), "", "Kernel time by primitive, second rule, ns:", ""]
+        + revision_column(parts, rev)
+        + ["", f"The driver's own time (driver less replay, plus the replay's overhead). Term per call, ns: {rates}.", ""]
+        + revision_column(check, rev)
+    )
+
+
 def table(run):
     calls, samples, sets, revisions = load(Path(run))
+    owns = load_own(Path(run), sets)
     rev = revisions["colmat-next"]
     comparison = revisions.get("colmat-rs", "-")
     med = statistics.median
@@ -244,6 +375,7 @@ def table(run):
         + revision_column(count_table(calls), rev)
         + ["", "F2 per-call parts, ns:", ""]
         + revision_column(f2_table([f2 for _, f2 in sets.values()]), rev)
+        + (["", own_tables(calls, samples, sets, owns, revisions)] if owns else [])
     )
 
 

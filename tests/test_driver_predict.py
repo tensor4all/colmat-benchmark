@@ -1,8 +1,10 @@
 """driver-bench/predict.py (#272): the sum, the nested-call rule and the flag."""
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,7 @@ SPEC.loader.exec_module(predict)
 RUN = ROOT / "tests" / "fixtures" / "driver_predict_run"
 PUBLISHED = ROOT / "driver-bench" / "results" / "m5max-reference" / "20261222T201918Z-00e48c95"
 M1PRO = ROOT / "driver-bench" / "results" / "m1pro" / "20261223T040033Z-00e48c95"
+M1PRO_OWN = ROOT / "driver-bench" / "results" / "m1pro" / "20261229T030948Z-00e48c95"
 
 
 def summarize(run):
@@ -45,6 +48,20 @@ class PredictTest(unittest.TestCase):
     def test_calls_need_every_column(self):
         with self.assertRaises(ValueError):
             predict.parse_calls("llt\t16\ttop\ttrsm")
+
+    def test_the_own_time_comes_from_the_small_orders_and_replaces_the_fixed_cost(self):
+        line = '{{"driver":"lu","n":{},"cs":1,"calls":{},"blocks":40,"whole":{},"replay":{},"overhead":{}}}'
+        cells = [(16, 1, 120, 100, 10), (24, 2, 240, 200, 20), (32, 3, 360, 300, 30), (48, 4, 480, 400, 40),
+                 (256, 9, 9000, 0, 0)]
+        own = predict.parse_own("\n".join(line.format(*c) for c in cells))
+        # driver less replay, plus the replay's overhead
+        self.assertEqual(own[("lu", 48)], (4, 120))
+        # (30 + 60 + 90 + 120) / 10 calls; the 9000 ns of n = 256 do not enter
+        self.assertEqual(predict.own_per_call(own, "lu"), 30.0)
+        calls = [("driver_plan", PLAN), ("top", TRSM), ("nested", NESTED), ("top", TRSM)]
+        kernel, term, by = predict.predict_set_own("lu", calls, {TRSM: 100.0}, own)
+        self.assertEqual((kernel, term), (200.0, 60.0))
+        self.assertEqual(dict(by), {"trsm": 200.0})
 
     def test_flag_only_when_the_ranges_are_apart(self):
         self.assertEqual(predict.judge([10, 12], [11, 13]), "no")
@@ -101,6 +118,51 @@ class RunDirectoryTest(unittest.TestCase):
         self.assertIn("| predicted ns | residual ns |", out)
         self.assertIn(predict.table(RUN), out)
 
+    def with_own_records(self, tmp, reps):
+        """A copy of `RUN` whose kernels are 7 ns cheaper in place, with 40 ns of own time per call."""
+        run = Path(tmp) / "run"
+        shutil.copytree(RUN, run)
+        calls = predict.load(RUN)[0]
+        for rep in reps:
+            path = run / "components" / f"set{rep}.kernels.jsonl"
+            records = [json.loads(x) for x in path.read_text().splitlines()]
+            for r in records:
+                if not r["call"].startswith("driver_plan"):
+                    r["in_place"] = r["ns"] - 7
+            path.write_text("".join(json.dumps(r) + "\n" for r in records))
+            own = []
+            for driver in ("llt", "lu"):
+                for n in predict.OWN_RULE["orders"]:
+                    count = sum(role == "top" for role, _ in calls.get((driver, n), [("top", "")]))
+                    own.append({"driver": driver, "n": n, "calls": count, "whole": 1000 + 25 * count, "replay": 1000,
+                                "overhead": 15 * count})
+            (run / "components" / f"set{rep}.own.jsonl").write_text("".join(json.dumps(r) + "\n" for r in own))
+        return run
+
+    def test_a_run_with_own_times_shows_both_residuals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = predict.table(self.with_own_records(tmp, (0, 1)))
+        first = predict.table(RUN)
+        self.assertTrue(table.startswith(first), "the first rule's tables are unchanged")
+        second = table[len(first):]
+
+        def cells(text, key):
+            row = next(x for x in text.splitlines() if key in x)
+            return [c.strip() for c in row.strip("|").split("|")][3:]
+
+        old, new = cells(first, "| llt | 16 |"), cells(second, "| llt | 16 |")
+        # measured, first kernel, fixed and first residual are the first rule's
+        self.assertEqual(new[:4], [old[0], old[1], old[2], old[4]])
+        # one potrf_leaf: 7 ns less in place, 40 ns of own time
+        self.assertEqual(int(new[4]), int(old[1]) - 7)
+        self.assertEqual(new[5], "40")
+        # the medians are rounded one by one
+        self.assertAlmostEqual(int(new[7]), int(new[0]) - int(new[6]), delta=1)
+
+    def test_own_times_for_some_sets_only_are_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+            predict.table(self.with_own_records(tmp, (0,)))
+
     def test_the_published_reference_run_is_recomputed_from_the_tree(self):
         out = summarize(PUBLISHED)
         self.assertEqual(out, (PUBLISHED / "summary.md").read_text())
@@ -114,6 +176,12 @@ class RunDirectoryTest(unittest.TestCase):
         out = summarize(M1PRO)
         self.assertEqual(out, (M1PRO / "summary.md").read_text())
         self.assertNotIn("**参考値**", out)
+        self.assertNotIn("Second rule", out)
+
+    def test_the_m1_pro_run_of_the_second_rule_is_recomputed_from_the_tree(self):
+        out = summarize(M1PRO_OWN)
+        self.assertEqual(out, (M1PRO_OWN / "summary.md").read_text())
+        self.assertIn("Second rule", out)
 
 
 if __name__ == "__main__":

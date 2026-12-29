@@ -74,6 +74,8 @@ of `colmat-next/Cargo.toml` (`next-probes/` must be pinned to the same one):
 | kernel time | `probe_v_time` (no features): the run of a built plan at each distinct top-level shape and the driver's strides |
 | F2 plan and stack check (a `gemm` check standing in) | colmat-next-rs `examples/f2_per_call.rs`, cloned into `target/` at that revision |
 | driver plan | `probe_v_time`: `LltPlan::new` / `LuPlan::new` |
+| kernel time in place (second rule) | `probe_v_time`, `in_place`: the same calls with their operands in one matrix, as in the driver, and `swap_rows` on the driver's pivots |
+| the driver's own time (second rule) | `probe_v_split --own`: the driver less the replay of its calls, plus the replay's overhead, per order |
 
 `run.sh` prints the prediction and residual itself: its last step, `summarize.py`, appends the
 `predict.py` tables to `summary.md` when the run directory has `components/`.
@@ -112,12 +114,41 @@ What the terms do and do not mean:
   model overpredicts; neither sign isolates driver overhead or explains the colmat-next / colmat-rs gap.
 - The right-hand sides of `trsm`, the block of `potrf_leaf` and the panel of `lu_leaf` are restored
   before each repetition, and the time of the restore alone is subtracted. The destinations of
-  `gemm`, `gemmt` and `swap_rows` are not restored.
+  `gemm`, `gemmt` and `swap_rows` are not restored. A loop of the restore alone is twice as long in
+  some processes on an M1 Pro; the second rule times it in another way.
+
+### The second rule: the driver's own time, and the calls as the driver makes them
+
+A run whose `components/` hold `set*.own.jsonl` gets a second set of tables, with the residual of both
+rules side by side. The first rule is computed as before, also for the runs published without
+these records. `OWN_RULE` in `predict.py` is the switch.
+
+`predicted = Σ kernel in place + calls x own time per call`
+
+- **The own time replaces the fixed cost.** Both hold the plans, so the sum would count them twice.
+- **It is measured, not fitted to the residual.** `probe_v_split --own` times the driver and the
+  replay of its recorded calls. The own time is `whole - replay + overhead`, as in the table of the
+  next section: the replay costs something by itself, which the driver does not. Per driver, the time
+  per call is the sum over n = 16, 24, 32 and 48 divided by the calls there. The other orders check
+  it: the last table has the measured own time of each order beside the term. At the four orders
+  themselves the term is not independent of the driver's time.
+  **On the M1 Pro one constant per call does not hold at the larger orders:** the term is up to 2.3
+  times the measured own time for LLT (n = 192) and 1.5 times for LU (n = 96), which makes the
+  residual look smaller.
+- **The kernels in place** have their operands where the driver has them, in one matrix, and
+  `swap_rows` has the driver's pivots, averaged over its calls of the same shape. The values of all
+  other operands stay hashed. The backend is called directly, without the replay's dispatch
+  (`direct` below), so that the overhead of the replay is in neither term.
+- **Every operand a kernel in place writes is put back** before each repetition, also those of
+  `gemm`, `gemmt` and `swap_rows`, which the first rule leaves. The copy passes through the caches,
+  so this raises some kernel times (`real - kept` below).
+- **What stays in the residual:** what a call costs more in the driver's sequence than alone, the
+  values of the operands, the clock around the driver, and the error of one constant per call.
 
 ### Where a residual goes (`probe_v_split`)
 
-`next-probes` `probe_v_split` is not an input of the prediction. It splits what a driver takes
-beyond its kernels, for LLT and LU:
+`next-probes` `probe_v_split` splits what a driver takes beyond its kernels, for LLT and LU. Only its
+`--own` mode is an input of the prediction:
 
 ```bash
 set -e   # a failed build must not run an old binary
@@ -148,7 +179,7 @@ cell (driver, order, column stride):
 | `direct` | as `real`, without the dispatch of the replay |
 | `hashed` | as `real`, on hashed values and pivots at the same places |
 | `apart` | as `hashed`, each operand in a copy of the matrix of its own |
-| `probe` | as `probe_v_time` times them, the prediction's kernels |
+| `probe` | as `probe_v_time` times them for the first rule |
 | `overhead` | what the replay costs by itself: the median of `real - direct` over the calls, times their number |
 
 The terms are computed **within one process**; the median, minimum and maximum over the three
@@ -164,7 +195,8 @@ one process, not that range.
 | place: the error of operands in separate buffers | `apart - hashed` |
 
 Except in `kept` and `probe`, every operand a call writes is put back before each repetition, and
-the time of that copy alone is subtracted. The copy also passes through the caches, which the
+the time of that copy is subtracted: what a second copy adds to the same loop. (Up to #364 it was
+the time of a loop of copies alone, which is twice as long in some processes on an M1 Pro.) The copy also passes through the caches, which the
 subtraction does not see, so `sequence` depends on this choice: `real - kept` says by how much.
 
 The time of a call depends on the position of the stack. `probe_v_split` and `probe_v_time` run
@@ -192,7 +224,8 @@ A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n sam
 any measurements, and a `NOTE.md` that
 starts with the full harness commit, the host, the governor and the load. A reference-only run has a
 `manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
-run. `results/m1pro/20261223T040033Z-00e48c95/` is the M1 Pro run of #272, on an idle host.
+run. `results/m1pro/20261223T040033Z-00e48c95/` is the M1 Pro run of #272, on an idle host, and
+`results/m1pro/20261229T030948Z-00e48c95/` the one with the records of the second rule.
 
 `results/i9-13900hx-reference/` is **not** such a run. It has no samples and no F2 or kernel records,
 so its numbers are outside the recomputable record: they are not measured cells of this benchmark,

@@ -1,6 +1,7 @@
 //! Shared helpers for the colmat-next-rs probe binaries (F1, F2, S2).
 
 mod frequency_scope;
+pub mod record;
 pub mod v;
 
 use dyn_stack::{MemBuffer, MemStack, StackReq};
