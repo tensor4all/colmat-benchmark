@@ -41,7 +41,7 @@ Team32 scaling cells were skipped (held per owner: `evo2` has 16 physical cores)
 
 ## Job chain and the 03:13 idle gate
 
-`submit_chain_p305.sh` submitted `build-verify` `8626` behind `afterany:8592`, then the ten
+`submit_chain_p305.sh` submitted `build-verify` `8626` behind `afterany:8624`, then the ten
 `afterany` cell jobs `8627`–`8636`. The first pass failed two consecutive jobs at 03:13:
 
 - `8631` (`f64-1024`) ran all 8 arms, but its last arm (`colmat-x86-v4-Team8`) failed the **post-run**

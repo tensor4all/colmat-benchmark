@@ -17,7 +17,12 @@ OpenBLAS 4T and `#281` rows are guard `PASS` and pinned.
   is 24 commits behind `colmat-rs` `main` (`55f1b7752f9982662053ae572452309cb17a929a`)
   (does not contain `main`).
 - Harness (`colmat-benchmark`): `bb94d6fa42d24042bb49a4455042845ffb3b4e51` (reused from
-  `~/work/p67.2-colmat82-427/harness`; recorded in every cell manifest and row as `harness_rev`).
+  `~/work/p67.2-colmat82-427/harness`). It is recorded as `harness_sha` in `jobs.tsv` and
+  `cells.tsv` for all nine cells, and as `harness_rev` in `cells/281-llt-t4.manifest.json` (top
+  level and per cell) and the `harness_rev` column of `cells/281-llt-t4.rows.csv`. The eight
+  `colmat-fbench` cells (`166-gemm-*`, `315-trsv-*`, `316-fplu-*`) have no `harness_rev` column in
+  their `cells/*.rows.csv` and `cells[*].harness_rev` is null in their manifests, because
+  `scripts/p100/measure.py:773` at that revision writes only `{"job": "colmat-fbench", "repo_rev": rev}`.
 - Upstream `faer` (`faer-v0.24.4`): `0539947ffb757a739d7e703a7d2fa0c792a909c1`.
 - Host: `EVO-X2` (`evo2-zen5-16c-smt-off`, AMD Ryzen AI MAX+ 395, 16 physical / 16 logical CPUs,
   `nproc=16`, SMT off, governor `performance`, boost `0`), placement `allocated` via
@@ -130,10 +135,10 @@ and max of `mhz_max` across the repeats used.
 | `8642` | `EVO-X2` | 16 | `96x96` | `f64` | `f` | 4 | `mkl` | `0.002030` | `0.001929` | `0.001150` | `1.7652` | `1.0524` | `2924.433` / `2967.899` / `2995.721` | ok | — |
 | `8643` | `EVO-X2` | 16 | `96x96` | `f64` | `f` | 8 | `mkl` | `0.002320` | `0.002180` | `0.001150` | `2.0174` | `1.0642` | `2889.170` / `2966.685` / `3002.829` | ok | — |
 
-`#316` `lapack-mkl` is skipped in 32 of 40 cells per thread (96 skipped cells across 4T/8T; the
-manifest rows carry the reason: no f32/c32 LAPACK route, no C-order vendor route, or non-square
-`64x1024`). `colmat` and `faer` are recorded in every cell; `colmat_api_inclusive_ms` is in
-`summary.tsv`.
+`#316` `lapack-mkl` is skipped in 32 of 40 cells per thread (64 skipped summary cells across
+4T/8T, 32 per thread; 192 skipped raw rows, 96 per thread; the manifest rows carry the reason: no
+f32/c32 LAPACK route, no C-order vendor route, or non-square `64x1024`). `colmat` and `faer` are
+recorded in every cell; `colmat_api_inclusive_ms` is in `summary.tsv`.
 
 ### #316 `full_piv_lu` (MKL arm)
 
