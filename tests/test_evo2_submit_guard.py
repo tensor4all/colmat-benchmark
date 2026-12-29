@@ -1624,6 +1624,9 @@ class Evo2SubmitGuardTest(unittest.TestCase):
                 live_calls_3 = [c for c in sbatch_calls() if "--test-only" not in c]
                 self.assertEqual(len(live_calls_3), 4)  # build-verify + cell-1 + cell-2 + cell-3
                 self.assertIn("cell-3", live_calls_3[3])
+                expected_chain = f"EVO2_CHAIN_JOBS_TSV={work_dir / 'jobs.tsv'}"
+                for call in sbatch_calls():
+                    self.assertIn(expected_chain, call)
 
 
 if __name__ == "__main__":

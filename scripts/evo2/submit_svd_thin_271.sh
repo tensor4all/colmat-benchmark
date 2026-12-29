@@ -79,6 +79,7 @@ mapfile -t CELL_IDS < <(awk -F'\t' 'NR>1 {print $1}' "$WORK_DIR/plan.tsv")
 [[ ${#CELL_IDS[@]} -gt 0 ]] || { echo "ERROR: plan.tsv contains no cells" >&2; exit 2; }
 
 JOBS_TSV="$WORK_DIR/jobs.tsv"
+chain_export=$(evo2_chain_export_fragment "$JOBS_TSV") || exit 2
 GUARD_SCRIPT="$HARNESS_DIR/scripts/submit/evo2_submit_guard.py"
 
 # 1b. Partition TimeLimit and one-cell-first preflight BEFORE any sbatch (including --test-only).
@@ -108,7 +109,7 @@ dry_check() {
         --job-name="svd271-${name}" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/${name}-%j.out" \
-        --export="ALL,SVD271_HARNESS_DIR=$HARNESS_DIR,SVD271_WORK_DIR=$WORK_DIR" \
+        --export="ALL,SVD271_HARNESS_DIR=$HARNESS_DIR,SVD271_WORK_DIR=$WORK_DIR,$chain_export" \
         "$SBATCH_SCRIPT" "$@" >"$out" 2>&1; then
         echo "ERROR: sbatch --test-only FAILED for $name (see $out)" >&2
         cat "$out" >&2
@@ -146,7 +147,7 @@ else
         --job-name="svd271-build" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/build-verify-%j.out" \
-        --export="ALL,SVD271_HARNESS_DIR=$HARNESS_DIR,SVD271_WORK_DIR=$WORK_DIR" \
+        --export="ALL,SVD271_HARNESS_DIR=$HARNESS_DIR,SVD271_WORK_DIR=$WORK_DIR,$chain_export" \
         "$SBATCH_SCRIPT" build-verify \
         --colmat-repo "$COLMAT_REPO" \
         --upstream-repo "$UPSTREAM_REPO" \
@@ -164,7 +165,7 @@ for cid in "${PLANNED_CELLS[@]}"; do
         --job-name="svd271-${cid}" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/${cid}-%j.out" \
-        --export="ALL,SVD271_HARNESS_DIR=$HARNESS_DIR,SVD271_WORK_DIR=$WORK_DIR" \
+        --export="ALL,SVD271_HARNESS_DIR=$HARNESS_DIR,SVD271_WORK_DIR=$WORK_DIR,$chain_export" \
         "$SBATCH_SCRIPT" cell "$cid" --work-dir "$WORK_DIR")
     JID=${JID%%;*}
     printf 'cell\t%s\t%s\n' "$cid" "$JID" >> "$JOBS_TSV"

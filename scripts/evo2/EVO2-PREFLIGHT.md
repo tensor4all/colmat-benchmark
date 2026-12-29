@@ -235,13 +235,40 @@ Every row runs in this order. Any failure exits non-zero immediately and no late
 | 9 | Slurm accounting storage probe | before smoke `sbatch` (or `--smoke-job` polling), inspects `scontrol show config` for `AccountingStorageType` to choose between `scontrol show job -o <id>` (when disabled: `(null)` / `none` / `accounting_storage/none`) and `sacct`. Fails closed before `sbatch` if `scontrol show config` fails or omits `AccountingStorageType` | `5` |
 | 10 | smoke submission & accounting verdict | submits the smoke job (or reuses `--smoke-job <id>` without calling `sbatch`), then judges it with the backend chosen in step 9: reads `JobState` and `ExitCode` from `scontrol show job -o <id>` when accounting storage is disabled (jobs remain visible for `MinJobAge`, 86400 s on evo2) and never calls `sacct`; otherwise reads `sacct -j <id> --format=JobID,State,ExitCode -P -X -n`. Requires terminal state `COMPLETED` and exit code `0:0` (pending/running states wait inside the script; unparseable/absent output or any non-zero exit fails closed) | `7` (`sbatch`) / `5` (accounting) |
 | 11 | smoke output validation | requires exactly one `run.yaml` under the smoke checkout's record directory in a directory ending with `-j<smoke_id>` (new for a freshly submitted job; existing output is allowed for `--smoke-job`) and calls the existing `campaign_toolkit.validate_run.validate` (the repo's `scripts/validate_run.py` logic, imported rather than reimplemented) on it; no report/second schema implementation. A failure prints the smoke job id and the first validator error and stops | `6` |
-| 12 | production submission & reconciliation | one job per suite, vendor and thread count (above); re-checks each job's dry-run receipt line immediately before submitting; submits the first valid production job only after smoke accounting and validation pass; each later valid production job gets `--dependency=afterany:<previous valid production job id>` at `sbatch` time (never `afterok`) so a refused, cancelled, missing, or failed cell does not block subsequent rows. Enforces at least `--min-queued` (default `2`) valid cells queued overnight, writes the initial chain run record (`--run-record` / `<dry-run-receipt>.run.json`), then reconciles every submitted production job to a terminal verdict from the backend selected in step 9 (`scontrol show job -o` when accounting storage is disabled, else `sacct`) and to the presence of a row in that job's record `run.yaml`. Any cell that is not running (refused, cancelled, missing, or ended without producing a row) is recorded as `"not run"` in the chain run record, never `"failed"` and never silently dropped; if any submitted production cell ends abnormal (non-zero Slurm state, cancelled, missing, no row, failed row, or reconciliation timeout), the reconciled run record is written and the command exits `9`. Otherwise prints `smoke_job_id=<id>`, one `production_job_id=<id>` per submitted production job, and `not_run_cell=<id>` for any refused cell (preceded by any `bootstrap_estimate ...` lines already emitted in step 5 when a partial record was bootstrapped) | `7` (`sbatch` / `--min-queued`) / `2` (receipt) / `9` (abnormal production cell) |
+| 12 | production submission & reconciliation | one job per suite, vendor and thread count (above); re-checks each job's dry-run receipt line immediately before submitting; submits the first valid production job only after smoke accounting and validation pass; each later valid production job gets `--dependency=afterany:<previous valid production job id>` at `sbatch` time (never `afterok`) so a single refused, cancelled, missing, or failed cell does not block subsequent rows; submit-evo2 is not covered by the jobs.tsv runtime guard below (its chain is tracked in the JSON run record rather than a jobs.tsv ledger). Enforces at least `--min-queued` (default `2`) valid cells queued overnight, writes the initial chain run record (`--run-record` / `<dry-run-receipt>.run.json`), then reconciles every submitted production job to a terminal verdict from the backend selected in step 9 (`scontrol show job -o` when accounting storage is disabled, else `sacct`) and to the presence of a row in that job's record `run.yaml`. Any cell that is not running (refused, cancelled, missing, or ended without producing a row) is recorded as `"not run"` in the chain run record, never `"failed"` and never silently dropped; if any submitted production cell ends abnormal (non-zero Slurm state, cancelled, missing, no row, failed row, or reconciliation timeout), the reconciled run record is written and the command exits `9`. Otherwise prints `smoke_job_id=<id>`, one `production_job_id=<id>` per submitted production job, and `not_run_cell=<id>` for any refused cell (preceded by any `bootstrap_estimate ...` lines already emitted in step 5 when a partial record was bootstrapped) | `7` (`sbatch` / `--min-queued`) / `2` (receipt) / `9` (abnormal production cell) |
 
 Smoke failure and production chaining are structural: the script waits for the smoke job, judges
 `COMPLETED`/exit 0, validates its output, and only then submits production jobs. Do not use `afterok` on an already-completed
 job on evo2; check the smoke exit code with `scontrol show job -o <id>` (when `AccountingStorageType` is disabled, as on evo2) or `sacct` (when accounting storage is enabled). Slurm rejects
 `scontrol update JobId=<id> TimeLimit=<time> Dependency=afterok:A:B` in one command.
 This script sets time and dependencies in `sbatch`, not `scontrol update`.
+
+### Runtime chain stop on a repeated failure (owner instruction 2026-12-29 10:15 JST)
+
+A cell that fails twice for the same reason stops the chain. Because evo2 chains are submitted up
+front with `afterany`, the rule acts at cell runtime: every per-cell sbatch wrapper sources
+`common.sh`, which sources the shared helper `submit_guard_common.sh` and installs an exit hook when
+`EVO2_CHAIN_JOBS_TSV` names the campaign `jobs.tsv` (all shell `submit_*.sh` scripts and
+`submit_ql_polar_small.py` / `submit-evo2-new-suite` pass it through `--export` or the job env).
+Manual `sbatch` calls, dry runs and jobs without that variable are unchanged. The generic
+`submit-evo2` entry point keeps its chain in the JSON run record (`--run-record`) rather than a
+`jobs.tsv` ledger, so this jobs.tsv-based hook does not apply to it.
+
+On a non-zero cell exit the hook writes its failure signature (exit code plus a normalized
+one-line stderr reason) to `<jobs.tsv>.failures.tsv` next to `jobs.tsv` and compares it with the
+immediately preceding cell row in `jobs.tsv`. If the signature is identical (same exit code and
+same normalized reason), the hook runs `scancel` on every remaining downstream job id recorded in
+`jobs.tsv` and appends a comment line to `jobs.tsv`:
+
+```text
+# chain stopped: repeat failure job=<id> prev=<id> next=<id>... reason=<one-line reason>
+```
+
+A chain that stopped therefore shows that line in its `jobs.tsv` (the downstream rows stay as
+submitted ids, now cancelled) and the failed signatures in `jobs.tsv.failures.tsv`. A clean exit 0
+records nothing and cancels nothing; two different failures (different reason or exit code) only
+record their own signatures and let the chain continue. `tests/test_evo2_chain_stop.py` exercises
+this with fake `sbatch`/`scancel`/`scontrol` binaries and no Slurm or evo host.
 
 ## sbatch argv assembly
 
@@ -368,12 +395,15 @@ directory (no real Slurm, no allocation, no network):
 | `test_happy_path_smoke_is_smallest_auto_cell_and_production_chains_afterany` | auto-selected smallest grid cell; completed smoke ID never used as a dependency; later production jobs chained `afterany` (never `afterok`); same argv builder for smoke/production |
 | `test_five_cell_chain_*` (fake-Slurm chain resilience suite) | 5-cell chains with an invalid/refused/cancelled/missing/no-row cell in the middle: `afterany` only, `"not run"` in the run record (never `"failed"` or dropped), unrelated cells advance and finish, and `>= 2` valid cells stay queued overnight while work remains |
 
+| `tests/test_evo2_chain_stop.py` | runtime chain stop with fake `sbatch`/`scancel`/`scontrol`: two consecutive identical failures `scancel` all downstream ids and append `chain stopped: repeat failure` to `jobs.tsv`; two different failures and a clean success do not stop; comma/whitespace `jobs.tsv` paths are refused before sbatch and all six submit scripts export `EVO2_CHAIN_JOBS_TSV` |
+
 Existing gates remain unchanged: `python3 -m unittest discover -s tests -v`,
 `tests/test_evo2_sbatch.py`, and the other repository test suites.
 
 ## Local verification commands
 
 - `python3 -m unittest tests/test_submit_evo2_preflight.py -v` (offline)
+- `python3 -m unittest tests/test_evo2_chain_stop.py -v` (runtime chain stop, fake Slurm binaries)
 - `python3 -m unittest tests/test_evo2_sbatch.py -v` (existing evo2 wrapper suite)
 - `python3 -m unittest tests/test_submit_evo2_preflight.py tests/test_evo2_sbatch.py tests/test_ohtaka_campaign.py tests/test_pre_commit.py -q` (focused regression suite)
 - `python3 -m py_compile scripts/submit/preflight_core.py scripts/submit/submit-evo2 tests/test_submit_evo2_preflight.py`

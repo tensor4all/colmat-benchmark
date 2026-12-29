@@ -38,6 +38,20 @@
 #   EVO2_OUTPUT_ROOT      optional output root (e.g. /bench-ram); mirrors run dir to <root>/<job id>/data/results/...
 #   EVO2_RECORDER_TASKSET optional CPU list to pin the recorder (smoke observer pin)
 
+# Runtime chain-stop guard shared with every evo2 submit script (no-op without
+# EVO2_CHAIN_JOBS_TSV, so manual/dry-run/non-campaign sbatch calls are unchanged).
+# Offline wrapper fixtures may copy common.sh alone without the helper; only a chain job
+# (EVO2_CHAIN_JOBS_TSV set) requires the helper to be present.
+_EVO2_COMMON_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [[ -r "$_EVO2_COMMON_DIR/submit_guard_common.sh" ]]; then
+    # shellcheck source=scripts/evo2/submit_guard_common.sh
+    source "$_EVO2_COMMON_DIR/submit_guard_common.sh"
+    evo2_chain_guard_init
+elif [[ -n "${EVO2_CHAIN_JOBS_TSV:-}" ]]; then
+    echo "ERROR: EVO2_CHAIN_JOBS_TSV is set but $_EVO2_COMMON_DIR/submit_guard_common.sh is missing" >&2
+    exit 2
+fi
+
 EVO2_PERF_MAX_WALLTIME_SEC=3600
 # Matched with `grep -Eqi`: the live evo2 prints `AMD RYZEN AI MAX+ 395 w/ Radeon 8060S` (step
 # p62.1, 2026-12-16), while other boots print the mixed-case form, so the case must not decide.

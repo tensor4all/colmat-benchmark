@@ -294,6 +294,7 @@ def main(argv=None):
     job_env = {
         "EVO2_PYTHON": args.python,
         "EVO2_PROFILE": PROFILE,
+        "EVO2_CHAIN_JOBS_TSV": str(work_dir / "jobs.tsv"),
     }
     if plan["observer"]:
         job_env["EVO2_RECORDER_TASKSET"] = plan["observer"]

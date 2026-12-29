@@ -778,6 +778,27 @@ class SubmitTest(unittest.TestCase):
                     self.assertEqual(self.commands, [])
                     self.assertEqual(self.submitted, [])
 
+    def test_jobs_tsv_export_path_is_resolved_absolute(self):
+        relative = os.path.relpath(self.tmp / "custom-jobs.tsv", ROOT)
+        self.assertEqual(
+            self.submit("--dry-run", "--jobs-tsv", relative, threads=("1",)),
+            0, self.stderr,
+        )
+        self.submitted_records.clear()
+        self.assertEqual(
+            self.submit("--jobs-tsv", relative, threads=("1",)),
+            0, self.stderr,
+        )
+        prod = [
+            r for r in self.submitted_records
+            if "smoke" not in r["named"]["job_name"]
+        ]
+        self.assertEqual(len(prod), 1)
+        self.assertEqual(
+            prod[0]["env"]["EVO2_CHAIN_JOBS_TSV"],
+            str((self.tmp / "custom-jobs.tsv").resolve()),
+        )
+
     def test_missing_partition_in_base_args_blocks_before_test_only_sbatch(self):
         profile = json.loads(PROFILE_PATH.read_text())
         profile["repo_root"] = str(ROOT)
