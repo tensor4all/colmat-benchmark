@@ -1,0 +1,54 @@
+evo2 walltime: SLURM_TIMELIMIT=00:45:00 (from scontrol job 8951)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p223.1 job init: job=8951 mode=build host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=9348b229b76d0b743f473a917e79791145d71409 toolkit=764e66540baf6577ccf2da340e620173637961b9
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+build: rev=ab8af9df84e730a7fffcbe39fb53e5db096a528d vendor=openblas features=fbench/link-openblas
+build: binary=/home/shinaoka/work/colmat40/harness/target/faer-rev/ab8af9df84e7-openblas/release/fbench sha256=979b2a9d2e3119980fd7b42e63ed66dcf8ad9413f28a8c72792d68372e5eaffa
+vendor.name=openblas
+vendor.linkage=static
+vendor.version=0.3.32
+vendor.config=OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+vendor.corename=Cooperlake
+build: rev=6a3d1a0b4e7421d7ce98393b365f69a30c4f912f vendor=openblas features=fbench/link-openblas
+build: binary=/home/shinaoka/work/colmat40/harness/target/faer-rev/6a3d1a0b4e74-openblas/release/fbench sha256=f9c02808703dd26e3b02f6f540ad2a998188dae8dd9fecf335df81b18ca4cf4e
+vendor.name=openblas
+vendor.linkage=static
+vendor.version=0.3.32
+vendor.config=OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+vendor.corename=Cooperlake
+build: rev=ab8af9df84e730a7fffcbe39fb53e5db096a528d vendor=mkl features=fbench/link-mkl
+build: binary=/home/shinaoka/work/colmat40/harness/target/faer-rev/ab8af9df84e7-mkl/release/fbench sha256=58306aa76959f032451d2eaf63c3545041d6b6db2a5f6deef500fb1855f49ef1
+vendor.name=mkl
+vendor.linkage=shared
+vendor.version=2026.2
+harness.name=fbench
+route_difference.full_piv_lu=vendor: unblocked ?getc2 (LAPACK ships no blocked complete-pivoting LU; square shapes only, a non-square cell is skipped; c64 pivots on the modulus |z|); colmat/faer: blocked full_piv_lu lu_in_place (c64 pivots on |re|+|im|)
+verify: pin-openblas-ab8af9df84e7.env family=householder_apply shape=4096x256 threads=4 order=f rows=colmat,faer,lapack-openblas
+ok colmat householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok colmat householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+all comparisons within tolerance
+verify: pin-openblas-6a3d1a0b4e74.env family=householder_apply shape=4096x256 threads=4 order=f rows=colmat,faer,lapack-openblas
+ok colmat householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok colmat householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+all comparisons within tolerance
+verify: pin-mkl-ab8af9df84e7.env family=qr_factor,qr shape=4096x256 threads=4 order=f rows=colmat,faer,lapack-mkl
+ok colmat qr_factor f64 f 4096x256 
+ok faer qr_factor f64 f 4096x256 
+ok lapack-mkl qr_factor f64 f 4096x256 
+ok colmat qr f64 f 4096x256 api-inclusive
+ok colmat qr f64 f 4096x256 
+ok faer qr f64 f 4096x256 api-inclusive
+ok faer qr f64 f 4096x256 
+ok lapack-mkl qr f64 f 4096x256 
+all comparisons within tolerance
+wrote build-provenance.json {'campaign': 'p223.1-colmat-40-82', 'colmat_candidate': 'ab8af9df84e730a7fffcbe39fb53e5db096a528d', 'colmat_baseline': '6a3d1a0b4e7421d7ce98393b365f69a30c4f912f', 'upstream_faer': '0539947ffb757a739d7e703a7d2fa0c792a909c1', 'harness': '9348b229b76d0b743f473a917e79791145d71409', 'toolkit': '764e66540baf6577ccf2da340e620173637961b9', 'host': 'EVO-X2', 'nproc': 16, 'slurm_job_id': '8951'}
+p223.1 build done job=8951
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance

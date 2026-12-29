@@ -1,0 +1,21 @@
+evo2 walltime: SLURM_TIMELIMIT=00:45:00 (from scontrol job 8952)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p223.1 job init: job=8952 mode=cell host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=9348b229b76d0b743f473a917e79791145d71409 toolkit=764e66540baf6577ccf2da340e620173637961b9
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+record_run: label=p223.1-40-baseline-4096x256-1t-j8952 threads=1 cmd=python3 scripts/record_run.py evo2-zen5-16c-smt-off p223-40-openblas --vendor openblas --checkout /home/shinaoka/work/colmat40/extern/colmat-baseline --upstream /home/shinaoka/work/colmat40/extern/upstream-faer --families householder_apply --regimes linalg-tall --shapes 4096x256 --dtypes f64 --threads 1 --reps 5 --aa 3 --prime-ms 250 --label p223.1-40-baseline-4096x256-1t-j8952 --job-id 8952 --no-publish --allow-local-commits
+wrote /home/shinaoka/work/colmat40/harness/data/results/evo2-zen5-16c-smt-off/p223-40-openblas/20261229T005053Z-p223.1-40-baseline-4096x256-1t-j8952/report.md from 33 rows
+record_run: label=p223.1-40-baseline-4096x256-1t-j8952 rc=0
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+record_run: label=p223.1-40-candidate-4096x256-1t-j8952 threads=1 cmd=python3 scripts/record_run.py evo2-zen5-16c-smt-off p223-40-openblas --vendor openblas --checkout /home/shinaoka/work/colmat40/extern/colmat-candidate --upstream /home/shinaoka/work/colmat40/extern/upstream-faer --families householder_apply --regimes linalg-tall --shapes 4096x256 --dtypes f64 --threads 1 --reps 5 --aa 3 --prime-ms 250 --label p223.1-40-candidate-4096x256-1t-j8952 --job-id 8952 --no-publish --allow-local-commits
+wrote /home/shinaoka/work/colmat40/harness/data/results/evo2-zen5-16c-smt-off/p223-40-openblas/20261229T005142Z-p223.1-40-candidate-4096x256-1t-j8952/report.md from 33 rows
+record_run: label=p223.1-40-candidate-4096x256-1t-j8952 rc=0
+measured revision ab8af9df84e7 and merged revision ab8af9df84e7 carry identical measured paths
+faer control over 4 cells: median ratio 0.960727, 1 outside their own between-start range; does NOT reproduce the baseline
+  (1, 'householder_apply', 'f64', 'c', '4096x256', 'block(basis=256,target=256)'): baseline 14.4527 (range 13.9268-14.4586) candidate 13.2038 ratio 0.9136
+  (1, 'householder_apply', 'f64', 'c', '4096x256', 'sequence(basis=256,target=256)'): baseline 14.2136 (range 13.059-14.581) candidate 13.119 ratio 0.9230
+  (1, 'householder_apply', 'f64', 'f', '4096x256', 'sequence(basis=256,target=256)'): baseline 12.7816 (range 12.7621-12.8359) candidate 12.8102 ratio 1.0022
+  (1, 'householder_apply', 'f64', 'f', '4096x256', 'block(basis=256,target=256)'): baseline 12.811 (range 12.8085-12.8322) candidate 12.7913 ratio 0.9985
+refused: the machine is not in the baseline state
+p223.1 cell done kind=40 shape=4096x256 threads=1 job=8952 rc=1
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
