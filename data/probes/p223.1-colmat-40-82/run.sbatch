@@ -76,7 +76,7 @@ if [[ "$mode" == "build" ]]; then
         echo "build: rev=$rev vendor=$vendor features=$features"
         BENCH_VENDOR="$vendor" BENCH_FEATURES="$features" \
             "$H/scripts/build_for_faer_rev.sh" --checkout "$repo" --upstream "$UP" \
-            --vendor "$vendor" --out "$out" --bin fbench
+            --vendor "$vendor" --out "$out" --bin fbench --target-profile "$PROFILE"
         local bindir
         bindir=$(bash -c 'source "$1"; printf %s "$BIN_DIR"' _ "$out")
         echo "build: binary=$bindir/fbench sha256=$(sha256sum "$bindir/fbench" | awk '{print $1}')"
