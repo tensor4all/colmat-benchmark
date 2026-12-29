@@ -8,7 +8,8 @@
 # (common.rs), BENCH_PRIMITIVES (default "llt lu"), BENCH_DTYPES (default "f64 c64"),
 # BENCH_REPS (default 2: one ABBA pair), BENCH_CPU (Linux: a CPU list for `taskset -c`).
 # BENCH_PREDICT=1 (#272): f64, n = 16..256, 3 sets, each set also timing the probe components of
-# the prediction (F2 parts, the run time of every call the drivers make); see README.md.
+# the prediction (F2 parts, the run time of every call the drivers make, the drivers' own time);
+# see README.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # macOS keeps `sysctl` (the host model, and the records' SME flag) off some shells' PATH
@@ -57,7 +58,10 @@ if [ "$predict" = 1 ]; then
   mkdir -p "$out/components"
   "$probes/target/release/probe_v_calls" "$BENCH_SIZES" > "$out/components/calls.tsv"
   # without features: the timed build carries no trace or counter hooks
-  cargo build --release --locked --quiet --manifest-path "$probes/Cargo.toml" --bin probe_v_time
+  cargo build --release --locked --quiet --manifest-path "$probes/Cargo.toml" --bin probe_v_time --bin probe_v_split
+  # the driver's own time per call is taken from these orders (`OWN_RULE` in predict.py)
+  own_orders=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import predict
+print(*predict.OWN_RULE["orders"], sep=",")' "$here"),$BENCH_SIZES
 fi
 
 # the manifest: what the records do not repeat
@@ -141,6 +145,7 @@ if [ "$predict" = 1 ]; then
     echo "set $r: probe components" >&2
     F2_REVISION=$rev quiet_env "$upstream/target/release/examples/f2_per_call" > "$out/components/set$r.f2.jsonl"
     quiet_env "$probes/target/release/probe_v_time" "$out/components/calls.tsv" > "$out/components/set$r.kernels.jsonl"
+    quiet_env "$probes/target/release/probe_v_split" --own --orders "$own_orders" > "$out/components/set$r.own.jsonl"
   done
 else
   for p in ${BENCH_PRIMITIVES:-llt lu}; do
