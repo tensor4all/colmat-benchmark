@@ -17,6 +17,7 @@ SPEC.loader.exec_module(predict)
 RUN = ROOT / "tests" / "fixtures" / "driver_predict_run"
 PUBLISHED = ROOT / "driver-bench" / "results" / "m5max-reference" / "20261222T201918Z-00e48c95"
 M1PRO = ROOT / "driver-bench" / "results" / "m1pro" / "20261223T040033Z-00e48c95"
+M1PRO_OWN = ROOT / "driver-bench" / "results" / "m1pro" / "20261229T030948Z-00e48c95"
 
 
 def summarize(run):
@@ -175,6 +176,12 @@ class RunDirectoryTest(unittest.TestCase):
         out = summarize(M1PRO)
         self.assertEqual(out, (M1PRO / "summary.md").read_text())
         self.assertNotIn("**参考値**", out)
+        self.assertNotIn("Second rule", out)
+
+    def test_the_m1_pro_run_of_the_second_rule_is_recomputed_from_the_tree(self):
+        out = summarize(M1PRO_OWN)
+        self.assertEqual(out, (M1PRO_OWN / "summary.md").read_text())
+        self.assertIn("Second rule", out)
 
 
 if __name__ == "__main__":

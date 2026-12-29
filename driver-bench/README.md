@@ -114,7 +114,8 @@ What the terms do and do not mean:
   model overpredicts; neither sign isolates driver overhead or explains the colmat-next / colmat-rs gap.
 - The right-hand sides of `trsm`, the block of `potrf_leaf` and the panel of `lu_leaf` are restored
   before each repetition, and the time of the restore alone is subtracted. The destinations of
-  `gemm`, `gemmt` and `swap_rows` are not restored.
+  `gemm`, `gemmt` and `swap_rows` are not restored. A loop of the restore alone is twice as long in
+  some processes on an M1 Pro; the second rule times it in another way.
 
 ### The second rule: the driver's own time, and the calls as the driver makes them
 
@@ -131,6 +132,9 @@ these records. `OWN_RULE` in `predict.py` is the switch.
   per call is the sum over n = 16, 24, 32 and 48 divided by the calls there. The other orders check
   it: the last table has the measured own time of each order beside the term. At the four orders
   themselves the term is not independent of the driver's time.
+  **On the M1 Pro one constant per call does not hold at the larger orders:** the term is up to 2.3
+  times the measured own time for LLT (n = 192) and 1.5 times for LU (n = 96), which makes the
+  residual look smaller.
 - **The kernels in place** have their operands where the driver has them, in one matrix, and
   `swap_rows` has the driver's pivots, averaged over its calls of the same shape. The values of all
   other operands stay hashed. The backend is called directly, without the replay's dispatch
@@ -220,7 +224,8 @@ A published `BENCH_PREDICT=1` run also keeps `samples.jsonl.gz` (`gzip -9 -n sam
 any measurements, and a `NOTE.md` that
 starts with the full harness commit, the host, the governor and the load. A reference-only run has a
 `manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
-run. `results/m1pro/20261223T040033Z-00e48c95/` is the M1 Pro run of #272, on an idle host.
+run. `results/m1pro/20261223T040033Z-00e48c95/` is the M1 Pro run of #272, on an idle host, and
+`results/m1pro/20261229T030948Z-00e48c95/` the one with the records of the second rule.
 
 `results/i9-13900hx-reference/` is **not** such a run. It has no samples and no F2 or kernel records,
 so its numbers are outside the recomputable record: they are not measured cells of this benchmark,
