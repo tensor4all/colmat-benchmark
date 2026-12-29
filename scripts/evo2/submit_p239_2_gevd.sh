@@ -9,6 +9,9 @@
 #       --harness-dir "$HOME/work/p239.2-colmat464/harness" --after <queue-tail-job-id>
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/submit_guard_common.sh"
+
 WORK_DIR="$HOME/work/p239.2-colmat464"
 HARNESS_DIR=""
 AFTER_BUILD=""
@@ -34,7 +37,7 @@ fi
 
 export_spec_for() {
     local action=$1 fmt=$2 n=$3 threads=$4 width=$5
-    local spec="ALL,GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR}"
+    local spec="ALL,GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR},$(evo2_chain_export_fragment "$JOBS_TSV")"
     if [[ "$action" == "cell" ]]; then
         spec+=",GEVD_FMT=${fmt},GEVD_N=${n},GEVD_THREADS=${threads},GEVD_WIDTH=${width}"
     fi

@@ -7,6 +7,9 @@
 # Every cell is one sbatch --exclusive perf job; chain links use afterany, never afterok.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/submit_guard_common.sh"
+
 MODE=""
 AFTER=""
 WORK_DIR=""
@@ -43,7 +46,7 @@ submit_cell() {
         --job-name="p281-${cell}"
         --chdir="$HARNESS_DIR"
         --output="$WORK_DIR/logs/${cell}-%j.out"
-        --export="ALL,P281_CELL_ID=${cell},P281_DTYPE=${dtype},P281_K=${k},P281_N=${n},P281_WORK_DIR=${WORK_DIR},P281_HARNESS_DIR=${HARNESS_DIR},P281_COLMAT_SHA=${PIN}"
+        --export="ALL,P281_CELL_ID=${cell},P281_DTYPE=${dtype},P281_K=${k},P281_N=${n},P281_WORK_DIR=${WORK_DIR},P281_HARNESS_DIR=${HARNESS_DIR},P281_COLMAT_SHA=${PIN},$(evo2_chain_export_fragment "$JOBS_TSV")"
     )
     if [[ -n "$dep" ]]; then
         opts+=(--dependency="afterany:${dep}")

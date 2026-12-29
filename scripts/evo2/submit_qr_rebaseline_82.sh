@@ -121,7 +121,7 @@ evo2_run_submit_guard \
     "$INIT_CAMPAIGN"
 
 # 3. sbatch --test-only dry run for build-verify and every planned cell
-export_env="ALL,QR82_HARNESS_DIR=$HARNESS_DIR,QR82_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN"
+export_env="ALL,QR82_HARNESS_DIR=$HARNESS_DIR,QR82_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN,$(evo2_chain_export_fragment "$JOBS_TSV")"
 
 dry_check() {
     local name=$1

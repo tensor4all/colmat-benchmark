@@ -8,6 +8,9 @@
 # (sbatch --test-only) before it is submitted; the chain uses afterany.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/submit_guard_common.sh"
+
 PROBE=""
 WORK_DIR=""
 HARNESS_DIR=""
@@ -70,7 +73,7 @@ dry_run_and_submit() {
     if [[ "$action" == "cell" ]]; then
         if [[ "$width" == "64" ]]; then variant="pinned-public-api"; else variant="benchmark-mirror"; fi
     fi
-    local export_spec="ALL,GEVD_PROBE=${PROBE},GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR}"
+    local export_spec="ALL,GEVD_PROBE=${PROBE},GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR},$(evo2_chain_export_fragment "$JOBS_TSV")"
     if [[ "$action" == "cell" ]]; then
         export_spec+=",GEVD_FMT=${fmt},GEVD_N=${n},GEVD_THREADS=${threads},GEVD_WIDTH=${width}"
     fi

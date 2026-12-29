@@ -533,6 +533,7 @@ def run(args, profile_path=None):
     base_pins = core.check_pins(profile, repo_root)
     interpreter, placement = core.check_toolkit_import(profile, repo_root)
     base_env = {"EVO2_PYTHON": interpreter}
+    jobs_tsv = args.jobs_tsv if args.jobs_tsv is not None else (work_root / "jobs.tsv")
     observer_env = (profile.get("smoke") or {}).get("observer_env")
     sb = profile["sbatch"]
     prefix = sb.get("job_name_prefix", "colmat-evo2")
@@ -569,6 +570,7 @@ def run(args, profile_path=None):
         production_jobs = []
         for threads in selected_threads:
             prod_env = dict(base_env)
+            prod_env["EVO2_CHAIN_JOBS_TSV"] = str(jobs_tsv)
             if observer_env:
                 observer = core.smoke_observer_cpus(profile, repo_root, target, threads)
                 if observer:
@@ -599,7 +601,6 @@ def run(args, profile_path=None):
         query_live=not bool(args.partition_time_limit),
     )
     total_production_jobs = sum(len(j["production_jobs"]) for j in jobs)
-    jobs_tsv = args.jobs_tsv if args.jobs_tsv is not None else (work_root / "jobs.tsv")
     try:
         submit_guard.check_single_cell_gate(
             total_production_jobs,

@@ -126,7 +126,7 @@ dry_check() {
         --job-name="nano438-${name}" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/${name}-%j.out" \
-        --export="ALL,NANO438_HARNESS_DIR=$HARNESS_DIR,NANO438_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN" \
+        --export="ALL,NANO438_HARNESS_DIR=$HARNESS_DIR,NANO438_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN,$(evo2_chain_export_fragment "$JOBS_TSV")" \
         "$SBATCH_SCRIPT" "$@" >"$out" 2>&1; then
         echo "ERROR: sbatch --test-only FAILED for $name (see $out)" >&2
         cat "$out" >&2
@@ -164,7 +164,7 @@ else
         --job-name="nano438-build" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/build-verify-%j.out" \
-        --export="ALL,NANO438_HARNESS_DIR=$HARNESS_DIR,NANO438_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN" \
+        --export="ALL,NANO438_HARNESS_DIR=$HARNESS_DIR,NANO438_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN,$(evo2_chain_export_fragment "$JOBS_TSV")" \
         "$SBATCH_SCRIPT" build-verify \
         --colmat-repo "$COLMAT_REPO" \
         --upstream-repo "$UPSTREAM_REPO" \
@@ -182,7 +182,7 @@ for cid in "${PLANNED_CELLS[@]}"; do
         --job-name="nano438-${cid}" \
         --chdir="$HARNESS_DIR" \
         --output="$WORK_DIR/logs/${cid}-%j.out" \
-        --export="ALL,NANO438_HARNESS_DIR=$HARNESS_DIR,NANO438_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN" \
+        --export="ALL,NANO438_HARNESS_DIR=$HARNESS_DIR,NANO438_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN,$(evo2_chain_export_fragment "$JOBS_TSV")" \
         "$SBATCH_SCRIPT" cell "$cid" --work-dir "$WORK_DIR")
     JID=${JID%%;*}
     printf 'cell\t%s\t%s\n' "$cid" "$JID" >> "$JOBS_TSV"
