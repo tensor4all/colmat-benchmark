@@ -1,0 +1,50 @@
+kache · doctor
+  v2.6.1 · rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+Setup
+  Binary               ✓   /home/shinaoka/.local/bin/kache
+  RUSTC_WRAPPER        ✓   kache via ~/.cargo/config.toml
+  cargo doc            ✓   shim
+  rustdoc shim chain   ✓   /home/shinaoka/.cargo/bin/rustdoc --version succeeded
+  Config file          ✓   ~/.config/kache/config.toml (not created; defaults apply)
+  Host config          ✓   none at /etc/kache/config.toml
+  Index mode           ✓   configured auto -> conservative (SQLite synchronous=NORMAL) for this process
+  Unit pruning         ✓   build units unused for 30 days are removed from /home/shinaoka/work/gemm-x86-rerun-p344.1
+  Install path         ✓   /home/shinaoka/.local/bin/kache (standalone, user-managed): the first kache on PATH, which keeps working until that file is replaced or removed
+  C/C++ shims          •   installed at ~/.local/lib/kache/shims, not first on PATH
+                       →   export PATH="$HOME/.local/lib/kache/shims:$PATH"
+  Other checkouts      ✓   no miss in the latest build traces to another checkout
+  Compiler probe       ✓   cc -### resolves (cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0)
+  Native linker        ✓   /home/shinaoka/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld/ld.lld (LLD 23.1.5 (/checkout/src/llvm-project/llvm 0a5579eb649d3634a9c30ac873300cc2944fa070) (compatible with GNU linkers))
+
+Storage
+  Cache dir           ✓   /home/shinaoka/.cache/kache
+  Cache FS            ✓   ext2/3/4 (local)
+  Store DB            ✓   /home/shinaoka/.cache/kache/index.db
+  Store access        ✓   directory create/write/remove works; read/write access to existing index/WAL/SHM files checked (3 present)
+  Store file limits   ✓   soft 1024, hard 131072 in this process; cargo and the daemon may inherit different limits
+  Cache free space    ✓   495.3 GiB free of 936.8 GiB at /home/shinaoka/.cache/kache; warning floor 10.0 GiB; 54594810 inodes available of 62447616; volume unix:fffffffff4ae74ff
+  Store temp space    ✓   495.3 GiB free of 936.8 GiB at /tmp; warning floor 1.0 GiB; 54594810 inodes available of 62447616; volume unix:fffffffff4ae74ff
+  Store build space   ✓   495.3 GiB free of 936.8 GiB at /home/shinaoka/work/gemm-x86-rerun-p344.1; warning floor 1.0 GiB; 54594810 inodes available of 62447616; volume unix:fffffffff4ae74ff
+  Store quarantine    ✓   no retained corrupt index files
+  Store totals        ✓   4,489 unique entries, 9.4 GiB stored across 1 configured store
+  Link layout         ✓   hardlink build-tree → <store>/staging works (reflinks unsupported on this filesystem) (build: /home/shinaoka/work/gemm-x86-rerun-p344.1, staging: /home/shinaoka/.cache/kache/store/staging)
+
+Services
+  Daemon config        ✓   reported settings match this process (/home/shinaoka/.config/kache/config.toml)
+  Daemon process       ✓   pid 2924083; effective uid 1000; open-file limits at startup: soft 1048576, hard 1048576; this process: uid 1000, soft 1024, hard 131072
+  Daemon version       ✓   v2.6.1
+  Compiler execution   ✓   client process and restore broker
+  Daemon service       ✓   ~/.config/systemd/user/kache.service
+
+
+  All checks passed.
+
+
+Verifying 4489 cache entries...
+
+Cache verification complete
+  Entries: 4489 total, 4489 valid, 0 corrupted
+  Blobs: 7154 total, 0 orphaned, 0 missing, 0 scrubbed, 0 checksum failures
+  Blob index drift: 0
+  Store size: 9.4 GiB
