@@ -24,7 +24,9 @@ listed below.
 - host / profile: EVO-X2 (AMD Ryzen AI MAX+ 395), `evo2-zen5-16c-smt-off`, nproc 16, SMT off,
   boost 0, governor performance, 3.0 GHz cap. Observer CPUs 8-15; measured CPUs 0-3 (4T) /
   0-7 (8T).
-- measured MHz per run is in [rows.tsv](rows.tsv): medians 2974.4–2996.0 MHz. The 2,000,000 kHz
+- measured MHz per run is in [rows.tsv](rows.tsv): medians 2974.4–2996.0 MHz for the 8 accepted
+  runs, 2974.4–2997.0 MHz across all 14 runs (including the refused 9088 candidate at
+  2996.977 MHz). The 2,000,000 kHz
   idle P-state samples make `frequency_below_floor: true` on the 9087 baseline run, both runs of
   9089, both runs of the refused 9090, and both runs of 9104 (recorded without failing the run,
   as in earlier evo2 probes).
@@ -56,7 +58,8 @@ listed below.
   the raw run directories are under [runs/p348-40-openblas/](runs/p348-40-openblas/), and the
   accepted compare records are in [compare/](compare/).
 - No SSH was sent to evo2 during the accepted repeat cell jobs; the three refused attempts
-  include the first chain and one repeat. All 12 raw run directories (accepted and refused) are
+  include the first chain and one repeat. All 14 raw run directories (7 jobs × 2 arms; 4 accepted
+  + 3 refused) are
   kept, and [rows.tsv](rows.tsv) marks refused jobs with `compare_status=refused` and the
   refusal text.
 
@@ -65,7 +68,7 @@ listed below.
 `baseline` is column-only (`6a3d1a0b`), `candidate` is the row split (`f62ce33d`); values are
 the median of the three AA repeats (ms), spread is min–max of the three AA repeats. Ratio is
 `candidate / baseline` (<1 means the row split is faster). The sequence variant shows the same
-direction (ratios 0.4776, 0.4762, 0.7746, 0.4832 for the cells below).
+direction (ratios 0.7746, 0.4832, 0.4776, 0.4761 for the cells below, in table order).
 
 | Shape | Threads | Baseline ms | Baseline spread | Candidate ms | Candidate spread | Ratio | Faer control block/seq | Job |
 | --- | ---: | ---: | --- | ---: | --- | ---: | --- | ---: |
@@ -85,7 +88,7 @@ within 1.1%.
 
 ## Files
 
-- [rows.tsv](rows.tsv): 84 measured rows (all 12 runs × 3 backends × 2 variants), full 40-hex
+- [rows.tsv](rows.tsv): 84 measured rows (all 14 runs × 3 backends × 2 variants), full 40-hex
   `colmat_sha` first, with arm, job, host, nproc, MHz (min/median/max), frequency-floor and
   allocation flags, `compare_status`, refusal text and run directory.
 - [summary.tsv](summary.tsv), [summary.json](summary.json): four accepted paired cells with
