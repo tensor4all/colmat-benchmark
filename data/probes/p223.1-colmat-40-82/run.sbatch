@@ -80,7 +80,8 @@ if [[ "$mode" == "build" ]]; then
         local bindir
         bindir=$(bash -c 'source "$1"; printf %s "$BIN_DIR"' _ "$out")
         echo "build: binary=$bindir/fbench sha256=$(sha256sum "$bindir/fbench" | awk '{print $1}')"
-        "$bindir/fbench" info --threads 1 | head -5
+        "$bindir/fbench" info --threads 1 > "$W/build/fbench-info-${vendor}-${rev:0:12}.txt"
+        head -5 "$W/build/fbench-info-${vendor}-${rev:0:12}.txt"
     }
     build_arm "$CAND_SHA" "$CAND" openblas fbench/link-openblas
     build_arm "$BASE_SHA" "$BASE" openblas fbench/link-openblas
