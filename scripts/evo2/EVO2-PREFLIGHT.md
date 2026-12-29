@@ -208,9 +208,13 @@ files (or falling back to other `runN-*.csv` files when no `run0-*.csv` exists) 
 production repeats; it does not join separate records.
 
 Every split job records with `--no-publish`: its run covers part of the declaration, and published
-by itself it would take the page path of the run before it. **Nothing in this repository yet joins
-the per-job runs into the single run a page is generated from**, so these jobs record evidence but
-do not produce a page.
+by itself it would take the page path of the run before it. The per-job runs are not published one
+by one: `scripts/publish_report.py` takes several run directories and joins them into one page
+(the pinned toolkit's multi-run joiner), and the evo2 `colmat-kernels-ql-polar` pages
+(`result/evo2-zen5-16c-smt-off/colmat-kernels-ql-polar/7b9ad9af145a-0539947ffb75-{mkl,aocl}-timing-v2.md`)
+were published that way from the archived 1/4/8/16T runs (j1932–j1935 for MKL, j1940–j1943 for
+AOCL). The OpenBLAS arm has no joined page: the pinned joiner refuses its runs because
+`vendor.procs` is 8 at 1/4/8T and 16 at 16T.
 
 `scripts/evo2/estimate_leftover.py <directory of run*.csv>` prints a per-thread-count, per-size
 estimate from the CSVs a timed-out job left behind. For job 1015 each surviving pair has one

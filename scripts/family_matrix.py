@@ -64,7 +64,7 @@ import sys
 import yaml
 
 from campaign_toolkit import descriptor, gen_index, report_run
-from campaign_toolkit.campaign import below_timing_baseline, load
+from campaign_toolkit.campaign import below_timing_baseline, load, page_sources
 from campaign_toolkit.hostinfo import parse_cpu_list
 from campaign_toolkit.stack import rev_file_value
 
@@ -175,32 +175,57 @@ class Arm:
         self.date, self.commit = page['date'], page['library_commit']
         self.below_baseline = page.get('below_baseline') or []
         self.coverage = page.get('coverage')
-        self.run_dir = pathlib.Path(page['run_dir'])
-        self.manifest = load(self.run_dir / 'run.yaml')
+        # A joined page's index row carries only its first source run (`ordered[0][0]`); its
+        # header names every source (`page_sources`), so load all of them or the other thread
+        # budgets' rows are lost.
+        page_path = ROOT / pathlib.Path(page['page']) if page.get('page') is not None else None
+        sources = page_sources(page_path) if page_path is not None and page_path.is_file() else []
+        self.run_dirs = [pathlib.Path(s) for s in sources] if sources else [pathlib.Path(page['run_dir'])]
+        self.run_dir = self.run_dirs[0]
+        runs = [(run_dir, load(run_dir / 'run.yaml')) for run_dir in self.run_dirs]
+        first = runs[0][1]
+        self.manifest = dict(first)
+        threads = dict(first.get('threads') or {})
+        counts, cpu_sets = [], {}
+        for _, manifest in runs:
+            declared = manifest.get('threads') or {}
+            for count in declared.get('counts') or ():
+                if int(count) not in counts:
+                    counts.append(int(count))
+            cpu_sets.update(declared.get('cpu_sets') or {})
+        threads['counts'] = sorted(counts)
+        threads['cpu_sets'] = cpu_sets
+        self.manifest['threads'] = threads
         # A row pinned to every logical CPU leaves none to the observing side: it is the
         # os-shared case inside a normal profile (`ohtaka-fat`'s 112T), so it is listed and
         # never counted. See the module docstring.
-        logical = self.manifest['host'].get('logical_cpus')
-        self.os_shared = {
-            int(budget) for budget, cpus in (self.manifest['threads'].get('cpu_sets') or {}).items()
-            if logical and len(set(parse_cpu_list(str(cpus)))) >= int(logical)
-        }
+        self.os_shared = set()
+        for _, manifest in runs:
+            logical = manifest['host'].get('logical_cpus')
+            self.os_shared.update(
+                int(budget) for budget, cpus in (manifest['threads'].get('cpu_sets') or {}).items()
+                if logical and len(set(parse_cpu_list(str(cpus)))) >= int(logical)
+            )
         # A run recorded below the frozen timing baseline carries a known few-percent bias; its
         # page applies the campaign's min_verdict_ratio, and so must the tally.
         baseline = descriptor.current().timing_baseline
         self.min_ratio = ((baseline.get('min_verdict_ratio') or 1.0)
-                          if below_timing_baseline(self.manifest) else 1.0)
-        rows = report_run.read_rows([self.run_dir / f for f in self.manifest['result_files']])
+                          if any(below_timing_baseline(manifest) for _, manifest in runs) else 1.0)
+        rows = []
+        for run_dir, manifest in runs:
+            rows.extend(report_run.read_rows([run_dir / f for f in manifest['result_files']]))
         self.best, _, self.within, _ = report_run.best_per_case(rows, self.manifest['timing_policy'])
-        self.fair = all(gen_comparison.fair_harness(commit) for commit in
-                        gen_comparison.merged_runs.harness_commits(self.manifest, self.run_dir))
+        self.fair = all(gen_comparison.fair_harness(commit)
+                        for run_dir, manifest in runs
+                        for commit in gen_comparison.merged_runs.harness_commits(manifest, run_dir))
         self.vendor_row = VENDOR_ROWS.get(self.vendor)
         # A multi-thread row from a run whose vendor workers were not pinned is not comparable
         # with the pinned rows and is not shown on the published vendor pages (#388, p276.3).
         # Single-thread rows are unaffected.
         self.vendor_pinned = (
-            publication_notices.vendor_pinned(
-                self.manifest, repo_root=ROOT, run_dir=self.run_dir)
+            all(publication_notices.vendor_pinned(
+                    manifest, repo_root=ROOT, run_dir=run_dir)
+                for run_dir, manifest in runs)
             if self.vendor_row else True
         )
         if not self.vendor_pinned:
