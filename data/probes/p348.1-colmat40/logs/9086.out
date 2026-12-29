@@ -1,0 +1,37 @@
+evo2 walltime: SLURM_TIMELIMIT=00:45:00 (from scontrol job 9086)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p348.1 job init: job=9086 mode=build host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=03e6e6d52863496bfb0507500cf6e3ccac4261bc toolkit=4d1ddd57e37a5748c0761515bbd9e92e73308748
+evo2 idle gate: cpus=0-15 idle (attempt 2/8, window=3s max_busy=0.05)
+build: rev=f62ce33db86be6751e3e5af2af8f556543c341da vendor=openblas features=fbench/link-openblas
+build: binary=/home/shinaoka/work/p348.1-colmat40/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench sha256=7d10a431fd5fa126ca66eba618055a3471022fc79bb74536abb44d833cab52bf
+vendor.name=openblas
+vendor.linkage=static
+vendor.version=0.3.32
+vendor.config=OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+vendor.corename=Cooperlake
+build: rev=6a3d1a0b4e7421d7ce98393b365f69a30c4f912f vendor=openblas features=fbench/link-openblas
+build: binary=/home/shinaoka/work/p348.1-colmat40/harness/target/faer-rev/6a3d1a0b4e74-openblas/release/fbench sha256=517f1abba4db8086dc34891de40327856911c459e3478942d15cc1e97c167115
+vendor.name=openblas
+vendor.linkage=static
+vendor.version=0.3.32
+vendor.config=OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+vendor.corename=Cooperlake
+verify: pin-openblas-f62ce33db86b.env family=householder_apply shape=4096x256 threads=4 order=f rows=colmat,faer,lapack-openblas
+ok colmat householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok colmat householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+all comparisons within tolerance
+verify: pin-openblas-6a3d1a0b4e74.env family=householder_apply shape=4096x256 threads=4 order=f rows=colmat,faer,lapack-openblas
+ok colmat householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok colmat householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok faer householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 block(basis=256,target=256)
+ok lapack-openblas householder_apply f64 f 4096x256 sequence(basis=256,target=256)
+all comparisons within tolerance
+wrote build-provenance.json {'campaign': 'p348.1-colmat40', 'colmat_candidate': 'f62ce33db86be6751e3e5af2af8f556543c341da', 'colmat_baseline': '6a3d1a0b4e7421d7ce98393b365f69a30c4f912f', 'upstream_faer': '0539947ffb757a739d7e703a7d2fa0c792a909c1', 'harness': '03e6e6d52863496bfb0507500cf6e3ccac4261bc', 'toolkit': '4d1ddd57e37a5748c0761515bbd9e92e73308748', 'host': 'EVO-X2', 'nproc': 16, 'slurm_job_id': '9086'}
+p348.1 build done job=9086
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
