@@ -144,7 +144,6 @@ struct Meas {
     mhz_median: f64,
     mhz_max: f64,
     mhz_samples: usize,
-    mhz_below_2850: usize,
 }
 
 fn measure<F: FnMut()>(
@@ -185,7 +184,6 @@ fn measure<F: FnMut()>(
     samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let mut sorted_mhz = mhz.clone();
     sorted_mhz.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let mhz_below = sorted_mhz.iter().filter(|&&v| v < 2850.0).count();
     Meas {
         median_ns: samples[samples.len() / 2],
         min_ns: samples[0],
@@ -195,7 +193,6 @@ fn measure<F: FnMut()>(
         mhz_median: median_sorted(&sorted_mhz),
         mhz_max: sorted_mhz.last().copied().unwrap_or(f64::NAN),
         mhz_samples: sorted_mhz.len(),
-        mhz_below_2850: mhz_below,
     }
 }
 

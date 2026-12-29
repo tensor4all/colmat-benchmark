@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit the r4 rebuild and the 12 4T/8T/16T p340.2 cells on evo2.
+# Submit the r5 rebuild and the 12 4T/8T/16T p340.2 cells on evo2.
 # The build job gates every cell with afterok; cells chain with afterany.
 # Usage: bash submit_remeasure.sh [WORK_ROOT]
 set -euo pipefail

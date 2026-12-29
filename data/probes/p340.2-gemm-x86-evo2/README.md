@@ -1,3 +1,5 @@
+`f1c1946126f400d4120e4d78eba4329fefdadaec` (before) vs `d6470bc905db4d3c76bcd39b4d3f7654052cb7d2` (after)
+
 # p340.2: evo2 before/after GEMM rows for `t4a-private-gemm-x86` 0.1.35
 
 Status: complete — **48 pairs** (6 shapes x 2 dtypes x 4 thread counts) accepted on `evo2`
@@ -55,7 +57,8 @@ grid below (small to large squares plus the two PR #65 shapes) and the evo2 allo
 - `EVO-X2`, AMD Ryzen AI MAX+ 395 (Zen 5, AVX-512), 16 CPUs, SMT off, governor `performance`,
   boost `0`, L3 domains `0-7` and `8-15`, 3 GHz max. `rustc`/`cargo` 1.100.0, no `RUSTFLAGS`, no
   `target-cpu=native`. Full facts: `results/host-facts.txt`; binary hashes:
-  `results/binaries.sha256`; self-checks (`--check`: fork thread count for 1/4/8/16, plus the
+  `results/binaries.sha256` (build 8873 binaries; the four retained r3 1T cells ran the 8810
+  binaries); self-checks (`--check`: fork thread count for 1/4/8/16, plus the
   naive-product correctness check, both dtypes, 1T and 4T): `logs/self-check-before.log`,
   `logs/self-check-after.log`.
 
