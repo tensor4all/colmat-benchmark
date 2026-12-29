@@ -1,0 +1,17 @@
+evo2 walltime: SLURM_TIMELIMIT=00:45:00 (from scontrol job 9104)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p348.1 job init: job=9104 mode=cell host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=03e6e6d52863496bfb0507500cf6e3ccac4261bc toolkit=4d1ddd57e37a5748c0761515bbd9e92e73308748
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+record_run: label=p348.1-40-baseline-16384x256-8t-j9104 threads=8 cmd=python3 scripts/record_run.py evo2-zen5-16c-smt-off p348-40-openblas --vendor openblas --checkout /home/shinaoka/work/p348.1-colmat40/extern/colmat-baseline --upstream /home/shinaoka/work/p348.1-colmat40/extern/upstream-faer --families householder_apply --regimes linalg-tall --shapes 16384x256 --dtypes f64 --threads 8 --reps 5 --aa 3 --prime-ms 250 --label p348.1-40-baseline-16384x256-8t-j9104 --job-id 9104 --no-publish --allow-local-commits
+record_run: label=p348.1-40-baseline-16384x256-8t-j9104 rc=0
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+record_run: label=p348.1-40-candidate-16384x256-8t-j9104 threads=8 cmd=python3 scripts/record_run.py evo2-zen5-16c-smt-off p348-40-openblas --vendor openblas --checkout /home/shinaoka/work/p348.1-colmat40/extern/colmat-candidate --upstream /home/shinaoka/work/p348.1-colmat40/extern/upstream-faer --families householder_apply --regimes linalg-tall --shapes 16384x256 --dtypes f64 --threads 8 --reps 5 --aa 3 --prime-ms 250 --label p348.1-40-candidate-16384x256-8t-j9104 --job-id 9104 --no-publish --allow-local-commits
+record_run: label=p348.1-40-candidate-16384x256-8t-j9104 rc=0
+measured revision f62ce33db86b and merged revision f62ce33db86b carry identical measured paths
+faer control over 2 cells: median ratio 1.002821, 0 outside their own between-start range; reproduces the baseline
+colmat: 2 cells compared, faster 2, slower 0 (beyond 5%; the rest is inside the recorded spread)
+  (8, 'householder_apply', 'f64', 'f', '16384x256', 'block(basis=256,target=256)'): 0.444 (19.3597 -> 8.62561 ms)
+  (8, 'householder_apply', 'f64', 'f', '16384x256', 'sequence(basis=256,target=256)'): 0.474 (18.1099 -> 8.62299 ms)
+p348.1 cell done kind=40 shape=16384x256 threads=8 job=9104 rc=0
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
