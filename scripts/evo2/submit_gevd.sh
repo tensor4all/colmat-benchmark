@@ -56,6 +56,7 @@ SBATCH_SCRIPT="$HARNESS_DIR/scripts/evo2/gevd.sbatch"
 SCRIPT_SHA256=$(sha256sum "$SBATCH_SCRIPT" | awk '{print $1}')
 [[ -n "$SCRIPT_SHA256" ]] || { echo "ERROR: cannot hash $SBATCH_SCRIPT" >&2; exit 2; }
 JOBS_TSV="$WORK_DIR/jobs.tsv"
+chain_export=$(evo2_chain_export_fragment "$JOBS_TSV") || exit 2
 EXPECTED_HEADER=$'colmat_sha\tcell\taction\tdtype\tn\tthreads\tblock_width\tvariant\tsbatch_job_id\tdependency\tscript_sha256'
 if [[ -s "$JOBS_TSV" && "$(head -n 1 "$JOBS_TSV")" != "$EXPECTED_HEADER" ]]; then
     echo "ERROR: $JOBS_TSV has an unexpected header; expected the 11-column ledger with script_sha256" >&2
@@ -73,7 +74,10 @@ dry_run_and_submit() {
     if [[ "$action" == "cell" ]]; then
         if [[ "$width" == "64" ]]; then variant="pinned-public-api"; else variant="benchmark-mirror"; fi
     fi
-    local export_spec="ALL,GEVD_PROBE=${PROBE},GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR},$(evo2_chain_export_fragment "$JOBS_TSV")"
+    local export_spec="ALL,GEVD_PROBE=${PROBE},GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR}"
+    if [[ -n "$chain_export" ]]; then
+        export_spec+=",$chain_export"
+    fi
     if [[ "$action" == "cell" ]]; then
         export_spec+=",GEVD_FMT=${fmt},GEVD_N=${n},GEVD_THREADS=${threads},GEVD_WIDTH=${width}"
     fi

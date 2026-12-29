@@ -29,6 +29,7 @@ done
 PIN=ebac44063cd95bf2a701f29536fe10fb1c409b8e
 SBATCH_SCRIPT="$HARNESS_DIR/scripts/evo2/p239_2_gevd.sbatch"
 JOBS_TSV="$WORK_DIR/jobs.tsv"
+chain_export=$(evo2_chain_export_fragment "$JOBS_TSV") || exit 2
 
 mkdir -p "$WORK_DIR/logs/dry" "$WORK_DIR/results" "$WORK_DIR/bin" "$WORK_DIR/target" "$WORK_DIR/failed-evidence"
 if [[ ! -s "$JOBS_TSV" ]]; then
@@ -37,7 +38,10 @@ fi
 
 export_spec_for() {
     local action=$1 fmt=$2 n=$3 threads=$4 width=$5
-    local spec="ALL,GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR},$(evo2_chain_export_fragment "$JOBS_TSV")"
+    local spec="ALL,GEVD_ACTION=${action},GEVD_WORK_DIR=${WORK_DIR},GEVD_HARNESS_DIR=${HARNESS_DIR}"
+    if [[ -n "$chain_export" ]]; then
+        spec+=",$chain_export"
+    fi
     if [[ "$action" == "cell" ]]; then
         spec+=",GEVD_FMT=${fmt},GEVD_N=${n},GEVD_THREADS=${threads},GEVD_WIDTH=${width}"
     fi

@@ -533,7 +533,11 @@ def run(args, profile_path=None):
     base_pins = core.check_pins(profile, repo_root)
     interpreter, placement = core.check_toolkit_import(profile, repo_root)
     base_env = {"EVO2_PYTHON": interpreter}
-    jobs_tsv = args.jobs_tsv if args.jobs_tsv is not None else (work_root / "jobs.tsv")
+    jobs_tsv = (
+        args.jobs_tsv.expanduser().resolve()
+        if args.jobs_tsv is not None
+        else (work_root / "jobs.tsv").resolve()
+    )
     observer_env = (profile.get("smoke") or {}).get("observer_env")
     sb = profile["sbatch"]
     prefix = sb.get("job_name_prefix", "colmat-evo2")

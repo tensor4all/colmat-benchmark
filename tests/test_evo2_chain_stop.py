@@ -8,12 +8,15 @@ from __future__ import annotations
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMMON = ROOT / "scripts" / "evo2" / "common.sh"
+GUARD_COMMON = ROOT / "scripts" / "evo2" / "submit_guard_common.sh"
+EVO2 = ROOT / "scripts" / "evo2"
 
 
 class Evo2ChainStopTest(unittest.TestCase):
@@ -163,6 +166,165 @@ class Evo2ChainStopTest(unittest.TestCase):
         )
         self.assertEqual(self._log("scancel"), [])
         self.assertNotIn("chain stopped: repeat failure", jobs.read_text(encoding="utf-8"))
+
+
+class Evo2ChainSubmitWiringTest(unittest.TestCase):
+    """Offline checks that evo2 submit scripts reject bad jobs.tsv paths and export the chain env."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="evo2-chain-wiring-test-")
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.bin_dir = self.tmp / "bin"
+        self.bin_dir.mkdir()
+        self.calls_log = self.tmp / "sbatch.calls"
+        counter = self.bin_dir / "sbatch.counter"
+        sbatch = self.bin_dir / "sbatch"
+        sbatch.write_text(
+            textwrap.dedent(
+                f"""\
+                #!{sys.executable}
+                import pathlib, sys
+                args = sys.argv[1:]
+                with pathlib.Path({str(self.calls_log)!r}).open("a", encoding="utf-8") as fh:
+                    fh.write(" ".join(args) + "\\n")
+                if "--test-only" in args:
+                    print("sbatch: test-only ok")
+                    raise SystemExit(0)
+                cpath = pathlib.Path({str(counter)!r})
+                jid = int(cpath.read_text()) if cpath.exists() else 5000
+                cpath.write_text(str(jid + 1))
+                print(f"{{jid}};cluster")
+                """
+            ),
+            encoding="utf-8",
+        )
+        sbatch.chmod(0o755)
+        self.harness = self.tmp / "harness"
+        (self.harness / "scripts" / "evo2").mkdir(parents=True)
+        for name in ("gevd.sbatch", "p239_2_gevd.sbatch", "p281_438.sbatch"):
+            (self.harness / "scripts" / "evo2" / name).write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+
+    def _calls(self) -> list[str]:
+        if not self.calls_log.exists():
+            return []
+        return [
+            ln for ln in self.calls_log.read_text(encoding="utf-8").splitlines() if ln
+        ]
+
+    def _reset_calls(self) -> None:
+        self.calls_log.unlink(missing_ok=True)
+        (self.bin_dir / "sbatch.counter").unlink(missing_ok=True)
+
+    def _run(self, script: str, args: list[str], extra_env: dict[str, str] | None = None):
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["SBATCH_BIN"] = str(self.bin_dir / "sbatch")
+        env["EVO2_PYTHON"] = sys.executable
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", str(EVO2 / script), *args],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def _invocations(self, work_dir: pathlib.Path):
+        return (
+            (
+                "submit_gevd.sh",
+                ["--probe", "p301.1", "--work-dir", str(work_dir),
+                 "--harness-dir", str(self.harness)],
+                {},
+            ),
+            (
+                "submit_p239_2_gevd.sh",
+                ["--work-dir", str(work_dir), "--harness-dir", str(self.harness)],
+                {},
+            ),
+            (
+                "submit_p281_438.sh",
+                ["--mode", "pilot", "--work-dir", str(work_dir),
+                 "--harness-dir", str(self.harness), "--pin", "a" * 40],
+                {},
+            ),
+            (
+                "submit_gemm_nano_gate_438.sh",
+                ["--work-dir", str(work_dir), "--partition-time-limit", "00:30:00",
+                 "--all", "--allow-batch", "--dry-run"],
+                {"NANO438_SKIP_TOOLKIT_CHECK": "1"},
+            ),
+            (
+                "submit_qr_rebaseline_82.sh",
+                ["--work-dir", str(work_dir), "--partition-time-limit", "00:30:00",
+                 "--all", "--allow-batch", "--dry-run"],
+                {"QR82_SKIP_TOOLKIT_CHECK": "1"},
+            ),
+            (
+                "submit_svd_thin_271.sh",
+                ["--work-dir", str(work_dir), "--partition-time-limit", "00:30:00",
+                 "--all", "--allow-batch", "--dry-run"],
+                {},
+            ),
+        )
+
+    def test_export_fragment_rejects_comma_and_whitespace(self) -> None:
+        for bad in ("/tmp/a,b/jobs.tsv", "/tmp/a b/jobs.tsv", "/tmp/a\tb/jobs.tsv"):
+            with self.subTest(path=bad):
+                proc = subprocess.run(
+                    ["bash", "-c", 'source "$1"; evo2_chain_export_fragment "$2"',
+                     "_", str(GUARD_COMMON), bad],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("must not contain commas or whitespace", proc.stderr)
+        good = "/tmp/work/jobs.tsv"
+        proc = subprocess.run(
+            ["bash", "-c", 'source "$1"; evo2_chain_export_fragment "$2"',
+             "_", str(GUARD_COMMON), good],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, f"EVO2_CHAIN_JOBS_TSV={good}")
+
+    def test_submit_scripts_reject_bad_jobs_tsv_path_before_sbatch(self) -> None:
+        for bad_name in ("bad,work", "bad work"):
+            for script, args, extra_env in self._invocations(self.tmp / bad_name):
+                with self.subTest(script=script, bad=bad_name):
+                    self._reset_calls()
+                    proc = self._run(script, args, extra_env)
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn("must not contain commas or whitespace", proc.stderr)
+                    self.assertEqual(self._calls(), [])
+
+    def test_submit_scripts_export_chain_jobs_tsv(self) -> None:
+        for script, args, extra_env in self._invocations(self.tmp / "work"):
+            with self.subTest(script=script):
+                self._reset_calls()
+                # Replace the shared work dir with a per-script one so ledgers stay separate.
+                script_args = [
+                    str(self.tmp / script.removesuffix(".sh") / "work")
+                    if a == str(self.tmp / "work") else a
+                    for a in args
+                ]
+                work_dir = self.tmp / script.removesuffix(".sh") / "work"
+                work_dir.mkdir(parents=True, exist_ok=True)
+                proc = self._run(script, script_args, extra_env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                calls = self._calls()
+                self.assertTrue(calls)
+                expected = f"EVO2_CHAIN_JOBS_TSV={work_dir / 'jobs.tsv'}"
+                for call in calls:
+                    self.assertIn(expected, call)
 
 
 if __name__ == "__main__":

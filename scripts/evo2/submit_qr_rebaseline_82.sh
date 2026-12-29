@@ -105,6 +105,7 @@ fi
 # 2b. Partition TimeLimit and one-cell-first preflight BEFORE any sbatch (including --test-only).
 # Applies identically to --dry-run and --submit with the real planned-cell count and jobs.tsv.
 JOBS_TSV="$WORK_DIR/jobs.tsv"
+chain_export=$(evo2_chain_export_fragment "$JOBS_TSV") || exit 2
 GUARD_SCRIPT="$HARNESS_DIR/scripts/submit/evo2_submit_guard.py"
 evo2_plan_cells "$JOBS_TSV" "$CELL_ARG" "$SUBMIT_ALL" "$ALLOW_BATCH" "$WORK_DIR/plan.tsv"
 evo2_run_submit_guard \
@@ -121,7 +122,7 @@ evo2_run_submit_guard \
     "$INIT_CAMPAIGN"
 
 # 3. sbatch --test-only dry run for build-verify and every planned cell
-export_env="ALL,QR82_HARNESS_DIR=$HARNESS_DIR,QR82_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN,$(evo2_chain_export_fragment "$JOBS_TSV")"
+export_env="ALL,QR82_HARNESS_DIR=$HARNESS_DIR,QR82_WORK_DIR=$WORK_DIR,EVO2_PYTHON=$PYTHON_BIN,$chain_export"
 
 dry_check() {
     local name=$1

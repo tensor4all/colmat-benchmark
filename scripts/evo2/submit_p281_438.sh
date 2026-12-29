@@ -33,12 +33,17 @@ if [[ "$MODE" == "chain" && -z "$AFTER" ]]; then
 fi
 
 JOBS_TSV="$WORK_DIR/jobs.tsv"
+chain_export=$(evo2_chain_export_fragment "$JOBS_TSV") || exit 2
 if [[ ! -s "$JOBS_TSV" ]]; then
     printf 'cell\tdtype\tk\tn\tsbatch_job_id\tdependency\n' > "$JOBS_TSV"
 fi
 
 submit_cell() {
     local cell=$1 dtype=$2 k=$3 n=$4 dep=$5
+    local export_spec="ALL,P281_CELL_ID=${cell},P281_DTYPE=${dtype},P281_K=${k},P281_N=${n},P281_WORK_DIR=${WORK_DIR},P281_HARNESS_DIR=${HARNESS_DIR},P281_COLMAT_SHA=${PIN}"
+    if [[ -n "$chain_export" ]]; then
+        export_spec+=",$chain_export"
+    fi
     local -a opts=(
         --parsable
         -p perf
@@ -46,7 +51,7 @@ submit_cell() {
         --job-name="p281-${cell}"
         --chdir="$HARNESS_DIR"
         --output="$WORK_DIR/logs/${cell}-%j.out"
-        --export="ALL,P281_CELL_ID=${cell},P281_DTYPE=${dtype},P281_K=${k},P281_N=${n},P281_WORK_DIR=${WORK_DIR},P281_HARNESS_DIR=${HARNESS_DIR},P281_COLMAT_SHA=${PIN},$(evo2_chain_export_fragment "$JOBS_TSV")"
+        --export="$export_spec"
     )
     if [[ -n "$dep" ]]; then
         opts+=(--dependency="afterany:${dep}")
