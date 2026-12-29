@@ -7,7 +7,10 @@
 
 use private_gemm_x86::{Accum, DType, DstKind, Fork, IType, InstrSet, gemm_with};
 use rayon::ThreadPoolBuilder;
+use std::collections::HashSet;
 use std::hint::black_box;
+use std::sync::{Barrier, Mutex};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct PoolFork {
@@ -38,11 +41,13 @@ impl Fork for PoolFork {
     fn run(&self, f: &(dyn Fn(usize) + Sync)) {
         match &self.pool {
             None => f(0),
-            Some(pool) => pool.scope(|s| {
+            Some(pool) => pool.in_place_scope(|s| {
                 for j in 1..self.width {
                     s.spawn(move |_| f(j));
                 }
-                // Participant 0 runs on the calling thread: N total threads, not N+1.
+                // Participant 0 runs on the calling thread: N total threads (caller + N-1 pool
+                // workers). `scope` would run this closure on a pool worker and leave the caller
+                // waiting, so only N-1 threads would execute f.
                 f(0);
             }),
         }
@@ -393,6 +398,36 @@ fn run_c64(m: &Meta, revision: &str, sha: &str, threads: usize, reps: usize, min
     }
 }
 
+fn self_check_fork_threads() {
+    for &threads in &[1usize, 4usize, 8usize, 16usize] {
+        let fork = PoolFork::new(threads);
+        let seen: Mutex<Vec<(usize, ThreadId)>> = Mutex::new(Vec::new());
+        // A barrier forces all N participants to be resident on N distinct threads at once;
+        // without it the pool could run several tiny f(j) calls back-to-back on one worker.
+        let barrier = Barrier::new(threads);
+        fork.run(&|j| {
+            seen.lock().unwrap().push((j, std::thread::current().id()));
+            barrier.wait();
+        });
+        let seen = seen.into_inner().unwrap();
+        let participants: HashSet<usize> = seen.iter().map(|&(j, _)| j).collect();
+        let thread_ids: HashSet<ThreadId> = seen.iter().map(|&(_, id)| id).collect();
+        assert_eq!(seen.len(), threads, "fork threads={threads}: expected {threads} participant calls");
+        assert_eq!(participants.len(), threads, "fork threads={threads}: participants={participants:?}");
+        assert_eq!(
+            thread_ids.len(),
+            threads,
+            "fork threads={threads}: expected {threads} distinct threads, got {}",
+            thread_ids.len()
+        );
+        println!(
+            "SELF_CHECK fork_threads ok threads={threads} participants={} distinct_threads={}",
+            participants.len(),
+            thread_ids.len()
+        );
+    }
+}
+
 fn self_check_f64() {
     let (mm, nn, kk) = (13usize, 17usize, 19usize);
     let a = fill_f64(mm * kk, 101);
@@ -478,6 +513,7 @@ fn self_check_c64() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--check") {
+        self_check_fork_threads();
         self_check_f64();
         self_check_c64();
         return;

@@ -51,10 +51,17 @@ else
   printf 'build\t-\t-\t-\t%s\tnone\n' "$prev" | tee -a "$JOBS_TSV"
 fi
 
+BUILD_ID="$prev"
+first_cell=1
 for dtype in f64 c64; do
   for t in 1 4 8 16; do
     for rev in before after; do
-      dep="afterany:${prev}"
+      if (( first_cell )); then
+        dep="afterok:${BUILD_ID}"
+        first_cell=0
+      else
+        dep="afterok:${BUILD_ID},afterany:${prev}"
+      fi
       jid=$(sbatch --parsable --partition=perf --dependency="$dep" \
         --job-name="p340.2-${rev}-${dtype}-${t}" \
         --output="$WORK_ROOT/logs/slurm-%j-${rev}-${dtype}-${t}.out" \
