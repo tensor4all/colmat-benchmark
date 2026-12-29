@@ -113,7 +113,7 @@ if (( rc == 0 )); then
     else
       awk -v s="$seq" 'NR==2{print s "\t" $0}' "$raw" >> "$OUT"
     fi
-    last_cpus=$(awk -F'\t' 'NR==2{print $19}' "$raw")
+    last_cpus=$(awk -F'\t' 'NR==2{print $18}' "$raw")
   done
 fi
 

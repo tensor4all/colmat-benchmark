@@ -1,0 +1,27 @@
+job	purpose	status	note
+8987	build r1	COMPLETED	built both pinned revisions and passed self-check; its r1 cells were discarded, superseded by build 9022
+8988	r1 cell (c64 1T 256x256x32, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+8989	r1 cell (c64 4T 256x256x32, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+8990	r1 cell (c64 8T 256x256x32, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+8991	r1 cell (c64 8T 256x256x256, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+8992	r1 cell (c64 8T 2676x256x256, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+8993	r1 cell (f64 16T 2676x256x256, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+8994	r1 cell (c64 16T 256x256x256, 7/side)	DISCARDED	post idle gate read column 19 (governor) instead of 18 (cpus_allowed_list) and crashed on 'performance'; 14 starts measured but post gate not enforced
+9022	build r2	COMPLETED	built both pinned revisions, self-check passed; gates all accepted r3/r4 cells with afterok
+9023	r2 cell (c64 1T 256x256x32, 7/side)	SUPERSEDED	clean 7-start run; superseded by 21-start r3 job 9032 because the 16T cells had high start-to-start spread and all cells were re-measured with 21 starts/side
+9024	r2 cell (c64 4T 256x256x32, 7/side)	SUPERSEDED	clean 7-start run; superseded by 21-start r3 job 9033
+9025	r2 cell (c64 8T 256x256x32, 7/side)	SUPERSEDED	clean 7-start run; superseded by 21-start r3 job 9034
+9026	r2 cell (c64 8T 256x256x256, 7/side)	SUPERSEDED	clean 7-start run; superseded by 21-start r3 job 9035
+9027	r2 cell (c64 8T 2676x256x256, 7/side)	SUPERSEDED	clean 7-start run; superseded by 21-start r3 job 9036
+9028	r2 cell (f64 16T 2676x256x256, 7/side)	SUPERSEDED	clean 7-start run; superseded by 21-start r4 job 9041
+9029	r2 cell (c64 16T 256x256x256, 7/side)	DISCARDED	an ssh check ran on evo2 during the 16T measurement (CPUs 14-15), disturbing the 16T set; replaced by clean 7-start 9030 and then 21-start r4 9042
+9030	r2 cell (c64 16T 256x256x256, 7/side)	SUPERSEDED	clean 7-start rerun (no ssh during job); ratio +3.66% on 7 starts with wide spread (before 0.2069-0.2506 ms, after 0.2065-0.2357 ms), superseded by the 21-start r4 job 9042
+9032	r3 cell (c64 1T 256x256x32, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; no ssh during job
+9033	r3 cell (c64 4T 256x256x32, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; no ssh during job
+9034	r3 cell (c64 8T 256x256x32, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; no ssh during job
+9035	r3 cell (c64 8T 256x256x256, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; no ssh during job
+9036	r3 cell (c64 8T 2676x256x256, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; no ssh during job
+9037	r3 cell (f64 16T 2676x256x256, 21/side)	FAILED	pre idle gate rc=1: an ssh check ran in the 3 s pre-gate window, CPUs 14-15 busy; no measurement taken; rerun as 9041
+9038	r3 cell (c64 16T 256x256x256, 21/side)	FAILED	pre idle gate rc=1: the same ssh check window left CPUs 14-15 busy; no measurement taken; rerun as 9042
+9041	r4 cell (f64 16T 2676x256x256, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; started 15 s after submission and ran with no ssh activity
+9042	r4 cell (c64 16T 256x256x256, 21/side)	ACCEPTED	21 alternating starts/side, idle gates passed; ran with no ssh activity
