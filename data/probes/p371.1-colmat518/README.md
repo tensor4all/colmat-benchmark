@@ -5,7 +5,7 @@ after = `bbbb502a73a971fb2e49ab25a9d74abc1b4eb577` (colmat-rs#518 head, APPROVE 
 that head; the rejected head `7701004d` is not used).
 Upstream faer = `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`).
 
-Status: in progress — preparing the dry runs and job chain.
+Status: in progress — dry runs `10025`–`10027` all PASS ([dry-runs.tsv](dry-runs.tsv)); chain submitted: build `10028`, cells `10029` (4T) and `10030` (16T) ([jobs.tsv](jobs.tsv)). Waiting for the jobs to run.
 
 ## Protocol
 
@@ -24,5 +24,6 @@ Status: in progress — preparing the dry runs and job chain.
   boost 0, governor performance, 3.0 GHz cap; 4T measured CPUs 0-3 (observer 8-15), 16T
   measured CPUs 0-15 (unobserved, as declared for the profile).
 
-Results, host/frequency evidence, raw runs and the before/after table will be added after the
-chain completes.
+Jobs: build `10028` ([build-provenance.json](build-provenance.json)), measuring cells `10029`
+(4T) and `10030` (16T) in [jobs.tsv](jobs.tsv). Results, host/frequency evidence, raw runs
+and the before/after table will be added after the chain completes.
