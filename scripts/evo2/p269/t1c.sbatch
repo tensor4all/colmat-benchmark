@@ -4,6 +4,7 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
+#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 #SBATCH -J p269-t1c
 # evo2 p269 job script: Probe class T1c (team sync under synthetic contention:

@@ -4,6 +4,7 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
+#SBATCH --nice=10000
 #SBATCH -t 12:00:00
 # evo2 bench job: one cell (small|large) x one vendor (mkl|openblas|aocl) per Slurm job.
 # -c 16 matches evo2's SMT-off measurement profile (evo2-zen5-16c-smt-off, benchmarks/profiles.yaml:53-89);

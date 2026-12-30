@@ -6,5 +6,5 @@ Note: the first chain 9824-9832 failed before measuring: the pinned campaign-too
 `4d1ddd57` rejects a vendorless suite when `benchmarks/campaign.yaml` has a `{vendor}`
 build template (`campaign-toolkit#193`).  The suite therefore declares the OpenBLAS arm
 (`lapack-openblas`), and `run.sbatch` builds and records with `--vendor openblas` while
-keeping the colmat/faer rows as the comparison of interest.  No job of another user was
-touched.
+keeping the colmat/faer rows as the comparison of interest.  All new sbatch jobs carry
+`--nice=10000` (owner rule, 2026-12-30); no job of another user was touched.

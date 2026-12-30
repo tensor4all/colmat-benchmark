@@ -1243,7 +1243,7 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             flags = dict(a.split("=", 1) for a in call["argv"] if a.startswith("--") and "=" in a)
             expected_prefix = [
                 "--parsable", "--partition=bench", "--nodes=1", "--ntasks=1",
-                "--cpus-per-task=16", "--exclusive",
+                "--cpus-per-task=16", "--exclusive", "--nice=10000",
                 f"--chdir={call['cwd']}", f"--job-name={flags['--job-name']}",
                 f"--time={call['estimate']}",
             ]
