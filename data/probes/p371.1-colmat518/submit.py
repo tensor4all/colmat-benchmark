@@ -6,8 +6,8 @@ the 16T cell also waits on the 4T cell with afterany.  Each cell job runs all
 13 probe cells for its thread count, before/after alternating ABBA in the same
 job (three rounds per arm), one record_run per order suite and arm-round.
 
-colmat-rs#518 cells only: before f62ce33d (PR base / main), after bbbb502a
-(PR #518 head at APPROVE + green CI).
+colmat-rs#518 cells only: before 460d103b (PR base on main, includes #517), after
+335fb5f7 (PR #518 head, merge of main; APPROVE + green CI).
 """
 import datetime, pathlib, subprocess, sys
 
