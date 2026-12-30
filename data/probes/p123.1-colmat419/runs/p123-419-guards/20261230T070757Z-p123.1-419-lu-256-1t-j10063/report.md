@@ -1,0 +1,88 @@
+# `p123-419-guards` on `evo2-zen5-16c-smt-off`
+
+## Summary
+
+- hardware: `AMD Ryzen AI MAX+ 395`, `16` logical CPUs, L3 `64 MiB (2 instances)`, profile `evo2-zen5-16c-smt-off`, host `EVO-X2`
+- timestamp: `2026-12-30T07:08:59.103951Z`
+- colmat (fork, measured) commit: `f62ce33db86be6751e3e5af2af8f556543c341da`, colmat version `0.37.0`, features `std, rayon`
+- vendor arm: `openblas` 0.3.32, linked static, kernel `Cooperlake`, pthread threading, config `OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16`
+- host role: `measurement` — published dataset host
+
+## Charts
+
+The charts against size are on the campaign's index page ([`index.html`](../../index.html)), under the `evo2-zen5-16c-smt-off` profile: one per family, drawn from the runs its current pages hold.
+The tables below hold the same numbers; a chart is a view of them, not a second measurement.
+
+## Results
+
+Each value is milliseconds: the median of the process medians ± their sample SD, and `W`
+the median within-process SD. A thread budget is a column. `vs <row>` is the
+rotation-averaged ratio of that engine to the first row (`R > 1`: slower). `-` is not
+measured, `*` a declared row with no measurement here, `!` a between-start range over 5%, `p` a position effect over 5%, and a `·` a difference inside the band.
+How each mark is decided, and what these numbers cannot show: [measurement scope](https://github.com/tensor4all/campaign-toolkit/blob/main/docs/measurement-scope.md).
+
+<details markdown="1">
+<summary>How these numbers were verified, and what their spread means</summary>
+
+Every timed cell matches a successful verification census, including operation variants.
+Each process retains 5 chronological calls; 3 complete process sets were declared and recorded.
+Spread guide (computed from this run's own rows): per-engine between-start range median 0.51%, worst 0.73% among cells of 1 us or more (a sub-microsecond row is timer and scheduler jitter, not kernel time); 0 of 5 engine cells exceed 5% and carry `!`; median within-process relative SD 0.41%. A cell whose `±`, `W` or between-start range (the magnitude behind `!` and `p`) is as large as the difference you are reading is not evidence of a regression.
+Per-start ratios and every chronological sample are in the run directory named in the provenance section below (`run*.csv`).
+How a cell, its `±`/`W` and its `vs` marks are decided, and what they cannot show: [measurement scope](https://github.com/tensor4all/campaign-toolkit/blob/main/docs/measurement-scope.md).
+</details>
+
+<details open markdown="1">
+<summary><code>lu</code>: f64, f order</summary>
+
+### lu, guards
+
+Threads: `1T` (CPU 0, allocated, verified in the measured process)
+
+| case | colmat (ms) | faer (ms) | lapack-openblas (ms) | vs `faer` | vs `lapack-openblas` | notes |
+|---|---|---|---|---|---|---|
+| `lu/n256/b1` | 0.280831 ± 0.00060302 (W 0.00123676) | 0.363178 ± 0.00102234 (W 0.00128378) | 0.391768 ± 0.00160179 (W 0.00141213) | 🔵 colmat 1.29× faster than `faer` | 🔵 colmat 1.40× faster than `lapack-openblas` |  |
+| `lu/n256/b1 [api-inclusive]` | 0.462895 ± 0.0012788 (W 0.00294092) | 0.524983 ± 0.0011739 (W 0.00212622) | - | 🔵 colmat 1.13× faster than `faer` | - | `*` one row has no measurement here |
+
+</details>
+
+Repeated process sets describe observed repeatability under the recorded order schedule; they are not a paired baseline/candidate experiment and do not establish equal performance between engines.
+
+## Measurement conditions and provenance
+
+<details markdown="1">
+<summary>What this run measured, how, and on what hardware</summary>
+
+- upstream faer commit: `0539947ffb757a739d7e703a7d2fa0c792a909c1`
+- upstream faer ref/version: `faer-v0.24.4` / `0.24.4`
+- colmat / faer rows: `colmat` (the provider in the measured revision; see library and upstream above); `faer` (the provider in the measured revision; see library and upstream above)
+- harness commit: `307a1145dfaae60219dbd0753673a5ae183da1f8`
+- toolkit commit: `4d1ddd57e37a5748c0761515bbd9e92e73308748`
+- measured binary SHA-256: `7ace9f945ec95decb8af82d5d358ac61ef17a183f1f5b5b9b404f06bb0d5e8fc`
+- timing policy: v2, median of 5 reps, priming 250 ms (time-based, identical on every row)
+- guards: idle window 3 s, max busy 5.0% including SMT siblings, 8 attempts
+- command: `scripts/record_run.py evo2-zen5-16c-smt-off p123-419-guards --checkout /home/shinaoka/work/p123.1-colmat419/colmat-rs --upstream /home/shinaoka/work/p123.1-colmat419/upstream-faer --regimes guards --families lu --shapes 256 --dtypes f64 --threads 1 --engines colmat,faer,lapack-openblas --reps 5 --aa 3 --prime-ms 250 --label p123.1-419-lu-256-1t-j10063 --job-id 10063 --no-publish --allow-local-commits`
+- harness environment: `FBENCH_ORDER=f`, `FBENCH_PROFILE=evo2-zen5-16c-smt-off`, `FBENCH_CELL_CAPS` unset, `FBENCH_CELL_OMIT` unset
+- raw data: `data/results/evo2-zen5-16c-smt-off/p123-419-guards/20261230T070757Z-p123.1-419-lu-256-1t-j10063/`
+
+**What was measured**
+
+The `#419 LU/Cholesky guards` workload, declared in `benchmarks/suites/p123-419-guards.yaml`: its blind spots and the notes for each engine row live there, once, rather than being repeated on every page. The lines below are what this run itself recorded.
+- `colmat` as built in this run: `colmat` (the provider in the measured revision; see library and upstream above)
+- `faer` as built in this run: `faer` (the provider in the measured revision; see library and upstream above)
+- `lapack-openblas` as built in this run: linked static; openblas 0.3.32; kernel dispatched to `Cooperlake`; pthread threading; config `OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16`
+
+**Hardware**
+
+- CPU: `AMD Ryzen AI MAX+ 395`
+- logical CPUs: `16`
+- L3: `64 MiB (2 instances)`
+- L3 domains: `0-7: 32 MiB shared; 8-15: 32 MiB shared`
+- OS / arch: `Linux 7.0.0-44-generic` / `x86_64`
+- hostname: `EVO-X2`
+- CPU sets: 1T -> `0`
+- CPU allocation: read from Cpus_allowed_list of /proc/self/status, read inside the measured process (the harness's <csv>.affinity sidecar); **declared** = the wrapper pinned the process to the profile's list, **allocated** = the scheduler placed it and the list is its answer
+  - 1T: **allocated**, process allowed `0` (1 CPUs, per NUMA node 1, 4 cell(s) reported); matches the declaration
+- CPU placement of this dataset: **(a) allocated** - every row was launched through the site's placement (`srun -c <threads>`); the CPU set printed is the scheduler's answer.
+- CPU frequency / temperature: sampled every 0.2 s from sysfs: each measured CPU's cpufreq/scaling_cur_freq and the highest /sys/class/hwmon/hwmon*/temp*_input (only busy CPUs counted: readings from CPUs idle at the sample, including the scaling_min_freq idle P-state, are excluded)
+  - 1T: min 2976014 kHz, mean 2980009.278 kHz, median 2979555.5 kHz; max 42 °C; observer `8-15`; min_freq_khz 2850000 (3 cell(s), 18 sample(s))
+</details>

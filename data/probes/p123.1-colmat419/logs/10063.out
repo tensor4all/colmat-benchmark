@@ -1,0 +1,188 @@
+evo2 walltime: SLURM_TIMELIMIT=00:59:00 (from scontrol job 10063)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 job init: job=10063 mode=cellset host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=307a1145dfaae60219dbd0753673a5ae183da1f8 toolkit=4d1ddd57e37a5748c0761515bbd9e92e73308748
+p123.1 cellset start: threads=1 cells=b2|benchmarks/probes/b2-stride/B2-trsm-upanel-234.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/f|--orders|f b2|benchmarks/probes/b2-stride/B2-trsm-upanel-234.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/c|--orders|c b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-512x512x512|--primitives|trsm|--orders|f|--shapes|512x512x512 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-1024x1024x1024|--primitives|trsm|--orders|f|--shapes|1024x1024x1024 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-512x512x512|--primitives|trsm|--orders|c|--shapes|512x512x512 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-1024x1024x1024|--primitives|trsm|--orders|c|--shapes|1024x1024x1024 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-512x512x512|--primitives|syrk|--orders|f|--shapes|512x512x512 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-1024x1024x1024|--primitives|syrk|--orders|f|--shapes|1024x1024x1024 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-512x512x512|--primitives|syrk|--orders|c|--shapes|512x512x512 b2|benchmarks/probes/b2-stride/B2-stride-270.yaml|/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-1024x1024x1024|--primitives|syrk|--orders|c|--shapes|1024x1024x1024 guard|lu|255|1 guard|lu|256|1 guard|lu|257|1 guard|cholesky|255|1 guard|cholesky|256|1 guard|cholesky|257|1
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-trsm-upanel-234.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/f binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--orders f
+# B2-trsm-upanel-234 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2981539 kHz` (mean peak `2983.24 MHz`, `freq_active_core_ok=True`, temp max `49.5 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| trsm_unit_lower | f | 16x16x16 | ld-1023 | 1023 | col-major-padded | 380.0 | 10.78 | 20.0 | 1005 | 2983.2 |
+| trsm_unit_lower | f | 16x16x16 | ld-1024 | 1024 | col-major-padded | 550.0 | 7.45 | 30.0 | 1005 | 2983.2 |
+| trsm_unit_lower | f | 16x16x16 | ld-1025 | 1025 | col-major-padded | 430.0 | 9.53 | 40.0 | 1005 | 2983.2 |
+| trsm_unit_lower | f | 16x16x16 | ld-1032 | 1032 | col-major-padded | 350.0 | 11.70 | 10.0 | 1005 | 2983.2 |
+| trsm_unit_lower | f | 16x16x16 | ld-512 | 512 | col-major-padded | 560.0 | 7.31 | 30.0 | 1005 | 2983.2 |
+| trsm_unit_lower | f | 16x16x16 | ld-520 | 520 | col-major-padded | 350.0 | 11.70 | 10.0 | 1005 | 2983.2 |
+
+OK: 6 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/f/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-trsm-upanel-234.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/f job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-trsm-upanel-234.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/c binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--orders c
+# B2-trsm-upanel-234 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2983771 kHz` (mean peak `2984.76 MHz`, `freq_active_core_ok=True`, temp max `47.5 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| trsm_unit_lower | c | 16x16x16 | ld-1023 | 1023 | row-major-padded | 350.0 | 11.70 | 20.0 | 1005 | 2984.8 |
+| trsm_unit_lower | c | 16x16x16 | ld-1024 | 1024 | row-major-padded | 430.0 | 9.53 | 80.0 | 1005 | 2984.8 |
+| trsm_unit_lower | c | 16x16x16 | ld-1025 | 1025 | row-major-padded | 370.0 | 11.07 | 30.0 | 1005 | 2984.8 |
+| trsm_unit_lower | c | 16x16x16 | ld-1032 | 1032 | row-major-padded | 320.0 | 12.80 | 10.0 | 1005 | 2984.8 |
+| trsm_unit_lower | c | 16x16x16 | ld-512 | 512 | row-major-padded | 420.0 | 9.75 | 30.0 | 1005 | 2984.8 |
+| trsm_unit_lower | c | 16x16x16 | ld-520 | 520 | row-major-padded | 320.0 | 12.80 | 10.0 | 1005 | 2984.8 |
+
+OK: 6 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/c/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-trsm-upanel-234.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-trsm-upanel-234/c job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-512x512x512 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives trsm --orders f --shapes 512x512x512
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2978613 kHz` (mean peak `2983.31 MHz`, `freq_active_core_ok=True`, temp max `46.0 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| trsm | f | 512x512x512 | pad-0 | 512 | col-major-pow2 | 2030836.0 | 66.09 | 22069.0 | 125 | 2983.3 |
+| trsm | f | 512x512x512 | pad-8 | 520 | col-major-padded | 1851772.0 | 72.48 | 15029.0 | 137 | 2983.3 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-512x512x512/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-512x512x512 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-1024x1024x1024 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives trsm --orders f --shapes 1024x1024x1024
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2994051 kHz` (mean peak `2994.81 MHz`, `freq_active_core_ok=True`, temp max `44.5 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| trsm | f | 1024x1024x1024 | pad-0 | 1024 | col-major-pow2 | 14030567.0 | 76.53 | 55869.5 | 55 | 2994.8 |
+| trsm | f | 1024x1024x1024 | pad-8 | 1032 | col-major-padded | 13333048.0 | 80.53 | 49708.0 | 55 | 2994.8 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-1024x1024x1024/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-f-1024x1024x1024 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-512x512x512 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives trsm --orders c --shapes 512x512x512
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2992763 kHz` (mean peak `2993.91 MHz`, `freq_active_core_ok=True`, temp max `43.5 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| trsm | c | 512x512x512 | pad-0 | 512 | row-major-pow2 | 1936708.5 | 69.30 | 8569.2 | 130 | 2993.9 |
+| trsm | c | 512x512x512 | pad-8 | 520 | row-major-padded | 1873960.0 | 71.62 | 5765.0 | 135 | 2993.9 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-512x512x512/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-512x512x512 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-1024x1024x1024 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives trsm --orders c --shapes 1024x1024x1024
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2992238 kHz` (mean peak `2993.36 MHz`, `freq_active_core_ok=True`, temp max `42.5 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| trsm | c | 1024x1024x1024 | pad-0 | 1024 | row-major-pow2 | 13777954.0 | 77.93 | 73928.5 | 55 | 2993.4 |
+| trsm | c | 1024x1024x1024 | pad-8 | 1032 | row-major-padded | 13476183.0 | 79.68 | 29598.5 | 55 | 2993.4 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-1024x1024x1024/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/trsm-c-1024x1024x1024 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-512x512x512 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives syrk --orders f --shapes 512x512x512
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2993479 kHz` (mean peak `2994.13 MHz`, `freq_active_core_ok=True`, temp max `42.0 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| syrk | f | 512x512x512 | pad-0 | 512 | col-major-pow2 | 2578033.5 | 52.16 | 9869.2 | 100 | 2994.1 |
+| syrk | f | 512x512x512 | pad-8 | 520 | col-major-padded | 1701415.5 | 79.04 | 21932.0 | 150 | 2994.1 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-512x512x512/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-512x512x512 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-1024x1024x1024 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives syrk --orders f --shapes 1024x1024x1024
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2992456 kHz` (mean peak `2993.25 MHz`, `freq_active_core_ok=True`, temp max `41.0 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| syrk | f | 1024x1024x1024 | pad-0 | 1024 | col-major-pow2 | 19813320.0 | 54.25 | 82962.0 | 55 | 2993.2 |
+| syrk | f | 1024x1024x1024 | pad-8 | 1032 | col-major-padded | 13062895.0 | 82.28 | 170894.0 | 55 | 2993.2 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-1024x1024x1024/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-f-1024x1024x1024 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-512x512x512 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives syrk --orders c --shapes 512x512x512
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2987565 kHz` (mean peak `2988.88 MHz`, `freq_active_core_ok=True`, temp max `40.5 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| syrk | c | 512x512x512 | pad-0 | 512 | row-major-pow2 | 1711795.5 | 78.56 | 7760.0 | 150 | 2988.9 |
+| syrk | c | 512x512x512 | pad-8 | 520 | row-major-padded | 1637038.0 | 82.15 | 5399.5 | 155 | 2988.9 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-512x512x512/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-512x512x512 job=10063 rc=0
+evo2 placement: profile=evo2-zen5-16c-smt-off placement=allocated (from benchmarks/profiles.yaml)
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 b2 start: grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-1024x1024x1024 binary=/home/shinaoka/work/p123.1-colmat419/harness/target/faer-rev/f62ce33db86b-none/release/probe_b2_stride placement=allocated args=--primitives syrk --orders c --shapes 1024x1024x1024
+# B2-stride-270 summary (Slurm job `10063`)
+
+- Active-core peak freq min: `2988483 kHz` (mean peak `2990.37 MHz`, `freq_active_core_ok=True`, temp max `40.0 C`)
+
+| primitive | order | shape | candidate | ld | layout_class | median_ns | GFLOP/s | iqr_ns | samples | peak_MHz |
+|---|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| syrk | c | 1024x1024x1024 | pad-0 | 1024 | row-major-pow2 | 12830682.0 | 83.77 | 37022.5 | 55 | 2990.4 |
+| syrk | c | 1024x1024x1024 | pad-8 | 1032 | row-major-padded | 12499808.0 | 85.98 | 20691.5 | 55 | 2990.4 |
+
+OK: 2 validated B2 record(s) written to /home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-1024x1024x1024/records.jsonl
+p123.1 b2 done grid=benchmarks/probes/b2-stride/B2-stride-270.yaml out=/home/shinaoka/work/p123.1-colmat419/results/B2-stride-270/syrk-c-1024x1024x1024 job=10063 rc=0
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 guard start: family=lu shape=255 threads=1 label=p123.1-419-lu-255-1t-j10063
+p123.1 guard done family=lu shape=255 threads=1 job=10063 rc=0
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 guard start: family=lu shape=256 threads=1 label=p123.1-419-lu-256-1t-j10063
+p123.1 guard done family=lu shape=256 threads=1 job=10063 rc=0
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 guard start: family=lu shape=257 threads=1 label=p123.1-419-lu-257-1t-j10063
+p123.1 guard done family=lu shape=257 threads=1 job=10063 rc=0
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 guard start: family=cholesky shape=255 threads=1 label=p123.1-419-cholesky-255-1t-j10063
+p123.1 guard done family=cholesky shape=255 threads=1 job=10063 rc=0
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 guard start: family=cholesky shape=256 threads=1 label=p123.1-419-cholesky-256-1t-j10063
+p123.1 guard done family=cholesky shape=256 threads=1 job=10063 rc=0
+evo2 idle gate: cpus=0 idle (attempt 1/8, window=3s max_busy=0.05)
+evo2 power check (pre-run): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p123.1 guard start: family=cholesky shape=257 threads=1 label=p123.1-419-cholesky-257-1t-j10063
+p123.1 guard done family=cholesky shape=257 threads=1 job=10063 rc=0
+p123.1 cellset done: threads=1 rc=0
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
