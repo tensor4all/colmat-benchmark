@@ -6,15 +6,18 @@ After = `335fb5f76621695821f6636966025356c9e9d679` (colmat-rs#518 head: merge of
 branch, APPROVE + 13/13 green CI; the old head `bbbb502a` and rejected head `7701004d` are not used).
 Upstream faer = `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`).
 
-Status: preparing resubmission at `335fb5f7`. The first chain (build `10028`, cells `10029` 4T and
-`10030` 16T) failed before measuring in the first `record_run` of both cell jobs with
-`ERROR: suite 'p371-518-f': measured.build_argv requires a vendor, but runs[0].engines has no
-vendor entry` (pinned campaign-toolkit `4d1ddd57` rejects a vendorless suite when
-`benchmarks/campaign.yaml` has a `{vendor}` build template; the earlier `sbatch --test-only`
-dry runs only checked scheduling). The suites now declare the OpenBLAS arm (`lapack-openblas`)
-and `run.sbatch` builds/records with `--vendor openblas`, keeping colmat/faer as the comparison
-of interest, as p370.1 did. The real dry run is `record_run --rehearse-only` on evo for both
-suites and every probe cell kind.
+Status: resubmitted at `335fb5f7` (before `460d103b`, PR base on `main`). The first chain (build
+`10028`, cells `10029` 4T and `10030` 16T) failed before measuring in the first `record_run` of
+both cell jobs with `ERROR: suite 'p371-518-f': measured.build_argv requires a vendor, but
+runs[0].engines has no vendor entry` (pinned campaign-toolkit `4d1ddd57` rejects a vendorless
+suite when `benchmarks/campaign.yaml` has a `{vendor}` build template; the earlier
+`sbatch --test-only` dry runs only checked scheduling). The suites now declare the OpenBLAS arm
+(`lapack-openblas`) and `run.sbatch` builds/records with `--vendor openblas`, keeping
+colmat/faer as the comparison of interest, as p370.1 did. After re-pinning, `record_run.py
+--rehearse-only` passed on evo for both suites and both arms (before/after, 4T probe cells;
+16T is not available on the 12-CPU evo worker), and the evo2 `--test-only` dry runs passed
+(`dry-runs.tsv`). The replacement chain is build `10081`, cells `10082` (4T) and `10083`
+(16T); it is queued behind the existing evo2 jobs.
 
 ## Protocol
 
@@ -33,6 +36,7 @@ suites and every probe cell kind.
   boost 0, governor performance, 3.0 GHz cap; 4T measured CPUs 0-3 (observer 8-15), 16T
   measured CPUs 0-15 (unobserved, as declared for the profile).
 
-Jobs: build `10028` ([build-provenance.json](build-provenance.json)), measuring cells `10029`
-(4T) and `10030` (16T) in [jobs.tsv](jobs.tsv). Results, host/frequency evidence, raw runs
-and the before/after table will be added after the chain completes.
+Jobs: build `10081` ([build-provenance.json](build-provenance.json)), measuring cells `10082`
+(4T) and `10083` (16T) in [jobs.tsv](jobs.tsv); the failed earlier chain was `10028`-`10030`.
+Results, host/frequency evidence, raw runs and the before/after table will be added after the
+chain completes.
