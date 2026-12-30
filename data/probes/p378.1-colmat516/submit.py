@@ -41,9 +41,23 @@ JOBS_SPEC = [
 
 
 def toolkit_cmd(name, args, tlimit):
+    suite = "p378-516-1t"
+    threads = None
+    if len(args) >= 2 and args[0] == "cell":
+        kind, th = args[1], args[2]
+        if kind == "grid-f":
+            suite = "p378-516-grid-f"
+        elif kind == "grid-c":
+            suite = "p378-516-grid-c"
+        threads = th
     cmd = [
         "python3", str(T / "scripts/submit.py"), "--local", "--dry-run", "--json",
         "--workdir", str(H), "--toolkit-root", str(T), "--profile", PROFILE,
+        "--suite", suite,
+    ]
+    if threads:
+        cmd += ["--threads", threads]
+    cmd += [
         "--script", str(SCRIPT), "--time", tlimit, "--job-name", name,
         "--nodes", "1", "--ntasks", "1", "--cpus-per-task", "16", "--exclusive",
         "--output", str(LOGS / "%j.out"), "--error", str(LOGS / "%j.err"),
