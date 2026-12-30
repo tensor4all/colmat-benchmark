@@ -15,6 +15,13 @@ You may also submit `scripts/evo2/run.sbatch` with `--partition=perf --time=01:0
 On evo2, jobs that request at most 60 minutes and name no partition go to `perf`.
 For a `perf` cell, set `--time` to about twice its expected runtime, capped at 60 minutes (owner rule, 2026-12-25).
 
+**Priority (owner rule, 2026-12-30):** `terasakisatoshi` (Slurm user `terasaki`) now uses evo2 and his
+jobs go before ours. Every new evo2 `sbatch` carries `--nice=10000` (also in the `.sbatch` headers and
+the submit tools); never cancel, hold or change another user's job, and never raise ours above it.
+Before a job longer than one hour, check whether another user has a job waiting and let it run first.
+A job of his may run between two cells of a pair; each job has the machine alone, so our rows stay
+valid — only note it.
+
 ## One cell = one job (6 cells)
 
 Every `(cell, vendor)` pair is submitted as its own Slurm job with its own checkout directory (because

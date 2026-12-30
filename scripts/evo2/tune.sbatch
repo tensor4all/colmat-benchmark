@@ -4,6 +4,7 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
+#SBATCH --nice=10000
 #SBATCH -t 04:00:00
 # evo2 bench job for stage 1 tuning sweep (colmat-benchmark#152).
 # Runs scripts/tune_sweep.py inside a Slurm allocation with placement=allocated,

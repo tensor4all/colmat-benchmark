@@ -129,6 +129,7 @@ dry_check() {
     shift
     local out="$WORK_DIR/dry/${name}.test-only.log"
     if ! "$SBATCH_BIN" --test-only \
+        --nice=10000 \
         --partition="$PARTITION" \
         --time="$WALLTIME" \
         --job-name="qr82-${name}" \
@@ -169,6 +170,7 @@ if [[ -n "$EXISTING_BUILD_JID" ]]; then
     echo "reusing build-verify: job_id=$BUILD_JID"
 else
     BUILD_JID=$("$SBATCH_BIN" --parsable \
+        --nice=10000 \
         --partition="$PARTITION" \
         --time="$WALLTIME" \
         --job-name="qr82-build" \
@@ -183,6 +185,7 @@ fi
 
 for cid in "${PLANNED_CELLS[@]}"; do
     JID=$("$SBATCH_BIN" --parsable \
+        --nice=10000 \
         --partition="$PARTITION" \
         --time="$WALLTIME" \
         --dependency="afterok:${BUILD_JID}" \

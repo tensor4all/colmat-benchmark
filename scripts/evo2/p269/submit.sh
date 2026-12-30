@@ -169,7 +169,7 @@ print(*widths)
                 args+=(--pair "$before" "$after")
             fi
             args+=(--out "$out/$name")
-            command=(sbatch --parsable --exclusive -N 1 -n 1 -c 16 -p "$partition" -t "$wt"
+            command=(sbatch --parsable --exclusive --nice=10000 -N 1 -n 1 -c 16 -p "$partition" -t "$wt"
                      --chdir="$checkout" -J "$name" -o "$out/logs/%x.%j.out" -e "$out/logs/%x.%j.err"
                      --export=HOME,USER,PATH,CARGO_HOME,RUSTUP_HOME,EVO2_CHECKOUT,EVO2_FORK_CHECKOUT,EVO2_UPSTREAM_CHECKOUT,EVO2_PYTHON,P269_T1C_BIN_ROOT,P269_T1C_COLMAT_REV)
             [[ -z "$dependency" ]] || command+=(--dependency="$dependency")

@@ -4,6 +4,7 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
+#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 # evo2 Slurm runner for one declared colmat-probe-grid/1 probe grid per job (#269, #271).
 #

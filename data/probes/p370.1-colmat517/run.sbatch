@@ -4,6 +4,7 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
+#SBATCH --nice=10000
 #SBATCH -t 00:45:00
 # One p370.1 evo2 perf job: `build` or one measurement `cell` (arm, shape, threads).
 # Results stay under ~/work/p370.1-colmat517/ on evo2. colmat-rs#517 cells only.
@@ -60,7 +61,7 @@ check_revs
 
 run_record() {
     local label=$1 threads=$2 checkout=$3 shape=$4
-    local -a cmd=(python3 scripts/record_run.py "$PROFILE" "$SUITE" --checkout "$checkout" --upstream "$UP" --families triangular_solve --regimes target --shapes "$shape" --dtypes f64 --threads "$threads" --engines colmat,faer --reps 5 --aa 3 --prime-ms 250 --label "$label" --job-id "${SLURM_JOB_ID:-manual}" --no-publish --allow-local-commits)
+    local -a cmd=(python3 scripts/record_run.py "$PROFILE" "$SUITE" --vendor openblas --checkout "$checkout" --upstream "$UP" --families triangular_solve --regimes target --shapes "$shape" --dtypes f64 --threads "$threads" --engines colmat,faer,lapack-openblas --reps 5 --aa 3 --prime-ms 250 --label "$label" --job-id "${SLURM_JOB_ID:-manual}" --no-publish --allow-local-commits)
     echo "record_run: label=$label threads=$threads cmd=${cmd[*]}"
     local rc=0
     (cd "$H" && taskset -c "$observer" "${cmd[@]}") || rc=$?
@@ -74,16 +75,17 @@ if [[ "$mode" == "build" ]]; then
     evo2_idle_gate "$H" "$allocated_cpus" python3
     build_arm() {
         local rev=$1 repo=$2
-        local out="$W/build/pin-none-${rev:0:12}.env"
-        echo "build: rev=$rev vendor=none"
-        BENCH_VENDOR=none BENCH_FEATURES="" \
+        local vendor=openblas features=fbench/link-openblas
+        local out="$W/build/pin-${vendor}-${rev:0:12}.env"
+        echo "build: rev=$rev vendor=$vendor features=$features"
+        BENCH_VENDOR="$vendor" BENCH_FEATURES="$features" \
             "$H/scripts/build_for_faer_rev.sh" --checkout "$repo" --upstream "$UP" \
-            --vendor none --out "$out" --bin fbench --target-profile "$PROFILE"
+            --vendor "$vendor" --out "$out" --bin fbench --target-profile "$PROFILE"
         local bindir
         bindir=$(bash -c 'source "$1"; printf %s "$BIN_DIR"' _ "$out")
         echo "build: binary=$bindir/fbench sha256=$(sha256sum "$bindir/fbench" | awk '{print $1}')"
-        "$bindir/fbench" info --threads 1 > "$W/build/fbench-info-none-${rev:0:12}.txt"
-        head -5 "$W/build/fbench-info-none-${rev:0:12}.txt"
+        "$bindir/fbench" info --threads 1 > "$W/build/fbench-info-${vendor}-${rev:0:12}.txt"
+        head -5 "$W/build/fbench-info-${vendor}-${rev:0:12}.txt"
     }
     build_arm "$BEFORE_SHA" "$BEFORE"
     build_arm "$AFTER_SHA" "$AFTER"
@@ -97,8 +99,8 @@ if [[ "$mode" == "build" ]]; then
             "$bindir/fbench" verify --threads "$threads" --n "$shape" --dtype f64 \
             --family triangular_solve --regime target --rows "$rows"
     }
-    verify_one "$W/build/pin-none-${BEFORE_SHA:0:12}.env" 4 1024 f colmat,faer
-    verify_one "$W/build/pin-none-${AFTER_SHA:0:12}.env" 4 1024 f colmat,faer
+    verify_one "$W/build/pin-openblas-${BEFORE_SHA:0:12}.env" 4 1024 f colmat,faer,lapack-openblas
+    verify_one "$W/build/pin-openblas-${AFTER_SHA:0:12}.env" 4 1024 f colmat,faer,lapack-openblas
     python3 - "$W" "$BEFORE_SHA" "$AFTER_SHA" "$FAER_SHA" "$H" "$T" <<'PY'
 import json, pathlib, subprocess, sys
 w, before, after, faer, h, t = sys.argv[1:]

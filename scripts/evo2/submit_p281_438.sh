@@ -46,6 +46,7 @@ submit_cell() {
     fi
     local -a opts=(
         --parsable
+        --nice=10000
         -p perf
         -t 00:30:00
         --job-name="p281-${cell}"
