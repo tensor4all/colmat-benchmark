@@ -68,16 +68,16 @@ fn digest_outputs(outputs: &[(Diag<f64>, Mat<f64>, Mat<f64>)], n: usize) -> u64 
         let r = s.dim();
         hash_u64(&mut h, r as u64);
         for i in 0..r {
-            hash_f64(&mut h, *s[i]);
+            hash_f64(&mut h, s[i]);
         }
         for j in 0..r {
             for i in 0..n {
-                hash_f64(&mut h, *u[(i, j)]);
+                hash_f64(&mut h, u[(i, j)]);
             }
         }
         for j in 0..r {
             for i in 0..n {
-                hash_f64(&mut h, *v[(i, j)]);
+                hash_f64(&mut h, v[(i, j)]);
             }
         }
     }

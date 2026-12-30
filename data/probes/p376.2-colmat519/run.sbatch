@@ -15,7 +15,7 @@
 set -euo pipefail
 
 W=${P376_WORK_DIR:-$HOME/work/p376.2-colmat519}
-S=${P376_SLOT_DIR:-$HOME/projects/workers/evo-w13/p376.2-colmat519}
+S=${P376_SLOT_DIR:-$HOME/projects/workers/evo-w8/p376.2-colmat519}
 H=$W/harness
 T=$S/toolkit
 BEFORE=$S/colmat-before

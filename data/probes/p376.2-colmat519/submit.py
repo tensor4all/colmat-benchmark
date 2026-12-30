@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 W = pathlib.Path.home() / "work/p376.2-colmat519"
-S = pathlib.Path.home() / "projects/workers/evo-w13/p376.2-colmat519"
+S = pathlib.Path.home() / "projects/workers/evo-w8/p376.2-colmat519"
 SCRIPT = W / "run.sbatch"
 LOGS = W / "logs"
 
