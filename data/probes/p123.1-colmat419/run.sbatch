@@ -94,7 +94,7 @@ run_guard_cell() {
     (cd "$H" && taskset -c "$observer" python3 scripts/record_run.py "$PROFILE" p123-419-guards \
         --checkout "$CAND" --upstream "$UP" --regimes guards \
         --families "$family" --shapes "$shape" --dtypes f64 --threads "$threads" \
-        --engines colmat,faer --reps 5 --aa 4 --prime-ms 250 \
+        --engines colmat,faer,lapack-openblas --reps 5 --aa 3 --prime-ms 250 \
         --label "$label" --job-id "$SLURM_JOB_ID" --no-publish --allow-local-commits) || cell_rc=$?
     echo "p123.1 guard done family=$family shape=$shape threads=$threads job=$SLURM_JOB_ID rc=$cell_rc"
     return "$cell_rc"

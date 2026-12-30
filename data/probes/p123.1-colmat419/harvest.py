@@ -176,8 +176,8 @@ def harvest_guards(jobs, errors):
         freq = th_obj.get("frequency") or {}
         fk = freq.get("freq_khz") or {}
         csvs = sorted(d.glob("run*-*.csv"))
-        if len(csvs) != 4:
-            errors.append(f"{d}: expected 4 run CSVs, found {len(csvs)}")
+        if len(csvs) != 3:
+            errors.append(f"{d}: expected 3 run CSVs, found {len(csvs)}")
         per_engine = {}
         meta = None
         for c in csvs:
@@ -197,10 +197,10 @@ def harvest_guards(jobs, errors):
         csv_family, m, n, th, dtype, order = meta
         if (csv_family, str(m), str(th)) != (family, shape, threads):
             errors.append(f"{d}: CSV cell {csv_family}/{m}/{th} != label {family}/{shape}/{threads}")
-        for engine in ("colmat", "faer"):
+        for engine in ("colmat", "faer", "lapack-openblas"):
             vals = per_engine.get(engine) or []
-            if len(vals) != 4:
-                errors.append(f"{d}: engine {engine} has {len(vals)} runs (expected 4)")
+            if len(vals) != 3:
+                errors.append(f"{d}: engine {engine} has {len(vals)} runs (expected 3)")
             med = statistics.median(vals) if vals else None
             rows.append({
                 "revision": CAND_SHA,
