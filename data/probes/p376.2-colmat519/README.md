@@ -3,21 +3,22 @@
 Before = `f62ce33db86be6751e3e5af2af8f556543c341da` (colmat-rs#519 base on main),
 after = `2b2022165329d085d252799685661298edb0f731` (colmat-rs#519 head).
 
-Status: in progress — the earlier pending rehearsal `10065` and chain
-`10072`-`10077` (submitted before the rehearsal completed) were cancelled by
-evo-w13. `harness/target` is a real directory inside the harness (3.3 GiB, both
-`faer-rev/<rev>-openblas/release/fbench` binaries present). The toolkit
-(`campaign_toolkit.submit --local`) preflight dry-runs for the build and all
-five cells PASS (archived under [dry-toolkit/](dry-toolkit/)), and the real
-`record_run --rehearse-only` rehearsal job `10084` is submitted and queued on
-evo2 behind the running `p177.6` job and the earlier `p123`/`p371.1` jobs.
-The chain will be submitted only after `10084` completes. At 16:35 JST Slurm
-estimated `10084` starting at 17:27 behind the other slot's running
-`p371.1-colmat518` cells `10082`/`10083`; `10084` is left queued and the chain
-is not yet submitted. Next turn: read `10084`'s log once, then submit the build
-(toolkit `--submit`) and the five cells (`--dependency=afterok:<build>`, then
-`afterany` cell-to-cell), with the toolkit preflight lines already archived in
-[dry-toolkit/](dry-toolkit/).
+Status: in progress — rehearsal job `10084` (`p376-519-rehearse`, perf, 30 min,
+`--exclusive`) COMPLETED at 18:29:57 JST with ExitCode `0:0` (started 18:20:57,
+ran 9 min): all ten rehearsal labels (`before`/`after` x 1/2/3/4/8T, shape 512)
+PASS and the log ends `p376.2 rehearsal done job=10084 rc=0`; host power state
+checked before and after (online 0-15, boost=0, performance). The build job
+`10109` and the five cells `10110`-`10114` (1/2/3/4/8T) were submitted at
+18:52:09 JST with `--dependency=afterok:10109` on the cells, `afterany`
+cell-to-cell, `--exclusive`, partition `perf`, time limits 50 min (build) and
+55 min (cells), one job per thread count running all shapes (`n=512,1024,2048`)
+with three before/after ABBA rounds in the same job; see [jobs.tsv](jobs.tsv).
+At 18:58 JST the whole chain was PENDING behind other slots' jobs (`p177.6`,
+`strided652`), with Slurm estimating build `10109` to start at 19:51 JST.
+Next turn: read `10109`'s log once when it should be done, then the first cell's
+log/record once after it starts; if the build or first cell failed, cancel the
+remaining own jobs and report. When all five cells are done, harvest the rows
+with [harvest.py](harvest.py) and open the PR.
 
 Note on submission: pinned `campaign_toolkit.submit` (`4d1ddd57`) refuses
 `afterok`/`afterany` dependencies outside its managed `--chain` mode, and that
