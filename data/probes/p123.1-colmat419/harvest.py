@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import pathlib
+import re
 import statistics
 import sys
 
@@ -118,15 +119,41 @@ def harvest_b2(errors):
 def harvest_guards(jobs, errors):
     rows = []
     cell_rows = []
-    guard_jobs = [j for j in jobs if j["step"].startswith("guard-")]
     root = H / "data/results/evo2-zen5-16c-smt-off/p123-419-guards"
-    for j in guard_jobs:
-        jid = j["job_id"]
-        dirs = sorted(root.glob(f"*-j{jid}")) if root.is_dir() else []
-        if len(dirs) != 1:
-            errors.append(f"guard job {jid} ({j['step']}): found {len(dirs)} run dirs")
-            continue
-        d = dirs[0]
+    job_ids = {j["job_id"] for j in jobs if j["job_id"].isdigit()}
+    expected = {}
+    for j in jobs:
+        for tok in (j.get("args") or "").split():
+            if not tok.startswith("guard|"):
+                continue
+            _, family, shape, threads = tok.split("|")
+            cell_id = f"guard-{family}-{shape}-{threads}t"
+            expected[cell_id] = (family, shape, threads, j["job_id"])
+    found = {}
+    dirs = []
+    if root.is_dir():
+        for d in sorted(p for p in root.iterdir() if p.is_dir()):
+            m = re.search(r"-j(\d+)$", d.name)
+            if not m or m.group(1) not in job_ids:
+                continue
+            lm = re.search(r"p123\.1-419-(lu|cholesky)-(\d+)-(\d+)t-j(\d+)$", d.name)
+            if not lm:
+                errors.append(f"{d}: cannot parse guard cell from directory label")
+                continue
+            family, shape, threads, jid = lm.groups()
+            cell_id = f"guard-{family}-{shape}-{threads}t"
+            if cell_id not in expected:
+                errors.append(f"{d}: unexpected guard cell {cell_id}")
+                continue
+            if expected[cell_id][3] != jid:
+                errors.append(f"{d}: job id {jid} != jobs.tsv {expected[cell_id][3]}")
+                continue
+            found[cell_id] = found.get(cell_id, 0) + 1
+            dirs.append((d, jid, cell_id, family, shape, threads))
+    for cell_id, (_, _, _, _) in expected.items():
+        if found.get(cell_id, 0) != 1:
+            errors.append(f"guard cell {cell_id}: found {found.get(cell_id, 0)} run dir(s), expected 1")
+    for d, jid, cell_id, family, shape, threads in dirs:
         run = yaml.safe_load((d / "run.yaml").read_text())
         if (run.get("library") or {}).get("commit") != CAND_SHA:
             errors.append(f"{d}: library commit {(run.get('library') or {}).get('commit')} != {CAND_SHA}")
@@ -145,8 +172,8 @@ def harvest_guards(jobs, errors):
             errors.append(f"{d}: allocation not ok: {alloc.get('problems')}")
         host = run.get("host") or {}
         power = host.get("power") or {}
-        threads = run.get("threads") or {}
-        freq = threads.get("frequency") or {}
+        th_obj = run.get("threads") or {}
+        freq = th_obj.get("frequency") or {}
         fk = freq.get("freq_khz") or {}
         csvs = sorted(d.glob("run*-*.csv"))
         if len(csvs) != 4:
@@ -162,14 +189,14 @@ def harvest_guards(jobs, errors):
                         errors.append(f"{c}: non-ok row {r.get('row')} status={r.get('status')}")
                         continue
                     key = r["row"]
-                    meta = (r["family"], int(r["m"]), int(r["n"]), int(r["threads"]), r["dtype"], r["order"])
+                    meta = (r["family"], int(r["m"]), int(r["n"]), r["threads"], r["dtype"], r["order"])
                     per_engine.setdefault(key, []).append(float(r["total_ms"]))
         if meta is None:
             errors.append(f"{d}: no primary CSV rows")
             continue
-        family, m, n, th, dtype, order = meta
-        if (family, str(m), str(th)) != (j["args"].split()[1], j["args"].split()[2], j["args"].split()[3].rstrip("t")):
-            errors.append(f"{d}: CSV cell {family}/{m}/{th} != job args {j['args']}")
+        csv_family, m, n, th, dtype, order = meta
+        if (csv_family, str(m), str(th)) != (family, shape, threads):
+            errors.append(f"{d}: CSV cell {csv_family}/{m}/{th} != label {family}/{shape}/{threads}")
         for engine in ("colmat", "faer"):
             vals = per_engine.get(engine) or []
             if len(vals) != 4:
@@ -179,7 +206,7 @@ def harvest_guards(jobs, errors):
                 "revision": CAND_SHA,
                 "harness": HARNESS_SHA,
                 "job_id": str(jid),
-                "cell_id": j["step"],
+                "cell_id": cell_id,
                 "host": host.get("hostname", ""),
                 "nproc": host.get("logical_cpus", ""),
                 "smt": (power.get("smt") or {}).get("active", ""),
@@ -188,7 +215,7 @@ def harvest_guards(jobs, errors):
                 "mhz_min": round(float(fk["min"]) / 1000.0, 3) if fk.get("min") else "",
                 "mhz_median": round(float(fk["median"]) / 1000.0, 3) if fk.get("median") else "",
                 "mhz_mean": round(float(fk["mean"]) / 1000.0, 3) if fk.get("mean") else "",
-                "family": family,
+                "family": csv_family,
                 "shape": str(m),
                 "dtype": dtype,
                 "order": order,
@@ -211,11 +238,11 @@ def harvest_guards(jobs, errors):
             "revision": CAND_SHA,
             "harness": HARNESS_SHA,
             "job_id": str(jid),
-            "cell_id": j["step"],
+            "cell_id": cell_id,
             "host": host.get("hostname", ""),
             "nproc": host.get("logical_cpus", ""),
             "mhz_median": round(float(fk["median"]) / 1000.0, 3) if fk.get("median") else "",
-            "family": family,
+            "family": csv_family,
             "shape": str(m),
             "threads": th,
             "colmat_median_ms": cm if cm is not None else "",
@@ -229,7 +256,6 @@ def harvest_guards(jobs, errors):
             "run_dir": str(d),
         })
     return rows, cell_rows
-
 
 def write_tsv(path, rows, fields):
     path.parent.mkdir(parents=True, exist_ok=True)
