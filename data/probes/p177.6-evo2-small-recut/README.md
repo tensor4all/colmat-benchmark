@@ -1,0 +1,41 @@
+ab8af9df84e730a7fffcbe39fb53e5db096a528d
+
+# p177.6: evo2 small recut (`colmat-kernels`, three vendor arms × 1T/4T/8T/16T)
+
+Measured revision `ab8af9df84e730a7fffcbe39fb53e5db096a528d` (colmat), upstream faer
+`0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`), harness
+`8b60775fa138e4ce063958647f83c8643933a761`. Host `EVO-X2`, profile
+`evo2-zen5-16c-smt-off` (16 logical CPUs, SMT off, boost 0, governor `performance`).
+Every recorded run has `threads.allocation.ok: true`, placement `allocated`, and no
+`failed_cells`. Raw runs are under `data/results/evo2-zen5-16c-smt-off/colmat-kernels/`.
+
+## Cells
+
+| cell | job | state | record |
+|---|---:|---|---|
+| `small-openblas-t1` | 9717 | completed | `20261229T171102Z-p177.6-small-openblas-t1` |
+| `small-openblas-t4` | 9723 | completed | `20261229T180310Z-p177.6-small-openblas-t4` |
+| `small-openblas-t8` | 9724 | completed | `20261229T182926Z-p177.6-small-openblas-t8` |
+| `small-openblas-t16` | 9725 | completed | `20261229T185552Z-p177.6-small-openblas-t16` |
+| `small-mkl-t1` | 9726 | timeout (no partial rows) | retry 9795 pending |
+| `small-mkl-t4` | 9727 | timeout (no partial rows) | retry 9796 pending |
+| `small-mkl-t8` | 9728 | no result (failed-evidence only) | retry 9797 pending |
+| `small-mkl-t16` | 9729 | completed | `20261229T212501Z-p177.6-small-mkl-t16` |
+| `small-aocl-t1` | 9730 | completed | `20261229T223244Z-p177.6-small-aocl-t1` |
+| `small-aocl-t4` | 9731 | running | no result yet |
+| `small-aocl-t8` | 9732 | pending (`afterany:9731`) | — |
+| `small-aocl-t16` | 9733 | pending (`afterany:9732`) | — |
+
+Job state snapshot at 2026-12-30 (Slurm `scontrol`, node `EVO-X2`):
+
+- 9725 `COMPLETED` ExitCode 0:0 RunTime 00:27:45 NodeList `EVO-X2`
+- 9726 `TIMEOUT` ExitCode 0:15 RunTime 00:40:21 NodeList `EVO-X2`
+- 9727 `TIMEOUT` ExitCode 0:15 RunTime 00:40:29 NodeList `EVO-X2`
+- 9729 `COMPLETED` ExitCode 0:0 RunTime 01:07:40 NodeList `EVO-X2`
+- 9730 `COMPLETED` ExitCode 0:0 RunTime 01:29:37 NodeList `EVO-X2`
+- 9731 `RUNNING` ExitCode 0:0 RunTime 00:53:09 NodeList `EVO-X2`
+- 9732 `PENDING` Dependency `afterany:9731` NodeList none
+- 9733 `PENDING` Dependency `afterany:9732` NodeList none
+- 9795 `PENDING` Dependency `afterany:9733` NodeList none
+- 9796 `PENDING` Dependency `afterany:9733` NodeList none
+- 9797 `PENDING` Dependency `afterany:9733` NodeList none
