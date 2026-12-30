@@ -3,10 +3,10 @@
 Before = `f62ce33db86be6751e3e5af2af8f556543c341da` (colmat-rs#519 base on main),
 after = `2b2022165329d085d252799685661298edb0f731` (colmat-rs#519 head).
 
-Status: in progress — evo2 rehearsal `10065` and chain `10072`-`10077` submitted
-(build parent `afterok:10065`, cells 1T/2T/3T/4T/8T `afterok` build then
-cell-to-cell `afterany`), waiting for the node behind another slot's `p177.6`
-chain and `p123` jobs.
+Status: in progress — the earlier pending rehearsal `10065` and chain
+`10072`-`10077` (submitted before the rehearsal completed) were cancelled by
+evo-w13; the real `harness/target` directory is in place and the rehearsal is
+being rerun to completion before resubmitting the chain.
 
 Attempt 1 (`10043`-`10045`) failed in build job `10043` at the stage-probe compile
 (`*s[i]`/`*u[(i,j)]`/`*v[(i,j)]` on `f64`); cells `10044` and `10045` were
