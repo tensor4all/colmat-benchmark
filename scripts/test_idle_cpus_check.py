@@ -23,6 +23,7 @@ import idle_cpus  # noqa: E402
 ONLINE = 16        # a full-width row on an SMT-off host: the measured set is every online CPU
 WINDOW = 300       # jiffies in the window (3 s at USER_HZ=100)
 THRESHOLD = 0.05
+TOKEN = 'FAKE-TOKEN-12345'
 
 
 def stat_text(total: int, busy_by_cpu: dict[int, int]) -> str:
@@ -96,6 +97,28 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(rc, 1, self.guard)
         self.assertIn('cpu3 busy=0.300', self.guard)
         self.assertIn('idle_cpus: busy CPUs [3]', self.guard)
+
+    def test_busy_check_names_wait_state_processes_by_pid_and_comm_only(self):
+        # #439/owner rule: a wait-state (S) foreign process that used the busy CPU is named
+        # by pid and comm only, no user, command line or path.
+        thread(self.root, 900, 900, 'grep', 'S', 1, 3, 0)
+        (self.root / 'proc/900/comm').write_text('grep\n')
+        (self.root / 'proc/900/cmdline').write_bytes(
+            f'grep\0--token={TOKEN}\0/home/shinaoka/private\0'.encode())
+        (self.root / 'etc').mkdir()
+        (self.root / 'etc/passwd').write_text(
+            'shinaoka:x:1000:1000::/home/shinaoka:/bin/bash\n')
+        before = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                  (900, 900, 'grep', 'S', 1, 3, 0)]
+        after = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                 (900, 900, 'grep', 'S', 1, 3, 100)]
+        rc = self.check({}, {3: 90}, before, after)
+        self.assertEqual(rc, 1, self.guard)
+        self.assertIn('idle_cpus: running on cpus 3: own tree (0) []; foreign (1) [900 grep]',
+                      self.guard)
+        self.assertIn('idle_cpus: busy cpus held by foreign 900 grep', self.guard)
+        for leaked in (TOKEN, 'shinaoka', '/home/shinaoka', '--token'):
+            self.assertNotIn(leaked, self.guard)
 
     def test_the_exclusion_is_per_cpu_and_does_not_cover_a_foreign_neighbour(self):
         # Own time on cpu 3 is explained; the same load on cpu 5 is not.
