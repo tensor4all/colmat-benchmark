@@ -25,6 +25,9 @@ DRY_TOOLKIT = W / "dry-toolkit"
 JOBS = W / "jobs.tsv"
 DRY_TSV = W / "dry-runs.tsv"
 PROFILE = "evo2-zen5-16c-smt-off"
+# Existing evo2 fbench binary used only for the toolkit link/version preflight; the job
+# builds and records its own before/after binaries inside run.sbatch.
+PREFLIGHT_BINARY = "/home/shinaoka/work/p376.2-colmat519/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench"
 
 JOBS_SPEC = [
     ("build", ["build"], "00:55:00", None),
@@ -53,7 +56,7 @@ def toolkit_cmd(name, args, tlimit):
     cmd = [
         "python3", str(T / "scripts/submit.py"), "--local", "--dry-run", "--json",
         "--workdir", str(H), "--toolkit-root", str(T), "--profile", PROFILE,
-        "--suite", suite,
+        "--binary", PREFLIGHT_BINARY, "--suite", suite,
     ]
     if threads:
         cmd += ["--threads", threads]
