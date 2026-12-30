@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 01:00:00
 #SBATCH -J p269-t1
 # evo2 p269 job script: Probe class T1 (team sync overhead: benchmarks/probes/T1-team-sync.yaml).

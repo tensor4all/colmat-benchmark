@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:20:00
 set -euo pipefail
 

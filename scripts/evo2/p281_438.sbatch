@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 # One p281.2 cell (dtype, k, n) per exclusive evo2 perf Slurm job.
 # Builds/refreshes the probe inside the job, runs the cell measurement with the

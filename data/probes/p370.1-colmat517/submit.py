@@ -26,7 +26,7 @@ def base_cmd(name, args, extra, before_job=None):
     if before_job:
         exports += f",P370_BEFORE_JOB={before_job}"
     cmd = ["sbatch", "--parsable", "-p", "perf", "-N", "1", "-n", "1", "-c", "16",
-           "--exclusive", "--nice=10000", f"--time={TLIMIT}", f"--chdir={W / 'harness'}",
+           "--exclusive", f"--time={TLIMIT}", f"--chdir={W / 'harness'}",
            f"--job-name={name}", f"--output={LOGS}/%j.out", f"--error={LOGS}/%j.err",
            "--export=" + exports]
     cmd += extra

@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 # Exclusive evo2 perf Slurm job for tensor4all/colmat-rs#82 QR re-baseline
 # (4096x256 f64 F, 1/4/8T, MKL arm).

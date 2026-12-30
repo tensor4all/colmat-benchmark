@@ -5,7 +5,6 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=29000M
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH --time=00:30:00
 # Build fbench for one cell/vendor in a separate job, never inside a measured cell.
 set -euo pipefail

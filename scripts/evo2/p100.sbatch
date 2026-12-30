@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 # p100 evo2 Slurm job: one measurement campaign, requests 30 minutes on perf.
 # Sources scripts/evo2/common.sh for the host/power/idle gates and calls

@@ -198,7 +198,7 @@ def host_profile(args, checkout):
             "program": os.environ.get("SBATCH_BIN", "sbatch"),
             "base_args": [
                 "--parsable", "--partition=bench", "--nodes=1", "--ntasks=1",
-                "--cpus-per-task=16", "--exclusive", "--nice=10000",
+                "--cpus-per-task=16", "--exclusive",
             ],
             "allowed_cells": [CELL],
             "script": str(checkout / "scripts" / "evo2" / "run.sbatch"),

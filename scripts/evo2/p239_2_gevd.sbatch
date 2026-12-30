@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 # One p239.2 GEVD action per exclusive evo2 perf job: either the release build
 # (followed by verify-only checks at n = 384, 512, 768) or one

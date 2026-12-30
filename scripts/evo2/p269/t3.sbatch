@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 02:00:00
 #SBATCH -J p269-t3
 # evo2 p269 job script: Probe class T3 (width choice, forced widths only:
