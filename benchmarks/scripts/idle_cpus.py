@@ -22,7 +22,7 @@ Linux with the standard library only.
     idle_cpus.py pick N [--seconds S] [--max-busy F]   # prints e.g. 8,9,10,11
     idle_cpus.py check CPUS [--seconds S] [--max-busy F] [--own PID ...] [--dry-run]
     idle_cpus.py resolve CPUS [--json]                 # print measured, checked and observer CPUs
-    idle_cpus.py who CPUS --own PID [--own PID ...]   # processes on CPUS: own tree vs foreign
+    idle_cpus.py who CPUS --own PID [--own PID ...] [--seconds S]  # processes using CPUS: own vs foreign
 
 `pick` exits 2 when no L3 domain has N idle CPUs; `check` exits 1 when a CPU
 or one of its siblings is busy. Both exit 3 off Linux (CPU affinity is
@@ -31,8 +31,11 @@ Linux-only): record that pinning was unavailable instead. `resolve` and
 observer from live topology, and read neither /proc/stat nor anything that
 needs Linux. A busy `check` and the `who` diagnostic name processes by pid and
 comm only (the program name, no user, no command line, no path), split into
-this run's own tree and foreign processes; wait-state threads (D/I/S) on the
-measured CPUs are included, not only running (R) ones.
+this run's own tree and foreign processes; each group is sorted busiest-first
+and capped at SUMMARY_LIMIT. `who` attributes threads over a short tick-delta
+window: a wait-state thread (D/I/S) on a measured CPU that actually used CPU is
+named, not every sleeping daemon whose last CPU happened to be there; with
+`--seconds 0` only instantaneous R/D threads on the measured CPUs are named.
 
 `check --own` takes this run's own process tree - the pids given, and every process below them: the
 recorder, the wrapper, this checker - out of the time it judges (#231). A row whose measured set is
@@ -54,6 +57,7 @@ from pathlib import Path
 
 DEFAULT_SECONDS = 3.0
 DEFAULT_MAX_BUSY = 0.05
+WHO_SECONDS = 0.5  # short tick-delta window for the exit-75 `who` diagnostic
 
 
 def parse_cpu_list(text: str) -> list[int]:
@@ -215,9 +219,12 @@ def threads(root: Path) -> list[tuple[int, int, str, str, int, int, int]]:
     pass as the thread list, so the own-tree walk below cannot use a parent map from a different
     instant and misattribute a recycled pid (#185).
     """
+    proc = root / "proc"
+    if not proc.is_dir():
+        return []
     out = []
-    for pdir in (root / "proc").iterdir():
-        if not pdir.name.isdigit():
+    for pdir in proc.iterdir():
+        if not pdir.is_dir() or not pdir.name.isdigit():
             continue
         pid = int(pdir.name)
         try:
@@ -250,7 +257,7 @@ def own_threads(rows, own: list[int]) -> dict[int, tuple[int, int]]:
             if is_own(pid, own, ppids)}
 
 
-SUMMARY_LIMIT = 5  # processes named per group (own, foreign) in the final summary line
+SUMMARY_LIMIT = 5  # processes named per group (own, foreign) in each attribution line
 
 
 def _sanitize_comm(text: str) -> str:
@@ -265,6 +272,15 @@ def _comm(root: Path, pid: int, fallback: str) -> str:
     except OSError:
         text = fallback
     return _sanitize_comm(text) or "?"
+
+
+def _capped_entries(entries: list[str], label: str) -> str:
+    """`; `-joined first SUMMARY_LIMIT entries plus an explicit remainder count."""
+    text = "; ".join(entries[:SUMMARY_LIMIT])
+    rest = len(entries) - SUMMARY_LIMIT
+    if rest > 0:
+        text = f"{text}; {rest} more {label}" if text else f"{rest} more {label}"
+    return text
 
 
 def _attribution(root: Path, busy_cpus, before_rows, after_rows, own=()):
@@ -285,7 +301,8 @@ def _attribution(root: Path, busy_cpus, before_rows, after_rows, own=()):
         if prev and prev[0] in busy_cpus:
             attributed_cpus.add(prev[0])
         usage[pid] = usage.get(pid, 0) + used
-        comms[pid] = comm
+        if pid not in comms or tid == pid:
+            comms[pid] = comm
     mine, foreign = [], []
     for pid, _used in sorted(usage.items(), key=lambda kv: -kv[1]):
         entry = f"{pid} {_comm(root, pid, comms[pid])}"
@@ -296,7 +313,8 @@ def _attribution(root: Path, busy_cpus, before_rows, after_rows, own=()):
 def attribution_line(root: Path, busy_cpus, before_rows, after_rows, own=()) -> str:
     mine, foreign, unattributed = _attribution(root, busy_cpus, before_rows, after_rows, own)
     detail = (f"idle_cpus: running on cpus {format_cpu_list(busy_cpus)}: own tree ({len(mine)}) "
-              f"[{'; '.join(mine)}]; foreign ({len(foreign)}) [{'; '.join(foreign)}]")
+              f"[{_capped_entries(mine, 'own')}]; foreign ({len(foreign)}) "
+              f"[{_capped_entries(foreign, 'foreign')}]")
     summary = []
     for label, entries in (("own", mine), ("foreign", foreign)):
         # Busiest first. Each group has its own limit, so a busy own tree cannot hide a foreign process.
@@ -328,29 +346,55 @@ def own_cpu_ticks(before: dict[int, tuple[int, int]], after: dict[int, tuple[int
     return out
 
 
-def busy_threads_line(root: Path, cpu_list: str, own: list[int], exclude=()) -> str:
-    """One line naming processes on the measured CPUs: `pid comm`, own tree first, then foreign.
+def busy_threads_line(root: Path, cpu_list: str, own: list[int], exclude=(),
+                      seconds: float = 0.0, sleep=time.sleep) -> str:
+    """One line naming processes using the measured CPUs: `pid comm`, own tree first, then foreign.
 
-    Wait-state threads (D/I/S) on a measured CPU are included, not only running (R) ones: a grep
-    waiting on I/O still held the CPU (#439). `exclude` names pids that are the observer itself
-    (the `who` process lists /proc; naming its own thread under "own tree" is noise, not evidence,
-    #185). One `threads()` scan supplies both the threads and the parent map, so they describe the
-    same instant.
+    With `seconds > 0` two `threads()` snapshots are taken over that window and threads in any state
+    R/D/I/S that actually used CPU (ticks increased) on a measured CPU are named, so a wait-state
+    grep that burned CPU is evidence (#439) while an idle daemon that merely last ran there is not.
+    With `seconds == 0` only threads currently in R/D on a measured CPU are named. Each group is
+    sorted busiest-first and capped at SUMMARY_LIMIT. `exclude` names pids that are the observer
+    itself (the `who` process lists /proc; naming its own thread under "own tree" is noise, not
+    evidence, #185). The closing `threads()` scan supplies both the threads and the parent map, so
+    they describe the same instant.
     """
     cpus = set(with_cache_peers(root, parse_cpu_list(cpu_list)))
-    rows = threads(root)
-    ppids = parent_map(rows)
     skip = set(exclude)
-    seen: dict[int, str] = {}
-    for pid, tid, comm, state, _ppid, cpu, _ticks in rows:
-        if pid in skip or cpu not in cpus or state not in ("R", "D", "I", "S"):
+    before_rows = threads(root)
+    if seconds > 0:
+        sleep(seconds)
+        after_rows = threads(root)
+    else:
+        after_rows = before_rows
+    ppids = parent_map(after_rows)
+    before = {tid: (cpu, ticks) for _, tid, _, _, _, cpu, ticks in before_rows}
+    usage: dict[int, int] = {}
+    comms: dict[int, str] = {}
+    allowed = ("R", "D") if seconds <= 0 else ("R", "D", "I", "S")
+    for pid, tid, comm, state, _ppid, cpu, ticks in after_rows:
+        if pid in skip or state not in allowed:
             continue
-        if pid not in seen or tid == pid:
-            seen[pid] = _comm(root, pid, comm)
-    mine = [f"{pid} {comm}" for pid, comm in sorted(seen.items()) if is_own(pid, own, ppids)]
-    foreign = [f"{pid} {comm}" for pid, comm in sorted(seen.items()) if not is_own(pid, own, ppids)]
-    return (f"idle_cpus: running on cpus {cpu_list}: own tree ({len(mine)}) [{'; '.join(mine)}]; "
-            f"foreign ({len(foreign)}) [{'; '.join(foreign)}]")
+        if seconds > 0:
+            prev = before.get(tid)
+            prev_cpu = prev[0] if prev else cpu
+            used = ticks - (prev[1] if prev else 0)
+            if used <= 0 or (cpu not in cpus and prev_cpu not in cpus):
+                continue
+        else:
+            if cpu not in cpus:
+                continue
+            used = 0
+        usage[pid] = usage.get(pid, 0) + used
+        if pid not in comms or tid == pid:
+            comms[pid] = comm
+    ordered = sorted(usage, key=lambda pid: (-usage[pid], pid))
+    entries = [(pid, _comm(root, pid, comms[pid])) for pid in ordered]
+    mine = [f"{pid} {comm}" for pid, comm in entries if is_own(pid, own, ppids)]
+    foreign = [f"{pid} {comm}" for pid, comm in entries if not is_own(pid, own, ppids)]
+    return (f"idle_cpus: running on cpus {cpu_list}: own tree ({len(mine)}) "
+            f"[{_capped_entries(mine, 'own')}]; foreign ({len(foreign)}) "
+            f"[{_capped_entries(foreign, 'foreign')}]")
 
 
 def check_cpus(root: Path, cpu_list: str, seconds: float, max_busy: float,
@@ -404,9 +448,11 @@ def check_cpus(root: Path, cpu_list: str, seconds: float, max_busy: float,
 def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    w = sub.add_parser("who", help="name the running threads on CPUS, split into own tree and foreign (#183)")
+    w = sub.add_parser("who", help="name threads using CPUS, split into own tree and foreign (#183, #439)")
     w.add_argument("arg", help="a CPU list")
     w.add_argument("--own", type=int, action="append", default=[], help="a pid whose subtree is this run's own")
+    w.add_argument("--seconds", type=float, default=WHO_SECONDS,
+                   help="tick-delta window; 0 names only instantaneous R/D threads")
     for name in ("pick", "check"):
         p = sub.add_parser(name)
         p.add_argument("arg", help="number of CPUs (pick) or a CPU list (check)")
@@ -434,7 +480,8 @@ def main(argv: list[str] | None = None, root: Path = Path("/"), sleep=time.sleep
         print("idle_cpus: not Linux; CPU pinning is unavailable on this host", file=sys.stderr)
         return 3
     if a.cmd == "who":
-        print(busy_threads_line(root, a.arg, a.own, exclude=(os.getpid(),)), file=sys.stderr)
+        print(busy_threads_line(root, a.arg, a.own, exclude=(os.getpid(),),
+                                seconds=a.seconds, sleep=sleep), file=sys.stderr)
         return 0
     if a.cmd == "check":
         return check_cpus(root, a.arg, a.seconds, a.max_busy, a.own, sleep)

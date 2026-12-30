@@ -418,6 +418,7 @@ for attempt in $(seq 1 "$retries"); do
     fi
     boundary discard
     echo "pinned.sh: cpus $cpus busy after run (attempt $attempt); rejecting it" >&2
+    cat "$guard" >&2
     archive_base=${PINNED_CSV:-}
     if [[ -z $archive_base ]]; then archive_base=${evidence:+$evidence/pinned}; fi
     archive=$(mktemp -d "${archive_base:-${TMPDIR:-/tmp}/pinned}.rejected.XXXXXX")
@@ -429,10 +430,10 @@ for attempt in $(seq 1 "$retries"); do
     cp -- "$guard" "$archive/guard.log"
     keep=0
 done
-# #183: name who was running on the measured CPUs at this instant (one /proc/<pid>/task scan of the
-# threads in state R), own tree (this script and its parent launcher, with all their descendants - the
-# same two pids `check` excludes from the verdict, #231) vs foreign. It is the line a reader of the
-# exit-75 verdict gets, so it comes last.
+# #183/#439: name who was using the measured CPUs over a short tick-delta window (threads in state
+# R/D/I/S that actually used CPU, sorted busiest-first and capped per group), own tree (this script
+# and its parent launcher, with all their descendants - the same two pids `check` excludes from the
+# verdict, #231) vs foreign. It is the line a reader of the exit-75 verdict gets, so it comes last.
 who=$(
     if [[ -n ${PINNED_BOUNDARY_FD:-} ]]; then
         exec {PINNED_BOUNDARY_FD}>&-
