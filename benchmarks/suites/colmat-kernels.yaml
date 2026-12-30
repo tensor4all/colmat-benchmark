@@ -202,11 +202,12 @@ engines_doc:
 runs:
   - threads: [1, 4, 8]
     # evo2 measures its whole machine too: 16T is one thread per physical core, cpus 0-15
-    # (colmat-benchmark#137). `profile_threads` scopes that row to evo2, so the other profiles' grid
-    # is unchanged. The one cpu_sets entry (the schema wants one) is evo2's own `thread_rows`,
+    # (colmat-benchmark#137). `profile_threads` scopes that row to evo2 and scopes minisforum-p-core
+    # to its 1T/8T rows (#436), so the other profiles' grid is unchanged. The one cpu_sets entry (the schema wants one) is evo2's own `thread_rows`,
     # 1 / 0-3 / 0-7 / 0-15 for evo2-zen5-16c and 0 / 0-3 / 0-7 / 0-15 for evo2-zen5-16c-smt-off;
     # zen5-cpu is retired (docs/zen5-cpu-retired.md). The toolkit admits the 16T row only with SMT off.
-    profile_threads: {evo2-zen5-16c: [1, 4, 8, 16], evo2-zen5-16c-smt-off: [1, 4, 8, 16]}
+    # minisforum-p-core measures its eight P-cores: only 1T and 8T rows exist (#436).
+    profile_threads: {evo2-zen5-16c: [1, 4, 8, 16], evo2-zen5-16c-smt-off: [1, 4, 8, 16], minisforum-p-core: [1, 8]}
     cpu_sets: {evo2-zen5-16c: ["1", "0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0", "0-3", "0-7", "0-15"]}
     # All four native dtypes: `f32`/`c32` reach the same kernels and the harness can
     # measure them since `docs/harness-dtype-axis.md`. The optimization loop selects the
