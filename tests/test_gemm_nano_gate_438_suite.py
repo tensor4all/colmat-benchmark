@@ -36,7 +36,7 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
         self.assertEqual(run["threads"], [1])
         self.assertEqual(run["dtypes"], ["f64"])
         self.assertEqual(run["order"], ["f"])
-        self.assertEqual(run["engines"], ["colmat", "faer"])
+        self.assertEqual(run["engines"], ["colmat", "faer", "lapack-openblas"])
 
         pops = {p["regime"]: p["n"] for p in run["populations"]}
         self.assertEqual(pops["gemm-nano-gate-a"], ["256x2x2", "1024x2x2", "1025x2x2", "4096x2x2"])
