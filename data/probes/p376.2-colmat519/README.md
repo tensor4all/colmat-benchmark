@@ -11,7 +11,13 @@ evo-w13. `harness/target` is a real directory inside the harness (3.3 GiB, both
 five cells PASS (archived under [dry-toolkit/](dry-toolkit/)), and the real
 `record_run --rehearse-only` rehearsal job `10084` is submitted and queued on
 evo2 behind the running `p177.6` job and the earlier `p123`/`p371.1` jobs.
-The chain will be submitted only after `10084` completes.
+The chain will be submitted only after `10084` completes. At 16:35 JST Slurm
+estimated `10084` starting at 17:27 behind the other slot's running
+`p371.1-colmat518` cells `10082`/`10083`; `10084` is left queued and the chain
+is not yet submitted. Next turn: read `10084`'s log once, then submit the build
+(toolkit `--submit`) and the five cells (`--dependency=afterok:<build>`, then
+`afterany` cell-to-cell), with the toolkit preflight lines already archived in
+[dry-toolkit/](dry-toolkit/).
 
 Note on submission: pinned `campaign_toolkit.submit` (`4d1ddd57`) refuses
 `afterok`/`afterany` dependencies outside its managed `--chain` mode, and that
