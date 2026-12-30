@@ -69,13 +69,26 @@ engines_doc:
       `pins/upstream-faer.rev`
     caveat: >-
       Same crate-name and feature-unification caveat as `colmat`.
+  lapack-openblas:
+    provider: openblas
+    summary: >-
+      CBLAS `?gemm` plus LAPACK drivers linked against OpenBLAS: vendor calls
+      and their marshalling, vendor-owned threading. The vendor's own thread budget
+      is set by the harness before the row and read back, and the vendor identity
+      and the dispatched kernel are recorded in the manifest.
+    identity: the OpenBLAS build recorded in this run's manifest (`providers[openblas]`)
+    caveat: >-
+      LAPACK and BLAS own their threading, so this row's thread budget is the
+      vendor's, not the harness pool's. Where a family has no LAPACK route (or is
+      C-order for a LAPACK driver) the row is absent and the CSV says the case was
+      skipped for it.
 
 runs:
   - threads: [1]
     cpu_sets: {evo2-zen5-16c-smt-off: ["0"]}
     dtypes: [f64]
     order: [f]
-    engines: [colmat, faer]
+    engines: [colmat, faer, lapack-openblas]
     populations:
       # Family A: k=n=2, gate m*n*k <= 4096 falls between m=1024 (4096) and m=1025 (4100).
       - regime: gemm-nano-gate-a

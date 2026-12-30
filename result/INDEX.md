@@ -19,16 +19,16 @@ rather than being implied by the other arm's page.
 
 | suite | profile | vendor | fork/upstream | version | date | coverage | status | page |
 |---|---|---|---|---|---|---|---|---|
-| `colmat-470-merged` | `evo2-zen5-16c` (optional) | - | - | - | - | - | missing | - |
-| `colmat-470-merged` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |
-| `colmat-470-merged` | `minisforum-p-core` (optional) | - | - | - | - | - | missing | - |
-| `colmat-470-merged` | `zen2-cpu` (optional) | - | - | - | - | - | missing | - |
-| `colmat-470-merged` | `zen2-64-smt-off` (optional) | - | - | - | - | - | missing | - |
-| `colmat-496-guards` | `evo2-zen5-16c` (optional) | - | - | - | - | - | missing | - |
-| `colmat-496-guards` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |
-| `colmat-496-guards` | `minisforum-p-core` (optional) | - | - | - | - | - | missing | - |
-| `colmat-496-guards` | `zen2-cpu` (optional) | - | - | - | - | - | missing | - |
-| `colmat-496-guards` | `zen2-64-smt-off` (optional) | - | - | - | - | - | missing | - |
+| `colmat-470-merged` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-470-merged` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-470-merged` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-470-merged` | `zen2-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-470-merged` | `zen2-64-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-496-guards` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-496-guards` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-496-guards` | `minisforum-p-core` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-496-guards` | `zen2-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
+| `colmat-496-guards` | `zen2-64-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `openblas` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `mkl` | - | - | - | - | missing | - |
 | `colmat-kernels-large` | `evo2-zen5-16c` (optional) | `aocl` | - | - | - | - | missing | - |
@@ -123,7 +123,7 @@ rather than being implied by the other arm's page.
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `openblas` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `mkl` | - | - | - | - | missing | - |
 | `faer-kernels-ohtaka-small` | `ohtaka-cpu` (optional) | `aocl` | - | - | - | - | missing | - |
-| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing (no published result; probe archive) | [data/probes/p127.2-nano-gemm-438/README.md](../data/probes/p127.2-nano-gemm-438/README.md) |
+| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing (no published result; probe archive) | [data/probes/p127.2-nano-gemm-438/README.md](../data/probes/p127.2-nano-gemm-438/README.md) |
 | `svd-thin-271` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |
 
 `missing` is a normal cell, not an error: the campaign is not run on every
