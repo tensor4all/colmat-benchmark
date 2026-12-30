@@ -119,7 +119,11 @@ run_suite() {
     for c in "$@"; do
         cell_args+=(--cells "${c}/${threads}")
     done
-    local -a cmd=(python3 scripts/record_run.py "$PROFILE" "$suite" --checkout "$checkout" --upstream "$UP" "${cell_args[@]}" --engines colmat,faer --reps 5 --aa 3 --prime-ms 250 --label "$label" --job-id "${SLURM_JOB_ID:-manual}" --no-publish --allow-local-commits)
+    # The campaign build template names {vendor}, and the pinned campaign-toolkit
+    # (4d1ddd57, #193) refuses a vendorless suite whose template requires one.  As in
+    # p370.1, declare the OpenBLAS arm and record with --vendor openblas; the
+    # comparison of interest is still the colmat/faer rows.
+    local -a cmd=(python3 scripts/record_run.py "$PROFILE" "$suite" --vendor openblas --checkout "$checkout" --upstream "$UP" "${cell_args[@]}" --engines colmat,faer,lapack-openblas --reps 5 --aa 3 --prime-ms 250 --label "$label" --job-id "${SLURM_JOB_ID:-manual}" --no-publish --allow-local-commits)
     echo "record_run: label=$label threads=$threads suite=$suite cells=${#@} cmd=${cmd[*]}"
     if [[ "$threads" == "16" ]]; then
         (cd "$H" && "${cmd[@]}") || rc=$?
@@ -136,16 +140,17 @@ if [[ "$mode" == "build" ]]; then
     evo2_idle_gate "$H" "$allocated_cpus" python3
     build_arm() {
         local rev=$1 repo=$2
-        local out="$W/build/pin-none-${rev:0:12}.env"
-        echo "build: rev=$rev vendor=none"
-        BENCH_VENDOR=none BENCH_FEATURES="" \
+        local vendor=openblas features=fbench/link-openblas
+        local out="$W/build/pin-${vendor}-${rev:0:12}.env"
+        echo "build: rev=$rev vendor=$vendor features=$features"
+        BENCH_VENDOR="$vendor" BENCH_FEATURES="$features" \
             "$H/scripts/build_for_faer_rev.sh" --checkout "$repo" --upstream "$UP" \
-            --vendor none --out "$out" --bin fbench --target-profile "$PROFILE"
+            --vendor "$vendor" --out "$out" --bin fbench --target-profile "$PROFILE"
         local bindir
         bindir=$(bash -c 'source "$1"; printf %s "$BIN_DIR"' _ "$out")
         echo "build: binary=$bindir/fbench sha256=$(sha256sum "$bindir/fbench" | awk '{print $1}')"
-        "$bindir/fbench" info --threads 1 > "$W/build/fbench-info-none-${rev:0:12}.txt"
-        head -5 "$W/build/fbench-info-none-${rev:0:12}.txt"
+        "$bindir/fbench" info --threads 1 > "$W/build/fbench-info-${vendor}-${rev:0:12}.txt"
+        head -5 "$W/build/fbench-info-${vendor}-${rev:0:12}.txt"
     }
     build_arm "$BEFORE_SHA" "$BEFORE"
     build_arm "$AFTER_SHA" "$AFTER"
@@ -161,11 +166,11 @@ if [[ "$mode" == "build" ]]; then
             echo "verify: $(basename "$envf") family=$family shape=$shape dtype=$dtype order=$order threads=$threads"
             FBENCH_ORDER="$order" FBENCH_PROFILE="$PROFILE" \
                 "$bindir/fbench" verify --threads "$threads" --n "$shape" --dtype "$dtype" \
-                --family "$family" --regime "$regime" --rows colmat,faer
+                --family "$family" --regime "$regime" --rows colmat,faer,lapack-openblas
         done
     }
-    verify_specs "$W/build/pin-none-${BEFORE_SHA:0:12}.env" 4
-    verify_specs "$W/build/pin-none-${AFTER_SHA:0:12}.env" 4
+    verify_specs "$W/build/pin-openblas-${BEFORE_SHA:0:12}.env" 4
+    verify_specs "$W/build/pin-openblas-${AFTER_SHA:0:12}.env" 4
     python3 - "$W" "$BEFORE_SHA" "$AFTER_SHA" "$FAER_SHA" "$H" "$T" <<'PY'
 import json, pathlib, subprocess, sys
 w, before, after, faer, h, t = sys.argv[1:]

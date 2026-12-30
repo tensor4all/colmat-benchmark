@@ -5,7 +5,20 @@ after = `bbbb502a73a971fb2e49ab25a9d74abc1b4eb577` (colmat-rs#518 head, APPROVE 
 that head; the rejected head `7701004d` is not used).
 Upstream faer = `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`).
 
-Status: in progress — dry runs `10025`–`10027` all PASS ([dry-runs.tsv](dry-runs.tsv)); chain submitted: build `10028`, cells `10029` (4T) and `10030` (16T) ([jobs.tsv](jobs.tsv)). Waiting for the jobs to run.
+Status: blocked on colmat-rs#518 merging. The first chain (build `10028`, cells `10029` 4T and
+`10030` 16T) failed before measuring in the first `record_run` of both cell jobs with
+`ERROR: suite 'p371-518-f': measured.build_argv requires a vendor, but runs[0].engines has no
+vendor entry` (pinned campaign-toolkit `4d1ddd57` rejects a vendorless suite when
+`benchmarks/campaign.yaml` has a `{vendor}` build template; the earlier `sbatch --test-only`
+dry runs only checked scheduling). The suites now declare the OpenBLAS arm (`lapack-openblas`)
+and `run.sbatch` builds/records with `--vendor openblas`, keeping colmat/faer as the comparison
+of interest, as p370.1 did. A real dry run on evo (scratch `evo-dryrun` unpinned profile,
+boost allowed, 4T, `taskset -c 4-7`; build, verify and timing to `run.yaml`) passed rc=0 for
+`p371-518-f` before/after `eigh/64/f64/f/4` and `p371-518-c` before/after
+`qr/1024x64/f64/c/4`, and the full 13-spec 4T verify passes on both revisions (C-order
+vendor rows skipped as declared). No cells are resubmitted until #518 merges and the after
+side is re-pinned to its merged commit (head at 2026-12-30 13:57 JST was `335fb5f7`;
+`bbbb502a` below is the rejected-for-now PR head).
 
 ## Protocol
 
