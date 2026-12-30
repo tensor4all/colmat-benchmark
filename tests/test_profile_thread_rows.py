@@ -18,6 +18,9 @@ a measurement, and no number is recorded.
 The `zen5-cpu` rows the suites used to declare are retired (`docs/zen5-cpu-retired.md`), so the
 row that is checked here is evo2's own. These tests also pin that neither suite gives the retired
 profile a row back, because its published pages stay at the revisions they were measured at.
+
+`minisforum-p-core` measures only its eight P-cores (1T and 8T rows, #436), so it is scoped the
+same way: it keeps those two budgets instead of the shared grid's 4T row.
 """
 import pathlib
 import unittest
@@ -28,12 +31,14 @@ from campaign_toolkit import campaign, declarations
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 EVO2_PROFILES = ('evo2-zen5-16c', 'evo2-zen5-16c-smt-off')
+MINISFORUM_PROFILE = 'minisforum-p-core'
 
-# suite -> the shared grid (every profile), evo2's own row, and the CPUs each evo2 row is pinned to
+# suite -> the shared grid (every profile), evo2's row, minisforum's rows, and each evo2 row's CPUs
 EXPECTED = {
     'colmat-kernels': {
         'threads': [1, 4, 8],
         'evo2_threads': [1, 4, 8, 16],
+        'minisforum_threads': [1, 8],
         'evo2_cpu_sets': {
             'evo2-zen5-16c': ['1', '0-3', '0-7', '0-15'],
             'evo2-zen5-16c-smt-off': ['0', '0-3', '0-7', '0-15'],
@@ -42,6 +47,7 @@ EXPECTED = {
     'colmat-kernels-large': {
         'threads': [4, 8],
         'evo2_threads': [4, 8, 16],
+        'minisforum_threads': [8],
         'evo2_cpu_sets': {profile: ['0-3', '0-7', '0-15'] for profile in EVO2_PROFILES},
     },
 }
@@ -76,18 +82,27 @@ class ProfileThreadRowsTest(unittest.TestCase):
         for name, expected in EXPECTED.items():
             suite = self.suites[name]
             run = suite['runs'][0]
-            self.assertEqual(sorted(run.get('profile_threads', {})), sorted(EVO2_PROFILES), name)
+            self.assertEqual(sorted(run.get('profile_threads', {})),
+                             sorted(EVO2_PROFILES + (MINISFORUM_PROFILE,)), name)
             for profile in EVO2_PROFILES:
                 self.assertEqual(campaign.threads_for(suite, profile), expected['evo2_threads'],
                                  f'{name}: {profile}')
                 # The row that was missing is the whole point: it is the last budget and it is 16T.
                 self.assertIn(16, campaign.threads_for(suite, profile), f'{name}: {profile}')
 
+    def test_minisforum_declares_only_its_p_core_rows(self):
+        for name, expected in EXPECTED.items():
+            suite = self.suites[name]
+            threads = campaign.threads_for(suite, MINISFORUM_PROFILE)
+            self.assertEqual(threads, expected['minisforum_threads'], f'{name}: {MINISFORUM_PROFILE}')
+            self.assertNotIn(4, threads, f'{name}: minisforum-p-core has no 4T thread_rows')
+
     def test_a_profile_the_suite_does_not_scope_keeps_the_shared_grid(self):
+        scoped = EVO2_PROFILES + (MINISFORUM_PROFILE,)
         for name, expected in EXPECTED.items():
             suite = self.suites[name]
             others = [p for p in suite['optional_profiles'] + suite['required_profiles']
-                      if p not in EVO2_PROFILES]
+                      if p not in scoped]
             # The suites list other machines; if they did not, this test would assert nothing.
             self.assertTrue(others, f'{name}: no profile outside evo2 is listed')
             for profile in others:
