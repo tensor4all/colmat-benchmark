@@ -193,11 +193,15 @@ def samples_of(rows):
     return vals
 
 
-def compare_status(letter, job, rounds):
+def compare_status(letter, rows, rounds):
     statuses = []
     for round in rounds:
-        p = COMPARE / f"{job}-{letter}-r{round}.compare.json"
-        statuses.append("compared" if p.exists() else "refused")
+        match = [r for r in rows if r["round"] == round]
+        if not match:
+            statuses.append("missing")
+            continue
+        p = COMPARE / f"{match[0]['job_id']}-{letter}-r{round}.compare.json"
+        statuses.append("compared" if p.exists() else "missing")
     return ";".join(statuses)
 
 
@@ -258,7 +262,7 @@ for family, shape, dtype, order in SPECS:
             "faer_before_ms": f"{bfm:.6f}" if bfm is not None else "",
             "faer_after_ms": f"{cfm:.6f}" if cfm is not None else "",
             "faer_ratio": f"{cfm/bfm:.6f}" if bfm and cfm else "",
-            "compare_status": compare_status(letter, c[0]["job_id"], (1, 2, 3)),
+            "compare_status": compare_status(letter, c, (1, 2, 3)),
             "before_run_dirs": ";".join(r["run_dir"] for r in sorted(b, key=lambda x: x["round"])),
             "after_run_dirs": ";".join(r["run_dir"] for r in sorted(c, key=lambda x: x["round"])),
         })

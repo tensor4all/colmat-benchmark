@@ -19,9 +19,12 @@ colmat/faer as the comparison of interest, as p370.1 did. After re-pinning, `rec
 (`dry-runs.tsv`). The replacement chain is build `10081` (COMPLETED, exit 0), cell `10082`
 (4T, COMPLETED, exit 0, all six ABBA arm-rounds for both suites) and cell `10083` (16T,
 TIMEOUT at the 01:00:00 limit). Job `10083` finished 16T rounds 1 and 2 for both suites
-(eight runs) and was cut off during the C-order before-round-2 run, leaving that run
-incomplete and round 3 unmeasured. A second evo2 job will run only the missing 16T work
-(C-order before round 2, and both suites for before/after round 3).
+(seven complete runs) and was cut off during the C-order before-round-2 run, leaving that
+run incomplete and round 3 unmeasured. Job `10157` (COMPLETED, exit 0, host EVO-X2, 16 CPUs,
+perf `--exclusive`, boost off) ran the remaining 16T work: C-order before round 2, and both
+suites for before/after round 3 (five runs). The 16T ABBA set is now complete: 12 runs
+(three before and three after rounds for each suite), plus the 12 4T runs from `10082`
+(24 run directories in total).
 
 ## Protocol
 
@@ -41,6 +44,24 @@ incomplete and round 3 unmeasured. A second evo2 job will run only the missing 1
   measured CPUs 0-15 (unobserved, as declared for the profile).
 
 Jobs: build `10081` ([build-provenance.json](build-provenance.json)), measuring cells `10082`
-(4T) and `10083` (16T) in [jobs.tsv](jobs.tsv); the failed earlier chain was `10028`-`10030`.
-Results, host/frequency evidence, raw runs and the before/after table will be added after the
-chain completes.
+(4T), `10083` (16T, partial) and `10157` (16T continuation) in [jobs.tsv](jobs.tsv); the failed
+earlier chain was `10028`-`10030`. Logs are in `logs/` (including `10157.out`/`10157.err`) and
+per-job cell records in `cells/`.
+
+## Results
+
+- [rows.tsv](rows.tsv): 720 rows (24 runs, 30 rows per run) with per-AA-sample times and
+  frequency/guard metadata from each run.
+- [summary.tsv](summary.tsv) / [summary.json](summary.json): 26 cells (13 probe cells at 4T
+  and 16T), colmat before/after ABBA medians over the 9 samples per arm, plus the faer
+  control ratio and round medians. No cell is missing.
+- 4T (job `10082`): all 13 cells within -1.8%/+2.2% of before (after/before ratio
+  0.982-1.022); none slower by more than 3%.
+- 16T (jobs `10083`+`10157`): 12 of 13 cells faster or within +1.1% of before; one cell is
+  slower by more than 3%: `householder_apply-f64-f-1024x64-16t`, ratio 1.088 (0.066468 ms
+  before -> 0.072327 ms after, consistent across all three rounds). The remaining 16T
+  ratios are 0.709-1.011.
+- `compare/` holds `candidate_compare.py` output for the 4T rounds (`10082`). For 16T,
+  `10083` timed out before its compare block and the hand-written `10157` continuation
+  script did not invoke `candidate_compare.py`, so 16T `compare_status` is `missing` (the
+  faer control medians/ratios are still in `summary.tsv`).
