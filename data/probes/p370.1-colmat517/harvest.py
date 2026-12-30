@@ -1,81 +1,30 @@
 #!/usr/bin/env python3
-"""Harvest p370.1 colmat-rs#517 recorded runs into rows.tsv, summary.tsv and summary.json."""
-import csv, json, pathlib, statistics, yaml
+"""Harvest p370.1 colmat-rs#517 ABBA recorded runs into rows.tsv, summary.tsv and summary.json.
+
+Each cell (shape, threads) has three before and three after runs from one job,
+alternating B A A B B A.  A run's samples are its AA repeats (--aa 3); the cell
+median is the median over all AA samples of the three runs of that arm.
+"""
+import csv, json, pathlib, re, statistics, yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
 COMPARE = ROOT / "compare"
 LOGS = ROOT / "logs"
-JOBS = ROOT / "jobs.tsv"
 SUITE = "p370-517-f"
 OUT_ROWS = ROOT / "rows.tsv"
 OUT_SUMMARY = ROOT / "summary.tsv"
 OUT_JSON = ROOT / "summary.json"
 
-
-def read_jobs():
-    pairs = {}
-    if not JOBS.exists():
-        return pairs
-    with JOBS.open(newline="") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            cid = row.get("cell_id", "")
-            if "-after-" not in cid:
-                continue
-            dep = row.get("dependency", "")
-            before = None
-            for part in dep.split(","):
-                if part.startswith("afterany:"):
-                    before = part.split(":", 1)[1]
-            if before:
-                pairs[row["job_id"]] = before
-    return pairs
+LABEL_RE = re.compile(r"p370\.1-517-(before|after)-(\d+)-(\d+)t-r(\d+)-j(\d+)")
 
 
-def compare_for(job):
-    p = COMPARE / f"{job}.compare.json"
-    if p.exists():
-        return json.loads(p.read_text())
-    return None
-
-
-def refusal_text(job):
-    p = LOGS / f"{job}.out"
-    if not p.exists():
-        p = LOGS / f"{job}.err"
-    if not p.exists():
-        return ""
-    lines = []
-    for line in p.read_text(errors="replace").splitlines():
-        s = line.strip()
-        if s.startswith("faer control over") or s.startswith("refused:") or s.startswith("colmat: "):
-            lines.append(s)
-    return " | ".join(lines)
-
-
-def parse_run(d, pair_map):
+def parse_run(d):
     y = yaml.safe_load((d / "run.yaml").read_text())
-    name = d.name
-    if "-before-" in name:
-        arm = "before"
-    elif "-after-" in name:
-        arm = "after"
-    else:
-        arm = "unknown"
-    job = name.rsplit("-j", 1)[-1]
-    marker = "p370.1-517-"
-    cell = name.split(marker, 1)[1].rsplit("-j", 1)[0] if marker in name else name
-    for prefix in ("before-", "after-"):
-        if cell.startswith(prefix):
-            cell = cell[len(prefix):]
-    if arm == "after":
-        after_job, before_job = job, pair_map.get(job, "")
-    else:
-        after_job = next((a for a, b in pair_map.items() if b == job), "")
-        before_job = job
-    cmp_json = compare_for(after_job) if after_job else None
-    compare_status = "compared" if cmp_json else "refused"
-    refusal = "" if cmp_json else refusal_text(after_job or job)
+    m = LABEL_RE.search(d.name)
+    if not m:
+        return []
+    arm, shape, threads, round_no, job = m.groups()
     freq = y["threads"]["frequency"]
     alloc = y["threads"]["allocation"]
     freq_max_khz = freq["freq_khz"]["min"]
@@ -100,101 +49,80 @@ def parse_run(d, pair_map):
                 else:
                     skipped[key] = r["status"]
     out = []
+    common = {
+        "issue": "517",
+        "colmat_sha": y["library"]["commit"],
+        "upstream_faer_sha": y["upstream"]["commit"],
+        "harness_sha": y["harness"]["commit"],
+        "toolkit_sha": y["toolkit"]["commit"],
+        "suite": y["suite_id"],
+        "cell_id": f"{shape}-{threads}t",
+        "arm": arm,
+        "round": int(round_no),
+        "job_id": job,
+        "host": y["host"]["hostname"],
+        "nproc": y["host"]["logical_cpus"],
+        "threads": int(threads),
+        "shape": shape,
+        "mhz_min": f"{freq['freq_khz']['min']/1000.0:.3f}",
+        "mhz_median": f"{freq['freq_khz']['median']/1000.0:.3f}",
+        "mhz_max": f"{freq_max_khz/1000.0:.3f}",
+        "freq_below_floor": freq.get("frequency_below_floor"),
+        "allocation_ok": alloc.get("ok"),
+        "run_dir": str(d.relative_to(ROOT)),
+    }
     for key, vals in grouped.items():
-        fam, order, note, backend, m, n, dtype, threads = key
-        out.append({
-            "issue": "517",
-            "colmat_sha": y["library"]["commit"],
-            "upstream_faer_sha": y["upstream"]["commit"],
-            "harness_sha": y["harness"]["commit"],
-            "toolkit_sha": y["toolkit"]["commit"],
-            "suite": y["suite_id"],
-            "cell_id": cell,
-            "arm": arm,
-            "job_id": job,
-            "before_job_id": before_job,
-            "after_job_id": after_job,
-            "host": y["host"]["hostname"],
-            "nproc": y["host"]["logical_cpus"],
-            "threads": int(threads),
-            "shape": f"{m}x{n}" if m != n else str(m),
+        fam, order, note, backend, m_, n_, dtype, th = key
+        row = dict(common)
+        row.update({
             "dtype": dtype,
             "order": order,
             "family": fam,
             "variant": note,
             "backend": backend,
-            "status": compare_status,
             "measurement_status": "ok",
             "median_ms": f"{statistics.median(vals):.6f}",
             "min_ms": f"{min(vals):.6f}",
             "max_ms": f"{max(vals):.6f}",
             "aa_samples": len(vals),
-            "mhz_min": f"{freq['freq_khz']['min']/1000.0:.3f}",
-            "mhz_median": f"{freq['freq_khz']['median']/1000.0:.3f}",
-            "mhz_max": f"{freq_max_khz/1000.0:.3f}",
-            "freq_below_floor": freq.get("frequency_below_floor"),
-            "allocation_ok": alloc.get("ok"),
-            "compare_status": compare_status,
-            "refusal": refusal,
-            "run_dir": str(d.relative_to(ROOT)),
+            "samples_ms": ";".join(f"{v:.6f}" for v in vals),
         })
+        out.append(row)
     for key, status in skipped.items():
-        fam, order, note, backend, m, n, dtype, threads = key
-        out.append({
-            "issue": "517",
-            "colmat_sha": y["library"]["commit"],
-            "upstream_faer_sha": y["upstream"]["commit"],
-            "harness_sha": y["harness"]["commit"],
-            "toolkit_sha": y["toolkit"]["commit"],
-            "suite": y["suite_id"],
-            "cell_id": cell,
-            "arm": arm,
-            "job_id": job,
-            "before_job_id": before_job,
-            "after_job_id": after_job,
-            "host": y["host"]["hostname"],
-            "nproc": y["host"]["logical_cpus"],
-            "threads": int(threads),
-            "shape": f"{m}x{n}" if m != n else str(m),
+        fam, order, note, backend, m_, n_, dtype, th = key
+        row = dict(common)
+        row.update({
             "dtype": dtype,
             "order": order,
             "family": fam,
             "variant": note,
             "backend": backend,
-            "status": compare_status,
             "measurement_status": status,
             "median_ms": "", "min_ms": "", "max_ms": "", "aa_samples": 0,
-            "mhz_min": "", "mhz_median": "", "mhz_max": "",
-            "freq_below_floor": freq.get("frequency_below_floor"),
-            "allocation_ok": alloc.get("ok"),
-            "compare_status": compare_status,
-            "refusal": refusal,
-            "run_dir": str(d.relative_to(ROOT)),
+            "samples_ms": "",
         })
+        out.append(row)
     return out
 
 
-pair_map = read_jobs()
+def sort_key(r):
+    return (int(r["shape"]), r["threads"], r["family"], r["variant"], r["backend"],
+            r["arm"], r["round"])
+
+
 all_rows = []
 suite_dir = RUNS / SUITE
 if suite_dir.exists():
     for d in sorted(suite_dir.iterdir()):
         if d.is_dir() and (d / "run.yaml").exists():
-            all_rows.extend(parse_run(d, pair_map))
-
-
-def sort_key(r):
-    return (int(r["shape"]), r["threads"], r["order"], r["family"],
-            r["variant"], r["arm"], r["backend"], int(r["job_id"]))
-
-
+            all_rows.extend(parse_run(d))
 all_rows.sort(key=sort_key)
+
 cols = ["colmat_sha", "issue", "upstream_faer_sha", "harness_sha", "toolkit_sha", "suite",
-        "cell_id", "arm", "job_id", "before_job_id", "after_job_id", "host", "nproc", "threads",
-        "shape", "dtype", "order", "family", "variant", "backend", "status",
-        "measurement_status", "median_ms", "min_ms", "max_ms", "aa_samples", "mhz_min",
-        "mhz_median", "mhz_max", "freq_below_floor", "allocation_ok", "compare_status",
-        "refusal", "run_dir"]
+        "cell_id", "arm", "round", "job_id", "host", "nproc", "threads", "shape", "dtype",
+        "order", "family", "variant", "backend", "measurement_status", "median_ms",
+        "min_ms", "max_ms", "aa_samples", "samples_ms", "mhz_min", "mhz_median",
+        "mhz_max", "freq_below_floor", "allocation_ok", "run_dir"]
 with OUT_ROWS.open("w", newline="") as fh:
     w = csv.DictWriter(fh, fieldnames=cols, delimiter="\t", extrasaction="ignore")
     w.writeheader()
@@ -202,60 +130,84 @@ with OUT_ROWS.open("w", newline="") as fh:
 
 
 def pick(shape, threads, backend, arm):
-    return [r for r in all_rows if r["measurement_status"] == "ok" and r["compare_status"] == "compared"
-            and r["shape"] == shape and r["threads"] == threads and r["order"] == "f"
-            and r["family"] == "triangular_solve"
+    return [r for r in all_rows if r["measurement_status"] == "ok"
+            and r["shape"] == shape and r["threads"] == threads
+            and r["order"] == "f" and r["family"] == "triangular_solve"
             and r["backend"] == backend and r["arm"] == arm]
 
 
+def samples_of(rows):
+    vals = []
+    for r in rows:
+        vals.extend(float(x) for x in r["samples_ms"].split(";") if x)
+    return vals
+
+
 summary = []
-cells = sorted({(r["shape"], r["threads"]) for r in all_rows if r["compare_status"] == "compared"},
+cells = sorted({(r["shape"], r["threads"]) for r in all_rows},
                key=lambda x: (int(x[0]), x[1]))
 for shape, threads in cells:
     b = pick(shape, threads, "colmat", "before")
     c = pick(shape, threads, "colmat", "after")
     bf = pick(shape, threads, "faer", "before")
     cf = pick(shape, threads, "faer", "after")
-    if len(b) == 1 and len(c) == 1:
-        bm, cm = float(b[0]["median_ms"]), float(c[0]["median_ms"])
-        cmp_json = compare_for(c[0]["after_job_id"])
-        ctrl = cmp_json["controls"][0] if cmp_json and cmp_json.get("controls") else None
-        summary.append({
-            "issue": "517",
-            "cell": f"{shape}-{threads}t-f",
-            "before_sha": b[0]["colmat_sha"],
-            "after_sha": c[0]["colmat_sha"],
-            "before_job_id": b[0]["job_id"],
-            "after_job_id": c[0]["job_id"],
-            "host": c[0]["host"],
-            "nproc": c[0]["nproc"],
-            "threads": threads,
-            "shape": shape,
-            "dtype": c[0]["dtype"],
-            "order": "f",
-            "family": "triangular_solve",
-            "backend": "colmat",
-            "before_ms": f"{bm:.6f}",
-            "after_ms": f"{cm:.6f}",
-            "ratio": f"{cm/bm:.6f}",
-            "before_min_ms": b[0]["min_ms"],
-            "before_max_ms": b[0]["max_ms"],
-            "after_min_ms": c[0]["min_ms"],
-            "after_max_ms": c[0]["max_ms"],
-            "before_mhz": b[0]["mhz_median"],
-            "after_mhz": c[0]["mhz_median"],
-            "faer_before_ms": bf[0]["median_ms"] if len(bf) == 1 else "",
-            "faer_after_ms": cf[0]["median_ms"] if len(cf) == 1 else "",
-            "faer_control_ratio": f"{ctrl['ratio']:.6f}" if ctrl else "",
-            "before_run_dir": b[0]["run_dir"],
-            "after_run_dir": c[0]["run_dir"],
-        })
-cols2 = ["before_sha", "after_sha", "issue", "cell", "before_job_id", "after_job_id", "host",
-         "nproc", "threads", "shape", "dtype", "order", "family", "backend",
+    if not b or not c:
+        continue
+    bvals, cvals = samples_of(b), samples_of(c)
+    bm, cm = statistics.median(bvals), statistics.median(cvals)
+    bfvals, cfvals = samples_of(bf), samples_of(cf)
+    bfm = statistics.median(bfvals) if bfvals else None
+    cfm = statistics.median(cfvals) if cfvals else None
+    brounds = [r["median_ms"] for r in sorted(b, key=lambda x: x["round"])]
+    crounds = [r["median_ms"] for r in sorted(c, key=lambda x: x["round"])]
+    bmhz = [float(r["mhz_median"]) for r in b]
+    cmhz = [float(r["mhz_median"]) for r in c]
+    summary.append({
+        "issue": "517",
+        "cell": f"{shape}-{threads}t-f",
+        "before_sha": b[0]["colmat_sha"],
+        "after_sha": c[0]["colmat_sha"],
+        "before_job_id": b[0]["job_id"],
+        "after_job_id": c[0]["job_id"],
+        "host": c[0]["host"],
+        "nproc": c[0]["nproc"],
+        "threads": threads,
+        "shape": shape,
+        "dtype": c[0]["dtype"],
+        "order": "f",
+        "family": "triangular_solve",
+        "backend": "colmat",
+        "before_ms": f"{bm:.6f}",
+        "after_ms": f"{cm:.6f}",
+        "ratio": f"{cm/bm:.6f}",
+        "before_min_ms": f"{min(bvals):.6f}",
+        "before_max_ms": f"{max(bvals):.6f}",
+        "after_min_ms": f"{min(cvals):.6f}",
+        "after_max_ms": f"{max(cvals):.6f}",
+        "before_samples": len(bvals),
+        "after_samples": len(cvals),
+        "before_round_medians_ms": ";".join(brounds),
+        "after_round_medians_ms": ";".join(crounds),
+        "before_mhz": f"{statistics.median(bmhz):.3f}",
+        "after_mhz": f"{statistics.median(cmhz):.3f}",
+        "before_mhz_min": f"{min(bmhz):.3f}",
+        "before_mhz_max": f"{max(bmhz):.3f}",
+        "after_mhz_min": f"{min(cmhz):.3f}",
+        "after_mhz_max": f"{max(cmhz):.3f}",
+        "faer_before_ms": f"{bfm:.6f}" if bfm is not None else "",
+        "faer_after_ms": f"{cfm:.6f}" if cfm is not None else "",
+        "faer_ratio": f"{cfm/bfm:.6f}" if bfm and cfm else "",
+        "before_run_dirs": ";".join(r["run_dir"] for r in sorted(b, key=lambda x: x["round"])),
+        "after_run_dirs": ";".join(r["run_dir"] for r in sorted(c, key=lambda x: x["round"])),
+    })
+cols2 = ["issue", "cell", "before_sha", "after_sha", "before_job_id", "after_job_id",
+         "host", "nproc", "threads", "shape", "dtype", "order", "family", "backend",
          "before_ms", "after_ms", "ratio", "before_min_ms", "before_max_ms",
-         "after_min_ms", "after_max_ms", "before_mhz", "after_mhz",
-         "faer_before_ms", "faer_after_ms", "faer_control_ratio",
-         "before_run_dir", "after_run_dir"]
+         "after_min_ms", "after_max_ms", "before_samples", "after_samples",
+         "before_round_medians_ms", "after_round_medians_ms",
+         "before_mhz", "after_mhz", "before_mhz_min", "before_mhz_max",
+         "after_mhz_min", "after_mhz_max", "faer_before_ms", "faer_after_ms",
+         "faer_ratio", "before_run_dirs", "after_run_dirs"]
 with OUT_SUMMARY.open("w", newline="") as fh:
     w = csv.DictWriter(fh, fieldnames=cols2, delimiter="\t", extrasaction="ignore")
     w.writeheader()

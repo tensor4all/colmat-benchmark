@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Dry-run and submit the p370.1 evo2 chain: one build job parent, one cell = one exclusive job.
+"""Dry-run and submit the p370.1 evo2 chain under the ABBA rule.
 
-colmat-rs#517 cells only: triangular_solve, f64, F order, k=1, n=1024/1536, 4/8T,
-before f62ce33d and after 11e70abe, one arm per job.
+One build job parent, two cell jobs (4T and 8T) with afterok on the build;
+the 8T cell also waits on the 4T cell with afterany.  Each cell job runs both
+shapes n=1024 and n=1536 for its thread count, with before/after alternating
+ABBA in the same job (three rounds per arm).
+
+colmat-rs#517 cells only: triangular_solve, f64, F order, k=1, n=1024/1536,
+4T and 8T, before f62ce33d and after 59b6b404.
 """
 import datetime, pathlib, subprocess, sys
 
@@ -14,17 +19,11 @@ JOBS = W / "jobs.tsv"
 DRY_TSV = W / "dry-runs.tsv"
 TLIMIT = "00:45:00"
 
-CELLS = []
-for shape in ("1024", "1536"):
-    for t in (4, 8):
-        for arm in ("before", "after"):
-            CELLS.append((f"p370-517-{arm}-{shape}-{t}t", arm, shape, str(t)))
+CELLS = [("p370-517-4t", "4"), ("p370-517-8t", "8")]
 
 
-def base_cmd(name, args, extra, before_job=None):
+def base_cmd(name, args, extra):
     exports = "ALL,P370_WORK_DIR=" + str(W)
-    if before_job:
-        exports += f",P370_BEFORE_JOB={before_job}"
     cmd = ["sbatch", "--parsable", "-p", "perf", "-N", "1", "-n", "1", "-c", "16",
            "--exclusive", f"--time={TLIMIT}", f"--chdir={W / 'harness'}",
            f"--job-name={name}", f"--output={LOGS}/%j.out", f"--error={LOGS}/%j.err",
@@ -40,12 +39,15 @@ def dry_run():
     DRY.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     lines = ["step\tcell_id\tdependency\tstatus\tmessage"]
-    jobs = [("build", "build", ["build"], None, None)]
-    for c in CELLS:
-        jobs.append((c[0], c[0], ["cell", *c[1:]], "afterok:build", "0" if c[1] == "after" else None))
+    jobs = [("build", "build", ["build"], None)]
+    prev = None
+    for cell_id, threads in CELLS:
+        dep = "afterok:build" if not prev else f"afterok:build,afterany:{prev}"
+        jobs.append((cell_id, cell_id, ["cell", threads], dep))
+        prev = cell_id
     failed = []
-    for name, cell_id, args, dep, bj in jobs:
-        cmd = base_cmd(name, args, ["--test-only"], before_job=bj)
+    for name, cell_id, args, dep in jobs:
+        cmd = base_cmd(name, args, ["--test-only"])
         res = subprocess.run(cmd, text=True, capture_output=True)
         (DRY / f"{name}.test-only.log").write_text(
             f"$ {' '.join(cmd)}\nrc={res.returncode}\n--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}\n")
@@ -82,14 +84,12 @@ def submit():
         fh.write("\t".join(["build", "build", build_jid, "-", "build", TLIMIT, now]) + "\n")
     print(f"submitted build job {build_jid}", flush=True)
     prev = None
-    before_jobs = {}
-    for cell_id, arm, shape, threads in CELLS:
+    for cell_id, threads in CELLS:
         deps = [f"afterok:{build_jid}"]
         if prev:
             deps.append(f"afterany:{prev}")
         dep = ",".join(deps)
-        bj = before_jobs.get((shape, threads)) if arm == "after" else None
-        cmd = base_cmd(cell_id, ["cell", arm, shape, threads], [f"--dependency={dep}"], before_job=bj)
+        cmd = base_cmd(cell_id, ["cell", threads], [f"--dependency={dep}"])
         res = subprocess.run(cmd, text=True, capture_output=True)
         (LOGS / f"submit-{cell_id}.log").write_text(f"$ {' '.join(cmd)}\nrc={res.returncode}\n{res.stdout}\n{res.stderr}\n")
         if res.returncode != 0:
@@ -97,11 +97,9 @@ def submit():
         jid = (res.stdout or res.stderr).strip().split(";")[0].strip()
         if not jid.isdigit():
             sys.exit(f"no numeric job id for {cell_id}: {res.stdout!r} {res.stderr!r}")
-        if arm == "before":
-            before_jobs[(shape, threads)] = jid
         now = datetime.datetime.now().isoformat(timespec="seconds")
         with JOBS.open("a") as fh:
-            fh.write("\t".join([cell_id, cell_id, jid, dep, f"cell {arm} {shape} {threads}", TLIMIT, now]) + "\n")
+            fh.write("\t".join([cell_id, cell_id, jid, dep, f"cell {threads}", TLIMIT, now]) + "\n")
         print(f"submitted {cell_id} job {jid} dep {dep}", flush=True)
         prev = jid
 

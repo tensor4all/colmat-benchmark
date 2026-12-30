@@ -5,8 +5,11 @@
 #SBATCH -c 16
 #SBATCH --exclusive
 #SBATCH -t 00:45:00
-# One p370.1 evo2 perf job: `build` or one measurement `cell` (arm, shape, threads).
-# Results stay under ~/work/p370.1-colmat517/ on evo2. colmat-rs#517 cells only.
+# One p370.1 evo2 perf job: `build` or one measurement `cell <threads>`.
+# Each cell job runs both shapes n=1024,1536 for one thread count with before/after
+# alternating ABBA in the same job: three rounds per arm (before, after, after,
+# before, before, after).  Results stay under ~/work/p370.1-colmat517/ on evo2.
+# colmat-rs#517 cells only.
 set -euo pipefail
 
 W=${P370_WORK_DIR:-$HOME/work/p370.1-colmat517}
@@ -18,15 +21,17 @@ UP=$W/extern/upstream-faer
 PROFILE=evo2-zen5-16c-smt-off
 SUITE=p370-517-f
 BEFORE_SHA=f62ce33db86be6751e3e5af2af8f556543c341da
-AFTER_SHA=11e70abe707b26c526d32b14992db2d097bde273
+AFTER_SHA=59b6b404305c284c6a2437aa5077ad1e415dec61
 FAER_SHA=0539947ffb757a739d7e703a7d2fa0c792a909c1
+HARNESS_SHA=307a1145dfaae60219dbd0753673a5ae183da1f8
+TOOLKIT_SHA=4d1ddd57e37a5748c0761515bbd9e92e73308748
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 export PYTHONPATH="$T${PYTHONPATH:+:$PYTHONPATH}"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 export PINNED_RETRIES=${PINNED_RETRIES:-8}
 export PINNED_EVIDENCE_DIR=${PINNED_EVIDENCE_DIR:-$W/failed-evidence/${SLURM_JOB_ID:-manual}}
-mkdir -p "$PINNED_EVIDENCE_DIR" "$W/logs" "$W/build" "$W/compare"
+mkdir -p "$PINNED_EVIDENCE_DIR" "$W/logs" "$W/build" "$W/compare" "$W/cells"
 
 source "$H/scripts/evo2/common.sh"
 
@@ -49,10 +54,14 @@ check_revs() {
     got=$(git -C "$UP" rev-parse HEAD)
     [[ "$got" == "$FAER_SHA" ]] || { echo "ERROR: upstream $got != $FAER_SHA" >&2; exit 2; }
     got=$(git -C "$H" rev-parse HEAD)
-    [[ "$got" == "307a1145dfaae60219dbd0753673a5ae183da1f8" ]] || { echo "ERROR: harness $got != 307a1145" >&2; exit 2; }
+    [[ "$got" == "$HARNESS_SHA" ]] || { echo "ERROR: harness $got != $HARNESS_SHA" >&2; exit 2; }
     got=$(git -C "$T" rev-parse HEAD)
-    [[ "$got" == "4d1ddd57e37a5748c0761515bbd9e92e73308748" ]] || { echo "ERROR: toolkit $got != 4d1ddd57" >&2; exit 2; }
+    [[ "$got" == "$TOOLKIT_SHA" ]] || { echo "ERROR: toolkit $got != $TOOLKIT_SHA" >&2; exit 2; }
     [[ $(git -C "$AFTER" merge-base "$BEFORE_SHA" "$AFTER_SHA") == "$BEFORE_SHA" ]] || { echo "ERROR: before is not merge-base with after" >&2; exit 2; }
+    local repo
+    for repo in "$BEFORE" "$AFTER" "$UP"; do
+        [[ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ]] || { echo "ERROR: $repo has tracked modifications" >&2; exit 2; }
+    done
 }
 
 echo "p370.1 job init: job=${SLURM_JOB_ID:-unset} mode=$mode host=$(hostname) nproc=$(nproc) profile=$profile allocated_cpus=$allocated_cpus observer_cpus=$observer harness=$(git -C "$H" rev-parse HEAD) toolkit=$(git -C "$T" rev-parse HEAD)"
@@ -61,7 +70,7 @@ check_revs
 run_record() {
     local label=$1 threads=$2 checkout=$3 shape=$4
     local -a cmd=(python3 scripts/record_run.py "$PROFILE" "$SUITE" --vendor openblas --checkout "$checkout" --upstream "$UP" --families triangular_solve --regimes target --shapes "$shape" --dtypes f64 --threads "$threads" --engines colmat,faer,lapack-openblas --reps 5 --aa 3 --prime-ms 250 --label "$label" --job-id "${SLURM_JOB_ID:-manual}" --no-publish --allow-local-commits)
-    echo "record_run: label=$label threads=$threads cmd=${cmd[*]}"
+    echo "record_run: label=$label threads=$threads shape=$shape cmd=${cmd[*]}"
     local rc=0
     (cd "$H" && taskset -c "$observer" "${cmd[@]}") || rc=$?
     echo "record_run: label=$label rc=$rc"
@@ -120,40 +129,60 @@ print('wrote build-provenance.json', out)
 PY
     echo "p370.1 build done job=${SLURM_JOB_ID:-unset}"
 else
-    arm=$1; shape=$2; threads=$3
+    threads=$1
+    case "$threads" in
+        4|8) ;;
+        *) echo "ERROR: threads must be 4 or 8, got '$threads'" >&2; exit 2 ;;
+    esac
     evo2_check_power_state / before
-    evo2_idle_gate "$H" "$allocated_cpus" python3
     rc=0
-    if [[ "$arm" == "before" ]]; then
-        checkout=$BEFORE
-        label="p370.1-517-before-${shape}-${threads}t-j${SLURM_JOB_ID}"
-    elif [[ "$arm" == "after" ]]; then
-        checkout=$AFTER
-        label="p370.1-517-after-${shape}-${threads}t-j${SLURM_JOB_ID}"
-    else
-        echo "ERROR: unknown arm $arm" >&2
-        exit 2
-    fi
-    run_record "$label" "$threads" "$checkout" "$shape" || rc=$?
-    if [[ "$arm" == "after" && $rc -eq 0 ]]; then
-        if [[ -z "${P370_BEFORE_JOB:-}" ]]; then
-            echo "ERROR: P370_BEFORE_JOB is unset for after cell" >&2
-            rc=2
-        else
-            bpat="p370.1-517-before-${shape}-${threads}t-j${P370_BEFORE_JOB}"
-            mapfile -t bdirs < <(find "$H/data/results/$PROFILE/$SUITE" -maxdepth 1 -type d -name "*${bpat}*")
-            mapfile -t cdirs < <(find "$H/data/results/$PROFILE/$SUITE" -maxdepth 1 -type d -name "*${label}*")
-            if [[ ${#bdirs[@]} -eq 1 && ${#cdirs[@]} -eq 1 ]]; then
-                python3 "$H/scripts/candidate_compare.py" \
-                    --baseline "${bdirs[0]}" --candidate "${cdirs[0]}" \
-                    --checkout "$AFTER" --json "$W/compare/$SLURM_JOB_ID.compare.json" || rc=$?
+    printf 'step\tcell_id\tjob_id\tarm\tshape\tthreads\tround\tlabel\tdependency\ttime_limit\tsubmitted_at\n' \
+        > "$W/cells/${SLURM_JOB_ID:-manual}.tsv"
+    for shape in 1024 1536; do
+        for item in before:1 after:1 after:2 before:2 before:3 after:3; do
+            arm=${item%%:*}
+            round=${item##*:}
+            evo2_idle_gate "$H" "$allocated_cpus" python3
+            if [[ "$arm" == "before" ]]; then
+                checkout=$BEFORE
             else
-                echo "ERROR: expected one before and one after run dir; got ${#bdirs[@]} and ${#cdirs[@]}" >&2
-                rc=2
+                checkout=$AFTER
             fi
-        fi
+            label="p370.1-517-${arm}-${shape}-${threads}t-r${round}-j${SLURM_JOB_ID:-manual}"
+            printf 'measure\tp370-517-%s-%st\t%s\t%s\t%s\t%s\t%s\t%s\t-\t%s\t%s\n' \
+                "$shape" "$threads" "${SLURM_JOB_ID:-manual}" "$arm" "$shape" "$threads" \
+                "$round" "$label" "${SLURM_TIMELIMIT:-00:45:00}" "$(date -Iseconds)" \
+                >> "$W/cells/${SLURM_JOB_ID:-manual}.tsv"
+            run_record "$label" "$threads" "$checkout" "$shape" || { rc=$?; break 2; }
+        done
+    done
+
+    # Diagnostic faer-control comparison for each ABBA round pair.  The primary
+    # result is the ABBA median; a control refusal is recorded, not fatal here.
+    if [[ $rc -eq 0 ]]; then
+        : > "$W/compare/${SLURM_JOB_ID:-manual}.status.tsv"
+        for shape in 1024 1536; do
+            for round in 1 2 3; do
+                bpat="p370.1-517-before-${shape}-${threads}t-r${round}-j${SLURM_JOB_ID:-manual}"
+                cpat="p370.1-517-after-${shape}-${threads}t-r${round}-j${SLURM_JOB_ID:-manual}"
+                mapfile -t bdirs < <(find "$H/data/results/$PROFILE/$SUITE" -maxdepth 1 -type d -name "*${bpat}*")
+                mapfile -t cdirs < <(find "$H/data/results/$PROFILE/$SUITE" -maxdepth 1 -type d -name "*${cpat}*")
+                cmp="$W/compare/${SLURM_JOB_ID:-manual}-${shape}-${threads}t-r${round}.compare.json"
+                if [[ ${#bdirs[@]} -eq 1 && ${#cdirs[@]} -eq 1 ]]; then
+                    crc=0
+                    python3 "$H/scripts/candidate_compare.py" \
+                        --baseline "${bdirs[0]}" --candidate "${cdirs[0]}" \
+                        --checkout "$AFTER" --json "$cmp" || crc=$?
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$shape" "$threads" "$round" "$crc" "$cmp" \
+                        >> "$W/compare/${SLURM_JOB_ID:-manual}.status.tsv"
+                else
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$shape" "$threads" "$round" "2" \
+                        "dirs:${#bdirs[@]}/${#cdirs[@]}" >> "$W/compare/${SLURM_JOB_ID:-manual}.status.tsv"
+                fi
+            done
+        done
     fi
-    echo "p370.1 cell done arm=$arm shape=$shape threads=$threads job=${SLURM_JOB_ID:-unset} rc=$rc"
+    echo "p370.1 cell done threads=$threads job=${SLURM_JOB_ID:-unset} rc=$rc"
 fi
 
 if ! (source "$H/scripts/evo2/common.sh"; evo2_check_power_state / after); then
