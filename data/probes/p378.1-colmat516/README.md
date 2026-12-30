@@ -4,7 +4,22 @@ Before = `460d103b6dafff60850a99233decaecf7a1550cf` (merge-base of colmat-rs `ma
 After  = `0c61af241c6720b816b4a1f496c7c7debbae45f7` (colmat-rs#516 head, APPROVE, xreview:done)
 Upstream faer = `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`)
 
-Status: declared; chain submission and results follow.
+Status: rehearsal PASS on evo, dry-run PASS on evo2, chain submitted 2026-12-30 22:52 JST:
+build `10212`, cell jobs `10213`-`10221` (see [jobs.tsv](jobs.tsv)). Results follow.
+
+## Rehearsal (evo)
+
+Ran the same `run.sbatch` in `rehearse` mode from another folder
+(`~/work/p378.1-colmat516-rehearsal`), with small sizes, on the evo worker host:
+build of both fbench arms (system OpenBLAS 0.3.34 shared library, since the evo worker
+is not the measurement host) and all four probe builds (before/after x standard/aligned),
+then `record_run --rehearse-only` for `p378-516-1t` (1T, shape 23), `p378-516-grid-f`
+and `p378-516-grid-c` (4T and 8T, shape 32, family lu, f64), before and after (10 calls),
+plus the probe smallest cell 23x8 at threshold 24 on all four builds. All passed
+(`rehearsal done ... rc=0`, log in [rehearsal.log](rehearsal.log), probe in
+[rehearsal-probe.jsonl](rehearsal-probe.jsonl)). The shared evo worker was busy with
+other slots, so the rehearsal ran the idle gate with `PINNED_MAX_BUSY=1.0` (the real
+evo2 jobs use the default 0.05 gate).
 
 ## Cells
 
@@ -41,3 +56,21 @@ Status: declared; chain submission and results follow.
 - `suites/`: the three campaign suites.
 - `probe/main.rs`: standalone short-LU threshold-24/aligned probe.
 - `submit.py`, `harvest.py`, `rehearse_record.py`: chain submission, harvest, evo rehearsal wrapper.
+- `jobs.tsv`, `dry-runs.tsv`, `dry-toolkit/`, `dry/`: submission and preflight records.
+
+## Harvest
+
+On evo2 after the chain finishes:
+
+```sh
+python3 ~/work/p378.1-colmat516/harvest.py
+```
+
+(or from the repo checkout: `python3 data/probes/p378.1-colmat516/harvest.py --root ~/work/p378.1-colmat516/harness --probe ~/work/p378.1-colmat516/probe`).
+
+## Queue state at submission (2026-12-30 22:52 JST)
+
+`p389.2-build` `10198` RUNNING; `p389.2-t1/t8/t16` `10199`-`10201` PENDING (Dependency);
+our build `10212` PENDING (Resources); our cells `10213`-`10221` PENDING (Dependency);
+`10153`/`10154` and `9796`/`9797` held by the lead (not touched). `10157` and
+`10160`-`10163` had left the queue.
