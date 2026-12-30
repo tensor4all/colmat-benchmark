@@ -175,7 +175,7 @@ def harvest_guards(jobs, errors):
         th_obj = run.get("threads") or {}
         freq = th_obj.get("frequency") or {}
         fk = freq.get("freq_khz") or {}
-        csvs = sorted(d.glob("run*-*.csv"))
+        csvs = sorted(p for p in d.glob("run*-*.csv") if not p.name.endswith(".freq.csv"))
         if len(csvs) != 3:
             errors.append(f"{d}: expected 3 run CSVs, found {len(csvs)}")
         per_engine = {}
