@@ -125,7 +125,8 @@ the process mask, and the page states how and identifies the harness revision
   own affinity capability (`NO_AFFINITY` when absent) is recorded in `vendor.config`.
 
 Vendor timing requires Linux and refuses a mask without exactly one CPU per worker. The child reads back the
-per-thread masks before and after timing, logs the initial `vendor_workers=tid:cpu|…` in the guard log,
+per-thread masks before and after timing (retrying a scan that races a worker exit or a restarted worker's
+binding, and judging only a settled task list), logs the initial `vendor_workers=tid:cpu|…` in the guard log,
 and fails rather than silently falling back. The starting team must be the full set of one worker per CPU;
 after a timed call the runtime may retire or restart workers, so the later check requires every live worker
 to stay on a distinct CPU of the mask while the library-reported budget is still read back unchanged.
