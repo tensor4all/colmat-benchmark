@@ -129,7 +129,7 @@ fn main() {
     let scratch_bytes = req.size_bytes();
     let mut mem = MemBuffer::new(req);
 
-    let call = |a: &mut Vec<f64>, perm: &mut Vec<usize>, perm_inv: &mut Vec<usize>| {
+    let mut call = |a: &mut Vec<f64>, perm: &mut Vec<usize>, perm_inv: &mut Vec<usize>| {
         let a_mut = unsafe { MatMut::from_raw_parts_mut(a.as_mut_ptr(), m, n, 1isize, m as isize) };
         lu_factor::lu_in_place(
             a_mut,
