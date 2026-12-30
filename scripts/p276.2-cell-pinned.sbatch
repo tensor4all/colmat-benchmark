@@ -5,7 +5,6 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=29000M
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH --time=00:55:00
 # One chunk (suite x vendor x thread budget) with the recorder pinned off the measured
 # CPUs on the observer L3 domain (8-15) for 1T/4T/8T; 16T passes "none" (profile has no

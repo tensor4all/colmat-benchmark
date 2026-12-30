@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 02:00:00
 #SBATCH -J p269-t4p
 # evo2 p269 job script: Probe class T4p (team placement policy Close vs Spread vs Auto:

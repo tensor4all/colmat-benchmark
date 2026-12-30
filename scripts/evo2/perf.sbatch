@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 01:00:00
 # evo2 perf short job: max 60 minutes (intended for higher PriorityTier in site slurm.conf so short
 # iterations can interleave between bench cells; the script itself does not set Slurm priority).

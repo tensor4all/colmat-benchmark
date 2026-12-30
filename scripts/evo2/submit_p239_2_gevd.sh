@@ -54,7 +54,6 @@ build_sbatch_opts() {
     export_spec=$(export_spec_for "$action" "$fmt" "$n" "$threads" "$width")
     SBATCH_OPTS=(
         --parsable
-        --nice=10000
         -p perf
         -t 00:30:00
         --job-name="p239.2-${cell}"

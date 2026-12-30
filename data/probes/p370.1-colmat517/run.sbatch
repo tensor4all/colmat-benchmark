@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:45:00
 # One p370.1 evo2 perf job: `build` or one measurement `cell` (arm, shape, threads).
 # Results stay under ~/work/p370.1-colmat517/ on evo2. colmat-rs#517 cells only.

@@ -4,7 +4,6 @@
 #SBATCH -n 1
 #SBATCH -c 16
 #SBATCH --exclusive
-#SBATCH --nice=10000
 #SBATCH -t 00:30:00
 # One GEVD action per exclusive evo2 perf job: either the release build or one
 # (dtype, n, threads, block width) cell recorded by driver-bench/gevd/record.py.
