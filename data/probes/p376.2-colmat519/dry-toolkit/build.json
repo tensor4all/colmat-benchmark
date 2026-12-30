@@ -1,0 +1,125 @@
+{
+  "dry_run": true,
+  "submitted": false,
+  "host": null,
+  "resolved": [
+    {
+      "role": "workdir",
+      "path": "/home/shinaoka/work/p376.2-colmat519/harness",
+      "source": "--workdir '/home/shinaoka/work/p376.2-colmat519/harness'",
+      "raw": "/home/shinaoka/work/p376.2-colmat519/harness"
+    },
+    {
+      "role": "toolkit_root",
+      "path": "/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit",
+      "source": "--toolkit-root '/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit'",
+      "raw": "/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit"
+    },
+    {
+      "role": "python",
+      "path": "/usr/bin/python3",
+      "source": "--python 'python3' (target PATH)",
+      "raw": "python3"
+    },
+    {
+      "role": "link_preflight_config",
+      "path": "/home/shinaoka/work/p376.2-colmat519/harness/benchmarks/link-preflight.yaml",
+      "source": "target default benchmarks/link-preflight.yaml",
+      "raw": "benchmarks/link-preflight.yaml"
+    },
+    {
+      "role": "mkl",
+      "path": "/opt/intel/oneapi/mkl/2026.2",
+      "source": "target link-preflight arm 'mkl' MKLROOT default_glob '/opt/intel/oneapi/mkl/*'",
+      "raw": "/opt/intel/oneapi/mkl/*"
+    },
+    {
+      "role": "mkl",
+      "path": "/opt/intel/oneapi/compiler/2026.2/lib/libiomp5.so",
+      "source": "target link-preflight arm 'mkl' MKL_THREADING_LIB default_glob '/opt/intel/oneapi/compiler/*/lib/libiomp5.so'",
+      "raw": "/opt/intel/oneapi/compiler/*/lib/libiomp5.so"
+    },
+    {
+      "role": "binary",
+      "path": "/home/shinaoka/work/p376.2-colmat519/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench",
+      "source": "--binary '/home/shinaoka/work/p376.2-colmat519/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench'",
+      "raw": "/home/shinaoka/work/p376.2-colmat519/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench"
+    },
+    {
+      "role": "profile",
+      "path": "/home/shinaoka/work/p376.2-colmat519/harness/benchmarks/profiles.yaml",
+      "source": "--profile 'evo2-zen5-16c-smt-off' (inline in target benchmarks/profiles.yaml)",
+      "raw": "evo2-zen5-16c-smt-off"
+    },
+    {
+      "role": "script",
+      "path": "/home/shinaoka/work/p376.2-colmat519/run.sbatch",
+      "source": "--script '/home/shinaoka/work/p376.2-colmat519/run.sbatch'",
+      "raw": "/home/shinaoka/work/p376.2-colmat519/run.sbatch"
+    }
+  ],
+  "verified_paths": [
+    "/home/shinaoka/work/p376.2-colmat519/harness",
+    "/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit",
+    "/usr/bin/python3",
+    "/home/shinaoka/work/p376.2-colmat519/harness/benchmarks/link-preflight.yaml",
+    "/opt/intel/oneapi/mkl/2026.2",
+    "/opt/intel/oneapi/compiler/2026.2/lib/libiomp5.so",
+    "/home/shinaoka/work/p376.2-colmat519/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench",
+    "/home/shinaoka/work/p376.2-colmat519/harness/benchmarks/profiles.yaml",
+    "/home/shinaoka/work/p376.2-colmat519/run.sbatch"
+  ],
+  "boundary_protocol": {
+    "ok": true,
+    "deferred": false,
+    "checkout": "/home/shinaoka/work/p376.2-colmat519/harness",
+    "path": "/home/shinaoka/work/p376.2-colmat519/harness/benchmarks/scripts/pinned.sh",
+    "found": "b1",
+    "required": "b1"
+  },
+  "link_preflight": {
+    "ran": true,
+    "ok": true,
+    "text": "link preflight on EVO-X2 (evo2-zen5-16c-smt-off): /home/shinaoka/work/p376.2-colmat519/harness/benchmarks/link-preflight.yaml\n  OK   mkl  [fbench/build.rs (feature link-mkl); MKLROOT and MKL_THREADING_LIB as scripts/build_for_faer_rev.sh resolves them]  (0.147 s)\n       note:     MKL_THREADING_LIB unset; resolved to /opt/intel/oneapi/compiler/2026.2/lib/libiomp5.so from /opt/intel/oneapi/compiler/*/lib/libiomp5.so\n  OK   aocl  [fbench/build.rs (feature link-aocl); AOCL_ROOT as scripts/build_for_faer_rev.sh resolves it]  (0.113 s)\n       note:     AOCL_ROOT unset; resolved to /opt/AMD/aocl/5.2.0/gcc from /opt/AMD/aocl/*/gcc\nLINK PREFLIGHT OK",
+    "arms": [],
+    "config": "/home/shinaoka/work/p376.2-colmat519/harness/benchmarks/link-preflight.yaml",
+    "missing_count": 0
+  },
+  "sbatch_argv": [
+    "sbatch",
+    "--parsable",
+    "--time=00:50:00",
+    "--job-name=build",
+    "--chdir=/home/shinaoka/work/p376.2-colmat519/harness",
+    "--nodes=1",
+    "--ntasks=1",
+    "--cpus-per-task=16",
+    "--exclusive",
+    "--output=/home/shinaoka/work/p376.2-colmat519/logs/%j.out",
+    "--error=/home/shinaoka/work/p376.2-colmat519/logs/%j.err",
+    "--export=ALL,PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit,MKLROOT=/opt/intel/oneapi/mkl/2026.2",
+    "/home/shinaoka/work/p376.2-colmat519/run.sbatch",
+    "build"
+  ],
+  "sbatch_exec_argv": [
+    "env",
+    "PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit",
+    "MKLROOT=/opt/intel/oneapi/mkl/2026.2",
+    "sbatch",
+    "--parsable",
+    "--time=00:50:00",
+    "--job-name=build",
+    "--chdir=/home/shinaoka/work/p376.2-colmat519/harness",
+    "--nodes=1",
+    "--ntasks=1",
+    "--cpus-per-task=16",
+    "--exclusive",
+    "--output=/home/shinaoka/work/p376.2-colmat519/logs/%j.out",
+    "--error=/home/shinaoka/work/p376.2-colmat519/logs/%j.err",
+    "--export=ALL,PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit,MKLROOT=/opt/intel/oneapi/mkl/2026.2",
+    "/home/shinaoka/work/p376.2-colmat519/run.sbatch",
+    "build"
+  ],
+  "sbatch_line": "env PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit MKLROOT=/opt/intel/oneapi/mkl/2026.2 sbatch --parsable --time=00:50:00 --job-name=build --chdir=/home/shinaoka/work/p376.2-colmat519/harness --nodes=1 --ntasks=1 --cpus-per-task=16 --exclusive --output=/home/shinaoka/work/p376.2-colmat519/logs/%j.out --error=/home/shinaoka/work/p376.2-colmat519/logs/%j.err --export=ALL,PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit,MKLROOT=/opt/intel/oneapi/mkl/2026.2 /home/shinaoka/work/p376.2-colmat519/run.sbatch build",
+  "text": "[resolve] workdir   /home/shinaoka/work/p376.2-colmat519/harness                                                       ok\n[resolve] toolkit   /home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit                                    ok\n[resolve] python    /usr/bin/python3                                                                                   ok\n[resolve] preflight /home/shinaoka/work/p376.2-colmat519/harness/benchmarks/link-preflight.yaml                        ok\n[resolve] mkl       /opt/intel/oneapi/mkl/2026.2                                                                       ok\n[resolve] mkl       /opt/intel/oneapi/compiler/2026.2/lib/libiomp5.so                                                  ok\n[resolve] binary    /home/shinaoka/work/p376.2-colmat519/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench  ok\n[resolve] profile   /home/shinaoka/work/p376.2-colmat519/harness/benchmarks/profiles.yaml                              ok\n[resolve] script    /home/shinaoka/work/p376.2-colmat519/run.sbatch                                                    ok\n[local] existence: all 9 paths present\n[protocol] /home/shinaoka/work/p376.2-colmat519/harness/benchmarks/scripts/pinned.sh  b1 (required b1)  ok\n[link] link preflight on EVO-X2 (evo2-zen5-16c-smt-off): /home/shinaoka/work/p376.2-colmat519/harness/benchmarks/link-preflight.yaml\n[link]   OK   mkl  [fbench/build.rs (feature link-mkl); MKLROOT and MKL_THREADING_LIB as scripts/build_for_faer_rev.sh resolves them]  (0.147 s)\n[link]        note:     MKL_THREADING_LIB unset; resolved to /opt/intel/oneapi/compiler/2026.2/lib/libiomp5.so from /opt/intel/oneapi/compiler/*/lib/libiomp5.so\n[link]   OK   aocl  [fbench/build.rs (feature link-aocl); AOCL_ROOT as scripts/build_for_faer_rev.sh resolves it]  (0.113 s)\n[link]        note:     AOCL_ROOT unset; resolved to /opt/AMD/aocl/5.2.0/gcc from /opt/AMD/aocl/*/gcc\n[link] LINK PREFLIGHT OK\n[link] preflight PASS (0 missing)\n[would submit] env PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit MKLROOT=/opt/intel/oneapi/mkl/2026.2 sbatch --parsable --time=00:50:00 --job-name=build --chdir=/home/shinaoka/work/p376.2-colmat519/harness --nodes=1 --ntasks=1 --cpus-per-task=16 --exclusive --output=/home/shinaoka/work/p376.2-colmat519/logs/%j.out --error=/home/shinaoka/work/p376.2-colmat519/logs/%j.err --export=ALL,PYTHONPATH=/home/shinaoka/projects/workers/evo-w8/p376.2-colmat519/toolkit,MKLROOT=/opt/intel/oneapi/mkl/2026.2 /home/shinaoka/work/p376.2-colmat519/run.sbatch build\n[dry run] nothing submitted \u2014 re-run with --submit to enqueue."
+}

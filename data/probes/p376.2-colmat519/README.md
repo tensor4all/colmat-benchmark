@@ -5,8 +5,20 @@ after = `2b2022165329d085d252799685661298edb0f731` (colmat-rs#519 head).
 
 Status: in progress — the earlier pending rehearsal `10065` and chain
 `10072`-`10077` (submitted before the rehearsal completed) were cancelled by
-evo-w13; the real `harness/target` directory is in place and the rehearsal is
-being rerun to completion before resubmitting the chain.
+evo-w13. `harness/target` is a real directory inside the harness (3.3 GiB, both
+`faer-rev/<rev>-openblas/release/fbench` binaries present). The toolkit
+(`campaign_toolkit.submit --local`) preflight dry-runs for the build and all
+five cells PASS (archived under [dry-toolkit/](dry-toolkit/)), and the real
+`record_run --rehearse-only` rehearsal job `10084` is submitted and queued on
+evo2 behind the running `p177.6` job and the earlier `p123`/`p371.1` jobs.
+The chain will be submitted only after `10084` completes.
+
+Note on submission: pinned `campaign_toolkit.submit` (`4d1ddd57`) refuses
+`afterok`/`afterany` dependencies outside its managed `--chain` mode, and that
+managed chain runs one `record_run` cell per job (it cannot run the before/after
+ABBA rounds for all shapes in one job). The chain therefore uses the toolkit
+preflight for each job and the `sbatch --dependency` lines required by the ABBA
+chain design.
 
 Attempt 1 (`10043`-`10045`) failed in build job `10043` at the stage-probe compile
 (`*s[i]`/`*u[(i,j)]`/`*v[(i,j)]` on `f64`); cells `10044` and `10045` were
