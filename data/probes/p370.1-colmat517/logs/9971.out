@@ -1,0 +1,31 @@
+evo2 walltime: SLURM_TIMELIMIT=00:45:00 (from scontrol job 9971)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p370.1 job init: job=9971 mode=build host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=307a1145dfaae60219dbd0753673a5ae183da1f8 toolkit=4d1ddd57e37a5748c0761515bbd9e92e73308748
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+build: rev=f62ce33db86be6751e3e5af2af8f556543c341da vendor=openblas features=fbench/link-openblas
+build: binary=/home/shinaoka/work/p370.1-colmat517/harness/target/faer-rev/f62ce33db86b-openblas/release/fbench sha256=8d7372119f317aedecb30a7c4e691d357496371cd81fb8dac6b04c36d8278329
+vendor.name=openblas
+vendor.linkage=static
+vendor.version=0.3.32
+vendor.config=OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+vendor.corename=Cooperlake
+build: rev=59b6b404305c284c6a2437aa5077ad1e415dec61 vendor=openblas features=fbench/link-openblas
+build: binary=/home/shinaoka/work/p370.1-colmat517/harness/target/faer-rev/59b6b404305c-openblas/release/fbench sha256=3b9c5b226e63808d69797dc75ed9a68321b73b555563006b35beec5834431c95
+vendor.name=openblas
+vendor.linkage=static
+vendor.version=0.3.32
+vendor.config=OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+vendor.corename=Cooperlake
+verify: pin-openblas-f62ce33db86b.env family=triangular_solve shape=1024 threads=4 order=f rows=colmat,faer,lapack-openblas
+ok colmat triangular_solve f64 f 1024 
+ok faer triangular_solve f64 f 1024 
+ok lapack-openblas triangular_solve f64 f 1024 
+all comparisons within tolerance
+verify: pin-openblas-59b6b404305c.env family=triangular_solve shape=1024 threads=4 order=f rows=colmat,faer,lapack-openblas
+ok colmat triangular_solve f64 f 1024 
+ok faer triangular_solve f64 f 1024 
+ok lapack-openblas triangular_solve f64 f 1024 
+all comparisons within tolerance
+wrote build-provenance.json {'campaign': 'p370.1-colmat517', 'colmat_before': 'f62ce33db86be6751e3e5af2af8f556543c341da', 'colmat_after': '59b6b404305c284c6a2437aa5077ad1e415dec61', 'upstream_faer': '0539947ffb757a739d7e703a7d2fa0c792a909c1', 'harness': '307a1145dfaae60219dbd0753673a5ae183da1f8', 'toolkit': '4d1ddd57e37a5748c0761515bbd9e92e73308748', 'host': 'EVO-X2', 'nproc': 16, 'slurm_job_id': '9971'}
+p370.1 build done job=9971
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
