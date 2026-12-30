@@ -28,6 +28,21 @@ on: [push, pull_request]
 # it can only do that against the pinned revisions. With nothing recorded there is no currency to
 # compute and the checkouts are not needed, but they are cheap and the step is unconditional.
 jobs:
+  suites:
+    # Static suite check (tensor4all/campaign-toolkit#214 part 1): every suite declaration is
+    # validated against the schema, profiles, engines/vendor arms, collectors, populations,
+    # regimes, threads and paths in seconds, with no build or benchmark host.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python deps
+        run: python3 -m pip install --quiet -r requirements.txt
+      - name: Suite declarations pass the static check
+        run: python3 -m campaign_toolkit.check_suites .
+
   link-preflight:
     # Its own job: the probe links with rustc and cc, which the earlier ubuntu-slim index runner did not have.
     runs-on: ubuntu-latest
