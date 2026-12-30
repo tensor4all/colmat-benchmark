@@ -70,10 +70,9 @@ def dry_run():
     lines = ["step\tcell_id\tdependency\tstatus\tmessage"]
     failed = []
     for name, args, tlimit, dep in JOBS_SPEC:
-        extra = ["--test-only"]
-        if dep:
-            extra.append(f"--dependency={dep}")
-        cmd = base_cmd(name, args, tlimit, extra)
+        # --test-only validates allocation/partition/walltime; Slurm rejects dependency
+        # references to jobs that do not exist yet, so the chain dependency is added on submit.
+        cmd = base_cmd(name, args, tlimit, ["--test-only"])
         res = subprocess.run(cmd, text=True, capture_output=True)
         (DRY / f"{name}.test-only.log").write_text(
             f"$ {' '.join(cmd)}\nrc={res.returncode}\n--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}\n")
