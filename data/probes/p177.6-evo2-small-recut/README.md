@@ -23,8 +23,8 @@ Every recorded run has `threads.allocation.ok: true`, placement `allocated`, and
 | `small-mkl-t16` | 9729 | completed | `20261229T212501Z-p177.6-small-mkl-t16` |
 | `small-aocl-t1` | 9730 | completed | `20261229T223244Z-p177.6-small-aocl-t1` |
 | `small-aocl-t4` | 9731 | completed | `20261230T022918Z-p177.6-small-aocl-t4` |
-| `small-aocl-t8` | 9732 | pending (nodes down/drained) | — |
-| `small-aocl-t16` | 9733 | pending (`afterany:9732`) | — |
+| `small-aocl-t8` | 9732 | completed | `20261230T042447Z-p177.6-small-aocl-t8` |
+| `small-aocl-t16` | 9733 | failed (2 timing cells failed; not published) | — |
 
 Job state snapshot at 2026-12-30 (Slurm `scontrol`, node `EVO-X2`):
 
@@ -34,8 +34,8 @@ Job state snapshot at 2026-12-30 (Slurm `scontrol`, node `EVO-X2`):
 - 9729 `COMPLETED` ExitCode 0:0 RunTime 01:07:40 NodeList `EVO-X2`
 - 9730 `COMPLETED` ExitCode 0:0 RunTime 01:29:37 NodeList `EVO-X2`
 - 9731 `COMPLETED` ExitCode 0:0 RunTime 01:04:06 NodeList `EVO-X2`
-- 9732 `PENDING` Reason `Nodes_required_for_job_are_DOWN,_DRAINED_or_reserved_for_jobs_in_higher_priority_partitions` SchedNodeList `EVO-X2`
-- 9733 `PENDING` Dependency `afterany:9732(unfulfilled)` NodeList none
-- 9795 `PENDING` Dependency `afterany:9733(unfulfilled)` NodeList none
-- 9796 `PENDING` Dependency `afterany:9733(unfulfilled)` NodeList none
-- 9797 `PENDING` Dependency `afterany:9733(unfulfilled)` NodeList none
+- 9732 `COMPLETED` (job log rc=0, cell end 2026-12-30T14:27:23+09:00)
+- 9733 `FAILED` status 1 (job log rc=1 at 2026-12-30T15:53+09:00; failed timing cells `run2-linalg-mid-16t` and `run2-linalg-tall-16t`)
+- 9795 `PENDING` Reason `Nodes_required_for_job_are_DOWN,_DRAINED_or_reserved_for_jobs_in_higher_priority_partitions`
+- 9796 `PENDING` Reason `Priority`
+- 9797 `PENDING` Reason `Priority`
