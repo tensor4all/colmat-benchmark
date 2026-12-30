@@ -290,14 +290,14 @@ class GemmNanoGate438SuiteTest(unittest.TestCase):
     def test_index_links_probe_archive_while_keeping_missing_status(self):
         index_text = (ROOT / "result/INDEX.md").read_text(encoding="utf-8")
         expected_row = (
-            "| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | "
+            "| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | "
             "missing (no published result; probe archive) | "
             "[data/probes/p127.2-nano-gemm-438/README.md](../data/probes/p127.2-nano-gemm-438/README.md) |"
         )
         self.assertIn(expected_row, index_text)
 
         # Verify scripts/gen_index.py's annotate_probe_archives produces the exact same row.
-        raw_row = "| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | - | - | - | - | - | missing | - |\n"
+        raw_row = "| `gemm-nano-gate-438` | `evo2-zen5-16c-smt-off` (optional) | `openblas` | - | - | - | - | missing | - |\n"
         injected = False
         if "campaign_toolkit" not in sys.modules:
             try:
