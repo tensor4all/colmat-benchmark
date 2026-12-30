@@ -16,8 +16,12 @@ suite when `benchmarks/campaign.yaml` has a `{vendor}` build template; the earli
 colmat/faer as the comparison of interest, as p370.1 did. After re-pinning, `record_run.py
 --rehearse-only` passed on evo for both suites and both arms (before/after, 4T probe cells;
 16T is not available on the 12-CPU evo worker), and the evo2 `--test-only` dry runs passed
-(`dry-runs.tsv`). The replacement chain is build `10081`, cells `10082` (4T) and `10083`
-(16T); it is queued behind the existing evo2 jobs.
+(`dry-runs.tsv`). The replacement chain is build `10081` (COMPLETED, exit 0), cell `10082`
+(4T, COMPLETED, exit 0, all six ABBA arm-rounds for both suites) and cell `10083` (16T,
+TIMEOUT at the 01:00:00 limit). Job `10083` finished 16T rounds 1 and 2 for both suites
+(eight runs) and was cut off during the C-order before-round-2 run, leaving that run
+incomplete and round 3 unmeasured. A second evo2 job will run only the missing 16T work
+(C-order before round 2, and both suites for before/after round 3).
 
 ## Protocol
 
