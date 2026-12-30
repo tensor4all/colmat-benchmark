@@ -50,7 +50,8 @@ per-job cell records in `cells/`.
 
 ## Results
 
-- [rows.tsv](rows.tsv): 720 rows (24 runs, 30 rows per run) with per-AA-sample times and
+- [rows.tsv](rows.tsv): 720 rows (24 runs: 12 F-order runs of 37 rows and 12 C-order
+  runs of 23 rows; 12*37 + 12*23 = 720) with per-AA-sample times and
   frequency/guard metadata from each run.
 - [summary.tsv](summary.tsv) / [summary.json](summary.json): 26 cells (13 probe cells at 4T
   and 16T), colmat before/after ABBA medians over the 9 samples per arm, plus the faer
