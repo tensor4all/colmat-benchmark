@@ -1,0 +1,6 @@
+regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,status,note,samples_ms,rayon_threads,vendor_threads,profile,vendor_workspace,vendor_live_threads
+target,lu,f64,c,64,1024,,1,lapack-openblas,16,,,skipped,"lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major",,16,16,evo2-zen5-16c-smt-off,,
+target,lu,f64,c,64,1024,,1,colmat,16,0.124836,124.836000,ok,api-inclusive,"[0.12483599999999999, 0.12356600000000001, 0.126315, 0.124106, 0.126696]",16,16,evo2-zen5-16c-smt-off,,
+target,lu,f64,c,64,1024,,1,colmat,16,0.071828,71.828000,ok,,"[0.074368, 0.071308, 0.071828, 0.073167, 0.071637]",16,16,evo2-zen5-16c-smt-off,,
+target,lu,f64,c,64,1024,,1,faer,16,0.260911,260.911000,ok,api-inclusive,"[0.25992099999999996, 0.263252, 0.26380099999999995, 0.255651, 0.260911]",16,16,evo2-zen5-16c-smt-off,,
+target,lu,f64,c,64,1024,,1,faer,16,0.443076,443.076000,ok,,"[0.44307599999999997, 0.442185, 0.427965, 0.45745399999999997, 0.449274]",16,16,evo2-zen5-16c-smt-off,,
