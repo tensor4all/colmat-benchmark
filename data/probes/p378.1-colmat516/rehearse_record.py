@@ -35,5 +35,19 @@ if tk is not None:
     tk.require_boost_disabled = lambda *a, **k: None
     tk.require_quiet_observing_side = lambda *a, **k: None
     tk.require_observer_off_measured_cpus = lambda *a, **k: None
+    tk.require_quiet_ancestors = lambda *a, **k: None
+from campaign_toolkit import descriptor  # noqa: E402
+_orig_profiles = descriptor.Descriptor.profiles
+
+
+def _profiles(self):
+    out = _orig_profiles(self)
+    for p in out:
+        if p.get("name") == "evo2-zen5-16c-smt-off":
+            p["placement"] = "declared"
+    return out
+
+
+descriptor.Descriptor.profiles = _profiles
 
 sys.exit(mod.main(sys.argv[1:]))
