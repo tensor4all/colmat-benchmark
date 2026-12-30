@@ -13,6 +13,7 @@ import time
 import unittest
 
 PINNED = Path(__file__).resolve().parents[1] / 'benchmarks/scripts/pinned.sh'
+TOKEN = 'FAKE-TOKEN-12345'
 FAKE = r'''
 import os
 from pathlib import Path
@@ -55,6 +56,11 @@ if name == 'python3':
     (root / ('check%d.argv' % n)).write_text(' '.join(sys.argv[1:]))
     bad = str(n) in os.environ.get('FAIL_CHECKS','').split(',')
     print('cpu4 busy=0.00\ncpu16 busy=' + ('0.20' if bad else '0.00') + ' (cache peer)',file=sys.stderr)
+    if bad and os.environ.get('CHECK_WHO_FIXTURE'):
+        sys.path.insert(0, os.environ['IDLE_CPUS_PATH'])
+        import idle_cpus
+        print(idle_cpus.busy_threads_line(Path(os.environ['CHECK_WHO_FIXTURE']),
+                                          sys.argv[3], []), file=sys.stderr)
     sys.exit(1 if bad else 0)
 if name == 'taskset':
     (root / 'taskset').write_text(' '.join(sys.argv[1:3]))
@@ -251,6 +257,44 @@ class PinnedTest(unittest.TestCase):
             'pinned.sh: no valid run on cpus 4 after 2 attempts of 0s')
         self.assertRegex(last, r"\(exit 75 is the guard's verdict, not a failed cell\); "
                                r'idle_cpus: running on cpus 4: FAKE-WHO --own \d+ --own \d+$')
+
+    def test_busy_after_run_surfaces_guard_attribution_without_leaking_identity(self):
+        shared = tempfile.TemporaryDirectory(prefix='pinned busy after ')
+        self.addCleanup(shared.cleanup)
+        fixture = Path(shared.name) / 'fake-root'
+        d = fixture / 'proc' / '900' / 'task' / '900'
+        d.mkdir(parents=True)
+        f = ['0'] * 50
+        f[0], f[1], f[11], f[36] = 'R', '1', '0', '4'
+        text = '900 (grep) ' + ' '.join(f) + '\n'
+        (d / 'stat').write_text(text)
+        (fixture / 'proc/900/stat').write_text(text)
+        (fixture / 'proc/900/comm').write_text('grep\n')
+        (fixture / 'proc/900/cmdline').write_bytes(
+            f'grep\0--token={TOKEN}\0/home/alice-private\0'.encode())
+        (fixture / 'proc/900/status').write_text(
+            'Name:\tgrep\nUid:\t1000\t1000\t1000\t1000\n')
+        (fixture / 'etc').mkdir()
+        (fixture / 'etc/passwd').write_text(
+            'aliceuser:x:1000:1000::/home/alice-private:/bin/bash\n')
+        where = Path(shared.name) / 'ev'
+        root, _, result = run_evidence(
+            self.addCleanup, 0, FAIL_CHECKS='2', PINNED_EVIDENCE_DIR=str(where),
+            CHECK_WHO_FIXTURE=str(fixture), IDLE_CPUS_PATH=str(PINNED.parent))
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn('busy after run', result.stderr)
+        (archive,) = where.glob('pinned.rejected.*')
+        guard = (archive / 'guard.log').read_text()
+        attribution = 'idle_cpus: running on cpus 4: own tree (0) []; foreign (1) [900 grep]'
+        self.assertIn(attribution, guard)
+        self.assertIn(attribution, result.stderr)
+        self.assertIn(attribution, result.stderr[-2000:])
+        self.assertLess(result.stderr.index('busy after run'),
+                        result.stderr.index(attribution))
+        for leaked in (TOKEN, 'aliceuser', '/home/alice-private', '--token'):
+            self.assertNotIn(leaked, guard)
+            self.assertNotIn(leaked, result.stderr[-2000:])
+        self.assertNotIn('1000', guard)
 
     def test_the_verdict_knows_which_tree_is_this_runs_own(self):
         # #231: the check that decides the row is told the run's own process tree, so a row measured

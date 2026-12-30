@@ -23,6 +23,7 @@ import idle_cpus  # noqa: E402
 ONLINE = 16        # a full-width row on an SMT-off host: the measured set is every online CPU
 WINDOW = 300       # jiffies in the window (3 s at USER_HZ=100)
 THRESHOLD = 0.05
+TOKEN = 'FAKE-TOKEN-12345'
 
 
 def stat_text(total: int, busy_by_cpu: dict[int, int]) -> str:
@@ -97,6 +98,65 @@ class CheckTest(unittest.TestCase):
         self.assertIn('cpu3 busy=0.300', self.guard)
         self.assertIn('idle_cpus: busy CPUs [3]', self.guard)
 
+    def test_busy_check_names_wait_state_processes_by_pid_and_comm_only(self):
+        # #439/owner rule: a wait-state (S) foreign process that used the busy CPU is named
+        # by pid and comm only, no user, uid, command line or path.
+        thread(self.root, 900, 900, 'grep', 'S', 1, 3, 0)
+        (self.root / 'proc/900/comm').write_text('grep\n')
+        (self.root / 'proc/900/cmdline').write_bytes(
+            f'grep\0--token={TOKEN}\0/home/alice-private\0'.encode())
+        (self.root / 'proc/900/status').write_text(
+            'Name:\tgrep\nUid:\t1000\t1000\t1000\t1000\n')
+        (self.root / 'etc').mkdir()
+        (self.root / 'etc/passwd').write_text(
+            'aliceuser:x:1000:1000::/home/alice-private:/bin/bash\n')
+        before = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                  (900, 900, 'grep', 'S', 1, 3, 0)]
+        after = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                 (900, 900, 'grep', 'S', 1, 3, 100)]
+        rc = self.check({}, {3: 90}, before, after)
+        self.assertEqual(rc, 1, self.guard)
+        self.assertIn('idle_cpus: running on cpus 3: own tree (0) []; foreign (1) [900 grep]',
+                      self.guard)
+        self.assertIn('idle_cpus: busy cpus held by foreign 900 grep', self.guard)
+        for leaked in (TOKEN, 'aliceuser', '1000', 'shinaoka', '/home/alice-private', '--token'):
+            self.assertNotIn(leaked, self.guard)
+
+    def test_busy_check_sanitizes_comm_control_characters(self):
+        before = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                  (900, 900, 'raw', 'S', 1, 3, 0)]
+        after = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                 (900, 900, 'raw', 'S', 1, 3, 100)]
+        thread(self.root, 900, 900, 'raw', 'S', 1, 3, 0)
+        (self.root / 'proc/900/comm').write_text('evil\nforged\tname\x1b\x07')
+        rc = self.check({}, {3: 90}, before, after)
+        self.assertEqual(rc, 1, self.guard)
+        self.assertIn('foreign (1) [900 evil forged name]', self.guard)
+        self.assertIn('busy cpus held by foreign 900 evil forged name', self.guard)
+        for control in ('\x1b', '\x07', '\t'):
+            self.assertNotIn(control, self.guard)
+
+    def test_attribution_is_busiest_first_and_capped_per_group(self):
+        before = [(100, 100, 'record_run.py', 'S', 1, 11, 1000)]
+        after = [(100, 100, 'record_run.py', 'S', 1, 11, 1000)]
+        for i, pid in enumerate(range(300, 307)):
+            before.append((pid, pid, 'ownwork', 'R', 100, 3, 1000))
+            after.append((pid, pid, 'ownwork', 'R', 100, 3, 1000 + 7 - i))
+        for i, pid in enumerate(range(900, 907)):
+            before.append((pid, pid, 'foreignwork', 'R', 1, 3, 1000))
+            after.append((pid, pid, 'foreignwork', 'R', 1, 3, 1000 + i + 1))
+        rc = self.check({}, {3: 250}, before, after)
+        self.assertEqual(rc, 1, self.guard)
+        self.assertIn(
+            'idle_cpus: running on cpus 3: own tree (7) [300 ownwork; 301 ownwork; 302 ownwork; '
+            '303 ownwork; 304 ownwork; 2 more own]; foreign (7) [906 foreignwork; 905 foreignwork; '
+            '904 foreignwork; 903 foreignwork; 902 foreignwork; 2 more foreign]', self.guard)
+        self.assertIn(
+            'idle_cpus: busy cpus held by own 300 ownwork; own 301 ownwork; own 302 ownwork; '
+            'own 303 ownwork; own 304 ownwork; 2 more own; foreign 906 foreignwork; '
+            'foreign 905 foreignwork; foreign 904 foreignwork; foreign 903 foreignwork; '
+            'foreign 902 foreignwork; 2 more foreign', self.guard)
+
     def test_the_exclusion_is_per_cpu_and_does_not_cover_a_foreign_neighbour(self):
         # Own time on cpu 3 is explained; the same load on cpu 5 is not.
         before = [(100, 100, 'record_run.py', 'S', 1, 3, 1000)]
@@ -113,6 +173,19 @@ class CheckTest(unittest.TestCase):
                         [(100, 100, 'record_run.py', 'S', 1, 11, 1000)])
         self.assertEqual(rc, 1, self.guard)
         self.assertIn('idle_cpus: busy CPUs [7]', self.guard)
+        self.assertIn('idle_cpus: busy cpus 7 not attributed '
+                      '(no process observed between the two snapshots)', self.guard)
+
+    def test_partially_unattributed_busy_cpus_are_named(self):
+        before = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                  (900, 900, 'stress-ng', 'R', 1, 3, 0)]
+        after = [(100, 100, 'record_run.py', 'S', 1, 11, 1000),
+                 (900, 900, 'stress-ng', 'R', 1, 3, 100)]
+        rc = self.check({}, {3: 250, 7: 250}, before, after)
+        self.assertEqual(rc, 1, self.guard)
+        self.assertIn('idle_cpus: busy CPUs [3, 7]', self.guard)
+        self.assertIn('idle_cpus: busy cpus held by foreign 900 stress-ng; '
+                      'not attributed on cpus 7', self.guard)
 
     def test_own_time_is_never_subtracted_beyond_what_the_cpu_was_busy(self):
         # A thread charged to a CPU it barely touched (migration) cannot drive the reading negative
