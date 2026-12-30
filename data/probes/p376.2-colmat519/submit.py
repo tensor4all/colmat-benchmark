@@ -22,6 +22,15 @@ SCRIPT = W / "run.sbatch"
 LOGS = W / "logs"
 
 CHAINS = {
+    "all": {
+        "cells": [("p376-519-1t", "1"), ("p376-519-2t", "2"), ("p376-519-3t", "3"),
+                  ("p376-519-4t", "4"), ("p376-519-8t", "8")],
+        "jobs": W / "jobs.tsv",
+        "dry_tsv": W / "dry-runs.tsv",
+        "dry_dir": W / "dry",
+        "build_name": "p376-519-build",
+        "prefix": "p376-519",
+    },
     "primary": {
         "cells": [("p376-519-4t", "4"), ("p376-519-8t", "8")],
         "jobs": W / "jobs.tsv",
@@ -41,7 +50,7 @@ CHAINS = {
 }
 
 BUILD_TLIMIT = "00:50:00"
-CELL_TLIMIT = "00:45:00"
+CELL_TLIMIT = "00:55:00"
 
 
 def base_cmd(name, args, extra, tlimit):
@@ -68,7 +77,7 @@ def chain_spec(chain):
     return spec, jobs
 
 
-def dry_run(chain):
+def dry_run(chain, build_dep=None):
     spec, jobs = chain_spec(chain)
     if spec["jobs"].exists():
         sys.exit(f"refusing: {spec['jobs']} exists")
@@ -77,7 +86,11 @@ def dry_run(chain):
     lines = ["step\tcell_id\tdependency\tstatus\tmessage"]
     failed = []
     for name, cell_id, args, dep, tlimit in jobs:
-        cmd = base_cmd(name, args, ["--test-only"], tlimit)
+        extra = ["--test-only"]
+        if name == spec["build_name"] and build_dep:
+            dep = build_dep
+            extra.append(f"--dependency={build_dep}")
+        cmd = base_cmd(name, args, extra, tlimit)
         res = subprocess.run(cmd, text=True, capture_output=True)
         (spec["dry_dir"] / f"{name}.test-only.log").write_text(
             f"$ {' '.join(cmd)}\nrc={res.returncode}\n--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}\n")
@@ -92,7 +105,7 @@ def dry_run(chain):
         sys.exit(f"refusing to submit: dry-run failed for {failed}")
 
 
-def submit(chain):
+def submit(chain, build_dep=None):
     spec, jobs = chain_spec(chain)
     if not spec["dry_tsv"].exists():
         sys.exit("refusing: no dry-runs file")
@@ -105,7 +118,8 @@ def submit(chain):
     with spec["jobs"].open("w") as fh:
         fh.write("step\tcell_id\tjob_id\tdependency\targs\ttime_limit\tsubmitted_at\n")
     build_name, _, _, _, build_tlimit = jobs[0]
-    build_cmd = base_cmd(build_name, ["build"], [], build_tlimit)
+    build_extra = [f"--dependency={build_dep}"] if build_dep else []
+    build_cmd = base_cmd(build_name, ["build"], build_extra, build_tlimit)
     res = subprocess.run(build_cmd, text=True, capture_output=True)
     (LOGS / f"submit-{build_name}.log").write_text(
         f"$ {' '.join(build_cmd)}\nrc={res.returncode}\n{res.stdout}\n{res.stderr}\n")
@@ -116,7 +130,7 @@ def submit(chain):
         sys.exit(f"no numeric job id for build: {res.stdout!r} {res.stderr!r}")
     now = datetime.datetime.now().isoformat(timespec="seconds")
     with spec["jobs"].open("a") as fh:
-        fh.write("\t".join(["build", "build", build_jid, "-", "build", build_tlimit, now]) + "\n")
+        fh.write("\t".join(["build", "build", build_jid, build_dep or "-", "build", build_tlimit, now]) + "\n")
     print(f"submitted build job {build_jid}", flush=True)
     prev = None
     for name, cell_id, args, _, tlimit in jobs[1:]:
@@ -143,11 +157,12 @@ def submit(chain):
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     chain = sys.argv[2] if len(sys.argv) > 2 else ""
+    build_dep = sys.argv[3] if len(sys.argv) > 3 else None
     if chain not in CHAINS:
-        sys.exit("usage: submit.py dry|submit primary|wide")
+        sys.exit("usage: submit.py dry|submit all|primary|wide [build_dependency]")
     if mode == "dry":
-        dry_run(chain)
+        dry_run(chain, build_dep)
     elif mode == "submit":
-        submit(chain)
+        submit(chain, build_dep)
     else:
-        sys.exit("usage: submit.py dry|submit primary|wide")
+        sys.exit("usage: submit.py dry|submit all|primary|wide [build_dependency]")
