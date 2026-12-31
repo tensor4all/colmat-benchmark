@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-L=/home/shinaoka/projects/workers/evo-w8/p1.7-518-fix
+L=$HOME/projects/workers/evo-w8/p1.7-518-fix
 H=$L/harness
 T=$L/toolkit
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
