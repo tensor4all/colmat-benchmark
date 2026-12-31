@@ -1,0 +1,1048 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: p411-518-8t-f
+suite_file: benchmarks/suites/p411-518-8t-f.yaml
+suite_sha256: a74594e46052478734d5154c5661be82b26bf22e787d187c7216d462a161c5cf
+timestamp: '2026-12-31T18:37:07.751072Z'
+command: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/harness/scripts/record_run.py
+  evo2-zen5-16c-smt-off p411-518-8t-f --vendor openblas --checkout /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/colmat-after
+  --upstream /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/upstream-faer
+  --cells target/lu/512/f64/f/8 --cells target/lu/1024/f64/f/8 --cells target/lu/2048/f64/f/8
+  --cells target/lu/4096/f64/f/8 --engines colmat,faer,lapack-openblas --reps 5 --aa
+  3 --prime-ms 250 --label p411.1-518-after-p411-518-8t-f-8t-r2-j10627 --job-id 10627
+  --no-publish --allow-local-commits
+measured_toolkit_commit: 6184315c529b7661fc01479972c6ab5035bcf428
+rehearsal:
+  toolkit_commit: 6184315c529b7661fc01479972c6ab5035bcf428
+  suite_id: p411-518-8t-f
+  arm: openblas
+  profile: evo2-zen5-16c-smt-off
+  rows:
+  - 8
+  duration_seconds: 27.1
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: d357ce4c559c5191a20a45b8664731811d0ea179
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/colmat-after
+  version: 0.37.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: null
+  dirty: false
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/upstream-faer
+vendor:
+  name: openblas
+  linkage: static
+  version: 0.3.32
+  config: OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+  corename: Cooperlake
+  parallel: pthread
+  procs: 8
+  build_env: OPENBLAS_DYNAMIC_ARCH=1 FC=/usr/bin/x86_64-linux-gnu-gfortran-13 LD_LIBRARY_PATH=/usr/lib://usr/lib
+    rpath=/usr/lib://usr/lib vendor_trsyl3=no
+harness:
+  commit: 1d7d4cc07fd983f59ea1246b919ebb716de8638e
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: f
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+local_commits_allowed: true
+toolkit:
+  commit: 6184315c529b7661fc01479972c6ab5035bcf428
+  dirty: false
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/toolkit
+binary:
+  path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/harness/target/faer-rev/d357ce4c559c-openblas/release/fbench
+  sha256: ea09bbafb179043b981571ed3a622a0bf120f53ece82f8b44221419e326cc6f5
+verification_files:
+- verify-target-8t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 8
+  cpu_sets:
+    '8': 0-7
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '8':
+        placement: allocated
+        declared: 0-7
+        recorded: 0-7
+        recorded_count: 8
+        nodes: '8'
+        cells: 4
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 0.2
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input (only busy CPUs counted: readings from CPUs
+      idle at the sample, including the scaling_min_freq idle P-state, are excluded)'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 31
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 2000000
+      median: 2973085.0
+      mean: 2919414.52
+    below_floor_cells:
+    - cell: run0-target-8t
+      round: 0
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 11
+      sample_count: 208
+      freq_khz:
+        min: 2000000
+        median: 2970329.0
+        mean: 2913474.337
+    - cell: run1-target-8t
+      round: 1
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 11
+      sample_count: 217
+      freq_khz:
+        min: 2000000
+        median: 2973155.0
+        mean: 2912041.521
+    - cell: run2-target-8t
+      round: 2
+      threads: 8
+      min_freq_khz: 2850000
+      below_floor_count: 9
+      sample_count: 210
+      freq_khz:
+        min: 2000000
+        median: 2974945.0
+        mean: 2933193.806
+    rows:
+      '8':
+        cpus: 0-7
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-target-8t.freq.csv
+        - run1-target-8t.freq.csv
+        - run2-target-8t.freq.csv
+        cell_measurements:
+        - sample_file: run0-target-8t.freq.csv
+          cell: run0-target-8t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2970329.0
+            mean: 2913474.337
+          temp_max_c: 47.5
+          sample_count: 208
+          freq_khz_samples:
+          - 2961963
+          - 2974257
+          - 2964978
+          - 2971529
+          - 2972068
+          - 2971170
+          - 2996010
+          - 2952975
+          - 2967263
+          - 2983060
+          - 2959883
+          - 2964190
+          - 2952390
+          - 2954586
+          - 2000000
+          - 2976124
+          - 2968613
+          - 3009721
+          - 2977654
+          - 2974255
+          - 2963926
+          - 2000000
+          - 2941067
+          - 2954749
+          - 2990036
+          - 3003112
+          - 2977839
+          - 2967809
+          - 2966760
+          - 2953938
+          - 2000000
+          - 2963056
+          - 2981544
+          - 2983466
+          - 2983363
+          - 2982494
+          - 2983007
+          - 2980810
+          - 2982668
+          - 2981136
+          - 2983664
+          - 2000000
+          - 2966859
+          - 2000000
+          - 2986559
+          - 3008370
+          - 2000000
+          - 2000000
+          - 2971670
+          - 2984073
+          - 2961686
+          - 2975474
+          - 2973671
+          - 2000000
+          - 2966037
+          - 2962307
+          - 2968066
+          - 2966065
+          - 2947768
+          - 2956679
+          - 2956858
+          - 2961403
+          - 2966643
+          - 2964460
+          - 2966599
+          - 2969233
+          - 2000000
+          - 2969563
+          - 2971767
+          - 2956526
+          - 2985967
+          - 2962000
+          - 2981638
+          - 2988220
+          - 2988158
+          - 2962694
+          - 2000000
+          - 2999080
+          - 2998042
+          - 2953873
+          - 3008465
+          - 2960581
+          - 2960102
+          - 2967696
+          - 2966982
+          - 2976054
+          - 2973245
+          - 2965591
+          - 2969552
+          - 2954739
+          - 2970301
+          - 2962666
+          - 2973478
+          - 2957483
+          - 2958341
+          - 2958494
+          - 2957809
+          - 2962552
+          - 2964781
+          - 2961978
+          - 2955530
+          - 2956634
+          - 2971079
+          - 2959139
+          - 2976061
+          - 2000000
+          - 2973279
+          - 2991807
+          - 2962817
+          - 2962834
+          - 2958891
+          - 2968289
+          - 2995936
+          - 2968587
+          - 2970344
+          - 2963941
+          - 2982269
+          - 2981351
+          - 2981929
+          - 2966485
+          - 2981263
+          - 2983482
+          - 2982261
+          - 2964682
+          - 2983471
+          - 2983290
+          - 2982380
+          - 2982535
+          - 2982835
+          - 2981151
+          - 2981225
+          - 2982116
+          - 2981704
+          - 2982569
+          - 2969259
+          - 2982591
+          - 2980790
+          - 2980847
+          - 2984395
+          - 2981228
+          - 2982634
+          - 2983396
+          - 2979582
+          - 2982363
+          - 2982175
+          - 2983523
+          - 2984433
+          - 2981776
+          - 2980073
+          - 2979891
+          - 2982638
+          - 2982112
+          - 2984725
+          - 2980488
+          - 2979425
+          - 2980803
+          - 2982108
+          - 2984401
+          - 2982475
+          - 2982758
+          - 2977573
+          - 2981439
+          - 2981405
+          - 2982747
+          - 2983439
+          - 2981160
+          - 2981305
+          - 2983198
+          - 2984039
+          - 2981693
+          - 2982520
+          - 2981674
+          - 2978920
+          - 2981376
+          - 2982073
+          - 2982600
+          - 2980457
+          - 2980297
+          - 2980663
+          - 2982684
+          - 2982230
+          - 2982800
+          - 2983466
+          - 2981648
+          - 2983019
+          - 2982266
+          - 2983566
+          - 2983970
+          - 2983685
+          - 2983884
+          - 2982444
+          - 2983255
+          - 2980867
+          - 2981399
+          - 2982929
+          - 2982231
+          - 2985063
+          - 2983699
+          - 2982917
+          - 2980547
+          - 2982310
+          - 2981692
+          - 2981460
+          - 2981364
+          - 2982716
+          - 2983484
+          - 2982778
+          - 2983900
+          frequency_below_floor: true
+          below_floor_count: 11
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-target-8t.freq.csv
+          cell: run1-target-8t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2973155.0
+            mean: 2912041.521
+          temp_max_c: 47.375
+          sample_count: 217
+          freq_khz_samples:
+          - 2978288
+          - 2977683
+          - 2957131
+          - 2964528
+          - 2967549
+          - 2969437
+          - 2998524
+          - 2981653
+          - 2967334
+          - 2970128
+          - 2959776
+          - 2982995
+          - 2957547
+          - 2983907
+          - 2953166
+          - 2990564
+          - 2991650
+          - 2969920
+          - 2965760
+          - 3007933
+          - 2966726
+          - 2967307
+          - 2970716
+          - 2957955
+          - 2998633
+          - 2000000
+          - 2964040
+          - 2980930
+          - 2983478
+          - 2981367
+          - 2983061
+          - 2982291
+          - 2981811
+          - 2981122
+          - 2982105
+          - 2982130
+          - 2980569
+          - 3009779
+          - 2962136
+          - 2968146
+          - 2974078
+          - 2000000
+          - 2965876
+          - 2000000
+          - 2000000
+          - 2000000
+          - 3010974
+          - 3010338
+          - 3010760
+          - 3011078
+          - 3006677
+          - 3000564
+          - 2948253
+          - 2997335
+          - 2973061
+          - 2000000
+          - 2966836
+          - 2976066
+          - 2967427
+          - 2962817
+          - 2960598
+          - 2976201
+          - 2958292
+          - 2960280
+          - 2958104
+          - 2976035
+          - 2973096
+          - 2973390
+          - 2973114
+          - 2966629
+          - 2960506
+          - 2975499
+          - 2963305
+          - 2968528
+          - 2974985
+          - 2975790
+          - 2960685
+          - 2971214
+          - 2959691
+          - 2973024
+          - 2972501
+          - 2960066
+          - 2965533
+          - 2971877
+          - 2968311
+          - 2972902
+          - 2000000
+          - 2972117
+          - 2982717
+          - 2976768
+          - 2997150
+          - 2978407
+          - 2962316
+          - 2995409
+          - 2968284
+          - 2962018
+          - 2962158
+          - 2977386
+          - 2961829
+          - 2963088
+          - 2980600
+          - 2965659
+          - 2981220
+          - 2968670
+          - 2980268
+          - 2965792
+          - 2980930
+          - 2980065
+          - 2981560
+          - 2983924
+          - 2982730
+          - 2982905
+          - 2982073
+          - 2982941
+          - 2983067
+          - 2969099
+          - 2981984
+          - 2981595
+          - 2980640
+          - 2982637
+          - 2984160
+          - 2978781
+          - 2979769
+          - 2980273
+          - 2983404
+          - 2981993
+          - 2981418
+          - 2982080
+          - 2982919
+          - 2982445
+          - 2980111
+          - 2983177
+          - 2981814
+          - 2981879
+          - 2981294
+          - 2984704
+          - 2983020
+          - 2983620
+          - 2983192
+          - 2984037
+          - 2981957
+          - 2983103
+          - 2982379
+          - 2980775
+          - 2982180
+          - 2983374
+          - 2981533
+          - 2983030
+          - 2981833
+          - 2984401
+          - 2982103
+          - 2984725
+          - 2980351
+          - 2964504
+          - 2983823
+          - 2982089
+          - 2983133
+          - 2982966
+          - 2979739
+          - 2983124
+          - 2981999
+          - 2982298
+          - 2984924
+          - 2985135
+          - 2984375
+          - 2980482
+          - 2981919
+          - 2982925
+          - 2983490
+          - 2981909
+          - 2984287
+          - 2984514
+          - 2984265
+          - 2983716
+          - 2983743
+          - 2984413
+          - 2984238
+          - 2983123
+          - 2982994
+          - 2983968
+          - 2980565
+          - 2983211
+          - 2980759
+          - 2981592
+          - 2984392
+          - 2982661
+          - 2981629
+          - 2982878
+          - 2984217
+          - 2000000
+          - 2991171
+          - 2964182
+          - 2000000
+          - 2978623
+          - 3008749
+          - 2000000
+          - 2976687
+          - 2983769
+          - 2980485
+          - 2964695
+          - 2988710
+          - 2958635
+          - 2969916
+          - 2962404
+          - 2964676
+          - 2970369
+          - 2967707
+          - 2962160
+          - 2957448
+          - 2970273
+          - 2961433
+          - 2964866
+          - 2960496
+          - 2968097
+          - 2000000
+          - 2972558
+          - 2973112
+          frequency_below_floor: true
+          below_floor_count: 11
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-target-8t.freq.csv
+          cell: run2-target-8t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2974945.0
+            mean: 2933193.806
+          temp_max_c: 47.625
+          sample_count: 210
+          freq_khz_samples:
+          - 2970657
+          - 2989895
+          - 2969152
+          - 2962418
+          - 2959525
+          - 2966378
+          - 2949020
+          - 2969403
+          - 2000000
+          - 2998009
+          - 3005963
+          - 2976635
+          - 2981102
+          - 2945378
+          - 2992694
+          - 2989210
+          - 2977011
+          - 2000000
+          - 2969726
+          - 2971584
+          - 2967778
+          - 2980314
+          - 2979149
+          - 2981064
+          - 2980029
+          - 2979996
+          - 2979825
+          - 2983395
+          - 2957104
+          - 3010209
+          - 3005694
+          - 2989918
+          - 2975522
+          - 2960299
+          - 2969961
+          - 3010671
+          - 3009042
+          - 3000337
+          - 2963661
+          - 2984492
+          - 2961975
+          - 2966074
+          - 2947636
+          - 2975600
+          - 2960778
+          - 2974426
+          - 3001096
+          - 2975057
+          - 2972743
+          - 2973676
+          - 2979824
+          - 2964558
+          - 2962130
+          - 2000000
+          - 2979541
+          - 2979385
+          - 2975908
+          - 2982396
+          - 2981854
+          - 2982830
+          - 2974945
+          - 2982995
+          - 2981778
+          - 2981364
+          - 2982857
+          - 2981892
+          - 2981680
+          - 2980975
+          - 2982040
+          - 2967131
+          - 2982055
+          - 2982835
+          - 2981677
+          - 2980866
+          - 2980697
+          - 2982437
+          - 2978295
+          - 2979703
+          - 2980373
+          - 2981392
+          - 2982068
+          - 2981636
+          - 2979344
+          - 2980530
+          - 2982736
+          - 2982467
+          - 2982840
+          - 2981806
+          - 2979927
+          - 2982427
+          - 2984925
+          - 2977857
+          - 2984147
+          - 2981138
+          - 2977684
+          - 2984193
+          - 2982834
+          - 2981753
+          - 2981674
+          - 2979744
+          - 2983782
+          - 2983797
+          - 2979925
+          - 2982278
+          - 2982516
+          - 2981749
+          - 2982501
+          - 2982344
+          - 2982729
+          - 2982586
+          - 2981731
+          - 2982246
+          - 2983094
+          - 2982517
+          - 2982842
+          - 2981333
+          - 2983935
+          - 2982344
+          - 2980583
+          - 2982906
+          - 2984497
+          - 2982925
+          - 2982735
+          - 2982316
+          - 2982841
+          - 2981947
+          - 2982929
+          - 2983979
+          - 2984130
+          - 2981666
+          - 2983026
+          - 2982773
+          - 2984386
+          - 2981364
+          - 2980752
+          - 2984220
+          - 2983512
+          - 2979724
+          - 2982519
+          - 2984444
+          - 2983526
+          - 2982139
+          - 2982517
+          - 2986548
+          - 2000000
+          - 2981684
+          - 3008207
+          - 2966088
+          - 2971589
+          - 2991835
+          - 2987685
+          - 2982087
+          - 2968499
+          - 2944240
+          - 2955775
+          - 2987136
+          - 2964076
+          - 2961751
+          - 2965329
+          - 2963370
+          - 2963106
+          - 2962641
+          - 2967427
+          - 2955016
+          - 2964758
+          - 2965141
+          - 2964982
+          - 2971100
+          - 2970751
+          - 2000000
+          - 2969848
+          - 2973801
+          - 2997801
+          - 2996773
+          - 3010099
+          - 3008620
+          - 3010291
+          - 3009402
+          - 3008331
+          - 2000000
+          - 3008714
+          - 3001986
+          - 2911752
+          - 2964871
+          - 2000000
+          - 2970765
+          - 2968059
+          - 2975807
+          - 2957242
+          - 2959799
+          - 2954286
+          - 2956709
+          - 2975397
+          - 2973717
+          - 2959393
+          - 2952502
+          - 2958390
+          - 2976105
+          - 2973563
+          - 2957789
+          - 2962101
+          - 2951776
+          - 2960978
+          - 2958539
+          - 2953986
+          - 2946199
+          - 2957293
+          - 2000000
+          - 2000000
+          - 2973991
+          frequency_below_floor: true
+          below_floor_count: 9
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script:
+          path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/harness/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 3
+        freq_khz:
+          min: 2000000
+          median: 2973085.0
+          mean: 2919414.52
+        temp_max_c: 47.625
+        sample_count: 635
+        status: below_min_freq
+        problems:
+        - 'run0-target-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below the
+          profile''s min_freq_khz 2850000'
+        - 'run1-target-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below the
+          profile''s min_freq_khz 2850000'
+        - 'run2-target-8t.freq.csv: the measured CPUs fell to 2000000 kHz, below the
+          profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 31
+  observer:
+    affinity: 8-15
+    free_cpus: 8-15
+    source: os.sched_getaffinity(0) in the recording process
+    ancestor_sampling:
+      sample_count: 1
+      last_busy_sample: null
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 8
+  sibling_aware: true
+  logs:
+  - run0-target-8t.guard
+  - run1-target-8t.guard
+  - run2-target-8t.guard
+  - verify-target-8t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: openblas
+  version: 0.3.32
+  commit: null
+  path: null
+  note: linked static, kernel dispatched to Cooperlake, config OpenBLAS 0.3.32 DYNAMIC_ARCH
+    NO_AFFINITY Cooperlake MAX_THREADS=16
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-target-8t.csv
+- run1-target-8t.csv
+- run2-target-8t.csv
+run_spec:
+  populations:
+  - regime: target
+    families:
+    - lu
+    n:
+    - '512'
+    - '1024'
+    - '2048'
+    - '4096'
+    batch:
+    - 1
+  dtypes:
+  - f64
+  order:
+  - f
+  engines:
+  - colmat
+  - faer
+  - lapack-openblas
+  aa: 3
+  cells:
+  - regime: target
+    family: lu
+    shape: '512'
+    dtype: f64
+    order: f
+    threads: 8
+  - regime: target
+    family: lu
+    shape: '1024'
+    dtype: f64
+    order: f
+    threads: 8
+  - regime: target
+    family: lu
+    shape: '2048'
+    dtype: f64
+    order: f
+    threads: 8
+  - regime: target
+    family: lu
+    shape: '4096'
+    dtype: f64
+    order: f
+    threads: 8
+  covers_declared_suite: true
