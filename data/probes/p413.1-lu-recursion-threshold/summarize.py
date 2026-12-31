@@ -106,32 +106,32 @@ def main():
         arm = r.get("arm", "")
         if arm not in ARMS:
             continue
-        key = (r["threads"], r["m"], r["n"], r["threshold_mode"], arm)
+        key = (r["threads"], r["m"], r["n"], r["threshold_mode"], r["threshold"], arm)
         vals = [float(v) for v in r["samples_ms"].split(",") if v]
         pooled.setdefault(key, []).extend(vals)
         records[key] = records.get(key, 0) + 1
         residuals.setdefault(key, []).append(float(r["residual"]))
-        leaf[key] = (r["leaf_widths"], r["leaf_count"], r["threshold"])
+        leaf[key] = (r["leaf_widths"], r["leaf_count"])
 
-    cells = sorted({(k[0], k[1], k[2], k[3]) for k in pooled})
+    cells = sorted({(k[0], k[1], k[2], k[3], k[4]) for k in pooled})
     summary = []
-    for threads, m, n, mode in cells:
-        b = stats(pooled.get((threads, m, n, mode, "before"), []))
-        a = stats(pooled.get((threads, m, n, mode, "after"), []))
-        b_res = max(residuals.get((threads, m, n, mode, "before"), [0.0]))
-        a_res = max(residuals.get((threads, m, n, mode, "after"), [0.0]))
-        lf = leaf.get((threads, m, n, mode, "before")) or leaf.get((threads, m, n, mode, "after")) or ("", None, None)
+    for threads, m, n, mode, threshold in cells:
+        b = stats(pooled.get((threads, m, n, mode, threshold, "before"), []))
+        a = stats(pooled.get((threads, m, n, mode, threshold, "after"), []))
+        b_res = max(residuals.get((threads, m, n, mode, threshold, "before"), [0.0]))
+        a_res = max(residuals.get((threads, m, n, mode, threshold, "after"), [0.0]))
+        lf = leaf.get((threads, m, n, mode, threshold, "before")) or leaf.get((threads, m, n, mode, threshold, "after")) or ("", None)
         row = {
             "threads": threads,
             "m": m,
             "n": n,
             "shape": f"{m}x{n}",
             "threshold_mode": mode,
-            "threshold": lf[2],
+            "threshold": threshold,
             "leaf_widths": lf[0],
             "leaf_count": lf[1],
-            "before_records": records.get((threads, m, n, mode, "before"), 0),
-            "after_records": records.get((threads, m, n, mode, "after"), 0),
+            "before_records": records.get((threads, m, n, mode, threshold, "before"), 0),
+            "after_records": records.get((threads, m, n, mode, threshold, "after"), 0),
             "before_samples": b["n"],
             "before_ms": b["median"],
             "before_min_ms": b["min"],
@@ -154,7 +154,7 @@ def main():
     # Default-threshold reference within each (threads, shape) and arm.
     by_ts = {(r["threads"], r["m"], r["n"]): r for r in summary if r["threshold_mode"] == "default"}
     for r in summary:
-        ref = by_ts.get((r["threads"], r["m"], r["n"]))
+        ref = by_ts.get((r["threads"], r["m"], r["n"])) if r["threshold_mode"] != "default" else r
         r["default_before_ms"] = ref["before_ms"] if ref else None
         r["default_after_ms"] = ref["after_ms"] if ref else None
         r["before_over_default_before"] = (

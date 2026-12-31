@@ -104,4 +104,39 @@ default-threshold reference of the same thread count and shape).
 
 ## Rehearsal on evo
 
-Rehearsal output will be recorded under `rehearsal/` after the local evo run.
+The rehearsal ran locally on evo (worker slot affinity CPUs 4-11, boost on, shared
+host; not a published measurement) with the existing p378.3 stand-in pins
+`before = 460d103b6dafff60850a99233decaecf7a1550cf` and
+`after = 2f16396586eb49a95a3a065826f73734696ce4cb`, because hz-xiaxz's pin is not
+pushed yet. It built both probe binaries, passed the build sanity checks (4 records
+per arm, residuals < 1e-8, `start_mod_4096 = 0`), and ran one shape (`24x24`) at
+thresholds 8, 16 and default, 1T and 8T, before and after:
+
+```sh
+P413_REHEARSE=1 ... bash run.sbatch rehearse-build
+P413_REHEARSE=1 ... bash run.sbatch rehearse 24 24 8,16,default
+```
+
+Result: 12 probe records, all rc=0 (`rehearsal/rehearsal.jsonl`,
+`rehearsal/rehearsal.tsv`, `rehearsal/rehearsal.log`, `rehearsal/summary.tsv`,
+`rehearsal/summary.json`). Every record has `start_mod_4096 = 0`, residuals
+6.67e-16 to 8.89e-16, and leaf widths matching the threshold: explicit 8 and
+default (effective threshold 8 in this pin) -> `8,8,8`; explicit 16 -> `16,8`.
+Median 24x24 LU times in the rehearsal were 0.0018-0.0030 ms (5 reps after 250 ms
+priming); 1T ran on CPU 4 and 8T on CPUs 4-11 because the slot itself is pinned
+to 4-11, so no observer CPU was available outside that L3 domain during the
+rehearsal (the real evo2 job fails closed if no observer CPU is available). The
+cell-loop path was also rehearsed in a scratch copy with a 2-cell subset (12
+records, rc=0) and summarized with `summarize.py`.
+
+## Wall-time estimate
+
+`rehearsal/estimate.tsv` is a quick after-arm timing pass on evo (5 reps after
+250 ms priming per shape, default threshold): 10 shapes x 2 thread counts took
+3.51 s (1T) and 4.71 s (8T), largest single invocation 0.97 s (1T 4096x256) and
+1.48 s (8T 4096x256). With 4 thresholds and 6 arm-rounds, a cell job is about
+1.4 min (1T) and 1.9 min (8T) of probe compute, so roughly 3-5 min each including
+startup, idle gates and power checks, and the build job about 3-5 min. The
+20-minute cell limits (nice 22000) and 30-minute build limit (nice 23000) are
+comfortable and the two cell jobs stay far below the 60-minute ceiling; no split
+is needed. Total expected wall time for the chain: about 10-15 min.

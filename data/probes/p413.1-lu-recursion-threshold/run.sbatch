@@ -113,8 +113,9 @@ elif threads == 8:
 else:
     raise SystemExit(f'unsupported threads={threads}')
 if not observer:
-    raise SystemExit(f'no observer CPUs left outside measured domain (allowed={allowed}, measured={measured})')
-print(compress(measured), compress(observer))
+    print(compress(measured), '-')
+else:
+    print(compress(measured), compress(observer))
 PY
 }
 
@@ -277,8 +278,14 @@ if not measured <= allocated:
     raise SystemExit(f'ERROR: measured CPUs {sorted(measured)} are not inside allocated CPUs {sorted(allocated)}')
 PY
     fi
+    if [[ "$REHEARSE" != "1" && "$OBSERVER_CPUS" == "-" ]]; then
+        echo "ERROR: no observer CPUs outside the measured L3 domain" >&2
+        exit 2
+    fi
     echo "p413.1 cell init: threads=$threads measured_cpus=$MEASURED_CPUS observer_cpus=$OBSERVER_CPUS job=${SLURM_JOB_ID:-unset}"
-    taskset -pc "$OBSERVER_CPUS" $$ >/dev/null
+    if [[ "$OBSERVER_CPUS" != "-" ]]; then
+        taskset -pc "$OBSERVER_CPUS" $$ >/dev/null
+    fi
     job=${SLURM_JOB_ID:-manual}
     probe_out="$W/probe/${job}.jsonl"
     : > "$probe_out"
@@ -298,7 +305,7 @@ PY
             ordered=("${rows[@]}")
         fi
         for row in "${ordered[@]}"; do
-            IFS=$'\t' read -r cid _ thr m n shape mode label threshold <<< "$row"
+            IFS=$'\t' read -r cid _ m n shape mode label threshold <<< "$row"
             run_label="p413.1-lu-${arm}-${threads}t-${m}x${n}-t${label}-r${ROUND_NO}-j${job}"
             started=$(date -Iseconds)
             echo "measure: label=$run_label threads=$threads measured=$MEASURED_CPUS threshold=$threshold"

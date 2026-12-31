@@ -214,7 +214,7 @@ fn main() {
     let scratch_bytes = req.size_bytes();
     let mut mem = MemBuffer::new(req);
 
-    let mut factor = |par: &mut Par<'_>,
+    let factor = |par: &mut Par<'_>,
                       a: &mut [f64],
                       perm: &mut Vec<usize>,
                       perm_inv: &mut Vec<usize>,
