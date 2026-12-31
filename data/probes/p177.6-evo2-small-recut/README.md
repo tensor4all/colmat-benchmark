@@ -18,8 +18,8 @@ Every recorded run has `threads.allocation.ok: true`, placement `allocated`, and
 | `small-openblas-t8` | 9724 | completed | `20261229T182926Z-p177.6-small-openblas-t8` |
 | `small-openblas-t16` | 9725 | completed | `20261229T185552Z-p177.6-small-openblas-t16` |
 | `small-mkl-t1` | 9726 | timeout (no partial rows) | retry 9795 pending |
-| `small-mkl-t4` | 9727 | timeout (no partial rows) | retry 9796 pending |
-| `small-mkl-t8` | 9728 | no result (failed-evidence only) | retry 9797 pending |
+| `small-mkl-t4` | 9796 | completed (retry of 9727 timeout) | `20261230T225523Z-p177.6-small-mkl-t4` |
+| `small-mkl-t8` | 9797 | completed (retry of 9728 no result) | `20261231T042001Z-p177.6-small-mkl-t8` |
 | `small-mkl-t16` | 9729 | completed | `20261229T212501Z-p177.6-small-mkl-t16` |
 | `small-aocl-t1` | 9730 | completed | `20261229T223244Z-p177.6-small-aocl-t1` |
 | `small-aocl-t4` | 9731 | completed | `20261230T022918Z-p177.6-small-aocl-t4` |
@@ -39,3 +39,8 @@ Job state snapshot at 2026-12-30 (Slurm `scontrol`, node `EVO-X2`):
 - 9795 `PENDING` Reason `Nodes_required_for_job_are_DOWN,_DRAINED_or_reserved_for_jobs_in_higher_priority_partitions`
 - 9796 `PENDING` Reason `Priority`
 - 9797 `PENDING` Reason `Priority`
+
+Job state snapshot at 2026-12-31 (Slurm `scontrol`, node `EVO-X2`):
+
+- 9796 `COMPLETED` ExitCode 0:0 RunTime 01:04:27 NodeList `EVO-X2`
+- 9797 `COMPLETED` ExitCode 0:0 RunTime 01:02:50 NodeList `EVO-X2`
