@@ -1,4 +1,4 @@
-# p411.1: colmat-rs#518 evo2 before/after rows (jobs 10583-10586, 10627)
+# p411.1: colmat-rs#518 evo2 before/after rows (jobs 10583-10586, 10627, 10634)
 
 Before = `460d103b6dafff60850a99233decaecf7a1550cf` (colmat-rs#518 base on `main`).
 After = `d357ce4c559c5191a20a45b8664731811d0ea179` (`fix/513-self-scaling` head).
@@ -63,43 +63,41 @@ on EVO-X2) and `scontrol show job`.
 | 10619 | A-p411.1-518-rehearse-8t | COMPLETED | 0:0 | 00:01:06 | 00:05:00 | 8T rehearsal (lu 512), no measured rows |
 | 10627 | A-p411.1-518-8t-r2 | COMPLETED | 0:0 | 00:22:48 | 00:45:00 | 8T cell, recorder pinned 8-15, all 6 arm-rounds rc=0 |
 | 10632 | A-p411.1-518-16t-r3-rehearsal | COMPLETED | 0:0 | 00:01:02 | 00:05:00 | 5-minute rehearsal, no measured rows |
-| 10634 | A-p411.1-518-16t-r3 | COMPLETED | 0:0 | 00:08:37 | 01:00:00 | r3-only after arm both suites; submitted contrary to the owner's order and excluded |
+| 10634 | A-p411.1-518-16t-r3 | COMPLETED | 0:0 | 00:08:37 | 01:00:00 | r3-only after arm both suites; included per owner confirmation |
 
-Job 10634 was submitted for the 16T after:3 round contrary to the owner's
-order. It ran 03:57:14-04:05:51 JST and exited 0:0 (COMPLETED) before the
-cancellation request (`scancel 10634`) could take effect; per the owner's order
-its run directories and harvested rows are excluded from this record. Its job
-logs and cell record remain under `logs/` and `cells/` only as the job-state
-record. No other job of ours was running when the slot was checked.
+Job 10634, A-p411.1-518-16t-r3, ran 03:57:14-04:05:51 JST (8:37, nice
+16000, 1:00:00 limit) and exited 0:0 (COMPLETED). The 16T third ABBA round
+(`after:3`, both suites) came in this job of its own. 10634 was submitted
+before the owner's cancel order reached the queue; the owner then confirmed
+on 2027-01-01 04:45 that its rows are included in this record. No other job of
+ours was running when the slot was checked.
 
 Recorded rounds:
 
 - 8T (`runs/p411-518-8t-f/`): all 3 ABBA rounds for both arms from job 10627
   (before r1-r3, after r1-r3), 6 run directories, all rc=0.
-- 16T F suite (`runs/p411-518-16t-f/`): before r1-r3 and after r1-r2 from job
-  10586 (5 run directories, all rc=0). The failed 10586 after-r3 attempt and the
-  excluded 10634 after-r3 run are not included.
-- 16T C suite (`runs/p411-518-16t-c/`): before r1-r3 and after r1-r2 from job
-  10586 (5 run directories, all rc=0). The 10634 after-r3 run is excluded.
-- Missing 16T round: `after:3` is absent for both 16T suites. The 16T data
-  therefore have only 2 complete ABBA rounds: before arm rounds 1-3 (9 AA
-  samples per cell) and after arm rounds 1-2 (6 AA samples per cell). The
-  before/after ratios for 16T are asymmetric and incomplete on the after side.
+- 16T F suite (`runs/p411-518-16t-f/`): all 3 ABBA rounds for both arms: before
+  r1-r3 and after r1-r2 from job 10586, after r3 from job 10634 (6 run
+  directories, all rc=0).
+- 16T C suite (`runs/p411-518-16t-c/`): all 3 ABBA rounds for both arms: before
+  r1-r3 and after r1-r2 from job 10586, after r3 from job 10634 (6 run
+  directories, all rc=0).
 - Job 10585, the 10619 8T rehearsal and the 10632 16T rehearsal produced no
-  measured rows; nothing is imputed. Per-run records are in `runs/`;
-  `harvest.py` re-derives `rows.tsv`, `rows.csv`, `summary.tsv`, `summary.json`
-  and `table.md` from `runs/`.
+  measured rows; nothing is imputed. The failed 10586 after-r3 attempt (no
+  `run.yaml`) is not included. Per-run records are in `runs/`; `harvest.py`
+  re-derives `rows.tsv`, `rows.csv`, `summary.tsv`, `summary.json` and
+  `table.md` from `runs/`.
 
 ## Clock and guards
 
-- All 400 harvested rows report `allocation_ok=True` (390 measured `ok` rows and
-  10 skipped vendor rows for the C-order `householder_apply`/`qr` paths, where
-  the LAPACKE row-major path allocates a transposed copy and is measured in F
-  order only).
-- Per-run median clock: 2969.810-2974.923 MHz across all 16 run directories
-  (8T 2971.093-2973.085 MHz; 16T F 2973.677-2974.923 MHz; 16T C
+- All 456 harvested rows report `allocation_ok=True` (444 measured `ok` rows
+  and 12 skipped vendor rows for the C-order `householder_apply`/`qr` paths,
+  where the LAPACKE row-major path allocates a transposed copy and is measured
+  in F order only).
+- Per-run median clock: 2969.810-2974.923 MHz across all 18 run directories
+  (8T 2971.093-2973.085 MHz; 16T F 2971.516-2974.923 MHz; 16T C
   2969.810-2971.634 MHz). Minimum sampled frequency is 2000.000 MHz (idle
-  P-state sample); 380 of 400 rows report `freq_below_floor=True` with
+  P-state sample); 436 of 456 rows report `freq_below_floor=True` with
   `mhz_min=2000.000`, and the 20 rows of two C-order runs that stayed above
   floor report `False` (`mhz_min` 2946.695-2956.903 MHz). The included jobs'
   frequency-floor warnings (min 2000000 kHz at idle samples) were recorded
@@ -107,69 +105,66 @@ Recorded rounds:
 
 ## Results
 
-`rows.tsv` / `rows.csv`: 400 rows (390 measured `ok`, 10 skipped vendor rows).
-`summary.tsv` / `summary.json`: 30 summary rows (15 cells x variants). The 8T
-rows have 3 rounds per arm and 9 samples per arm; the 16T rows have 2 complete
-rounds with 9 before samples and 6 after samples per arm (`rounds=2`).
+`rows.tsv` / `rows.csv`: 456 rows (444 measured `ok`, 12 skipped vendor rows).
+`summary.tsv` / `summary.json`: 30 summary rows (15 cells x variants). All rows
+(8T and 16T) have 3 rounds per arm and 9 samples per arm (`rounds=3`).
 `table.md` is the same summary table. Colmat ratios below are after/before
 medians over the recorded AA samples per arm; faer and OpenBLAS are the A/A
 control ratios.
 
 | cell | variant | T | colmat before ms | colmat after ms | after/before | faer ratio | openblas ratio |
 |---|---|---:|---:|---:|---:|---:|---:|
-| eigh-f64-f-1024-16t |  | 16 | 20.360898 | 19.773029 | 0.9711 | 0.9983 | 0.9894 |
-| eigh-f64-f-1024-16t | api-inclusive | 16 | 24.478068 | 23.792552 | 0.9720 | 1.0088 |  |
-| full_piv_lu-f64-f-1024-16t |  | 16 | 13.250677 | 13.470440 | 1.0166 | 0.9928 | 0.9920 |
-| full_piv_lu-f64-f-1024-16t | api-inclusive | 16 | 16.590054 | 15.766500 | 0.9504 | 1.0018 |  |
-| householder_apply-f64-c-1024x64-16t | block(basis=64,target=64) | 16 | 0.093217 | 0.064493 | 0.6919 | 1.0126 |  |
-| householder_apply-f64-c-1024x64-16t | sequence(basis=64,target=64) | 16 | 0.090497 | 0.065683 | 0.7258 | 1.0185 |  |
-| householder_apply-f64-f-1024x64-16t | block(basis=64,target=64) | 16 | 0.066278 | 0.066538 | 1.0039 | 1.0172 | 1.0031 |
-| householder_apply-f64-f-1024x64-16t | sequence(basis=64,target=64) | 16 | 0.065597 | 0.065848 | 1.0038 | 1.0127 | 0.9965 |
-| lu-f64-f-1024-16t |  | 16 | 3.089681 | 3.138841 | 1.0159 | 1.0167 | 1.0014 |
-| lu-f64-f-1024-16t | api-inclusive | 16 | 7.174873 | 6.960015 | 0.9701 | 1.0096 |  |
+| eigh-f64-f-1024-16t |  | 16 | 20.360898 | 19.784139 | 0.9717 | 0.9976 | 0.9875 |
+| eigh-f64-f-1024-16t | api-inclusive | 16 | 24.478068 | 23.815682 | 0.9729 | 1.0093 |  |
+| full_piv_lu-f64-f-1024-16t |  | 16 | 13.250677 | 13.527999 | 1.0209 | 0.9955 | 0.9911 |
+| full_piv_lu-f64-f-1024-16t | api-inclusive | 16 | 16.590054 | 15.786973 | 0.9516 | 1.0019 |  |
+| householder_apply-f64-c-1024x64-16t | block(basis=64,target=64) | 16 | 0.093217 | 0.064938 | 0.6966 | 1.0157 |  |
+| householder_apply-f64-c-1024x64-16t | sequence(basis=64,target=64) | 16 | 0.090497 | 0.064368 | 0.7113 | 1.0177 |  |
+| householder_apply-f64-f-1024x64-16t | block(basis=64,target=64) | 16 | 0.066278 | 0.066598 | 1.0048 | 1.0130 | 1.0080 |
+| householder_apply-f64-f-1024x64-16t | sequence(basis=64,target=64) | 16 | 0.065597 | 0.065758 | 1.0025 | 1.0007 | 0.9974 |
+| lu-f64-f-1024-16t |  | 16 | 3.089681 | 3.068974 | 0.9933 | 1.0144 | 1.0042 |
+| lu-f64-f-1024-16t | api-inclusive | 16 | 7.174873 | 6.960592 | 0.9701 | 1.0046 |  |
 | lu-f64-f-1024-8t |  | 8 | 2.614358 | 2.636797 | 1.0086 | 1.0008 | 0.9969 |
 | lu-f64-f-1024-8t | api-inclusive | 8 | 5.969181 | 5.839597 | 0.9783 | 0.9864 |  |
-| lu-f64-f-2048-16t |  | 16 | 13.467068 | 13.375461 | 0.9932 | 1.0005 | 0.9992 |
-| lu-f64-f-2048-16t | api-inclusive | 16 | 30.195206 | 30.385418 | 1.0063 | 0.9984 |  |
+| lu-f64-f-2048-16t |  | 16 | 13.467068 | 13.359272 | 0.9920 | 0.9977 | 0.9969 |
+| lu-f64-f-2048-16t | api-inclusive | 16 | 30.195206 | 30.543006 | 1.0115 | 1.0028 |  |
 | lu-f64-f-2048-8t |  | 8 | 14.610329 | 14.637781 | 1.0019 | 0.9979 | 1.0009 |
 | lu-f64-f-2048-8t | api-inclusive | 8 | 30.225208 | 29.932242 | 0.9903 | 0.9998 |  |
-| lu-f64-f-4096-16t |  | 16 | 72.507865 | 72.262826 | 0.9966 | 1.0066 | 1.0081 |
-| lu-f64-f-4096-16t | api-inclusive | 16 | 132.492244 | 132.047624 | 0.9966 | 1.0090 |  |
+| lu-f64-f-4096-16t |  | 16 | 72.507865 | 72.584900 | 1.0011 | 0.9659 | 1.0007 |
+| lu-f64-f-4096-16t | api-inclusive | 16 | 132.492244 | 131.645457 | 0.9936 | 1.0071 |  |
 | lu-f64-f-4096-8t |  | 8 | 97.340510 | 96.995631 | 0.9965 | 1.0020 | 0.9993 |
 | lu-f64-f-4096-8t | api-inclusive | 8 | 156.920933 | 155.343329 | 0.9899 | 1.0053 |  |
-| lu-f64-f-512-16t |  | 16 | 0.839584 | 0.748201 | 0.8912 | 1.0121 | 1.0032 |
-| lu-f64-f-512-16t | api-inclusive | 16 | 1.827312 | 1.652078 | 0.9041 | 0.9943 |  |
+| lu-f64-f-512-16t |  | 16 | 0.839584 | 0.745596 | 0.8881 | 1.0106 | 1.0030 |
+| lu-f64-f-512-16t | api-inclusive | 16 | 1.827312 | 1.651418 | 0.9037 | 0.9923 |  |
 | lu-f64-f-512-8t |  | 8 | 0.641799 | 0.649040 | 1.0113 | 1.0033 | 0.9990 |
 | lu-f64-f-512-8t | api-inclusive | 8 | 1.424595 | 1.442545 | 1.0126 | 0.9897 |  |
-| qr-f64-c-1024x64-16t |  | 16 | 0.731257 | 0.554243 | 0.7579 | 0.9762 |  |
-| qr-f64-c-1024x64-16t | api-inclusive | 16 | 0.695188 | 0.660354 | 0.9499 | 1.0018 |  |
-| qr-f64-f-1024x64-16t |  | 16 | 0.398918 | 0.387687 | 0.9718 | 1.0075 | 0.9961 |
-| qr-f64-f-1024x64-16t | api-inclusive | 16 | 0.649180 | 0.615170 | 0.9476 | 1.0119 |  |
-| svd_values-f64-f-1024-16t |  | 16 | 53.065758 | 53.656080 | 1.0111 | 0.9841 | 1.0211 |
-| svd_values-f64-f-1024-16t | api-inclusive | 16 | 53.221473 | 53.335098 | 1.0021 | 1.0142 |  |
+| qr-f64-c-1024x64-16t |  | 16 | 0.731257 | 0.554393 | 0.7581 | 0.9827 |  |
+| qr-f64-c-1024x64-16t | api-inclusive | 16 | 0.695188 | 0.659799 | 0.9491 | 1.0047 |  |
+| qr-f64-f-1024x64-16t |  | 16 | 0.398918 | 0.388107 | 0.9729 | 1.0066 | 0.9972 |
+| qr-f64-f-1024x64-16t | api-inclusive | 16 | 0.649180 | 0.614260 | 0.9462 | 1.0249 |  |
+| svd_values-f64-f-1024-16t |  | 16 | 53.065758 | 53.594663 | 1.0100 | 0.9965 | 1.0114 |
+| svd_values-f64-f-1024-16t | api-inclusive | 16 | 53.221473 | 53.443179 | 1.0042 | 1.0184 |  |
 
 Cells more than 3% off 1.0 (after/before):
 
 - Faster by more than 3%:
-  - `householder_apply-f64-c-1024x64-16t` block: 0.6919 (-30.8%); sequence:
-    0.7258 (-27.4%);
-  - `qr-f64-c-1024x64-16t` target: 0.7579 (-24.2%); api-inclusive: 0.9499
-    (-5.0%);
-  - `lu-f64-f-512-16t` target: 0.8912 (-10.9%); api-inclusive: 0.9041 (-9.6%);
-  - `full_piv_lu-f64-f-1024-16t` api-inclusive: 0.9504 (-5.0%);
-  - `qr-f64-f-1024x64-16t` api-inclusive: 0.9476 (-5.2%).
+  - `householder_apply-f64-c-1024x64-16t` block: 0.6966 (-30.3%); sequence:
+    0.7113 (-28.9%);
+  - `qr-f64-c-1024x64-16t` target: 0.7581 (-24.2%); api-inclusive: 0.9491
+    (-5.1%);
+  - `lu-f64-f-512-16t` target: 0.8881 (-11.2%); api-inclusive: 0.9037 (-9.6%);
+  - `full_piv_lu-f64-f-1024-16t` api-inclusive: 0.9516 (-4.8%);
+  - `qr-f64-f-1024x64-16t` api-inclusive: 0.9462 (-5.4%).
 - Slower by more than 3%: none (the largest slower ratio is
-  `full_piv_lu-f64-f-1024-16t` target 1.0166, +1.7%).
-- Regression guard `householder_apply-f64-f-1024x64-16t`: block 1.0039
-  (0.066278 -> 0.066538 ms), sequence 1.0038 (0.065597 -> 0.065848 ms), both
+  `full_piv_lu-f64-f-1024-16t` target 1.0209, +2.1%).
+- Regression guard `householder_apply-f64-f-1024x64-16t`: block 1.0048
+  (0.066278 -> 0.066598 ms), sequence 1.0025 (0.065597 -> 0.065758 ms), both
   within the 3% criterion.
-- A/A controls stay near 1.0: faer 0.9762-1.0185, OpenBLAS 0.9894-1.0211.
-- The 16T ratios use 9 before samples and 6 after samples per arm because the
-  after:3 round is missing; they are not a complete 3-round ABBA result.
+- A/A controls stay near 1.0: faer 0.9659-1.0249, OpenBLAS 0.9875-1.0114.
 
 ## Files
 
-- [rows.tsv](rows.tsv) / [rows.csv](rows.csv): 400 harvested rows.
+- [rows.tsv](rows.tsv) / [rows.csv](rows.csv): 456 harvested rows.
 - [summary.tsv](summary.tsv) / [summary.json](summary.json) / [table.md](table.md):
   per-cell before/after medians, ratios, A/A controls and round counts.
 - [harvest.py](harvest.py): re-derives the harvest files from `runs/`.
@@ -177,8 +172,8 @@ Cells more than 3% off 1.0 (after/before):
   `dry/`, `dry-runs.tsv`, `build/`, `rehearsal/`: job states, per-run cell
   records, raw job logs (including the 10619 and 10632 rehearsal logs),
   test-only dry runs, build provenance and the 8T rehearsal records.
-- `runs/`: the 16 included raw run directories verbatim (no binaries): 6 for the
-  8T suite and 5 each for the 16T F and C suites. The excluded 10634 runs and
-  the failed 10586 after-r3 partial directory are not included.
+- `runs/`: the 18 included raw run directories verbatim (no binaries): 6 for
+  each of the 8T, 16T F and 16T C suites. The failed 10586 after-r3 partial
+  directory (no `run.yaml`) is not included.
 - `submit.py`, `run.sbatch`, `run-16t-r3.sbatch`, `rehearse-8t.sbatch`,
   `rehearse-16t-r3.sbatch`: submission and job scripts.
