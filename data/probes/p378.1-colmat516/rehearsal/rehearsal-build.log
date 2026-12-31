@@ -1,0 +1,615 @@
+p378.1 rehearsal init: job=unset mode=build host=shinaoka-EVO-X1Pro nproc=8 profile=evo2-zen5-16c-smt-off observer_cpus=4-11 harness=a5295a04167f058429b92d047168e0f8ea4c0345 toolkit=4d1ddd57e37a5748c0761515bbd9e92e73308748 rehearse=1
+build fbench: rev=460d103b6dafff60850a99233decaecf7a1550cf vendor=openblas features=fbench/link-openblas
+      Adding colmat v0.37.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer)
+    Removing colmat v0.37.0
+      Adding colmat-traits v0.26.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer-traits)
+    Removing colmat-traits v0.26.0
+      Adding faer v0.24.4 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer)
+    Removing faer v0.24.4
+      Adding faer-traits v0.24.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer-traits)
+    Removing faer-traits v0.24.0
+    Removing jobserver v0.1.36
+    Removing t4a-gemm v0.21.0
+      Adding t4a-gemm v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-c32 v0.21.0
+      Adding t4a-gemm-c32 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-c64 v0.21.0
+      Adding t4a-gemm-c64 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-common v0.21.0
+      Adding t4a-gemm-common v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-f16 v0.21.0
+      Adding t4a-gemm-f16 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-f32 v0.21.0
+      Adding t4a-gemm-f32 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-f64 v0.21.0
+      Adding t4a-gemm-f64 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing zstd v0.14.3
+    Removing zstd-safe v8.2.0
+    Removing zstd-sys v2.1.2+zstd.1.5.7
+note: pass `--verbose` to see 78 unchanged dependencies behind latest
+Patch preflight: colmat resolves to /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/Cargo.toml
+Patch preflight: faer resolves to /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer/Cargo.toml
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+warning: `faer` (lib) generated 2 warnings (run `cargo fix --lib -p faer` to apply 1 suggestion)
+warning: unused variable: `r`
+    --> fbench/src/lapack.rs:4420:21
+     |
+4420 |                 let r = s.m.min(s.n);
+     |                     ^ help: if this is intentional, prefix it with an underscore: `_r`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: type alias `Run` is never used
+  --> fbench/src/backend.rs:43:14
+   |
+43 |     pub type Run = Par<'static>;
+   |              ^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `with_workspace` is never used
+   --> fbench/src/op.rs:112:12
+    |
+ 88 | impl Op {
+    | ------- method in this implementation
+...
+112 |     pub fn with_workspace(mut self, workspace: String) -> Op {
+    |            ^^^^^^^^^^^^^^
+
+warning: function `nancheck` is never used
+   --> fbench/src/vendor.rs:124:8
+    |
+124 | pub fn nancheck() -> Option<bool> {
+    |        ^^^^^^^^
+
+warning: `fbench` (bin "fbench") generated 4 warnings (run `cargo fix --bin "fbench" -p fbench` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.12s
+built fbench for fork 460d103b6dafff60850a99233decaecf7a1550cf and upstream 0539947ffb757a739d7e703a7d2fa0c792a909c1 (dirty=false/false) in /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/harness/target/faer-rev/460d103b6daf-openblas-system/release
+compiler target: target-cpu=default target-features=default (from profile:evo2-zen5-16c-smt-off; 'default' is the compiler's own x86-64 baseline and adds no -C flag)
+build fbench: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/harness/target/faer-rev/460d103b6daf-openblas-system/release/fbench sha256=3322ef4eeb6a5c5d8363fb2d456fba03176609ea01068ed1b74309f472254fd7
+build fbench: rev=61c0d883cf7136b6ee652a2a534ac361fc388966 vendor=openblas features=fbench/link-openblas
+      Adding colmat v0.37.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer)
+    Removing colmat v0.37.0
+      Adding colmat-traits v0.26.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer-traits)
+    Removing colmat-traits v0.26.0
+      Adding faer v0.24.4 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer)
+    Removing faer v0.24.4
+      Adding faer-traits v0.24.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer-traits)
+    Removing faer-traits v0.24.0
+    Removing jobserver v0.1.36
+    Removing t4a-gemm v0.21.0
+      Adding t4a-gemm v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-c32 v0.21.0
+      Adding t4a-gemm-c32 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-c64 v0.21.0
+      Adding t4a-gemm-c64 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-common v0.21.0
+      Adding t4a-gemm-common v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-f16 v0.21.0
+      Adding t4a-gemm-f16 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-f32 v0.21.0
+      Adding t4a-gemm-f32 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing t4a-gemm-f64 v0.21.0
+      Adding t4a-gemm-f64 v0.22.0 (https://github.com/tensor4all/t4a-gemm.git?rev=6ce0eafc300746cdc75ce7e5da167605715491fd#6ce0eafc)
+    Removing zstd v0.14.3
+    Removing zstd-safe v8.2.0
+    Removing zstd-sys v2.1.2+zstd.1.5.7
+note: pass `--verbose` to see 78 unchanged dependencies behind latest
+Patch preflight: colmat resolves to /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/Cargo.toml
+Patch preflight: faer resolves to /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer/Cargo.toml
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `faer` (lib) generated 2 warnings (run `cargo fix --lib -p faer` to apply 1 suggestion)
+warning: unused variable: `r`
+    --> fbench/src/lapack.rs:4420:21
+     |
+4420 |                 let r = s.m.min(s.n);
+     |                     ^ help: if this is intentional, prefix it with an underscore: `_r`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: type alias `Run` is never used
+  --> fbench/src/backend.rs:43:14
+   |
+43 |     pub type Run = Par<'static>;
+   |              ^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `with_workspace` is never used
+   --> fbench/src/op.rs:112:12
+    |
+ 88 | impl Op {
+    | ------- method in this implementation
+...
+112 |     pub fn with_workspace(mut self, workspace: String) -> Op {
+    |            ^^^^^^^^^^^^^^
+
+warning: function `nancheck` is never used
+   --> fbench/src/vendor.rs:124:8
+    |
+124 | pub fn nancheck() -> Option<bool> {
+    |        ^^^^^^^^
+
+warning: `fbench` (bin "fbench") generated 4 warnings (run `cargo fix --bin "fbench" -p fbench` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.16s
+built fbench for fork 61c0d883cf7136b6ee652a2a534ac361fc388966 and upstream 0539947ffb757a739d7e703a7d2fa0c792a909c1 (dirty=false/false) in /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/harness/target/faer-rev/61c0d883cf71-openblas-system/release
+compiler target: target-cpu=default target-features=default (from profile:evo2-zen5-16c-smt-off; 'default' is the compiler's own x86-64 baseline and adds no -C flag)
+build fbench: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/harness/target/faer-rev/61c0d883cf71-openblas-system/release/fbench sha256=acc41111d2b46a743cf0f14f2d9134e5a008f534ec64d2a63057a830ea623210
+build probe: arm=before variant=standard repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-standard
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+   Compiling probe_lu v0.1.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-build-before-standard)
+    Finished `release` profile [optimized] target(s) in 4.12s
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-standard/release/probe_lu sha256=ca643a3863c64ac6517a3aeea47471846e7e1bb46e1a1024623f1cba6740e138
+build probe: arm=after variant=standard repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-standard
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+   Compiling probe_lu v0.1.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-build-after-standard)
+    Finished `release` profile [optimized] target(s) in 5.41s
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-standard/release/probe_lu sha256=0b95392b99d4ceded093266fdd1f791af09d23d42b10b61d1942176a505decc7
+build probe: arm=before variant=aligned repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-aligned
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+   Compiling probe_lu v0.1.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-build-before-aligned)
+    Finished `release` profile [optimized] target(s) in 4.33s
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-aligned/release/probe_lu sha256=1468425702d6db8819c756a61f3b9a0afa6024a334d31617e4c96f8a23ff2dca
+build probe: arm=after variant=aligned repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-aligned
+warning: unused import: `crate::prelude::*`
+ --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/src/io.rs:1:5
+  |
+1 | use crate::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `re` and `im` are never read
+  --> /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after/faer/src/stats/mod.rs:19:2
+   |
+18 | pub struct ComplexDistribution<Re, Im = Re> {
+   |            ------------------- fields in this struct
+19 |     re: Re,
+   |     ^^
+20 |     im: Im,
+   |     ^^
+   |
+   = note: `ComplexDistribution` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `colmat` (lib) generated 2 warnings (run `cargo fix --lib -p colmat` to apply 1 suggestion)
+   Compiling probe_lu v0.1.0 (/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-build-after-aligned)
+    Finished `release` profile [optimized] target(s) in 6.87s
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-aligned/release/probe_lu sha256=3fec7f2c3f455fb2bc20b82b845781aacc12262e58e4509373fc9e729584e5d4
+verify 1t: pin-openblas-460d103b6daf.env shape=38x8,39x16,23x8,32 threads=1 order=f rows=colmat,faer,lapack-openblas
+ok colmat lu f64 f 38x8 api-inclusive
+ok colmat lu f64 f 38x8 
+ok faer lu f64 f 38x8 api-inclusive
+ok faer lu f64 f 38x8 
+ok lapack-openblas lu f64 f 38x8 
+ok colmat lu f64 f 39x16 api-inclusive
+ok colmat lu f64 f 39x16 
+ok faer lu f64 f 39x16 api-inclusive
+ok faer lu f64 f 39x16 
+ok lapack-openblas lu f64 f 39x16 
+ok colmat lu f64 f 23x8 api-inclusive
+ok colmat lu f64 f 23x8 
+ok faer lu f64 f 23x8 api-inclusive
+ok faer lu f64 f 23x8 
+ok lapack-openblas lu f64 f 23x8 
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat full_piv_lu f64 f 38x8 api-inclusive
+ok colmat full_piv_lu f64 f 38x8 
+ok faer full_piv_lu f64 f 38x8 api-inclusive
+ok faer full_piv_lu f64 f 38x8 
+skip lapack-openblas full_piv_lu f64 f 38x8 full_piv_lu has no vendor route for the non-square shape 38x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 39x16 api-inclusive
+ok colmat full_piv_lu f64 f 39x16 
+ok faer full_piv_lu f64 f 39x16 api-inclusive
+ok faer full_piv_lu f64 f 39x16 
+skip lapack-openblas full_piv_lu f64 f 39x16 full_piv_lu has no vendor route for the non-square shape 39x16: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 23x8 api-inclusive
+ok colmat full_piv_lu f64 f 23x8 
+ok faer full_piv_lu f64 f 23x8 api-inclusive
+ok faer full_piv_lu f64 f 23x8 
+skip lapack-openblas full_piv_lu f64 f 23x8 full_piv_lu has no vendor route for the non-square shape 23x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+skip colmat solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip faer solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip lapack-openblas solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip colmat solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip faer solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip lapack-openblas solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip colmat solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip faer solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip lapack-openblas solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+all comparisons within tolerance
+verify 1t: pin-openblas-61c0d883cf71.env shape=38x8,39x16,23x8,32 threads=1 order=f rows=colmat,faer,lapack-openblas
+ok colmat lu f64 f 38x8 api-inclusive
+ok colmat lu f64 f 38x8 
+ok faer lu f64 f 38x8 api-inclusive
+ok faer lu f64 f 38x8 
+ok lapack-openblas lu f64 f 38x8 
+ok colmat lu f64 f 39x16 api-inclusive
+ok colmat lu f64 f 39x16 
+ok faer lu f64 f 39x16 api-inclusive
+ok faer lu f64 f 39x16 
+ok lapack-openblas lu f64 f 39x16 
+ok colmat lu f64 f 23x8 api-inclusive
+ok colmat lu f64 f 23x8 
+ok faer lu f64 f 23x8 api-inclusive
+ok faer lu f64 f 23x8 
+ok lapack-openblas lu f64 f 23x8 
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat full_piv_lu f64 f 38x8 api-inclusive
+ok colmat full_piv_lu f64 f 38x8 
+ok faer full_piv_lu f64 f 38x8 api-inclusive
+ok faer full_piv_lu f64 f 38x8 
+skip lapack-openblas full_piv_lu f64 f 38x8 full_piv_lu has no vendor route for the non-square shape 38x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 39x16 api-inclusive
+ok colmat full_piv_lu f64 f 39x16 
+ok faer full_piv_lu f64 f 39x16 api-inclusive
+ok faer full_piv_lu f64 f 39x16 
+skip lapack-openblas full_piv_lu f64 f 39x16 full_piv_lu has no vendor route for the non-square shape 39x16: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 23x8 api-inclusive
+ok colmat full_piv_lu f64 f 23x8 
+ok faer full_piv_lu f64 f 23x8 api-inclusive
+ok faer full_piv_lu f64 f 23x8 
+skip lapack-openblas full_piv_lu f64 f 23x8 full_piv_lu has no vendor route for the non-square shape 23x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+skip colmat solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip faer solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip lapack-openblas solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip colmat solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip faer solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip lapack-openblas solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip colmat solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip faer solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip lapack-openblas solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+all comparisons within tolerance
+verify grid square: pin-openblas-460d103b6daf.env shape=32 threads=4 order=f
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat lu f64 f 64 api-inclusive
+ok colmat lu f64 f 64 
+ok faer lu f64 f 64 api-inclusive
+ok faer lu f64 f 64 
+ok lapack-openblas lu f64 f 64 
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+ok colmat full_piv_lu f64 f 64 api-inclusive
+ok colmat full_piv_lu f64 f 64 
+ok faer full_piv_lu f64 f 64 api-inclusive
+ok faer full_piv_lu f64 f 64 
+ok lapack-openblas full_piv_lu f64 f 64 
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+ok colmat solve f64 f 64 api-inclusive
+ok colmat solve f64 f 64 
+ok faer solve f64 f 64 api-inclusive
+ok faer solve f64 f 64 
+ok lapack-openblas solve f64 f 64 
+all comparisons within tolerance
+verify grid rect: pin-openblas-460d103b6daf.env shape=1024x64 threads=4 order=f
+ok colmat lu f64 f 1024x64 api-inclusive
+ok colmat lu f64 f 1024x64 
+ok faer lu f64 f 1024x64 api-inclusive
+ok faer lu f64 f 1024x64 
+ok lapack-openblas lu f64 f 1024x64 
+ok colmat full_piv_lu f64 f 1024x64 api-inclusive
+ok colmat full_piv_lu f64 f 1024x64 
+ok faer full_piv_lu f64 f 1024x64 api-inclusive
+ok faer full_piv_lu f64 f 1024x64 
+skip lapack-openblas full_piv_lu f64 f 1024x64 full_piv_lu has no vendor route for the non-square shape 1024x64: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+all comparisons within tolerance
+verify grid square: pin-openblas-61c0d883cf71.env shape=32 threads=4 order=f
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat lu f64 f 64 api-inclusive
+ok colmat lu f64 f 64 
+ok faer lu f64 f 64 api-inclusive
+ok faer lu f64 f 64 
+ok lapack-openblas lu f64 f 64 
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+ok colmat full_piv_lu f64 f 64 api-inclusive
+ok colmat full_piv_lu f64 f 64 
+ok faer full_piv_lu f64 f 64 api-inclusive
+ok faer full_piv_lu f64 f 64 
+ok lapack-openblas full_piv_lu f64 f 64 
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+ok colmat solve f64 f 64 api-inclusive
+ok colmat solve f64 f 64 
+ok faer solve f64 f 64 api-inclusive
+ok faer solve f64 f 64 
+ok lapack-openblas solve f64 f 64 
+all comparisons within tolerance
+verify grid rect: pin-openblas-61c0d883cf71.env shape=1024x64 threads=4 order=f
+ok colmat lu f64 f 1024x64 api-inclusive
+ok colmat lu f64 f 1024x64 
+ok faer lu f64 f 1024x64 api-inclusive
+ok faer lu f64 f 1024x64 
+ok lapack-openblas lu f64 f 1024x64 
+ok colmat full_piv_lu f64 f 1024x64 api-inclusive
+ok colmat full_piv_lu f64 f 1024x64 
+ok faer full_piv_lu f64 f 1024x64 api-inclusive
+ok faer full_piv_lu f64 f 1024x64 
+skip lapack-openblas full_piv_lu f64 f 1024x64 full_piv_lu has no vendor route for the non-square shape 1024x64: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+all comparisons within tolerance
+verify grid square: pin-openblas-460d103b6daf.env shape=32 threads=4 order=c
+ok colmat lu f64 c 32 api-inclusive
+ok colmat lu f64 c 32 
+ok faer lu f64 c 32 api-inclusive
+ok faer lu f64 c 32 
+skip lapack-openblas lu f64 c 32 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat lu f64 c 64 api-inclusive
+ok colmat lu f64 c 64 
+ok faer lu f64 c 64 api-inclusive
+ok faer lu f64 c 64 
+skip lapack-openblas lu f64 c 64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 32 api-inclusive
+ok colmat full_piv_lu f64 c 32 
+ok faer full_piv_lu f64 c 32 api-inclusive
+ok faer full_piv_lu f64 c 32 
+skip lapack-openblas full_piv_lu f64 c 32 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 64 api-inclusive
+ok colmat full_piv_lu f64 c 64 
+ok faer full_piv_lu f64 c 64 api-inclusive
+ok faer full_piv_lu f64 c 64 
+skip lapack-openblas full_piv_lu f64 c 64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 32 api-inclusive
+ok colmat solve f64 c 32 
+ok faer solve f64 c 32 api-inclusive
+ok faer solve f64 c 32 
+skip lapack-openblas solve f64 c 32 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 64 api-inclusive
+ok colmat solve f64 c 64 
+ok faer solve f64 c 64 api-inclusive
+ok faer solve f64 c 64 
+skip lapack-openblas solve f64 c 64 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+verify grid rect: pin-openblas-460d103b6daf.env shape=1024x64 threads=4 order=c
+ok colmat lu f64 c 1024x64 api-inclusive
+ok colmat lu f64 c 1024x64 
+ok faer lu f64 c 1024x64 api-inclusive
+ok faer lu f64 c 1024x64 
+skip lapack-openblas lu f64 c 1024x64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 1024x64 api-inclusive
+ok colmat full_piv_lu f64 c 1024x64 
+ok faer full_piv_lu f64 c 1024x64 api-inclusive
+ok faer full_piv_lu f64 c 1024x64 
+skip lapack-openblas full_piv_lu f64 c 1024x64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+verify grid square: pin-openblas-61c0d883cf71.env shape=32 threads=4 order=c
+ok colmat lu f64 c 32 api-inclusive
+ok colmat lu f64 c 32 
+ok faer lu f64 c 32 api-inclusive
+ok faer lu f64 c 32 
+skip lapack-openblas lu f64 c 32 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat lu f64 c 64 api-inclusive
+ok colmat lu f64 c 64 
+ok faer lu f64 c 64 api-inclusive
+ok faer lu f64 c 64 
+skip lapack-openblas lu f64 c 64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 32 api-inclusive
+ok colmat full_piv_lu f64 c 32 
+ok faer full_piv_lu f64 c 32 api-inclusive
+ok faer full_piv_lu f64 c 32 
+skip lapack-openblas full_piv_lu f64 c 32 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 64 api-inclusive
+ok colmat full_piv_lu f64 c 64 
+ok faer full_piv_lu f64 c 64 api-inclusive
+ok faer full_piv_lu f64 c 64 
+skip lapack-openblas full_piv_lu f64 c 64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 32 api-inclusive
+ok colmat solve f64 c 32 
+ok faer solve f64 c 32 api-inclusive
+ok faer solve f64 c 32 
+skip lapack-openblas solve f64 c 32 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 64 api-inclusive
+ok colmat solve f64 c 64 
+ok faer solve f64 c 64 api-inclusive
+ok faer solve f64 c 64 
+skip lapack-openblas solve f64 c 64 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+verify grid rect: pin-openblas-61c0d883cf71.env shape=1024x64 threads=4 order=c
+ok colmat lu f64 c 1024x64 api-inclusive
+ok colmat lu f64 c 1024x64 
+ok faer lu f64 c 1024x64 api-inclusive
+ok faer lu f64 c 1024x64 
+skip lapack-openblas lu f64 c 1024x64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 1024x64 api-inclusive
+ok colmat full_piv_lu f64 c 1024x64 
+ok faer full_piv_lu f64 c 1024x64 api-inclusive
+ok faer full_piv_lu f64 c 1024x64 
+skip lapack-openblas full_piv_lu f64 c 1024x64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+wrote build-provenance.json {'campaign': 'p378.1-colmat516', 'colmat_before': '460d103b6dafff60850a99233decaecf7a1550cf', 'colmat_after': '61c0d883cf7136b6ee652a2a534ac361fc388966', 'upstream_faer': '0539947ffb757a739d7e703a7d2fa0c792a909c1', 'harness': 'a5295a04167f058429b92d047168e0f8ea4c0345', 'toolkit': '4d1ddd57e37a5748c0761515bbd9e92e73308748', 'host': 'shinaoka-EVO-X1Pro', 'nproc': 8, 'slurm_job_id': None, 'fbench_before_sha256': '3322ef4eeb6a5c5d8363fb2d456fba03176609ea01068ed1b74309f472254fd7', 'fbench_after_sha256': 'acc41111d2b46a743cf0f14f2d9134e5a008f534ec64d2a63057a830ea623210', 'probe_before_standard_sha256': 'ca643a3863c64ac6517a3aeea47471846e7e1bb46e1a1024623f1cba6740e138', 'probe_after_standard_sha256': '0b95392b99d4ceded093266fdd1f791af09d23d42b10b61d1942176a505decc7', 'probe_before_aligned_sha256': '1468425702d6db8819c756a61f3b9a0afa6024a334d31617e4c96f8a23ff2dca', 'probe_after_aligned_sha256': '3fec7f2c3f455fb2bc20b82b845781aacc12262e58e4509373fc9e729584e5d4', 'probe_source_sha256': 'f62e4fefa79b1912b25b81d1fd5e09bcf3316b7b6271492017ef7a3ac4d7f381'}
+p378.1 build done job=unset
