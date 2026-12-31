@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# No cargo build inside a measured cell: the target is prebuilt in a separate job.
+# Everything else (cargo update/metadata/-vV) delegates to the real cargo.
+set -euo pipefail
+REAL=/home/shinaoka/.cargo/bin/cargo
+if [[ "${1:-}" == "build" ]]; then
+    target=${CARGO_TARGET_DIR:?CARGO_TARGET_DIR is required for cached build check}
+    bin="$target/release/fbench"
+    sha_file="$target/fbench.sha256"
+    [[ -x "$bin" ]] || { echo "ERROR: cached fbench missing: $bin; prebuild in a separate job" >&2; exit 1; }
+    [[ -f "$sha_file" ]] || { echo "ERROR: cached fbench sha file missing: $sha_file; prebuild in a separate job" >&2; exit 1; }
+    actual=$(sha256sum "$bin" | awk '{print $1}')
+    expected=$(tr -d '[:space:]' < "$sha_file")
+    [[ -n "$expected" && "$actual" == "$expected" ]] || {
+        echo "ERROR: cached fbench sha mismatch: actual=$actual expected=$expected; refusing to rebuild inside a measured cell" >&2
+        exit 1
+    }
+    echo "cached build: $bin sha256=$actual (no cargo build inside measured cell)" >&2
+    echo "    Finished \`release\` profile [optimized] target(s) in 0.00s" >&2
+    exit 0
+fi
+exec "$REAL" "$@"

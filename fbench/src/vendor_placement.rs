@@ -1,5 +1,6 @@
 //! Placement for the isolated vendor timing child, before any Rayon pool exists.
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use crate::{run_record, vendor};
 
@@ -167,29 +168,76 @@ fn verify(tasks: &[(i32, Vec<usize>)], cpus: &[usize]) -> Result<(), String> {
     Ok(())
 }
 
+/// Read one snapshot of this process's threads and their CPU masks.
+fn task_snapshot() -> std::io::Result<Vec<(i32, Vec<usize>)>> {
+    std::fs::read_dir("/proc/self/task")?
+        .map(|entry| {
+            let entry = entry?;
+            let invalid =
+                || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid task status");
+            let tid = entry
+                .file_name()
+                .to_string_lossy()
+                .parse::<i32>()
+                .map_err(|_| invalid())?;
+            let mask =
+                run_record::allowed_cpus(&std::fs::read_to_string(entry.path().join("status"))?)
+                    .ok_or_else(invalid)?;
+            Ok((tid, mask))
+        })
+        .collect::<std::io::Result<Vec<_>>>()
+}
+
+/// A vendor pool may still be starting or retiring workers when the placement is checked:
+/// AOCL's OpenMP runtime restarts workers with new TIDs and binds them as they start, so a
+/// single scan can catch a thread that exits before its status is read (ENOENT) or two
+/// workers briefly sharing a CPU while a restarted worker inherits the creator's mask.
+/// Retry transient read failures and wait for two consecutive identical snapshots before
+/// judging placement. The caller still verifies the returned snapshot, so a stable wrong
+/// placement fails exactly as before.
+fn settled_tasks<F>(
+    mut snapshot: F,
+    limit: Duration,
+    interval: Duration,
+) -> Result<Vec<(i32, Vec<usize>)>, String>
+where
+    F: FnMut() -> std::io::Result<Vec<(i32, Vec<usize>)>>,
+{
+    let deadline = Instant::now() + limit;
+    let mut previous = None;
+    let mut last = None;
+    let mut last_error = None;
+    loop {
+        match snapshot() {
+            Ok(mut current) => {
+                current.sort_unstable_by_key(|(tid, _)| (*tid != std::process::id() as i32, *tid));
+                if previous.as_ref() == Some(&current) {
+                    return Ok(current);
+                }
+                previous = Some(current.clone());
+                last = Some(current);
+                last_error = None;
+            }
+            Err(e) => {
+                previous = None;
+                last_error = Some(format!("cannot read vendor thread masks: {e}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            return match last_error {
+                Some(error) => Err(error),
+                None => last.ok_or_else(|| "cannot read vendor thread masks".to_owned()),
+            };
+        }
+        std::thread::sleep(interval);
+    }
+}
+
+const SETTLE_LIMIT: Duration = Duration::from_secs(1);
+const SETTLE_INTERVAL: Duration = Duration::from_millis(5);
+
 fn tasks() -> Result<Vec<(i32, Vec<usize>)>, String> {
-    let read = || -> std::io::Result<_> {
-        std::fs::read_dir("/proc/self/task")?
-            .map(|entry| {
-                let entry = entry?;
-                let invalid =
-                    || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid task status");
-                let tid = entry
-                    .file_name()
-                    .to_string_lossy()
-                    .parse::<i32>()
-                    .map_err(|_| invalid())?;
-                let mask = run_record::allowed_cpus(&std::fs::read_to_string(
-                    entry.path().join("status"),
-                )?)
-                .ok_or_else(invalid)?;
-                Ok((tid, mask))
-            })
-            .collect::<std::io::Result<Vec<_>>>()
-    };
-    let mut entries = read().map_err(|e| format!("cannot read vendor thread masks: {e}"))?;
-    entries.sort_unstable_by_key(|(tid, _)| (*tid != std::process::id() as i32, *tid));
-    Ok(entries)
+    settled_tasks(task_snapshot, SETTLE_LIMIT, SETTLE_INTERVAL)
 }
 
 #[cfg(target_os = "linux")]
@@ -292,5 +340,52 @@ mod tests {
         assert!(verify(&[(11, vec![2, 7]), (12, vec![2])], &[2, 7]).is_err());
         assert!(verify(&[(11, vec![7]), (12, vec![2]), (13, vec![2, 7])], &[2, 7]).is_err());
         assert!(verify(&[(11, vec![7]), (12, vec![2]), (13, vec![3])], &[2, 7]).is_err());
+    }
+
+    #[test]
+    fn settled_tasks_retries_a_vanished_thread_and_a_restarting_pool() {
+        let bad = vec![(11, vec![0]), (12, vec![15]), (13, vec![15])];
+        let good = vec![(11, vec![0]), (12, vec![1]), (13, vec![15])];
+        let mut snapshots = vec![
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "task exited",
+            )),
+            Ok(bad),
+            Ok(good.clone()),
+            Ok(good.clone()),
+        ];
+        let got = settled_tasks(
+            || snapshots.remove(0),
+            Duration::from_millis(100),
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        assert_eq!(got, good);
+        assert!(verify(&got, &[0, 1, 15]).is_ok());
+    }
+
+    #[test]
+    fn settled_tasks_still_reports_a_stable_wrong_placement() {
+        let stacked = vec![(11, vec![0]), (12, vec![0])];
+        let mut snapshots = vec![Ok(stacked.clone()), Ok(stacked.clone())];
+        let got = settled_tasks(
+            || snapshots.remove(0),
+            Duration::from_millis(100),
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        assert!(verify(&got, &[0, 1]).is_err());
+    }
+
+    #[test]
+    fn settled_tasks_reports_a_read_that_never_succeeds() {
+        let err = settled_tasks(
+            || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")),
+            Duration::from_millis(5),
+            Duration::from_millis(1),
+        )
+        .unwrap_err();
+        assert!(err.contains("cannot read vendor thread masks"), "{err}");
     }
 }
