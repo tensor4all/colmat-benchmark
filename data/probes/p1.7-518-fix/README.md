@@ -7,8 +7,10 @@ Upstream faer = `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`).
 Harness = `1d7d4cc07fd983f59ea1246b919ebb716de8638e`; campaign-toolkit =
 `6184315c529b7661fc01479972c6ab5035bcf428`.
 
-Status: preparing the single evo2 cell job (build gates cell with `afterok`).
-Rows and README results are added after the job completes.
+Status: rehearsal passed on evo (4T before-arm record for both suites: F 63 rows, C 30 rows,
+under `rehearsal/`); `sbatch --test-only` passed for both jobs (`dry-runs.tsv`, `dry/`);
+submitted evo2 jobs build `10557` (45 min) and cell `10558` (60 min, `afterok:10557`) in
+`jobs.tsv`. Rows and README results are added after the job completes.
 
 ## Protocol
 
@@ -24,7 +26,13 @@ Rows and README results are added after the job completes.
   SMT off, boost 0, governor performance, 3.0 GHz cap; Slurm `perf --exclusive -c 16`.
 - Width/task split: the harness does not print the block-apply width or task count; the
   fix's source rule (`cost::block_apply_width`) and its unit-test expectations are noted
-  in the results section.
+  in the results section. On evo2 16T the fix's unit test expects the `1024x64` f64
+  column-major apply at width 16, the row-major apply at width 8, and the 16-column
+  blocks of a thin `Q` at width 8 (tasks are `min(n_tasks, width)`).
+- Rehearsal: local evo host (12 logical CPUs, 4T measured on CPUs 4-7, before arm
+  `460d103b`), both rehearsal suites recorded to their record files; the rehearsal host
+  was shared, so the rehearsal wrapper used `PINNED_MAX_BUSY=1.0` and recorded the
+  frequency floor warning without failing.
 
 ## Files
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-L=$HOME/projects/workers/evo-w8/p1.7-518-fix
+L=/home/shinaoka/projects/workers/evo-w8/p1.7-518-fix
 H=$L/harness
 T=$L/toolkit
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
@@ -9,6 +9,8 @@ export CARGO_BUILD_JOBS=8
 export PINNED_RETRIES=4
 export PINNED_EVIDENCE_DIR=$L/rehearsal/failed-evidence
 export TMPDIR=$L/tmp
+export PINNED_MAX_BUSY=${PINNED_MAX_BUSY:-1.0}
+export FBENCH_ALLOW_BOOST=${FBENCH_ALLOW_BOOST:-1}
 mkdir -p "$PINNED_EVIDENCE_DIR" "$TMPDIR"
 cd "$H"
 python3 "$L/rehearse_record.py" evo2-zen5-16c-smt-off p17-518-rehearse-f \

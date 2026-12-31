@@ -63,34 +63,34 @@ def submit():
     if JOBS.exists():
         sys.exit(f"refusing: {JOBS} exists")
     LOGS.mkdir(parents=True, exist_ok=True)
+    jids = {}
     with JOBS.open("w") as fh:
         fh.write("step\tcell_id\tjob_id\tdependency\targs\ttime_limit\tnice\tsubmitted_at\n")
-    jids = {}
-    for name, args, tlimit, nice, dep in JOBS_SPEC:
-        deps = []
-        if dep:
-            for part in dep.split(","):
-                kind, ref = part.split(":", 1)
-                target = jids.get(ref) or jids.get("A-p1.7-518-fix-" + ref)
-                if not target:
-                    sys.exit(f"no job id for {name} dependency {part}")
-                deps.append(f"{kind}:{target}")
-        cmd = base_cmd(name, args, tlimit, nice)
-        if deps:
-            cmd.append("--dependency=" + ",".join(deps))
-        cmd += [str(SCRIPT), *args]
-        res = subprocess.run(cmd, text=True, capture_output=True)
-        if res.returncode != 0:
-            sys.exit(f"sbatch failed for {name}: {res.stderr}\n{res.stdout}")
-        jid = res.stdout.strip().split(";")[0]
-        if not jid.isdigit():
-            sys.exit(f"bad job id {jid!r} for {name}")
-        jids[name] = jid
-        import datetime
-        fh.write("\t".join([name, name, jid, ",".join(deps) or "-", " ".join(args),
-                            tlimit, str(nice), datetime.datetime.now().astimezone().isoformat(timespec="seconds")]) + "\n")
-        fh.flush()
-        print(f"submitted {jid} {name} dep={','.join(deps) or '-'}", flush=True)
+        for name, args, tlimit, nice, dep in JOBS_SPEC:
+            deps = []
+            if dep:
+                for part in dep.split(","):
+                    kind, ref = part.split(":", 1)
+                    target = jids.get(ref) or jids.get("A-p1.7-518-fix-" + ref)
+                    if not target:
+                        sys.exit(f"no job id for {name} dependency {part}")
+                    deps.append(f"{kind}:{target}")
+            cmd = base_cmd(name, args, tlimit, nice)
+            if deps:
+                cmd.append("--dependency=" + ",".join(deps))
+            cmd += [str(SCRIPT), *args]
+            res = subprocess.run(cmd, text=True, capture_output=True)
+            if res.returncode != 0:
+                sys.exit(f"sbatch failed for {name}: {res.stderr}\n{res.stdout}")
+            jid = res.stdout.strip().split(";")[0]
+            if not jid.isdigit():
+                sys.exit(f"bad job id {jid!r} for {name}")
+            jids[name] = jid
+            import datetime
+            fh.write("\t".join([name, name, jid, ",".join(deps) or "-", " ".join(args),
+                                tlimit, str(nice), datetime.datetime.now().astimezone().isoformat(timespec="seconds")]) + "\n")
+            fh.flush()
+            print(f"submitted {jid} {name} dep={','.join(deps) or '-'}", flush=True)
 
 
 if __name__ == "__main__":
