@@ -60,6 +60,7 @@ on EVO-X2) and `scontrol show job`.
 | 10584 | A-p411.1-518-build-after | COMPLETED | 0:0 | 00:04:09 | 00:30:00 | builds after fbench arm |
 | 10585 | A-p411.1-518-8t | FAILED | 1:0 | 00:00:04 | 00:45:00 | recorder on measured CPUs 0-7; no rows |
 | 10586 | A-p411.1-518-16t | FAILED | 1:0 | 00:58:23 | 01:00:00 | 10 of 11 suite passes rc=0; after-f r3 failed idle gate (busy CPUs 14,15) |
+| 10619 | A-p411.1-518-rehearse-8t | COMPLETED | 0:0 | 00:01:06 | 00:05:00 | 8T rehearsal (lu 512), no measured rows |
 | 10627 | A-p411.1-518-8t-r2 | COMPLETED | 0:0 | 00:22:48 | 00:45:00 | 8T cell, recorder pinned 8-15, all 6 arm-rounds rc=0 |
 | 10632 | A-p411.1-518-16t-r3-rehearsal | COMPLETED | 0:0 | 00:01:02 | 00:05:00 | 5-minute rehearsal, no measured rows |
 | 10634 | A-p411.1-518-16t-r3 | COMPLETED | 0:0 | 00:08:37 | 01:00:00 | r3-only after arm both suites; submitted contrary to the owner's order and excluded |
@@ -84,9 +85,10 @@ Recorded rounds:
   therefore have only 2 complete ABBA rounds: before arm rounds 1-3 (9 AA
   samples per cell) and after arm rounds 1-2 (6 AA samples per cell). The
   before/after ratios for 16T are asymmetric and incomplete on the after side.
-- Job 10585 and the 10632 rehearsal produced no measured rows; nothing is
-  imputed. Per-run records are in `runs/`; `harvest.py` re-derives `rows.tsv`,
-  `rows.csv`, `summary.tsv`, `summary.json` and `table.md` from `runs/`.
+- Job 10585, the 10619 8T rehearsal and the 10632 16T rehearsal produced no
+  measured rows; nothing is imputed. Per-run records are in `runs/`;
+  `harvest.py` re-derives `rows.tsv`, `rows.csv`, `summary.tsv`, `summary.json`
+  and `table.md` from `runs/`.
 
 ## Clock and guards
 
@@ -95,11 +97,11 @@ Recorded rounds:
   the LAPACKE row-major path allocates a transposed copy and is measured in F
   order only).
 - Per-run median clock: 2969.810-2974.923 MHz across all 16 run directories
-  (8T 2971.093-2973.085 MHz; 16T F 2971.516-2974.923 MHz; 16T C
-  2969.810-2971.634 MHz). Minimum sampled frequency is 2000.000 kHz (idle
+  (8T 2971.093-2973.085 MHz; 16T F 2973.677-2974.923 MHz; 16T C
+  2969.810-2971.634 MHz). Minimum sampled frequency is 2000.000 MHz (idle
   P-state sample); 380 of 400 rows report `freq_below_floor=True` with
   `mhz_min=2000.000`, and the 20 rows of two C-order runs that stayed above
-  floor report `False` (`mhz_min` 2946.695-2956.903 kHz). The included jobs'
+  floor report `False` (`mhz_min` 2946.695-2956.903 MHz). The included jobs'
   frequency-floor warnings (min 2000000 kHz at idle samples) were recorded
   without failing the runs.
 
@@ -172,8 +174,9 @@ Cells more than 3% off 1.0 (after/before):
   per-cell before/after medians, ratios, A/A controls and round counts.
 - [harvest.py](harvest.py): re-derives the harvest files from `runs/`.
 - [jobs.tsv](jobs.tsv), [jobs.submit.tsv](jobs.submit.tsv), `cells/`, `logs/`,
-  `dry/`, `dry-runs.tsv`, `build/`: job states, per-run cell records, raw job
-  logs, test-only dry runs and build provenance.
+  `dry/`, `dry-runs.tsv`, `build/`, `rehearsal/`: job states, per-run cell
+  records, raw job logs (including the 10619 and 10632 rehearsal logs),
+  test-only dry runs, build provenance and the 8T rehearsal records.
 - `runs/`: the 16 included raw run directories verbatim (no binaries): 6 for the
   8T suite and 5 each for the 16T F and C suites. The excluded 10634 runs and
   the failed 10586 after-r3 partial directory are not included.

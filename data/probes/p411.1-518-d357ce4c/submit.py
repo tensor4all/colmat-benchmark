@@ -10,8 +10,8 @@ import pathlib
 import subprocess
 import sys
 
-W = pathlib.Path("/home/shinaoka/work/p411.1-518-d357ce4c")
-S = pathlib.Path("/home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c")
+W = pathlib.Path.home() / "work" / "p411.1-518-d357ce4c"
+S = pathlib.Path.home() / "projects" / "workers" / "evo-w13" / "p411.1-518-d357ce4c"
 SCRIPT = W / "run.sbatch"
 LOGS = W / "logs"
 DRY = W / "dry"

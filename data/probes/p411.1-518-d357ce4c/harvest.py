@@ -3,8 +3,9 @@
 
 Reads run directories under runs/<suite>/<run>/run.yaml, writes rows.tsv,
 rows.csv, summary.tsv, summary.json and table.md beside this script.
-Per-cell arm values are medians over all AA samples of the six arm runs
-(3 ABBA rounds: before, after, after, before, before, after).
+Per-cell arm values are medians over all AA samples of the arm's runs: six
+arm runs (3 ABBA rounds: before, after, after, before, before, after) for 8T,
+and the asymmetric 5-run 16T suites (3 before, 2 after; after:3 missing).
 """
 import csv
 import json
