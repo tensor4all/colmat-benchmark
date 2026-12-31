@@ -1,0 +1,1409 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: p411-518-16t-f
+suite_file: benchmarks/suites/p411-518-16t-f.yaml
+suite_sha256: c8e4070ba23f7cdc60b84914bb647e058770b078eaf1f7de27cf3251b36ed9ef
+timestamp: '2026-12-31T18:06:09.112569Z'
+command: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/harness/scripts/record_run.py
+  evo2-zen5-16c-smt-off p411-518-16t-f --vendor openblas --checkout /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/colmat-before
+  --upstream /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/upstream-faer
+  --cells target/householder_apply/1024x64/f64/f/16 --cells target/qr/1024x64/f64/f/16
+  --cells target/lu/512/f64/f/16 --cells target/lu/1024/f64/f/16 --cells target/lu/2048/f64/f/16
+  --cells target/lu/4096/f64/f/16 --cells target/full_piv_lu/1024/f64/f/16 --cells
+  target/eigh/1024/f64/f/16 --cells target/svd_values/1024/f64/f/16 --engines colmat,faer,lapack-openblas
+  --reps 5 --aa 3 --prime-ms 250 --label p411.1-518-before-p411-518-16t-f-16t-r3-j10586
+  --job-id 10586 --no-publish --allow-local-commits
+measured_toolkit_commit: 6184315c529b7661fc01479972c6ab5035bcf428
+rehearsal:
+  toolkit_commit: 6184315c529b7661fc01479972c6ab5035bcf428
+  suite_id: p411-518-16t-f
+  arm: openblas
+  profile: evo2-zen5-16c-smt-off
+  rows:
+  - 16
+  duration_seconds: 129.7
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 460d103b6dafff60850a99233decaecf7a1550cf
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/colmat-before
+  version: 0.37.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: null
+  dirty: false
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/upstream-faer
+vendor:
+  name: openblas
+  linkage: static
+  version: 0.3.32
+  config: OpenBLAS 0.3.32 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=16
+  corename: Cooperlake
+  parallel: pthread
+  procs: 16
+  build_env: OPENBLAS_DYNAMIC_ARCH=1 FC=/usr/bin/x86_64-linux-gnu-gfortran-13 LD_LIBRARY_PATH=/usr/lib://usr/lib
+    rpath=/usr/lib://usr/lib vendor_trsyl3=no
+harness:
+  commit: 1d7d4cc07fd983f59ea1246b919ebb716de8638e
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: f
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+local_commits_allowed: true
+toolkit:
+  commit: 6184315c529b7661fc01479972c6ab5035bcf428
+  dirty: false
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/toolkit
+binary:
+  path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/harness/target/faer-rev/460d103b6daf-openblas/release/fbench
+  sha256: 6ec57c8cfcd38ce4702356e6a1065c049c0969ab5741a9515b619556f59efa9d
+verification_files:
+- verify-target-16t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 16
+  cpu_sets:
+    '16': 0-15
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '16':
+        placement: allocated
+        declared: 0-15
+        recorded: 0-15
+        recorded_count: 16
+        nodes: '16'
+        cells: 4
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 0.2
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input (only busy CPUs counted: readings from CPUs
+      idle at the sample, including the scaling_min_freq idle P-state, are excluded)'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 41
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 2000000
+      median: 2973677.0
+      mean: 2931987.195
+    below_floor_cells:
+    - cell: run0-target-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 11
+      sample_count: 319
+      freq_khz:
+        min: 2000000
+        median: 2974865.5
+        mean: 2939711.483
+    - cell: run1-target-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 19
+      sample_count: 319
+      freq_khz:
+        min: 2000000
+        median: 2973452.0
+        mean: 2910546.657
+    - cell: run2-target-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 11
+      sample_count: 322
+      freq_khz:
+        min: 2000000
+        median: 2972725.0
+        mean: 2945444.886
+    rows:
+      '16':
+        cpus: 0-15
+        observer_cpus: null
+        observer_source: the profile's thread_rows
+        unobserved: true
+        min_freq_khz: 2850000
+        samples:
+        - run0-target-16t.freq.csv
+        - run1-target-16t.freq.csv
+        - run2-target-16t.freq.csv
+        cell_measurements:
+        - sample_file: run0-target-16t.freq.csv
+          cell: run0-target-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2974865.5
+            mean: 2939711.483
+          temp_max_c: 47.375
+          sample_count: 319
+          freq_khz_samples:
+          - 2960671
+          - 2962517
+          - 2970818
+          - 2954310
+          - 2960091
+          - 2965102
+          - 2971739
+          - 2958343
+          - 2963569
+          - 2962761
+          - 2963419
+          - 2967834
+          - 2962876
+          - 2953800
+          - 2955547
+          - 2960388
+          - 2957917
+          - 2965465
+          - 2965477
+          - 2965934
+          - 2976749
+          - 2947718
+          - 2951362
+          - 2947581
+          - 2951863
+          - 2926898
+          - 2959338
+          - 2000000
+          - 2975072
+          - 3001371
+          - 2940793
+          - 2963747
+          - 2000000
+          - 2000000
+          - 3000274
+          - 2995635
+          - 2904357
+          - 2989427
+          - 2983589
+          - 2955932
+          - 2956887
+          - 2984535
+          - 2000000
+          - 2982882
+          - 2983429
+          - 2983635
+          - 2982059
+          - 2982407
+          - 2983644
+          - 2981575
+          - 2983324
+          - 2981647
+          - 2981805
+          - 2000000
+          - 2964304
+          - 2936935
+          - 2000000
+          - 3004456
+          - 2981012
+          - 2955251
+          - 2962759
+          - 2963258
+          - 2958143
+          - 2960909
+          - 2000000
+          - 2957928
+          - 2952242
+          - 2976490
+          - 2951706
+          - 2960379
+          - 2961253
+          - 2960508
+          - 2972602
+          - 2962170
+          - 2958486
+          - 2991894
+          - 2968035
+          - 3000194
+          - 2992126
+          - 3000437
+          - 2995664
+          - 2999125
+          - 3006220
+          - 2993470
+          - 2953957
+          - 2945052
+          - 3004815
+          - 2000000
+          - 2964765
+          - 2968757
+          - 2959887
+          - 2959801
+          - 2967735
+          - 2962092
+          - 2960066
+          - 2962873
+          - 2961102
+          - 2955974
+          - 2958017
+          - 2959538
+          - 2965842
+          - 2000000
+          - 2965083
+          - 2971067
+          - 2981688
+          - 2948466
+          - 2998399
+          - 2970089
+          - 2967598
+          - 2962859
+          - 2982597
+          - 2982468
+          - 2983318
+          - 2981728
+          - 2981458
+          - 2983349
+          - 2979968
+          - 2982892
+          - 2980881
+          - 2982987
+          - 2981879
+          - 2981651
+          - 2980650
+          - 2981878
+          - 2982212
+          - 2976273
+          - 2981567
+          - 2982160
+          - 2978266
+          - 2981359
+          - 2980549
+          - 2978541
+          - 2977866
+          - 2980603
+          - 2982888
+          - 2982793
+          - 2977069
+          - 2982678
+          - 2985856
+          - 2982570
+          - 2976961
+          - 2984168
+          - 2981896
+          - 2982387
+          - 2983537
+          - 2981347
+          - 2978403
+          - 2977654
+          - 2982836
+          - 2980729
+          - 2984523
+          - 2978335
+          - 2976160
+          - 2981276
+          - 2980897
+          - 2975177
+          - 2981636
+          - 2983266
+          - 2984072
+          - 2979111
+          - 2978310
+          - 2985037
+          - 2980772
+          - 2981434
+          - 2978982
+          - 2984087
+          - 2974926
+          - 2981183
+          - 2980710
+          - 2978632
+          - 2980436
+          - 2979983
+          - 2978293
+          - 2981416
+          - 2977306
+          - 2982934
+          - 2985078
+          - 2983195
+          - 2976572
+          - 2979369
+          - 2979313
+          - 2977983
+          - 2983008
+          - 2979443
+          - 2982628
+          - 2976014
+          - 2978088
+          - 2983254
+          - 2979621
+          - 2977747
+          - 2983909
+          - 2973999
+          - 2980378
+          - 2980331
+          - 2983159
+          - 2979519
+          - 2977945
+          - 2977929
+          - 2979460
+          - 2982990
+          - 2980319
+          - 2981485
+          - 2966574
+          - 2958080
+          - 2975938
+          - 2990280
+          - 2987398
+          - 2979601
+          - 2966690
+          - 2969339
+          - 2969957
+          - 2961699
+          - 2959287
+          - 2959231
+          - 2958158
+          - 2969880
+          - 2970527
+          - 2956751
+          - 2968525
+          - 2953688
+          - 2955995
+          - 2973888
+          - 2957247
+          - 2969812
+          - 2959318
+          - 2970159
+          - 2971449
+          - 2970320
+          - 2960238
+          - 2967143
+          - 2968622
+          - 2954703
+          - 2958940
+          - 2961258
+          - 2971046
+          - 2972297
+          - 2968078
+          - 2954343
+          - 2970830
+          - 2960195
+          - 2974442
+          - 2960275
+          - 2960053
+          - 2968624
+          - 2966655
+          - 2956730
+          - 2957753
+          - 2961253
+          - 2960194
+          - 2961689
+          - 2972271
+          - 2963515
+          - 2972479
+          - 2960597
+          - 2974635
+          - 2973129
+          - 2971704
+          - 2958413
+          - 2957813
+          - 2969075
+          - 2972890
+          - 2956720
+          - 2960126
+          - 2968635
+          - 2967867
+          - 2970742
+          - 2969280
+          - 2963969
+          - 2961178
+          - 2962614
+          - 2970300
+          - 2972295
+          - 2959471
+          - 2974028
+          - 2963647
+          - 2970239
+          - 2953485
+          - 2956393
+          - 2967724
+          - 2965527
+          - 2971024
+          - 2971962
+          - 2972549
+          - 2000000
+          - 2955781
+          - 2979417
+          - 3003667
+          - 2960661
+          - 2970636
+          - 2966952
+          - 2993874
+          - 2882640
+          - 2980399
+          - 2959081
+          - 2984267
+          - 2974096
+          - 2955144
+          - 2975503
+          - 2000000
+          - 2964495
+          - 2973239
+          - 2964567
+          - 2982450
+          - 2978818
+          - 2956720
+          - 2959554
+          - 2951884
+          - 2967249
+          - 2964005
+          - 2967708
+          - 2958849
+          - 2969612
+          - 2958452
+          - 2967429
+          - 2966870
+          - 2960600
+          - 2952665
+          - 2977435
+          - 2960633
+          frequency_below_floor: true
+          below_floor_count: 11
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-target-16t.freq.csv
+          cell: run1-target-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2973452.0
+            mean: 2910546.657
+          temp_max_c: 47.875
+          sample_count: 319
+          freq_khz_samples:
+          - 2955060
+          - 2956928
+          - 2965995
+          - 2959385
+          - 2962264
+          - 2957833
+          - 2958648
+          - 2958638
+          - 2954214
+          - 2974232
+          - 2953516
+          - 2968017
+          - 2959640
+          - 2959070
+          - 2961466
+          - 2886439
+          - 2963311
+          - 2961736
+          - 2956813
+          - 2979570
+          - 2979587
+          - 2971964
+          - 2000000
+          - 2944265
+          - 2000000
+          - 2975446
+          - 2973513
+          - 2968305
+          - 2000000
+          - 2993010
+          - 2994541
+          - 2970868
+          - 2992540
+          - 2949574
+          - 2000000
+          - 2969184
+          - 3001964
+          - 2966025
+          - 2964883
+          - 2963045
+          - 2963352
+          - 2977522
+          - 2980805
+          - 2962713
+          - 2980467
+          - 2980800
+          - 2980651
+          - 2958016
+          - 2961295
+          - 3000129
+          - 2951025
+          - 2000000
+          - 2000000
+          - 2966775
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2966068
+          - 3000831
+          - 2957492
+          - 2998183
+          - 2941571
+          - 2964556
+          - 2955981
+          - 2955806
+          - 2956356
+          - 2965307
+          - 2959173
+          - 2962800
+          - 2947700
+          - 2954504
+          - 2964012
+          - 2964092
+          - 2963967
+          - 2954918
+          - 2000000
+          - 2965825
+          - 2967795
+          - 2965687
+          - 2970917
+          - 2950319
+          - 2961188
+          - 2968952
+          - 2000000
+          - 2970363
+          - 2968724
+          - 2968443
+          - 2961090
+          - 2969922
+          - 2974531
+          - 2963459
+          - 2977599
+          - 2974158
+          - 2975850
+          - 2962623
+          - 2964842
+          - 2962488
+          - 2960711
+          - 2975886
+          - 2963867
+          - 2961729
+          - 2960628
+          - 2956123
+          - 2968856
+          - 2966340
+          - 2960817
+          - 2961402
+          - 2951903
+          - 2957299
+          - 2962645
+          - 2966349
+          - 2981855
+          - 2958302
+          - 2976898
+          - 2979363
+          - 2976194
+          - 2946307
+          - 2000000
+          - 2979985
+          - 2979958
+          - 2979539
+          - 2976673
+          - 2978828
+          - 2960967
+          - 2961099
+          - 2979756
+          - 2981104
+          - 2976865
+          - 2977607
+          - 2980335
+          - 2978479
+          - 2979644
+          - 2961433
+          - 2979447
+          - 2962108
+          - 2974997
+          - 2964011
+          - 2983290
+          - 2978271
+          - 2978585
+          - 2967533
+          - 2961328
+          - 2981321
+          - 2982420
+          - 2978567
+          - 2977876
+          - 2979796
+          - 2980038
+          - 2981940
+          - 2981420
+          - 2982196
+          - 2982474
+          - 2981716
+          - 2982752
+          - 2982146
+          - 2979607
+          - 2982408
+          - 2982111
+          - 2981202
+          - 2980620
+          - 2983620
+          - 2981985
+          - 2967242
+          - 2982033
+          - 2983123
+          - 2980950
+          - 2983162
+          - 2982970
+          - 2983885
+          - 2981496
+          - 2982317
+          - 2985013
+          - 2984165
+          - 2978384
+          - 2979181
+          - 2983101
+          - 2981951
+          - 2967184
+          - 2971123
+          - 2938962
+          - 2949879
+          - 2000000
+          - 3004260
+          - 2981520
+          - 2988867
+          - 2966166
+          - 2977979
+          - 2952170
+          - 2990109
+          - 2000000
+          - 2958276
+          - 2952457
+          - 2963975
+          - 2957142
+          - 2953950
+          - 2962213
+          - 2958884
+          - 2964682
+          - 2964542
+          - 2982661
+          - 2966978
+          - 2970749
+          - 2971143
+          - 2968481
+          - 2954391
+          - 2955042
+          - 2968956
+          - 2957640
+          - 2970748
+          - 2967042
+          - 2954660
+          - 2954582
+          - 2953628
+          - 2956327
+          - 2967633
+          - 2969595
+          - 2951017
+          - 2971252
+          - 2971279
+          - 2969241
+          - 2956051
+          - 2954329
+          - 2968306
+          - 2968004
+          - 2966020
+          - 2950387
+          - 2960353
+          - 2954821
+          - 2968042
+          - 2966376
+          - 2953244
+          - 2951537
+          - 2952288
+          - 2968365
+          - 2953259
+          - 2971192
+          - 2969006
+          - 2967592
+          - 2969947
+          - 2966650
+          - 2958045
+          - 2967806
+          - 2967495
+          - 2959598
+          - 2967586
+          - 2955272
+          - 2955187
+          - 2971574
+          - 2971457
+          - 2952851
+          - 2948142
+          - 2971909
+          - 2967973
+          - 2967909
+          - 2960282
+          - 2972743
+          - 2958068
+          - 2955874
+          - 2969107
+          - 2967067
+          - 2968471
+          - 2971271
+          - 2969079
+          - 2953396
+          - 2966100
+          - 2956971
+          - 2954441
+          - 2970634
+          - 2967738
+          - 2967909
+          - 2970931
+          - 2952369
+          - 2968294
+          - 2973053
+          - 2970825
+          - 2955140
+          - 2958380
+          - 2000000
+          - 2953579
+          - 2963269
+          - 2968737
+          - 2994569
+          - 2962229
+          - 2964749
+          - 2967848
+          - 2991534
+          - 2976383
+          - 2973253
+          - 2964138
+          - 2924272
+          - 2974482
+          - 2964995
+          - 2964435
+          - 2970410
+          - 2962180
+          - 2957496
+          - 2979505
+          - 2988988
+          - 2965686
+          - 2968835
+          - 2956838
+          - 2963193
+          - 2970911
+          - 2954596
+          - 2956568
+          - 2955080
+          - 2959427
+          - 2961952
+          - 2968107
+          - 2947297
+          - 2974373
+          - 2944446
+          - 2966727
+          - 2967182
+          - 2953627
+          frequency_below_floor: true
+          below_floor_count: 19
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-target-16t.freq.csv
+          cell: run2-target-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2972725.0
+            mean: 2945444.886
+          temp_max_c: 48.625
+          sample_count: 322
+          freq_khz_samples:
+          - 2957388
+          - 2962880
+          - 2964013
+          - 2970170
+          - 2957735
+          - 2972199
+          - 2957107
+          - 2961159
+          - 2958730
+          - 2962647
+          - 2959272
+          - 2976583
+          - 2965595
+          - 2965433
+          - 2952945
+          - 2956911
+          - 2956310
+          - 2956406
+          - 2973613
+          - 2967359
+          - 2968522
+          - 2943490
+          - 2000000
+          - 2964374
+          - 2950386
+          - 2951967
+          - 2982936
+          - 2955420
+          - 2962068
+          - 2924905
+          - 2951350
+          - 2000000
+          - 2969491
+          - 2968718
+          - 2964199
+          - 2965877
+          - 2964785
+          - 2962940
+          - 2969685
+          - 2960855
+          - 2961998
+          - 2969213
+          - 2956030
+          - 2952708
+          - 3000105
+          - 2964361
+          - 2959199
+          - 2961007
+          - 3001089
+          - 2993299
+          - 2984953
+          - 2988913
+          - 2962821
+          - 2000000
+          - 2962806
+          - 2962221
+          - 2960764
+          - 2000000
+          - 2971330
+          - 2971471
+          - 2971156
+          - 2969685
+          - 2971626
+          - 2970590
+          - 2970627
+          - 2961208
+          - 2969162
+          - 2964229
+          - 2968198
+          - 2968302
+          - 2969171
+          - 2971286
+          - 2966471
+          - 2961312
+          - 2964178
+          - 2978566
+          - 2964319
+          - 2971799
+          - 2968490
+          - 2977985
+          - 2970341
+          - 2973797
+          - 2976715
+          - 2963814
+          - 2963218
+          - 2976718
+          - 2972168
+          - 2962390
+          - 2962870
+          - 2980385
+          - 2967965
+          - 2962686
+          - 2967014
+          - 2956301
+          - 2963479
+          - 2966420
+          - 2961038
+          - 2964165
+          - 2963929
+          - 2961701
+          - 2969429
+          - 2969935
+          - 2979212
+          - 2961690
+          - 2976393
+          - 2979305
+          - 2976639
+          - 2979859
+          - 2963175
+          - 2965821
+          - 2967532
+          - 2967483
+          - 2962046
+          - 2977719
+          - 2966224
+          - 2960458
+          - 2962696
+          - 2964498
+          - 2963929
+          - 2963741
+          - 2962440
+          - 2978664
+          - 2966007
+          - 2978450
+          - 2980570
+          - 2967116
+          - 2962575
+          - 2973745
+          - 2962769
+          - 2984092
+          - 2977284
+          - 2963241
+          - 2973161
+          - 2978865
+          - 2967513
+          - 2961712
+          - 2974046
+          - 2961146
+          - 2961424
+          - 2980656
+          - 2962438
+          - 2975724
+          - 2974699
+          - 2968363
+          - 2000000
+          - 2976748
+          - 2963757
+          - 2968236
+          - 2963036
+          - 2961711
+          - 2980337
+          - 2981131
+          - 2964998
+          - 2971389
+          - 2958987
+          - 2000000
+          - 3000248
+          - 2946646
+          - 2946003
+          - 2993559
+          - 2967957
+          - 2967661
+          - 2943091
+          - 2970454
+          - 2962886
+          - 2000000
+          - 2955889
+          - 2956617
+          - 2960170
+          - 2964690
+          - 2962537
+          - 2962953
+          - 2000000
+          - 2961462
+          - 2964281
+          - 2976645
+          - 2965923
+          - 2963622
+          - 2990752
+          - 2953762
+          - 2943344
+          - 2988120
+          - 2000000
+          - 2997071
+          - 2951360
+          - 2989414
+          - 2996884
+          - 2000000
+          - 2969700
+          - 2962412
+          - 2960745
+          - 2956657
+          - 2960993
+          - 2965278
+          - 2957338
+          - 2961070
+          - 2966554
+          - 2959007
+          - 2961216
+          - 2959795
+          - 2955950
+          - 2966969
+          - 2000000
+          - 2964704
+          - 2966109
+          - 2955268
+          - 2970116
+          - 2966238
+          - 2969713
+          - 2949285
+          - 2952001
+          - 2955819
+          - 2949686
+          - 2954994
+          - 2952072
+          - 2952560
+          - 2953517
+          - 2968118
+          - 2968094
+          - 2969448
+          - 2956749
+          - 2953654
+          - 2956107
+          - 2968351
+          - 2970313
+          - 2952616
+          - 2967586
+          - 2973373
+          - 2954868
+          - 2958120
+          - 2954460
+          - 2952695
+          - 2955175
+          - 2954560
+          - 2965659
+          - 2950628
+          - 2964353
+          - 2955750
+          - 2955200
+          - 2971373
+          - 2970012
+          - 2968931
+          - 2955259
+          - 2967206
+          - 2955743
+          - 2953240
+          - 2956657
+          - 2967757
+          - 2956123
+          - 2955557
+          - 2953521
+          - 2956774
+          - 2969978
+          - 2971632
+          - 2971230
+          - 2956534
+          - 2971030
+          - 2954509
+          - 2969821
+          - 2954098
+          - 2955074
+          - 2968543
+          - 2969695
+          - 2956617
+          - 2955253
+          - 2957306
+          - 2953047
+          - 2958279
+          - 2970898
+          - 2971558
+          - 2968154
+          - 2955704
+          - 2971244
+          - 2955025
+          - 2956642
+          - 2968866
+          - 2956188
+          - 2955550
+          - 2965658
+          - 2969568
+          - 2960344
+          - 2961091
+          - 2987697
+          - 2957926
+          - 2970939
+          - 2955540
+          - 2988356
+          - 2984533
+          - 2957507
+          - 2960192
+          - 2942965
+          - 2966382
+          - 2970417
+          - 2957449
+          - 2973095
+          - 2971609
+          - 2970293
+          - 2978473
+          - 2980841
+          - 2961842
+          - 2977612
+          - 2982359
+          - 2984937
+          - 2983924
+          - 2960425
+          - 2959109
+          - 2968904
+          - 2954996
+          - 2966544
+          - 2959354
+          - 2960723
+          - 2954776
+          - 2962537
+          - 2947600
+          - 2961390
+          - 2962851
+          - 2964201
+          - 2957819
+          - 2948613
+          - 2976445
+          - 2943254
+          - 2965294
+          frequency_below_floor: true
+          below_floor_count: 11
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script:
+          path: /home/shinaoka/projects/workers/evo-w13/p411.1-518-d357ce4c/harness/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 3
+        freq_khz:
+          min: 2000000
+          median: 2973677.0
+          mean: 2931987.195
+        temp_max_c: 48.625
+        sample_count: 960
+        status: below_min_freq
+        problems:
+        - 'run0-target-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-target-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-target-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 41
+  observer:
+    affinity: 0-15
+    free_cpus: ''
+    source: os.sched_getaffinity(0) in the recording process
+    caveat: 'observer unavailable: no CPU lies outside the measured L3 domains'
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 8
+  sibling_aware: true
+  logs:
+  - run0-target-16t.guard
+  - run1-target-16t.guard
+  - run2-target-16t.guard
+  - verify-target-16t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: openblas
+  version: 0.3.32
+  commit: null
+  path: null
+  note: linked static, kernel dispatched to Cooperlake, config OpenBLAS 0.3.32 DYNAMIC_ARCH
+    NO_AFFINITY Cooperlake MAX_THREADS=16
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-target-16t.csv
+- run1-target-16t.csv
+- run2-target-16t.csv
+run_spec:
+  populations:
+  - regime: target
+    families:
+    - householder_apply
+    - qr
+    - lu
+    - full_piv_lu
+    - eigh
+    - svd_values
+    n:
+    - 1024x64
+    - '512'
+    - '1024'
+    - '2048'
+    - '4096'
+    batch:
+    - 1
+  dtypes:
+  - f64
+  order:
+  - f
+  engines:
+  - colmat
+  - faer
+  - lapack-openblas
+  aa: 3
+  cells:
+  - regime: target
+    family: householder_apply
+    shape: 1024x64
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: qr
+    shape: 1024x64
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: lu
+    shape: '512'
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: lu
+    shape: '1024'
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: lu
+    shape: '2048'
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: lu
+    shape: '4096'
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: full_piv_lu
+    shape: '1024'
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: eigh
+    shape: '1024'
+    dtype: f64
+    order: f
+    threads: 16
+  - regime: target
+    family: svd_values
+    shape: '1024'
+    dtype: f64
+    order: f
+    threads: 16
+  covers_declared_suite: true

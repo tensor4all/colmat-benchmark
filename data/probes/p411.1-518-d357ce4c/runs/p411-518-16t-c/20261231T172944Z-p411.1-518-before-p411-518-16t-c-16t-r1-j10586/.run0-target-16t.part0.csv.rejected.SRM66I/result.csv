@@ -1,0 +1,11 @@
+regime,family,dtype,order,m,n,k,batch,row,threads,total_ms,per_item_us,status,note,samples_ms,rayon_threads,vendor_threads,profile,vendor_workspace,vendor_live_threads
+target,householder_apply,f64,c,1024,64,,1,colmat,16,0.090648,90.648000,ok,"block(basis=64,target=64)","[0.092307, 0.09225699999999999, 0.090128, 0.089417, 0.090648]",16,16,evo2-zen5-16c-smt-off,,
+target,householder_apply,f64,c,1024,64,,1,colmat,16,0.092777,92.777000,ok,"sequence(basis=64,target=64)","[0.08932699999999999, 0.092777, 0.092907, 0.114386, 0.088757]",16,16,evo2-zen5-16c-smt-off,,
+target,householder_apply,f64,c,1024,64,,1,faer,16,0.102377,102.377000,ok,"block(basis=64,target=64)","[0.110417, 0.105267, 0.101206, 0.09969700000000001, 0.102377]",16,16,evo2-zen5-16c-smt-off,,
+target,householder_apply,f64,c,1024,64,,1,faer,16,0.094667,94.667000,ok,"sequence(basis=64,target=64)","[0.105937, 0.093417, 0.09466699999999999, 0.09369699999999999, 0.097427]",16,16,evo2-zen5-16c-smt-off,,
+target,householder_apply,f64,c,1024,64,,1,lapack-openblas,16,,,skipped,"householder_apply in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major",,16,16,evo2-zen5-16c-smt-off,,
+target,qr,f64,c,1024,64,,1,colmat,16,0.698258,698.258000,ok,api-inclusive,"[0.703508, 0.694418, 0.7010379999999999, 0.698258, 0.697728]",16,16,evo2-zen5-16c-smt-off,,
+target,qr,f64,c,1024,64,,1,colmat,16,0.757136,757.136000,ok,,"[0.720087, 0.732957, 0.757136, 0.7857959999999999, 0.9095610000000001]",16,16,evo2-zen5-16c-smt-off,,
+target,qr,f64,c,1024,64,,1,faer,16,1.381836,1381.836000,ok,api-inclusive,"[1.393277, 1.385056, 1.378557, 1.381836, 1.369087]",16,16,evo2-zen5-16c-smt-off,,
+target,qr,f64,c,1024,64,,1,faer,16,3.245548,3245.548000,ok,,"[3.260678, 3.277497, 3.2211689999999997, 3.19882, 3.245548]",16,16,evo2-zen5-16c-smt-off,,
+target,qr,f64,c,1024,64,,1,lapack-openblas,16,,,skipped,"qr in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major",,16,16,evo2-zen5-16c-smt-off,,
