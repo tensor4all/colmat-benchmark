@@ -153,10 +153,6 @@ run_probe() {
     local arm=$1 threads=$2 m=$3 n=$4 threshold=$5 reps=$6 prime_ms=$7 label=$8 out=$9
     local bin
     bin=$(probe_bin "$arm")
-    local -a env_args=()
-    if [[ "$threads" == "1" ]]; then
-        :
-    fi
     taskset -c "$MEASURED_CPUS" "$bin" \
         --m "$m" --n "$n" --threshold "$threshold" --threads "$threads" \
         --reps "$reps" --prime-ms "$prime_ms" --alignment page_start \
@@ -305,7 +301,7 @@ PY
             ordered=("${rows[@]}")
         fi
         for row in "${ordered[@]}"; do
-            IFS=$'\t' read -r cid _ m n shape mode label threshold <<< "$row"
+            IFS=$'\t' read -r cid _ m n shape thr_mode label threshold <<< "$row"
             run_label="p413.1-lu-${arm}-${threads}t-${m}x${n}-t${label}-r${ROUND_NO}-j${job}"
             started=$(date -Iseconds)
             echo "measure: label=$run_label threads=$threads measured=$MEASURED_CPUS threshold=$threshold"

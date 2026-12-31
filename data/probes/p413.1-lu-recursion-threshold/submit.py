@@ -2,9 +2,10 @@
 """Dry-run (sbatch --test-only) and submit the p413.1 LU recursion-threshold sweep.
 
 Run this from the work folder (the folder containing run.sbatch, cells.tsv,
-summarize.py and probe/main.rs); sbatch is given --chdir=<this folder> so
-SLURM_SUBMIT_DIR is the work folder.  The build job gates both cell jobs with
-afterok; the 8T cell job follows the 1T cell job with afterany.
+summarize.py and probe/main.rs); sbatch is run with its working directory set
+to this folder and given --chdir=<this folder>, so SLURM_SUBMIT_DIR is the work
+folder.  The build job gates both cell jobs with afterok; the 8T cell job
+follows the 1T cell job with afterany.
 
 Pins are read from the environment or from pins.env in the work folder:
   P413_BEFORE_SHA, P413_AFTER_SHA, P413_SLOT_DIR
@@ -54,7 +55,9 @@ def load_env():
     ):
         if os.environ.get(k):
             env[k] = os.environ[k]
-    slot = pathlib.Path(env.get("P413_SLOT_DIR", ""))
+    slot = pathlib.Path(env.get("P413_SLOT_DIR", "")).expanduser()
+    if env.get("P413_SLOT_DIR"):
+        env["P413_SLOT_DIR"] = str(slot)
     env.setdefault("P413_BEFORE_REPO", str(slot / "colmat-before"))
     env.setdefault("P413_AFTER_REPO", str(slot / "colmat-after"))
     env.setdefault("P413_HARNESS_DIR", str(env.get("P413_HARNESS_DIR") or HARNESS))
@@ -133,7 +136,7 @@ def dry_run(env):
     failed = []
     for name, args, tlimit, nice, dep in JOBS_SPEC:
         cmd = base_cmd(name, args, tlimit, nice, env) + ["--test-only", str(W / "run.sbatch"), *args]
-        res = subprocess.run(cmd, text=True, capture_output=True)
+        res = subprocess.run(cmd, text=True, capture_output=True, cwd=str(W))
         (DRY / f"{name}.test-only.log").write_text(
             f"$ {' '.join(cmd)}\nrc={res.returncode}\n--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}\n")
         ok = res.returncode == 0
@@ -188,7 +191,7 @@ def submit(env):
         if dep_arg:
             cmd.append(f"--dependency={dep_arg}")
         cmd += [str(W / "run.sbatch"), *args]
-        res = subprocess.run(cmd, text=True, capture_output=True)
+        res = subprocess.run(cmd, text=True, capture_output=True, cwd=str(W))
         (LOGS / f"submit-{name}.log").write_text(
             f"$ {' '.join(cmd)}\nrc={res.returncode}\n{res.stdout}\n{res.stderr}\n")
         if res.returncode != 0:

@@ -3,9 +3,10 @@
 
 Reads W/probe/*.jsonl (or --probe-dir) and writes rows.tsv, summary.tsv and
 summary.json into --out (default: the directory of this script).  Each summary
-cell is one (threads, m, n, threshold_mode) with before/after medians pooled
-over the three ABBA rounds (15 samples per arm) and the default-threshold
-reference of the same (threads, shape).
+cell is one (threads, m, n, threshold_mode, requested_threshold) with before/after
+medians pooled over the three ABBA rounds (15 samples per arm), the effective
+threshold and leaf widths of each arm, and the default-threshold reference of the
+same (threads, shape).
 """
 import argparse
 import csv
@@ -19,7 +20,9 @@ ARMS = ("before", "after")
 
 def write_tsv(path, rows, fields):
     with path.open("w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore", delimiter="\t")
+        w = csv.DictWriter(
+            fh, fieldnames=fields, extrasaction="ignore", delimiter="\t", lineterminator="\n"
+        )
         w.writeheader()
         for r in rows:
             w.writerow(r)
@@ -67,10 +70,14 @@ def load_records(probe_dir, include_rehearsal):
             rec["m"] = int(rec["m"])
             rec["n"] = int(rec["n"])
             rec["threshold"] = int(rec["threshold"])
+            rec["requested_threshold"] = int(rec.get(
+                "requested_threshold",
+                0 if rec["threshold_mode"] == "default" else rec["threshold"],
+            ))
             rows.append(rec)
     rows.sort(key=lambda r: (
-        r["threads"], r["m"], r["n"], r["threshold_mode"], r["threshold"],
-        r.get("arm", ""), r["round"], r.get("job_id", ""), r.get("label", ""),
+        r["threads"], r["m"], r["n"], r["threshold_mode"], r["requested_threshold"],
+        r["threshold"], r.get("arm", ""), r["round"], r.get("job_id", ""), r.get("label", ""),
     ))
     return rows
 
@@ -102,36 +109,60 @@ def main():
     records = {}
     residuals = {}
     leaf = {}
+    thresholds = {}
     for r in rows:
         arm = r.get("arm", "")
         if arm not in ARMS:
             continue
-        key = (r["threads"], r["m"], r["n"], r["threshold_mode"], r["threshold"], arm)
+        key = (
+            r["threads"], r["m"], r["n"], r["threshold_mode"],
+            r["requested_threshold"], arm,
+        )
         vals = [float(v) for v in r["samples_ms"].split(",") if v]
         pooled.setdefault(key, []).extend(vals)
         records[key] = records.get(key, 0) + 1
         residuals.setdefault(key, []).append(float(r["residual"]))
         leaf[key] = (r["leaf_widths"], r["leaf_count"])
+        thresholds.setdefault(key, set()).add(r["threshold"])
+
+    def threshold_of(key):
+        vals = sorted(thresholds.get(key, set()))
+        if not vals:
+            return None
+        return vals[0] if len(vals) == 1 else ",".join(map(str, vals))
 
     cells = sorted({(k[0], k[1], k[2], k[3], k[4]) for k in pooled})
     summary = []
-    for threads, m, n, mode, threshold in cells:
-        b = stats(pooled.get((threads, m, n, mode, threshold, "before"), []))
-        a = stats(pooled.get((threads, m, n, mode, threshold, "after"), []))
-        b_res = max(residuals.get((threads, m, n, mode, threshold, "before"), [0.0]))
-        a_res = max(residuals.get((threads, m, n, mode, threshold, "after"), [0.0]))
-        lf = leaf.get((threads, m, n, mode, threshold, "before")) or leaf.get((threads, m, n, mode, threshold, "after")) or ("", None)
+    for threads, m, n, mode, requested in cells:
+        bk = (threads, m, n, mode, requested, "before")
+        ak = (threads, m, n, mode, requested, "after")
+        b = stats(pooled.get(bk, []))
+        a = stats(pooled.get(ak, []))
+        b_res = max(residuals.get(bk, [0.0]))
+        a_res = max(residuals.get(ak, [0.0]))
+        b_lf = leaf.get(bk) or ("", None)
+        a_lf = leaf.get(ak) or ("", None)
+        b_thr = threshold_of(bk)
+        a_thr = threshold_of(ak)
+        common_thr = b_thr if b_thr == a_thr else None
         row = {
             "threads": threads,
             "m": m,
             "n": n,
             "shape": f"{m}x{n}",
             "threshold_mode": mode,
-            "threshold": threshold,
-            "leaf_widths": lf[0],
-            "leaf_count": lf[1],
-            "before_records": records.get((threads, m, n, mode, threshold, "before"), 0),
-            "after_records": records.get((threads, m, n, mode, threshold, "after"), 0),
+            "requested_threshold": requested,
+            "threshold": common_thr,
+            "before_threshold": b_thr,
+            "after_threshold": a_thr,
+            "leaf_widths": b_lf[0] if b_lf[0] else a_lf[0],
+            "leaf_count": b_lf[1] if b_lf[1] is not None else a_lf[1],
+            "before_leaf_widths": b_lf[0],
+            "before_leaf_count": b_lf[1],
+            "after_leaf_widths": a_lf[0],
+            "after_leaf_count": a_lf[1],
+            "before_records": records.get(bk, 0),
+            "after_records": records.get(ak, 0),
             "before_samples": b["n"],
             "before_ms": b["median"],
             "before_min_ms": b["min"],

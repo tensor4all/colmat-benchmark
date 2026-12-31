@@ -33,7 +33,10 @@ the pin (`before` = its base on main, `after` = the named pushed commit).
 - Thresholds: explicit **8, 16, 24** plus **default** as the reference. The default
   row is what the crate's `Auto<f64>::auto()` uses in that revision (8 in the current
   main); it is kept separate from explicit 8 because hz-xiaxz's change may move the
-  default.
+  default. `summarize.py` pairs records by `(threads, m, n, threshold_mode,
+  requested_threshold)` so a default change keeps one paired default row per
+  `(threads, m, n)`, with `before_threshold`/`after_threshold` (and per-arm leaf
+  widths) recorded on the row.
 - Alignment: fixed to `page_start` (`start_mod_4096 = 0`), the primary alignment of
   p378.3. The alignment dimension of p378.3 is not in the owner's list and would
   double the cells; both moduli are still recorded in every row.
@@ -82,8 +85,9 @@ P413_SLOT_DIR=$S
 EOF
 ```
 
-Submit (from the work folder; `submit.py` uses `--chdir=<work folder>` so
-`SLURM_SUBMIT_DIR` is the work folder):
+Submit (from the work folder; `submit.py` runs `sbatch` with its working directory
+set to the work folder and passes `--chdir=<work folder>`, so `SLURM_SUBMIT_DIR` is
+the work folder):
 
 ```sh
 cd "$W"
@@ -99,8 +103,9 @@ python3 summarize.py --work "$W" --out "$W"
 ```
 
 `summarize.py` reads `$W/probe/*.jsonl` and writes `rows.tsv`, `summary.tsv` and
-`summary.json` (before/after medians, ratios, spreads, residuals, leaf widths, and the
-default-threshold reference of the same thread count and shape).
+`summary.json` (before/after medians, ratios, spreads, residuals, effective
+thresholds and leaf widths per arm, and the default-threshold reference of the same
+thread count and shape).
 
 ## Rehearsal on evo
 
