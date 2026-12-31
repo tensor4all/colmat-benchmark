@@ -17,11 +17,11 @@
 #       scripts/evo2/driver_bench_predict.sbatch \$HOME/work/p33.6-validation-v/run-<stamp>"
 set -euo pipefail
 
+cd "$SLURM_SUBMIT_DIR"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+source "$SLURM_SUBMIT_DIR/scripts/evo2/common.sh"
 
-checkout=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-cd "$checkout"
+checkout="$SLURM_SUBMIT_DIR"
 out_dir=${1:?usage: driver_bench_predict.sbatch <output run directory>}
 case "$out_dir" in /*) ;; *) out_dir="$checkout/$out_dir" ;; esac
 case "$out_dir" in
