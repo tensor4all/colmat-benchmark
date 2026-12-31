@@ -28,15 +28,16 @@ with exit 0:0. Harvested rows and results are under `runs/`, `rows.tsv`,
   row-major copy, so the vendor row is measured in F order only).
 - Host / profile: EVO-X2 (AMD Ryzen AI MAX+ 395), `evo2-zen5-16c-smt-off`, nproc 16,
   SMT off, boost 0, governor `performance`, 3.0 GHz cap; Slurm `perf --exclusive -c 16`.
-  All 174 measured rows report `allocation_ok=True`; run-median clock is 2969.182-2972.981
-  MHz (min 2968.438, max 2973.901). 166 of 174 rows report `freq_below_floor=True` with
+  All 174 measured rows report `allocation_ok=True`; arm-median clock 2969.182-2972.981
+  MHz (min 2968.438, max 2973.901 across the 12 run medians). 166 of 174 rows report
+  `freq_below_floor=True` with
   `mhz_min=2000.000` (idle P-state sample); the other 8 rows report `False` with
   `mhz_min=2952.225`.
 - Width/task split: the harness does not print the block-apply width or task count. The
   fix's source rule is `cost::block_apply_width`: 16T f64 1024x64 column-major width 16,
   row-major width 8, thin-Q 16-column blocks width 8; tasks = `min(n_tasks, width)`.
   The fix's unit test expects those widths.
-- Criteria: `householder_apply-f64-c-1024x64-16t` must be back within 3% of base
+- Criteria: `householder_apply-f64-f-1024x64-16t` must be back within 3% of base
   `460d103b` (after/before <= 1.03); any cell more than 3% slower (after/before > 1.03)
   is reported as a regression. A/A control ratios should stay near 1.0 and the clock
   unchanged.
@@ -84,12 +85,14 @@ Measured result:
   regression above the 3% threshold.
 - A second cell is above 3% slower: `lu-f64-f-2048-16t` is **+8.3% slower**
   (after/before 1.0828; 13.54 ms -> 14.66 ms; every round 1.078-1.092).
-- The regression cell `householder_apply-f64-c-1024x64-16t` is back within the 3%
-  criterion: after/before 0.6880 (31.2% faster than base; 93.51 ms -> 64.34 ms; every
-  round 0.680-0.710).
-- `householder_apply-f64-f-1024x64-16t` is 3.4% faster (0.9664) and `qr-f64-f-1024x64-16t`
-  is 3.1% faster (0.9693), both within the 3% criterion; `qr-f64-c-1024x64-16t` is 24.8%
-  faster (0.7521).
+- The regression cell `householder_apply-f64-f-1024x64-16t` (f64 f 1024x64, column-major)
+  is back within the 3% criterion: after/before 0.9664 (67.85 -> 65.57 µs, rounds
+  0.9451 / 1.0006 / 0.9609).
+- `householder_apply-f64-c-1024x64-16t` (f64 c 1024x64, row-major) is 31.2% faster
+  (0.6880; 93.51 µs -> 64.34 µs; every round 0.680-0.710).
+- `qr-f64-f-1024x64-16t` (f64 f 1024x64, column-major) is 3.1% faster (0.9693) and
+  `qr-f64-c-1024x64-16t` (f64 c 1024x64, row-major) is 24.8% faster (0.7521), both
+  within the 3% criterion.
 - A/A controls stay near 1.0 (faer 0.9567-1.0260, OpenBLAS 0.9886-1.0113), and the clock
   is unchanged between arms (f cells 2972.667 vs 2972.981 MHz; c cells 2969.370 vs
   2969.182 MHz).
