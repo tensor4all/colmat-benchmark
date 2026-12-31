@@ -30,7 +30,16 @@ The resume jobs 10263-10265 completed with exit code 0 (`p376.2 cell done ... rc
 ## Results
 
 - `rows.tsv`: 450 fbench rows (15 cells x 3 rounds x 2 arms x 5 rows: colmat, colmat
-  api-inclusive, faer, faer api-inclusive, lapack-openblas).
-- `summary.tsv` / `summary.json`: 15 cells, colmat before/after ABBA medians over 18
-  samples per arm, faer and openblas control ratios, round medians, stage totals.
-  No cell or round is missing; all 15 cells have `digest_match=True`.
+  api-inclusive, faer, faer api-inclusive, lapack-openblas). All 90 fbench arm-rounds
+  are present.
+- `summary.tsv` / `summary.json`: 15 cells, colmat before/after ABBA medians over 9
+  core samples per arm (`variant=""` only; 3 round medians, 3 run dirs; the
+  api-inclusive variant stays in `rows.tsv` only), faer and openblas control ratios
+  from core rows, stage totals. `before_job_id`/`after_job_id` include the resume jobs
+  (e.g. 2048-1t-f `10110,10223`). All 90 fbench arm-rounds (450 rows) are present,
+  while 89 of 90 stage-probe arm-rounds are present: the 2048-4t-f before round 3
+  stage probe is absent (`before_stage_samples=10` vs 15; job 10226 hit its time
+  limit during that stage probe, while its fbench record_run completed rc=0). All 15
+  cells have `digest_match=True`.
+- `freq_below_floor=True` on 240/450 rows (1024/2048 at 2T-8T; `mhz_min=2000.000`,
+  `mhz_median` ~2967-2982), as in prior evo2 probes.
