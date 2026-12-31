@@ -1,0 +1,23 @@
+--- run.sbatch.orig	2026-12-31 07:18:51.062335197 +0900
++++ run.sbatch	2026-12-31 07:18:58.173349987 +0900
+@@ -13,8 +13,10 @@
+ # Each cell job runs its cells with before/after alternating ABBA in the same
+ # job: three rounds per arm (before, after, after, before, before, after).
+ # Results stay under ~/work/p378.1-colmat516/ on evo2; checkouts, probe targets
+-# and the cargo target (through the harness target symlink) stay inside the
+-# worker slot ~/projects/workers/evo-w13/p378.1-colmat516/.
++# and scratch builds stay inside the worker slot ~/projects/workers/evo-w13/p378.1-colmat516/.
++# The harness cargo target directory lives inside the harness folder itself
++# ($W/harness/target): record_run/report_run resolves the rehearsal scratch under
++# target/ and requires it to be below the harness root (d.root).
+ set -euo pipefail
+ 
+ W=${P378_WORK_DIR:-$HOME/work/p378.1-colmat516}
+@@ -361,6 +363,7 @@
+     esac
+ elif [[ "$mode" == "cell" ]]; then
+     kind=${1:?kind required}
++    shift
+     if [[ "$REHEARSE" != "1" ]]; then
+         evo2_check_power_state / before
+     fi

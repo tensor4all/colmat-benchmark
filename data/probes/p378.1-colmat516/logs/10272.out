@@ -1,0 +1,307 @@
+evo2 walltime: SLURM_TIMELIMIT=00:59:00 (from scontrol job 10272)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p378.1 job init: job=10272 mode=build host=EVO-X2 nproc=16 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 harness=a5295a04167f058429b92d047168e0f8ea4c0345 toolkit=4d1ddd57e37a5748c0761515bbd9e92e73308748
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+build fbench: rev=460d103b6dafff60850a99233decaecf7a1550cf vendor=openblas features=fbench/link-openblas
+build fbench: binary=/home/shinaoka/work/p378.1-colmat516/harness/target/faer-rev/460d103b6daf-openblas/release/fbench sha256=88b0cb4b5113b998a7ff22fe98bfb0a15584790388db971692d3c73061d654d3
+build fbench: rev=61c0d883cf7136b6ee652a2a534ac361fc388966 vendor=openblas features=fbench/link-openblas
+build fbench: binary=/home/shinaoka/work/p378.1-colmat516/harness/target/faer-rev/61c0d883cf71-openblas/release/fbench sha256=8e9b3404b5af6c915b0f43ce7e40a4011cd727c42d105b58fecc62414b6492d0
+build probe: arm=before variant=standard repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-standard
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-standard/release/probe_lu sha256=dee5513f1f462eb9d3765d4ac83f240333b2c24e6bb2b5228878bc6fa016dc03
+build probe: arm=after variant=standard repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-standard
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-standard/release/probe_lu sha256=6fdbdf2fee45fe75371efa1f3a95b6ff885c74081e2415703d78a8200c3996f2
+build probe: arm=before variant=aligned repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-aligned
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-before-aligned/release/probe_lu sha256=879ecd60d4c2607e1d7ea9580d0d3233100db6e3a59aac82b18f98cec99644a6
+build probe: arm=after variant=aligned repo=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-after target=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-aligned
+build probe: binary=/home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/probe-target-after-aligned/release/probe_lu sha256=8a584a6e0d45ccf2c898014a5f0ad98950a969b5307aab60a2b7887b7fdd0863
+verify 1t: pin-openblas-460d103b6daf.env shape=38x8,39x16,23x8,32 threads=1 order=f rows=colmat,faer,lapack-openblas
+ok colmat lu f64 f 38x8 api-inclusive
+ok colmat lu f64 f 38x8 
+ok faer lu f64 f 38x8 api-inclusive
+ok faer lu f64 f 38x8 
+ok lapack-openblas lu f64 f 38x8 
+ok colmat lu f64 f 39x16 api-inclusive
+ok colmat lu f64 f 39x16 
+ok faer lu f64 f 39x16 api-inclusive
+ok faer lu f64 f 39x16 
+ok lapack-openblas lu f64 f 39x16 
+ok colmat lu f64 f 23x8 api-inclusive
+ok colmat lu f64 f 23x8 
+ok faer lu f64 f 23x8 api-inclusive
+ok faer lu f64 f 23x8 
+ok lapack-openblas lu f64 f 23x8 
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat full_piv_lu f64 f 38x8 api-inclusive
+ok colmat full_piv_lu f64 f 38x8 
+ok faer full_piv_lu f64 f 38x8 api-inclusive
+ok faer full_piv_lu f64 f 38x8 
+skip lapack-openblas full_piv_lu f64 f 38x8 full_piv_lu has no vendor route for the non-square shape 38x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 39x16 api-inclusive
+ok colmat full_piv_lu f64 f 39x16 
+ok faer full_piv_lu f64 f 39x16 api-inclusive
+ok faer full_piv_lu f64 f 39x16 
+skip lapack-openblas full_piv_lu f64 f 39x16 full_piv_lu has no vendor route for the non-square shape 39x16: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 23x8 api-inclusive
+ok colmat full_piv_lu f64 f 23x8 
+ok faer full_piv_lu f64 f 23x8 api-inclusive
+ok faer full_piv_lu f64 f 23x8 
+skip lapack-openblas full_piv_lu f64 f 23x8 full_piv_lu has no vendor route for the non-square shape 23x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+skip colmat solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip faer solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip lapack-openblas solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip colmat solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip faer solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip lapack-openblas solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip colmat solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip faer solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip lapack-openblas solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+all comparisons within tolerance
+verify 1t: pin-openblas-61c0d883cf71.env shape=38x8,39x16,23x8,32 threads=1 order=f rows=colmat,faer,lapack-openblas
+ok colmat lu f64 f 38x8 api-inclusive
+ok colmat lu f64 f 38x8 
+ok faer lu f64 f 38x8 api-inclusive
+ok faer lu f64 f 38x8 
+ok lapack-openblas lu f64 f 38x8 
+ok colmat lu f64 f 39x16 api-inclusive
+ok colmat lu f64 f 39x16 
+ok faer lu f64 f 39x16 api-inclusive
+ok faer lu f64 f 39x16 
+ok lapack-openblas lu f64 f 39x16 
+ok colmat lu f64 f 23x8 api-inclusive
+ok colmat lu f64 f 23x8 
+ok faer lu f64 f 23x8 api-inclusive
+ok faer lu f64 f 23x8 
+ok lapack-openblas lu f64 f 23x8 
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat full_piv_lu f64 f 38x8 api-inclusive
+ok colmat full_piv_lu f64 f 38x8 
+ok faer full_piv_lu f64 f 38x8 api-inclusive
+ok faer full_piv_lu f64 f 38x8 
+skip lapack-openblas full_piv_lu f64 f 38x8 full_piv_lu has no vendor route for the non-square shape 38x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 39x16 api-inclusive
+ok colmat full_piv_lu f64 f 39x16 
+ok faer full_piv_lu f64 f 39x16 api-inclusive
+ok faer full_piv_lu f64 f 39x16 
+skip lapack-openblas full_piv_lu f64 f 39x16 full_piv_lu has no vendor route for the non-square shape 39x16: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 23x8 api-inclusive
+ok colmat full_piv_lu f64 f 23x8 
+ok faer full_piv_lu f64 f 23x8 api-inclusive
+ok faer full_piv_lu f64 f 23x8 
+skip lapack-openblas full_piv_lu f64 f 23x8 full_piv_lu has no vendor route for the non-square shape 23x8: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+skip colmat solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip faer solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip lapack-openblas solve f64 f 38x8 solve needs a square matrix; 38x8 is not
+skip colmat solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip faer solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip lapack-openblas solve f64 f 39x16 solve needs a square matrix; 39x16 is not
+skip colmat solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip faer solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+skip lapack-openblas solve f64 f 23x8 solve needs a square matrix; 23x8 is not
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+all comparisons within tolerance
+verify grid square: pin-openblas-460d103b6daf.env shape=32 threads=4 order=f
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat lu f64 f 64 api-inclusive
+ok colmat lu f64 f 64 
+ok faer lu f64 f 64 api-inclusive
+ok faer lu f64 f 64 
+ok lapack-openblas lu f64 f 64 
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+ok colmat full_piv_lu f64 f 64 api-inclusive
+ok colmat full_piv_lu f64 f 64 
+ok faer full_piv_lu f64 f 64 api-inclusive
+ok faer full_piv_lu f64 f 64 
+ok lapack-openblas full_piv_lu f64 f 64 
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+ok colmat solve f64 f 64 api-inclusive
+ok colmat solve f64 f 64 
+ok faer solve f64 f 64 api-inclusive
+ok faer solve f64 f 64 
+ok lapack-openblas solve f64 f 64 
+all comparisons within tolerance
+verify grid rect: pin-openblas-460d103b6daf.env shape=1024x64 threads=4 order=f
+ok colmat lu f64 f 1024x64 api-inclusive
+ok colmat lu f64 f 1024x64 
+ok faer lu f64 f 1024x64 api-inclusive
+ok faer lu f64 f 1024x64 
+ok lapack-openblas lu f64 f 1024x64 
+ok colmat full_piv_lu f64 f 1024x64 api-inclusive
+ok colmat full_piv_lu f64 f 1024x64 
+ok faer full_piv_lu f64 f 1024x64 api-inclusive
+ok faer full_piv_lu f64 f 1024x64 
+skip lapack-openblas full_piv_lu f64 f 1024x64 full_piv_lu has no vendor route for the non-square shape 1024x64: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+all comparisons within tolerance
+verify grid square: pin-openblas-61c0d883cf71.env shape=32 threads=4 order=f
+ok colmat lu f64 f 32 api-inclusive
+ok colmat lu f64 f 32 
+ok faer lu f64 f 32 api-inclusive
+ok faer lu f64 f 32 
+ok lapack-openblas lu f64 f 32 
+ok colmat lu f64 f 64 api-inclusive
+ok colmat lu f64 f 64 
+ok faer lu f64 f 64 api-inclusive
+ok faer lu f64 f 64 
+ok lapack-openblas lu f64 f 64 
+ok colmat full_piv_lu f64 f 32 api-inclusive
+ok colmat full_piv_lu f64 f 32 
+ok faer full_piv_lu f64 f 32 api-inclusive
+ok faer full_piv_lu f64 f 32 
+ok lapack-openblas full_piv_lu f64 f 32 
+ok colmat full_piv_lu f64 f 64 api-inclusive
+ok colmat full_piv_lu f64 f 64 
+ok faer full_piv_lu f64 f 64 api-inclusive
+ok faer full_piv_lu f64 f 64 
+ok lapack-openblas full_piv_lu f64 f 64 
+ok colmat solve f64 f 32 api-inclusive
+ok colmat solve f64 f 32 
+ok faer solve f64 f 32 api-inclusive
+ok faer solve f64 f 32 
+ok lapack-openblas solve f64 f 32 
+ok colmat solve f64 f 64 api-inclusive
+ok colmat solve f64 f 64 
+ok faer solve f64 f 64 api-inclusive
+ok faer solve f64 f 64 
+ok lapack-openblas solve f64 f 64 
+all comparisons within tolerance
+verify grid rect: pin-openblas-61c0d883cf71.env shape=1024x64 threads=4 order=f
+ok colmat lu f64 f 1024x64 api-inclusive
+ok colmat lu f64 f 1024x64 
+ok faer lu f64 f 1024x64 api-inclusive
+ok faer lu f64 f 1024x64 
+ok lapack-openblas lu f64 f 1024x64 
+ok colmat full_piv_lu f64 f 1024x64 api-inclusive
+ok colmat full_piv_lu f64 f 1024x64 
+ok faer full_piv_lu f64 f 1024x64 api-inclusive
+ok faer full_piv_lu f64 f 1024x64 
+skip lapack-openblas full_piv_lu f64 f 1024x64 full_piv_lu has no vendor route for the non-square shape 1024x64: ?getc2, the only complete-pivoting LU LAPACK ships, is square only; the vendor row is skipped
+all comparisons within tolerance
+verify grid square: pin-openblas-460d103b6daf.env shape=32 threads=4 order=c
+ok colmat lu f64 c 32 api-inclusive
+ok colmat lu f64 c 32 
+ok faer lu f64 c 32 api-inclusive
+ok faer lu f64 c 32 
+skip lapack-openblas lu f64 c 32 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat lu f64 c 64 api-inclusive
+ok colmat lu f64 c 64 
+ok faer lu f64 c 64 api-inclusive
+ok faer lu f64 c 64 
+skip lapack-openblas lu f64 c 64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 32 api-inclusive
+ok colmat full_piv_lu f64 c 32 
+ok faer full_piv_lu f64 c 32 api-inclusive
+ok faer full_piv_lu f64 c 32 
+skip lapack-openblas full_piv_lu f64 c 32 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 64 api-inclusive
+ok colmat full_piv_lu f64 c 64 
+ok faer full_piv_lu f64 c 64 api-inclusive
+ok faer full_piv_lu f64 c 64 
+skip lapack-openblas full_piv_lu f64 c 64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 32 api-inclusive
+ok colmat solve f64 c 32 
+ok faer solve f64 c 32 api-inclusive
+ok faer solve f64 c 32 
+skip lapack-openblas solve f64 c 32 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 64 api-inclusive
+ok colmat solve f64 c 64 
+ok faer solve f64 c 64 api-inclusive
+ok faer solve f64 c 64 
+skip lapack-openblas solve f64 c 64 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+verify grid rect: pin-openblas-460d103b6daf.env shape=1024x64 threads=4 order=c
+ok colmat lu f64 c 1024x64 api-inclusive
+ok colmat lu f64 c 1024x64 
+ok faer lu f64 c 1024x64 api-inclusive
+ok faer lu f64 c 1024x64 
+skip lapack-openblas lu f64 c 1024x64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 1024x64 api-inclusive
+ok colmat full_piv_lu f64 c 1024x64 
+ok faer full_piv_lu f64 c 1024x64 api-inclusive
+ok faer full_piv_lu f64 c 1024x64 
+skip lapack-openblas full_piv_lu f64 c 1024x64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+verify grid square: pin-openblas-61c0d883cf71.env shape=32 threads=4 order=c
+ok colmat lu f64 c 32 api-inclusive
+ok colmat lu f64 c 32 
+ok faer lu f64 c 32 api-inclusive
+ok faer lu f64 c 32 
+skip lapack-openblas lu f64 c 32 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat lu f64 c 64 api-inclusive
+ok colmat lu f64 c 64 
+ok faer lu f64 c 64 api-inclusive
+ok faer lu f64 c 64 
+skip lapack-openblas lu f64 c 64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 32 api-inclusive
+ok colmat full_piv_lu f64 c 32 
+ok faer full_piv_lu f64 c 32 api-inclusive
+ok faer full_piv_lu f64 c 32 
+skip lapack-openblas full_piv_lu f64 c 32 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 64 api-inclusive
+ok colmat full_piv_lu f64 c 64 
+ok faer full_piv_lu f64 c 64 api-inclusive
+ok faer full_piv_lu f64 c 64 
+skip lapack-openblas full_piv_lu f64 c 64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 32 api-inclusive
+ok colmat solve f64 c 32 
+ok faer solve f64 c 32 api-inclusive
+ok faer solve f64 c 32 
+skip lapack-openblas solve f64 c 32 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat solve f64 c 64 api-inclusive
+ok colmat solve f64 c 64 
+ok faer solve f64 c 64 api-inclusive
+ok faer solve f64 c 64 
+skip lapack-openblas solve f64 c 64 solve in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+verify grid rect: pin-openblas-61c0d883cf71.env shape=1024x64 threads=4 order=c
+ok colmat lu f64 c 1024x64 api-inclusive
+ok colmat lu f64 c 1024x64 
+ok faer lu f64 c 1024x64 api-inclusive
+ok faer lu f64 c 1024x64 
+skip lapack-openblas lu f64 c 1024x64 lu in c order has no vendor route that leaves the clock free of allocation and layout conversion: LAPACKE's row-major path allocates a transposed copy and transposes in and out of it inside the call. The vendor row is measured in f order, where both arms run column-major
+ok colmat full_piv_lu f64 c 1024x64 api-inclusive
+ok colmat full_piv_lu f64 c 1024x64 
+ok faer full_piv_lu f64 c 1024x64 api-inclusive
+ok faer full_piv_lu f64 c 1024x64 
+skip lapack-openblas full_piv_lu f64 c 1024x64 full_piv_lu in c order has no vendor route: ?getc2 is a Fortran routine with no row-major entry point (LAPACKE does not wrap it), so a row-major input would need a transposed copy inside the vendor's clock. The vendor row is measured in f order, where both arms run column-major
+all comparisons within tolerance
+wrote build-provenance.json {'campaign': 'p378.1-colmat516', 'colmat_before': '460d103b6dafff60850a99233decaecf7a1550cf', 'colmat_after': '61c0d883cf7136b6ee652a2a534ac361fc388966', 'upstream_faer': '0539947ffb757a739d7e703a7d2fa0c792a909c1', 'harness': 'a5295a04167f058429b92d047168e0f8ea4c0345', 'toolkit': '4d1ddd57e37a5748c0761515bbd9e92e73308748', 'host': 'EVO-X2', 'nproc': 16, 'slurm_job_id': '10272', 'fbench_before_sha256': '88b0cb4b5113b998a7ff22fe98bfb0a15584790388db971692d3c73061d654d3', 'fbench_after_sha256': '8e9b3404b5af6c915b0f43ce7e40a4011cd727c42d105b58fecc62414b6492d0', 'probe_before_standard_sha256': 'dee5513f1f462eb9d3765d4ac83f240333b2c24e6bb2b5228878bc6fa016dc03', 'probe_after_standard_sha256': '6fdbdf2fee45fe75371efa1f3a95b6ff885c74081e2415703d78a8200c3996f2', 'probe_before_aligned_sha256': '879ecd60d4c2607e1d7ea9580d0d3233100db6e3a59aac82b18f98cec99644a6', 'probe_after_aligned_sha256': '8a584a6e0d45ccf2c898014a5f0ad98950a969b5307aab60a2b7887b7fdd0863', 'probe_source_sha256': 'f62e4fefa79b1912b25b81d1fd5e09bcf3316b7b6271492017ef7a3ac4d7f381'}
+p378.1 build done job=10272
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance

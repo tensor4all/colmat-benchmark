@@ -1,0 +1,405 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: p378-516-grid
+suite_file: benchmarks/suites/p378-516-grid.yaml
+suite_sha256: 823e2398b266a10b3de7175afe5313833055643623473bd210e86ad4b87fa43e
+timestamp: '2026-12-30T21:33:53.216733Z'
+command: /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/rehearse_record.py
+  evo2-zen5-16c-smt-off p378-516-grid --vendor openblas --checkout /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before
+  --upstream /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer
+  --regimes square --threads 4 --families lu --shapes 32 --dtypes f64 --engines colmat,faer,lapack-openblas
+  --reps 5 --aa 3 --prime-ms 250 --label p378.1-516-before-gridsq-4t-rehearse-r1-jmanual
+  --job-id manual --no-publish --allow-local-commits
+measured_toolkit_commit: 4d1ddd57e37a5748c0761515bbd9e92e73308748
+rehearsal:
+  toolkit_commit: 4d1ddd57e37a5748c0761515bbd9e92e73308748
+  suite_id: p378-516-grid
+  arm: openblas
+  profile: evo2-zen5-16c-smt-off
+  rows:
+  - 4
+  duration_seconds: 28.7
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 460d103b6dafff60850a99233decaecf7a1550cf
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/colmat-before
+  version: 0.37.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: faer-v0.24.4
+  dirty: false
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/upstream-faer
+vendor:
+  name: openblas
+  linkage: shared
+  version: 0.3.34
+  config: OpenBLAS 0.3.34 DYNAMIC_ARCH NO_AFFINITY Cooperlake MAX_THREADS=128; mapped=/home/shinaoka/projects/workers/.archive/evo-w12-evo-w12-2026-12-29-14/mm/env/lib/libopenblasp-r0.3.34.so
+  corename: Cooperlake
+  parallel: pthread
+  procs: 8
+  build_env: OPENBLAS_SYSTEM_LIB=/home/shinaoka/projects/workers/.archive/evo-w12-evo-w12-2026-12-29-14/mm/env/lib/libopenblasp-r0.3.34.so
+    package=not-packaged config="OpenBLAS 0.3.34 DYNAMIC_ARCH NO_AFFINITY Cooperlake
+    MAX_THREADS=128" vendor_trsyl3=no
+harness:
+  commit: a5295a04167f058429b92d047168e0f8ea4c0345
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: null
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+local_commits_allowed: true
+toolkit:
+  commit: 4d1ddd57e37a5748c0761515bbd9e92e73308748
+  dirty: false
+  measured_path: /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/toolkit
+binary:
+  path: /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/harness/target/faer-rev/460d103b6daf-openblas-system/release/fbench
+  sha256: 3322ef4eeb6a5c5d8363fb2d456fba03176609ea01068ed1b74309f472254fd7
+verification_files:
+- verify-square-4t.csv
+host:
+  power:
+    cpufreq_boost: '1'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '5297298'
+    cpufreq_boost_per_cpu:
+      online: 0-11
+      values:
+        '0': '1'
+        '1': '1'
+        '2': '1'
+        '3': '1'
+        '4': '1'
+        '5': '1'
+        '6': '1'
+        '7': '1'
+        '8': '1'
+        '9': '1'
+        '10': '1'
+        '11': '1'
+      were_all_zero: false
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: false
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-11
+    balancing: '0'
+  role: measurement
+  hostname: shinaoka-EVO-X1Pro
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 12
+  l3: 24 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.99.0 (b940084d7 2026-09-28)
+
+      binary: rustc
+
+      commit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4
+
+      commit-date: 2026-09-28
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.99.0
+
+      LLVM version: 23.1.1
+
+      '
+    rustc_release: 1.99.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 4
+  cpu_sets:
+    '4': 0-3
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: declared
+    ok: true
+    rows:
+      '4':
+        placement: declared
+        declared: 0-3
+        recorded: 0-3
+        recorded_count: 4
+        nodes: '4'
+        cells: 4
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 0.2
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input (only busy CPUs counted: readings from CPUs
+      idle at the sample, including the scaling_min_freq idle P-state, are excluded)'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 7
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 621622
+      median: 4842399.0
+      mean: 3600121.061
+    below_floor_cells:
+    - cell: run0-square-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 8
+      freq_khz:
+        min: 621622
+        median: 4829698.0
+        mean: 3809586.571
+    - cell: run1-square-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 2
+      sample_count: 8
+      freq_khz:
+        min: 621622
+        median: 4835810.5
+        mean: 3628616.111
+    - cell: run2-square-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 3
+      sample_count: 8
+      freq_khz:
+        min: 621622
+        median: 4955829.0
+        mean: 3397448.824
+    rows:
+      '4':
+        cpus: 0-3
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-square-4t.freq.csv
+        - run1-square-4t.freq.csv
+        - run2-square-4t.freq.csv
+        cell_measurements:
+        - sample_file: run0-square-4t.freq.csv
+          cell: run0-square-4t
+          round: 0
+          freq_khz:
+            min: 621622
+            median: 4829698.0
+            mean: 3809586.571
+          temp_max_c: 94.25
+          sample_count: 8
+          freq_khz_samples:
+          - 4734805
+          - 4945194
+          - 4694829
+          - 1621686
+          - 4864469
+          - 621622
+          - 4794927
+          - 4964335
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 621622 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-square-4t.freq.csv
+          cell: run1-square-4t
+          round: 1
+          freq_khz:
+            min: 621622
+            median: 4835810.5
+            mean: 3628616.111
+          temp_max_c: 93.875
+          sample_count: 8
+          freq_khz_samples:
+          - 621622
+          - 4991342
+          - 4835801
+          - 4924806
+          - 5098942
+          - 3174568
+          - 4962866
+          - 621622
+          frequency_below_floor: true
+          below_floor_count: 2
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 621622 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-square-4t.freq.csv
+          cell: run2-square-4t
+          round: 2
+          freq_khz:
+            min: 621622
+            median: 4955829.0
+            mean: 3397448.824
+          temp_max_c: 91.625
+          sample_count: 8
+          freq_khz_samples:
+          - 3266019
+          - 4981101
+          - 621622
+          - 4983628
+          - 621622
+          - 621622
+          - 4980431
+          - 4980970
+          frequency_below_floor: true
+          below_floor_count: 3
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 621622 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script:
+          path: /home/shinaoka/projects/workers/evo-w13/p378.1-colmat516/harness/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 3
+        freq_khz:
+          min: 621622
+          median: 4842399.0
+          mean: 3600121.061
+        temp_max_c: 94.25
+        sample_count: 24
+        status: below_min_freq
+        problems:
+        - 'run0-square-4t.freq.csv: the measured CPUs fell to 621622 kHz, below the
+          profile''s min_freq_khz 2850000'
+        - 'run1-square-4t.freq.csv: the measured CPUs fell to 621622 kHz, below the
+          profile''s min_freq_khz 2850000'
+        - 'run2-square-4t.freq.csv: the measured CPUs fell to 621622 kHz, below the
+          profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 7
+  observer:
+    affinity: 4-11
+    free_cpus: 4-11
+    source: os.sched_getaffinity(0) in the recording process
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 100.0
+  attempts: 1
+  sibling_aware: true
+  logs:
+  - run0-square-4t.guard
+  - run1-square-4t.guard
+  - run2-square-4t.guard
+  - verify-square-4t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: openblas
+  version: 0.3.34
+  commit: null
+  path: null
+  note: linked shared, kernel dispatched to Cooperlake, config OpenBLAS 0.3.34 DYNAMIC_ARCH
+    NO_AFFINITY Cooperlake MAX_THREADS=128; mapped=/home/shinaoka/projects/workers/.archive/evo-w12-evo-w12-2026-12-29-14/mm/env/lib/libopenblasp-r0.3.34.so
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-square-4t.csv
+- run1-square-4t.csv
+- run2-square-4t.csv
+run_spec:
+  populations:
+  - regime: square
+    families:
+    - lu
+    n:
+    - '32'
+    batch:
+    - 1
+    skipped:
+    - lu/32
+  dtypes:
+  - f64
+  order:
+  - f
+  - c
+  engines:
+  - colmat
+  - faer
+  - lapack-openblas
+  aa: 3
+  covers_declared_suite: false
