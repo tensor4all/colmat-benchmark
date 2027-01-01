@@ -1,0 +1,26 @@
+evo2 walltime: SLURM_TIMELIMIT=00:45:00 (from scontrol job 10674)
+evo2 power check (before): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
+p324.3 init: job=10674 mode=build rehearse=0 host=EVO-X2 nproc=16 mhz=2950.965 profile=evo2-zen5-16c-smt-off allocated_cpus=0-15 observer_cpus=8-15 suite=p324-82-qr-mkl harness=69f26d08c64947c4faadda122f41af7881ad0bbc toolkit=6184315c529b7661fc01479972c6ab5035bcf428
+evo2 idle gate: cpus=0-15 idle (attempt 1/8, window=3s max_busy=0.05)
+build: rev=1e5771e63b0e86a581743ff19c12836ff6454781 vendor=mkl features=fbench/link-mkl
+build: binary=~/projects/workers/evo-w12/p324.3-colmat82-qr/harness/target/faer-rev/1e5771e63b0e-mkl/release/fbench sha256=abc74112b906d0c737b9c23783206a2c44bd0f7e7795e2f3347193710e914497
+vendor.name=mkl
+vendor.linkage=shared
+vendor.version=2026.2
+harness.name=fbench
+route_difference.full_piv_lu=vendor: unblocked ?getc2 (LAPACK ships no blocked complete-pivoting LU; square shapes only, a non-square cell is skipped; c64 pivots on the modulus |z|); colmat/faer: blocked full_piv_lu lu_in_place (c64 pivots on |re|+|im|)
+verify: threads=1 family=qr_factor shape=4096x256 dtype=f64 order=f regime=linalg-tall rows=colmat,lapack-mkl
+ok colmat qr_factor f64 f 4096x256 
+ok lapack-mkl qr_factor f64 f 4096x256 
+all comparisons within tolerance
+verify: threads=4 family=qr_factor shape=4096x256 dtype=f64 order=f regime=linalg-tall rows=colmat,lapack-mkl
+ok colmat qr_factor f64 f 4096x256 
+ok lapack-mkl qr_factor f64 f 4096x256 
+all comparisons within tolerance
+verify: threads=8 family=qr_factor shape=4096x256 dtype=f64 order=f regime=linalg-tall rows=colmat,lapack-mkl
+ok colmat qr_factor f64 f 4096x256 
+ok lapack-mkl qr_factor f64 f 4096x256 
+all comparisons within tolerance
+wrote build-provenance.json 1e5771e63b0e86a581743ff19c12836ff6454781 abc74112b906d0c737b9c23783206a2c44bd0f7e7795e2f3347193710e914497
+p324.3 build done: job=10674 arm=build
+evo2 power check (after): ok online=0-15 boost=0 (decided_by=per_cpu whole_host=0) scaling_max_freq=3000000 scaling_governor=performance
