@@ -39,6 +39,35 @@ the two `aocl-16t` cells (`small-aocl-16t`, `large-aocl-16t`), which use
 aocl-16t `gemm-small`), as in p281.5. Toolkit
 `764e66540baf6577ccf2da340e620173637961b9` (includes campaign-toolkit#209).
 
+## Jobs
+
+All 21 jobs were submitted on 2027-01-01T23:19:44Z, nice 15500, time limit
+00:55:00, as one `afterany` chain (see `jobs.tsv`):
+
+| cell | job | dependency |
+|---|---:|---|
+| `small-mkl-1t` | 10946 | none |
+| `small-mkl-4t` | 10947 | afterany:10946 |
+| `small-mkl-8t` | 10948 | afterany:10947 |
+| `small-mkl-16t` | 10949 | afterany:10948 |
+| `small-openblas-1t` | 10950 | afterany:10949 |
+| `small-openblas-4t` | 10951 | afterany:10950 |
+| `small-openblas-8t` | 10952 | afterany:10951 |
+| `small-openblas-16t` | 10953 | afterany:10952 |
+| `small-aocl-1t` | 10954 | afterany:10953 |
+| `small-aocl-4t` | 10955 | afterany:10954 |
+| `small-aocl-8t` | 10956 | afterany:10955 |
+| `small-aocl-16t` | 10957 | afterany:10956 |
+| `large-mkl-4t` | 10959 | afterany:10957 |
+| `large-mkl-8t` | 10960 | afterany:10959 |
+| `large-mkl-16t` | 10961 | afterany:10960 |
+| `large-openblas-4t` | 10962 | afterany:10961 |
+| `large-openblas-8t` | 10963 | afterany:10962 |
+| `large-openblas-16t` | 10964 | afterany:10963 |
+| `large-aocl-4t` | 10965 | afterany:10964 |
+| `large-aocl-8t` | 10966 | afterany:10965 |
+| `large-aocl-16t` | 10967 | afterany:10966 |
+
 ## Staging and submission on evo2
 
 Results root on evo2: `~/work/p281.6/` (`harness/`, `toolkit/`, `before/`,
