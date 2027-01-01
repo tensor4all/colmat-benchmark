@@ -225,12 +225,13 @@ any measurements, and a `NOTE.md` that
 starts with the full harness commit, the host, the governor and the load. A reference-only run has a
 `manifest.reference.json` beside the untouched `manifest.json`. `results/m5max-reference/` is such a
 run. `results/m1pro/20261223T040033Z-00e48c95/` is the M1 Pro run of #272, on an idle host, and
-`results/m1pro/20261229T030948Z-00e48c95/` the one with the records of the second rule.
+`results/m1pro/20261229T030948Z-00e48c95/` the one with the records of the second rule, and
+`results/evo2/20261231T061254Z-00e48c95/` the x86 run of #272 on EVO-X2 under Slurm (job 10350),
+also with the records of the second rule.
 
 `results/i9-13900hx-reference/` is **not** such a run. It has no samples and no F2 or kernel records,
 so its numbers are outside the recomputable record: they are not measured cells of this benchmark,
-have no publishable status, and serve only as an indication. To get x86 values, run again and commit
-the records.
+have no publishable status, and serve only as an indication. The i9-13900hx rows are reference-only; the x86 run of #272 is `results/evo2/20261231T061254Z-00e48c95/` above.
 
 **Placement.** On Linux, `BENCH_CPU=<list>` runs the measured process under `taskset -c`. Choose the
 CPU set and the idle check as the shared measurement rules say (`tensor4all-agent-rules`,
