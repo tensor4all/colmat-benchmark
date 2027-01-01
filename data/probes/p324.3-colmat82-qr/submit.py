@@ -4,6 +4,9 @@
 One build job gates one cell job (all 1T/4T/8T cells in the same job) with afterok.
 Job names start A-; class A nice = 10000 + 100 * minutes of the time limit.
 sbatch is invoked from the work folder, so SLURM_SUBMIT_DIR is the work folder.
+
+Archived as-run record: the `~/...` paths below are sanitized literals from the
+recorded run and are not passed through `pathlib.Path.expanduser()`.
 """
 import datetime
 import pathlib
