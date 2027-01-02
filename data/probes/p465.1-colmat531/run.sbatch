@@ -6,11 +6,13 @@
 #SBATCH --exclusive
 #SBATCH --mem=29000M
 #SBATCH -t 00:10:00
-# One p465.1 bisection cell per exclusive evo2 perf Slurm job.
-# The job measures the four colmat arms (a 0.35.0, b 0.36.0, c 0.37.0,
-# d main + threadteam main cc9a71b) back-to-back in one allocation, alternating
-# a b c d / d c b a / a b c d: three arm-rounds, each with --aa 3 process sets,
-# so nine process sets per arm per cell.
+# One p465.1 branches bisection cell per exclusive evo2 perf Slurm job.
+# The job measures the active colmat arms from arms.tsv (b 0.36.0, c 0.37.0
+# pin, r1/r2/r3 the core bisect/531-* branches from v0.37.0 tag c9ed2620)
+# back-to-back in one allocation, alternating forward / reverse / forward:
+# three arm-rounds, each with --aa 3 process sets, so nine process sets per
+# arm per cell. The superseded non-compiling local-pin candidates r2-local and
+# r3-local stay recorded in arms.tsv with active=no and are not checked out.
 #
 # Usage: sbatch run.sbatch cell <cell-id> [rounds]
 #        P465_REHEARSE=1 bash run.sbatch rehearse <cell-id> [rounds]
@@ -25,12 +27,6 @@ VENDOR=mkl
 HARNESS_SHA=${P465_HARNESS_SHA:-8237bb8201f196ad799a0f0598a8930057ef8da7}
 TOOLKIT_SHA=764e66540baf6577ccf2da340e620173637961b9
 UPSTREAM_SHA=0539947ffb757a739d7e703a7d2fa0c792a909c1
-ARM_A_SHA=7b9ad9af145a9ee61eff22def10fdc9453562398
-ARM_B_SHA=17e016a12fdee72c7e118c154890317147587075
-ARM_C_SHA=ab8af9df84e730a7fffcbe39fb53e5db096a528d
-ARM_D_BASE_SHA=1e5771e63b0e86a581743ff19c12836ff6454781
-ARM_D_SHA=d7a2df872abf0ea47468b1122e4ddd1b87609f47
-THREADTEAM_SHA=cc9a71b71a37293b4fe672286e2b1e0cb8141096
 REHEARSE=${P465_REHEARSE:-0}
 
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -47,7 +43,7 @@ ROUNDS=${1:-3}
 if [[ "$mode" == "rehearse" ]]; then REHEARSE=1; fi
 
 check_revs() {
-    local got
+    local got arm base commit active dep_change compile_status
     got=$(git -C "$HARNESS" rev-parse HEAD)
     [[ "$got" == "$HARNESS_SHA" ]] || { echo "ERROR: harness $got != $HARNESS_SHA" >&2; exit 2; }
     got=$(git -C "$TOOLKIT" rev-parse HEAD)
@@ -55,20 +51,33 @@ check_revs() {
     got=$(git -C "$ROOT/upstream" rev-parse HEAD)
     [[ "$got" == "$UPSTREAM_SHA" ]] || { echo "ERROR: upstream $got != $UPSTREAM_SHA" >&2; exit 2; }
     [[ -z "$(git -C "$ROOT/upstream" status --porcelain --untracked-files=no)" ]] || { echo "ERROR: upstream has tracked modifications" >&2; exit 2; }
-    got=$(git -C "$ROOT/a" rev-parse HEAD)
-    [[ "$got" == "$ARM_A_SHA" ]] || { echo "ERROR: arm a $got != $ARM_A_SHA" >&2; exit 2; }
-    got=$(git -C "$ROOT/b" rev-parse HEAD)
-    [[ "$got" == "$ARM_B_SHA" ]] || { echo "ERROR: arm b $got != $ARM_B_SHA" >&2; exit 2; }
-    got=$(git -C "$ROOT/c" rev-parse HEAD)
-    [[ "$got" == "$ARM_C_SHA" ]] || { echo "ERROR: arm c $got != $ARM_C_SHA" >&2; exit 2; }
-    got=$(git -C "$ROOT/d" rev-parse HEAD)
-    [[ "$got" == "$ARM_D_SHA" ]] || { echo "ERROR: arm d $got != $ARM_D_SHA" >&2; exit 2; }
-    got=$(git -C "$ROOT/d" rev-parse HEAD^)
-    [[ "$got" == "$ARM_D_BASE_SHA" ]] || { echo "ERROR: arm d parent $got != $ARM_D_BASE_SHA" >&2; exit 2; }
-    grep -q "rev = \"$THREADTEAM_SHA\"" "$ROOT/d/faer/Cargo.toml" || { echo "ERROR: arm d does not pin threadteam $THREADTEAM_SHA" >&2; exit 2; }
-    for arm in a b c d; do
+    [[ -f "$ROOT/arms.tsv" ]] || { echo "ERROR: arms.tsv not found in $ROOT" >&2; exit 2; }
+    while IFS=$'\t' read -r arm base commit active dep_change compile_status; do
+        [[ "$arm" == "arm" ]] && continue
+        [[ -n "$arm" ]] || continue
+        [[ "$active" == "yes" ]] || continue
+        [[ -d "$ROOT/$arm" ]] || { echo "ERROR: arm $arm checkout missing: $ROOT/$arm" >&2; exit 2; }
+        got=$(git -C "$ROOT/$arm" rev-parse HEAD)
+        [[ "$got" == "$commit" ]] || { echo "ERROR: arm $arm $got != $commit" >&2; exit 2; }
         [[ -z "$(git -C "$ROOT/$arm" status --porcelain --untracked-files=no)" ]] || { echo "ERROR: arm $arm has tracked modifications" >&2; exit 2; }
-    done
+        if [[ "$commit" != "$base" ]]; then
+            got=$(git -C "$ROOT/$arm" rev-parse HEAD^)
+            [[ "$got" == "$base" ]] || { echo "ERROR: arm $arm parent $got != $base" >&2; exit 2; }
+        fi
+        case "$arm" in
+            r1)
+                grep -q 'threadteam = { version = "=0.6.1"' "$ROOT/$arm/faer/Cargo.toml" || { echo "ERROR: arm r1 does not pin threadteam =0.6.1 in faer/Cargo.toml" >&2; exit 2; }
+                grep -q 'threadteam = "=0.6.1"' "$ROOT/$arm/faer-ffi/Cargo.toml" || { echo "ERROR: arm r1 does not pin threadteam =0.6.1 in faer-ffi/Cargo.toml" >&2; exit 2; }
+                ;;
+            r2)
+                grep -q 'gemm = { package = "t4a-gemm", version = "=0.20.1"' "$ROOT/$arm/faer/Cargo.toml" || { echo "ERROR: arm r2 does not pin t4a-gemm =0.20.1" >&2; exit 2; }
+                grep -q 'gemm-common = { package = "t4a-gemm-common", version = "=0.20.4"' "$ROOT/$arm/faer/Cargo.toml" || { echo "ERROR: arm r2 does not pin t4a-gemm-common =0.20.4" >&2; exit 2; }
+                ;;
+            r3)
+                grep -q 't4a-private-gemm-x86 = { version = "=0.1.30"' "$ROOT/$arm/faer/Cargo.toml" || { echo "ERROR: arm r3 does not pin t4a-private-gemm-x86 =0.1.30" >&2; exit 2; }
+                ;;
+        esac
+    done < "$ROOT/arms.tsv"
 }
 
 case "$CELL" in
@@ -134,13 +143,9 @@ RUNS_TSV="$ROOT/results/$CELL/runs-${SLURM_JOB_ID:-manual}.tsv"
 printf 'cell\tarm\tround\tlabel\tjob_id\trc\tstarted_at\n' > "$RUNS_TSV"
 
 arm_checkout() {
-    case "$1" in
-        a) echo "$ROOT/a" ;;
-        b) echo "$ROOT/b" ;;
-        c) echo "$ROOT/c" ;;
-        d) echo "$ROOT/d" ;;
-        *) echo "ERROR: unknown arm $1" >&2; exit 2 ;;
-    esac
+    local arm=$1
+    [[ -d "$ROOT/$arm" ]] || { echo "ERROR: unknown arm $arm" >&2; exit 2; }
+    echo "$ROOT/$arm"
 }
 
 run_arm_round() {
@@ -195,12 +200,24 @@ run_arm_round() {
     fi
 }
 
+ACTIVE_ARMS=()
+while IFS=$'\t' read -r arm base commit active dep_change compile_status; do
+    [[ "$arm" == "arm" ]] && continue
+    [[ -n "$arm" ]] || continue
+    if [[ "$active" == "yes" ]]; then ACTIVE_ARMS+=("$arm"); fi
+done < "$ROOT/arms.tsv"
+[[ ${#ACTIVE_ARMS[@]} -gt 0 ]] || { echo "ERROR: no active arms in arms.tsv" >&2; exit 2; }
+
 for ((round = 1; round <= ROUNDS; round++)); do
+    order=()
     if (( round % 2 == 1 )); then
-        order=(a b c d)
+        order=("${ACTIVE_ARMS[@]}")
     else
-        order=(d c b a)
+        for ((i = ${#ACTIVE_ARMS[@]} - 1; i >= 0; i--)); do
+            order+=("${ACTIVE_ARMS[$i]}")
+        done
     fi
+    echo "p465.1 round $round order: ${order[*]}"
     for arm in "${order[@]}"; do
         run_arm_round "$arm" "$round"
     done

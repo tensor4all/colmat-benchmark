@@ -214,3 +214,65 @@ differing sampled set still fails). The minimal upstream fix is to call
 verify merge branch of `record_run.py` (or to leave the verify CSV out of
 `cell_csvs`), and to distinguish a missing sidecar as `not_sampled` in the
 manifest schema/judge instead of a problem. Upstream issue: `campaign-toolkit#252`.
+
+## Core branch bisection (branch `rows/p465.1-branches`)
+
+This follow-up replaces the local-pin R1-R3 arms of PR #458 with the three
+core candidate branches on `tensor4all/colmat-rs`, all cut from the `v0.37.0`
+tag `c9ed26208a4e87d12a0484ddf15a4975c38f4d78` (base), each with one suspect
+pinned back to its 0.36.0 version. The controls are unchanged: `b` = colmat
+0.36.0 `17e016a12fdee72c7e118c154890317147587075`, `c` = colmat 0.37.0 pin
+`ab8af9df84e730a7fffcbe39fb53e5db096a528d` (the p281.6 pin; the `v0.37.0` tag
+`c9ed26208a4e87d12a0484ddf15a4975c38f4d78` is earlier, and the core branches'
+base is that tag, so `c` additionally carries the later 0.22.0 `t4a-gemm`
+git pin `6ce0eafc300746cdc75ce7e5da167605715491fd`). All commits in
+`arms.tsv` are full 40-hex SHAs and every arm checkout is clean
+(`dirty = false`).
+
+| arm | colmat base | commit | dependency change | compile |
+|---|---|---|---|---|
+| b | `17e016a1` | `17e016a1` | 0.36.0 control | ok |
+| c | `ab8af9df` | `ab8af9df` | 0.37.0 control pin | ok |
+| r1 | `c9ed2620` | `72b1f091` | `bisect/531-r1-threadteam-061`: `threadteam =0.6.1` in `faer/Cargo.toml` and `faer-ffi/Cargo.toml`; `Cargo.lock` 0.6.1 | ok |
+| r2 | `c9ed2620` | `d8d69495` | `bisect/531-r2-t4a-gemm-0201`: `t4a-gemm =0.20.1`, `t4a-gemm-common =0.20.4`; gates `mixed_matmul` behind `mixed-gemm`; `Cargo.lock` 0.20.1 / 0.20.4 | ok |
+| r3 | `c9ed2620` | `7c6fd3c0` | `bisect/531-r3-private-gemm-0130`: `t4a-private-gemm-x86 =0.1.30`, `bench-internals` drops the optional dep feature; `Cargo.lock` 0.1.30 | ok |
+| r2-local | `ab8af9df` | `8cc6f446` | old local-pin t4a-gemm 0.20.1 / gemm-common 0.20.1, deactivated (`active=no`), superseded by r2 | FAILED: unresolved import `gemm::MixedRealGemmToF64`; missing `gemm_mixed`, `gemm_mixed_c64_scratch`, `gemm_mixed_c64_with_stack` |
+| r3-local | `ab8af9df` | `ae9118e1` | old local-pin t4a-private-gemm-x86 0.1.30 without the feature, deactivated (`active=no`), superseded by r3 | FAILED: cannot find `private_gemm_x86::bench_internals::cache_elems` |
+
+The `r1` arm name is reused for the core branch `72b1f091` and replaces the
+local-pin `r1` `92851c69c55ac4ccb843e21ccefff5f808fc86ad` (same dependency
+change on `ab8af9df`), which the earlier `rows/p465.1-r1r3-deps` run measured
+on jobs 11280-11282: `r1/b` -0.10 % / +0.04 % / -0.08 % on `mid-768-f64` /
+`mid-384-c64` / `cube-1024-f64`, removing the 0.37.0 regression. The old
+local-pin `r2` and `r3` compile failures are kept as inactive rows
+`r2-local` / `r3-local` (`active=no`). All three core branches build on the
+evo worker host with `cargo build --release` (rustc 1.96.0 from
+`rust-toolchain.toml`): r1 1m25s, r2 1m31s, r3 1m57s.
+
+`run.sbatch` reads the five active arms (`b, c, r1, r2, r3`) from `arms.tsv`
+and alternates forward / reverse / forward (`b c r1 r2 r3`, `r3 r2 r1 c b`,
+`b c r1 r2 r3`), three arm-rounds with `--aa 3` process sets each (nine
+process sets per arm per cell). `harvest.py` reads the same `arms.tsv` and
+writes per-arm pins, medians, ratios to the `b` and `c` controls, CPU sets,
+`not_sampled` and below-floor counts, and per-case ratios; sub-2.85 GHz
+samples stay visible and no check is disabled.
+
+Results root on evo2: `~/work/p465.1-colmat531-branches/` (fresh `results/`,
+`logs/`, `jobs.tsv`, `harness/`, `toolkit/`, `upstream/`, `b/`, `c/`, `r1/`,
+`r2/`, `r3/`, plus the probe scripts). The three cells and limits are unchanged
+(`mid-384-c64` 00:20:00 / nice 12000, `mid-768-f64` 00:10:00 / nice 11000,
+`cube-1024-f64` 00:20:00 / nice 12000), each one exclusive `perf` job named
+`A-p465.1-<cell>` with `--mem=29000M`.
+
+```sh
+cd ~/work/p465.1-colmat531-branches
+bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531-branches --dry-run
+bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531-branches --submit
+```
+
+Harvest after the three jobs finish:
+
+```sh
+cd ~/work/p465.1-colmat531-branches
+python3 harvest.py --work-root . --out harvest
+```
