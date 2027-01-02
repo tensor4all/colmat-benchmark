@@ -1,0 +1,81 @@
+# p465.3: colmat-rs#531 / threadteam-rs#159 threadteam bisection (evo2, 16T)
+
+Bisection rehearsal of the colmat 0.37.0 16T GEMM regression (colmat-rs#531,
+threadteam-rs#159) on evo2. Each arm is colmat 0.37.0 (base
+`c9ed26208a4e87d12a0484ddf15a4975c38f4d78`, the `v0.37.0` tag) with
+`faer/Cargo.toml`'s `threadteam` dependency pinned to one threadteam-rs
+revision (a `bisect/531-tt-<short-sha>` branch of tensor4all/colmat-rs) and
+`Cargo.lock` resolving that same git rev. Three primary arms are active;
+four optional arms are recorded in `arms.tsv` with `active=no` and the
+condition "only if unsettled".
+
+One cell (`mid-384-c64` at 16 threads: `gemm-mid/gemm/384x384x384/c64/{c,f}/16`)
+in one exclusive `perf` Slurm job. The job alternates the active arms
+`1e6a9ce 0bbd67a 1454351 / 1454351 0bbd67a 1e6a9ce / 1e6a9ce 0bbd67a 1454351`
+(three arm-rounds, each with `--aa 3` process sets), so nine process sets per
+arm. Vendor arm MKL, upstream faer
+`0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`), harness
+`8237bb8201f196ad799a0f0598a8930057ef8da7`, campaign-toolkit
+`764e66540baf6577ccf2da340e620173637961b9`.
+
+## Arms
+
+All seven `refs/heads/bisect/531-tt-*` branches exist on tensor4all/colmat-rs
+(`git ls-remote origin 'refs/heads/bisect/531-tt-*'`):
+
+| arm (threadteam short sha) | colmat-rs branch | colmat-rs commit (parent `c9ed2620`) | threadteam rev in `faer/Cargo.toml` and `Cargo.lock` | threadteam version | active |
+|---|---|---|---|---|---|
+| `1e6a9ce` | `bisect/531-tt-1e6a9ce` | `b67914b92291776b700c62cbb44f75880d043895` | `1e6a9ce8c963510ad18111b7d3c2b7cec94e8002` | 0.6.1 | yes (parent baseline) |
+| `0bbd67a` | `bisect/531-tt-0bbd67a` | `dd717bc8754717528455c6eb0964884d0235af5a` | `0bbd67a4054ae3671e6bea77c5284ca74a465d5b` | 0.6.1 | yes (candidate "Publish and join wide team sections in two levels", threadteam-rs#99, merged 218dfad) |
+| `1454351` | `bisect/531-tt-1454351` | `30a3836e76339ca6c25580a10f19222a15f53147` | `14543514857f2d55d689d96cdd2521e51ff0ad5d` | 0.7.3 | yes (flat control, threadteam-rs branch `bisect/159-flat-073`, not for merge) |
+| `218dfad` | `bisect/531-tt-218dfad` | `1dfd1817e0d316a6eb5a8b52557773c5673a1ec6` | `218dfad62f7d3758676693671eb28cc51f7e215c` | 0.6.1 | no (only if unsettled) |
+| `83b8c24` | `bisect/531-tt-83b8c24` | `7751b2426b92378a3ee6ed0bc9a24bd88036e7f6` | `83b8c24210e0fb64f60b91a14c64283179b08047` | 0.7.0 | no (only if unsettled) |
+| `1e106ff` | `bisect/531-tt-1e106ff` | `bb1e0638ec1b3361d4e8316047989eae4b7bd736` | `1e106ff3fdb71b77494e213691e369ec552cd225` | 0.7.0 | no (only if unsettled) |
+| `165e24d` | `bisect/531-tt-165e24d` | `835ada38c3e85f3c90aa36eeaad54e4949f0eb58` | `165e24df64b9bab285c895e3993259a86a2d5818` | 0.7.3 | no (only if unsettled) |
+
+Every branch declares colmat `version = "0.37.0"` in `faer/Cargo.toml`; the
+only difference from base `c9ed2620` is the pinned threadteam revision.
+
+## Method
+
+One cell = one exclusive `perf` Slurm job, job name `A-p465.3-mid-384-c64`,
+submitted from `~/work/p465.3-colmat531-bisect`. Each arm-round invokes
+`record_run_p465.py` (the probe-owned v2 verify-CSV sidecar fix; the check stays
+active), with `--reps 5 --aa 3 --prime-ms 250 --no-publish --allow-local-commits`
+and the two cell selectors. `--aa 3` is the recorder's v2 minimum (colmat,
+faer, lapack-mkl); three arm-rounds give nine process sets per arm and the
+harvest takes the median over all process sets. Power state and the idle gate
+are checked around every arm-round; `run.sbatch` re-verifies the active arms'
+commits, parent, colmat version and pinned threadteam rev in `Cargo.toml` and
+`Cargo.lock` before measuring.
+
+## Staging and submission on evo2
+
+Results root on evo2: `~/work/p465.3-colmat531-bisect/` (`harness/`, `toolkit/`,
+`upstream/`, `1e6a9ce/`, `0bbd67a/`, `1454351/`, `results/`, `logs/`,
+`arms.tsv`, `cells.tsv`, `jobs.tsv`, `run.sbatch`, `submit_p465_3.sh`,
+`harvest.py`, `record_run_p465.py`, `rehearse_record.py`, `README.md`).
+The job script begins with `cd "$SLURM_SUBMIT_DIR"` and is submitted from that
+folder.
+
+```sh
+cd ~/work/p465.3-colmat531-bisect
+bash submit_p465_3.sh --work-root ~/work/p465.3-colmat531-bisect --dry-run
+bash submit_p465_3.sh --work-root ~/work/p465.3-colmat531-bisect --submit
+```
+
+## Harvest
+
+After the job finishes:
+
+```sh
+cd ~/work/p465.3-colmat531-bisect
+python3 harvest.py --work-root . --out harvest
+```
+
+`harvest.py` is strict: it exits non-zero on missing metadata, a revision/dirty
+or failed_cells mismatch against the probe pins, a missing arm or round, a
+non-ok timing row, zero frequency samples, or a sampled CPU set that differs
+from the declared set. It writes `rows.tsv` (one row per cell) and
+`case-ratios.tsv` (per-case per-engine medians for the active arms), with the
+ratios `0bbd67a vs 1e6a9ce` and `1454351 vs 1e6a9ce` (colmat and faer).
