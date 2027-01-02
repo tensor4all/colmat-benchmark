@@ -52,11 +52,14 @@ commits, parent, colmat version and pinned threadteam rev in `Cargo.toml` and
 ## Build and rehearsal on evo
 
 Each active arm was cloned from the tensor4all/colmat-rs branch at the commit
-above and built locally on the evo worker host (rustc/cargo 1.99.0, harness
-`build_for_faer_rev.sh --vendor mkl`, `CARGO_BUILD_JOBS=4`, target directory
-inside the worker slot). Every arm's `Cargo.lock` resolves its branch's
-threadteam rev and colmat 0.37.0 (`locks.tsv`); the binary and lock sha256
-values are in `binaries.sha256` and `locks.tsv`. A rehearsal
+above. The binaries measured in job 11540 were rebuilt inside the evo2 job with
+its own rustc/cargo 1.100.0 (`build_for_faer_rev.sh --vendor mkl`), not built on
+the evo worker; `binaries.sha256` lists those measured evo2-job binaries
+(`2c964783...` for `1e6a9ce`, `b752141a...` for `0bbd67a`, `39420f0e...` for
+`1454351`), and `locks.tsv` lists each arm's `Cargo.lock` sha256. Every arm's
+`Cargo.lock` resolves its branch's threadteam rev and colmat 0.37.0. The
+evo-worker rehearsal built its own fbench binaries (rustc/cargo 1.99.0) and
+those are not the measured binaries. A rehearsal
 (`P465_REHEARSE=1 bash run.sbatch rehearse mid-384-c64 1`, one arm-round, all
 three active arms, 8T on the evo worker) returned rc=0 for each arm with
 `run.yaml` ok, `library.dirty=false`, `allocation_ok=True`,
@@ -114,7 +117,9 @@ from the declared set. It writes `rows.tsv` (one row per cell) and
 ratios `0bbd67a vs 1e6a9ce` and `1454351 vs 1e6a9ce` (colmat and faer).
 
 Harvest results (job 11540, medians over nine process sets per arm; all
-`affinity_status=ok`, `allocation_ok=True`, `frequency_ok=True`, below_floor=0):
+`affinity_status=ok`, `allocation_ok=True`, `frequency_ok=True`, below_floor=0).
+In `rows.tsv`, `colmat_ms` and `faer_ms` are the c+f sum per process set, taken
+as the median over the nine process sets:
 
 | arm | role | `colmat_ms` (c+f sum) | vs `1e6a9ce` | `faer_ms` (c+f sum) | faer vs `1e6a9ce` |
 |---|---|---:|---:|---:|---:|
