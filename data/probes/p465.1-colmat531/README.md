@@ -1,8 +1,9 @@
 # p465.1: colmat-rs#531 16T GEMM bisection across 0.35.0, 0.36.0, 0.37.0 and main+threadteam main
 
 Four colmat-rs arms on evo2 (`evo2-zen5-16c-smt-off`, 16 CPUs, SMT off, boost 0,
-governor performance, 3.0 GHz cap), three cells at 16 threads, one exclusive
-`perf` Slurm job per cell. Each job measures all four arms alternating
+governor performance, 3.0 GHz cap), four cells at 16 threads (`mid-384-c64`,
+`mid-768-f64`, `cube-1024-f64`, and the cancelled `tall-4096x240x16`, which
+`cube-1024-f64` replaces), one exclusive `perf` Slurm job per cell. Each job measures all four arms alternating
 `a b c d / d c b a / a b c d` (three arm-rounds, each with `--aa 3` process
 sets, so nine process sets per arm per cell), vendor arm MKL, upstream faer
 `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`), harness
@@ -38,12 +39,15 @@ sets, so nine process sets per arm per cell), vendor arm MKL, upstream faer
 
 ## Cells
 
-`cells.tsv` lists the three jobs. Each selects exact harness cells (16 threads,
-both orders; tall covers both f64 and c64):
+`cells.tsv` lists the three active jobs. Each selects exact harness cells (16
+threads, both orders; tall covers both f64 and c64):
 
 - `mid-384-c64`: `gemm-mid/gemm/384x384x384/c64/{c,f}/16`
 - `mid-768-f64`: `gemm-mid/gemm/768x768x768/f64/{c,f}/16`
-- `tall-4096x240x16`: `gemm-tall/gemm/4096x16x240/{f64,c64}/{c,f}/16`
+- `cube-1024-f64`: `gemm-large/gemm/1024x1024x1024/f64/{c,f}/16`
+  (suite `colmat-kernels-large`; replaces the cancelled tall cell)
+- `tall-4096x240x16` (cancelled; kept in `run.sbatch` for reproducing job
+  11269): `gemm-tall/gemm/4096x16x240/{f64,c64}/{c,f}/16`
   (the suite declares gemm shapes as `MxKxN`, so `4096x16x240` is the CSV
   `m=4096, n=240, k=16` case).
 
@@ -51,34 +55,40 @@ both orders; tall covers both f64 and c64):
 
 One cell = one exclusive `perf` Slurm job, job name `A-p465.1-<cell>`, submitted
 from `~/work/p465.1-colmat531` as one `afterany` chain in `cells.tsv` order.
-Each arm-round invokes `scripts/record_run.py` with `--reps 5 --aa 3
---prime-ms 250 --no-publish --allow-local-commits` and repeated `--cells`
-selectors. `--aa 3` is the recorder's v2 minimum (3 engines: colmat, faer,
+Each arm-round invokes the probe wrapper `record_run_p465.py` (the rehearsal
+invokes `rehearse_record.py`), which loads `harness/scripts/record_run.py`, with
+`--reps 5 --aa 3 --prime-ms 250 --no-publish --allow-local-commits` and repeated
+`--cells` selectors. `--aa 3` is the recorder's v2 minimum (3 engines: colmat, faer,
 lapack-mkl); three arm-rounds give nine process sets per arm and the harvest
 takes the median over all process sets. Power state and the idle gate are
 checked around every arm-round. Time limits/nice in `cells.tsv`: the first cell
 `mid-384-c64` gets 00:20:00 / nice 12000 because it builds all four arm binaries
-in its allocation; `mid-768-f64` gets 00:10:00 / nice 11000 and
-`tall-4096x240x16` 00:15:00 / nice 11500 (all by the formula
-10000 + 100 x minutes).
+in its allocation; `mid-768-f64` gets 00:10:00 / nice 11000,
+`tall-4096x240x16` 00:15:00 / nice 11500 and `cube-1024-f64` 00:20:00 / nice
+12000 (all by the formula 10000 + 100 x minutes).
 
 ## Dry run on evo
 
 `rehearse_record.py` runs the real record path on the evo worker host with the
 host/placement/boost/observer guards bypassed; the allocation judge runs
 against the rehearsal's 8T CPU set so the affinity check is exercised end to
-end. The evo worker has 8 allocated CPUs and MKL clamps a 16T row to the 12
+end. The evo worker has an 8-CPU allocation and MKL clamps a 16T row to the 12
 online CPUs ("mkl reports mkl:12, but this row declares 16 threads"), so the
-rehearsal measures the same three shapes/dtypes/orders at 8T, one invocation
-round (a b c d, `--aa 3`) per kind, on all four arms. Before the affinity fix
+rehearsal runs the three original cells' shapes/dtypes/orders in that 8-CPU
+allocation, one invocation round (a b c d, `--aa 3`) per kind, on all four arms.
+Before the affinity fix
 all twelve record directories were written and validated (`run.yaml` ok,
 `allocation_ok=False` by design on the shared worker, `frequency_ok=True`);
 mid-384-c64 one round took ~9 min including all four arm builds. After the fix
 one rehearsal of `mid-384-c64` (rounds=1, four arms) passed end to end with
 `run.yaml` ok, `allocation_ok=True`, `cells=4` (the verify CSV sidecar is now
 consolidated too), `recorded=4-11`, `matches_declaration=True`,
-`frequency_ok=True`. The evo rehearsal results are not measurements and are not
-committed.
+`frequency_ok=True`. The replacement cell `cube-1024-f64` was rehearsed the same
+way (`P465_REHEARSE=1 bash run.sbatch rehearse cube-1024-f64 1`): all four arms
+returned rc=0 and each `run.yaml` was ok with `allocation_ok=True`, `cells=4`,
+`recorded=4-11`, `matches_declaration=True`, `frequency_ok=True` (below-floor
+samples on the boost-on shared worker were recorded without failing). The evo
+rehearsal results are not measurements and are not committed.
 
 ## Jobs
 
@@ -106,6 +116,26 @@ chain; `sbatch --test-only` passed for 11264-11266:
 At the single post-submission check 11267 was PENDING (Resources), with 11268
 and 11269 PENDING (Dependency).
 
+The tall 4096x240x16 16T cell was cancelled on the owner's word (not a
+regression; the owner's error) and replaced by `cube-1024-f64` 16T. Job 11269
+had already completed (exit 0) when the cancellation arrived, so no `scancel`
+was issued; its harvest row is kept as a record. Jobs 11267 and 11268 also
+completed (exit 0) and were harvested with `python3 harvest.py --work-root . --out
+harvest`.
+
+The replacement cell `cube-1024-f64` was submitted on its own after that
+harvest, from `~/work/p465.1-colmat531` with no dependency (11268 had already
+completed):
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `cube-1024-f64` | 11276 | none | 00:20:00 | 12000 |
+
+At the single post-submission check 11276 was PENDING (Resources); it completed
+exit 0 (00:07:43 run time) and was harvested into the same `harvest/`
+directory. Its sanitized log is `logs/cube-1024-f64-11276.out` and the four arm
+binary sha256 values are in `binaries.sha256`.
+
 ## Staging and submission on evo2
 
 Results root on evo2: `~/work/p465.1-colmat531/` (`harness/`, `toolkit/`,
@@ -124,7 +154,7 @@ bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531 --submit
 
 ## Harvest
 
-After the three jobs finish:
+After the jobs finish:
 
 ```sh
 cd ~/work/p465.1-colmat531
@@ -141,6 +171,30 @@ counts, `affinity_status`, and per-arm/total frequency samples below the
 2.85 GHz floor) and `case-ratios.tsv` (per-case per-engine medians for all four
 arms). A timing CSV with no `<csv>.affinity` sidecar is recorded as
 `not_sampled` (distinct from `ok` and from a mismatch), never as a silent `ok`.
+
+`harvest.py` iterates the active cells in `cells.tsv` only and has no extra-cell
+option, so the tall record row from job 11269 was carried over from the
+previous harvest: after running the command above for the three active cells,
+the `tall-4096x240x16` row of `rows.tsv` and its 12 `case-ratios.tsv` rows were
+appended unchanged from the prior harvest (both files are committed here).
+
+Harvest results (`rows.tsv`, medians over nine process sets per arm; all cells
+have `affinity_status=ok`, `allocation_ok=True`, `frequency_ok=True`, and both
+orders plus all three engines in `case-ratios.tsv`):
+
+| cell | job | a ms | b ms | c ms | d ms | b/a | c/a | d/a | c/b | d/c | below floor |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mid-384-c64` | 11267 | 1.139104 | 1.138414 | 1.313628 | 1.315038 | -0.06 % | +15.32 % | +15.44 % | +15.39 % | +0.11 % | 0 |
+| `mid-768-f64` | 11268 | 2.375594 | 2.382154 | 2.701715 | 2.742702 | +0.28 % | +13.73 % | +15.45 % | +13.41 % | +1.52 % | 1 (c) |
+| `cube-1024-f64` | 11276 | 4.666471 | 4.667257 | 4.914438 | 4.911442 | +0.02 % | +5.31 % | +5.25 % | +5.30 % | -0.06 % | 11 (a 3, b 1, c 3, d 4) |
+| `tall-4096x240x16` (record) | 11269 | 0.431188 | 0.429656 | 0.435868 | 0.431798 | -0.36 % | +1.09 % | +0.14 % | +1.45 % | -0.93 % | 13 (a 4, b 2, c 2, d 5) |
+
+All four cells show b/a within ±0.4 % (0.35.0 and 0.36.0 are indistinguishable),
+while c and d both regress against a on the mid cells (+13 to +15 %) and on the
+1024 cube (+5.3 %); d/c stays within ±1.6 %. The cube's c64/f64 per-case ratios
+(colmat, both orders) are b/a -0.33 to +0.16 %, c/a +5.50 to +5.85 %, d/a
++5.22 to +6.08 %, c/b +5.68 to +5.85 %, d/c -0.27 to +0.22 %; faer and
+lapack-mkl stay within ±3.5 % across arms.
 
 ## Affinity check fix (probe-owned)
 
@@ -159,4 +213,4 @@ differing sampled set still fails). The minimal upstream fix is to call
 `_consolidate_sidecars(part_paths, csv_path)` after `_merge_csv_parts()` in the
 verify merge branch of `record_run.py` (or to leave the verify CSV out of
 `cell_csvs`), and to distinguish a missing sidecar as `not_sampled` in the
-manifest schema/judge instead of a problem.
+manifest schema/judge instead of a problem. Upstream issue: `campaign-toolkit#252`.

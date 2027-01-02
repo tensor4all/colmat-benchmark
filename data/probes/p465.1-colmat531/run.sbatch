@@ -21,7 +21,6 @@ ROOT=${P465_WORK_ROOT:-$PWD}
 HARNESS="$ROOT/harness"
 TOOLKIT="$ROOT/toolkit"
 PROFILE=evo2-zen5-16c-smt-off
-SUITE=colmat-kernels
 VENDOR=mkl
 HARNESS_SHA=${P465_HARNESS_SHA:-8237bb8201f196ad799a0f0598a8930057ef8da7}
 TOOLKIT_SHA=764e66540baf6577ccf2da340e620173637961b9
@@ -74,22 +73,33 @@ check_revs() {
 
 case "$CELL" in
     mid-384-c64)
+        SUITE=colmat-kernels
         CELL_SELECTORS=(
             "gemm-mid/gemm/384x384x384/c64/c/16"
             "gemm-mid/gemm/384x384x384/c64/f/16"
         ) ;;
     mid-768-f64)
+        SUITE=colmat-kernels
         CELL_SELECTORS=(
             "gemm-mid/gemm/768x768x768/f64/c/16"
             "gemm-mid/gemm/768x768x768/f64/f/16"
         ) ;;
     tall-4096x240x16)
         # Declared gemm shape is MxKxN (4096x16x240 = m=4096, n=240, k=16).
+        # Kept for reproducing job 11269; the cell was cancelled and replaced.
+        SUITE=colmat-kernels
         CELL_SELECTORS=(
             "gemm-tall/gemm/4096x16x240/f64/c/16"
             "gemm-tall/gemm/4096x16x240/f64/f/16"
             "gemm-tall/gemm/4096x16x240/c64/c/16"
             "gemm-tall/gemm/4096x16x240/c64/f/16"
+        ) ;;
+    cube-1024-f64)
+        # 1024^3 f64 lives in the large suite's gemm-large regime.
+        SUITE=colmat-kernels-large
+        CELL_SELECTORS=(
+            "gemm-large/gemm/1024x1024x1024/f64/c/16"
+            "gemm-large/gemm/1024x1024x1024/f64/f/16"
         ) ;;
     *) echo "ERROR: unknown cell '$CELL'" >&2; exit 2 ;;
 esac
