@@ -214,3 +214,58 @@ differing sampled set still fails). The minimal upstream fix is to call
 verify merge branch of `record_run.py` (or to leave the verify CSV out of
 `cell_csvs`), and to distinguish a missing sidecar as `not_sampled` in the
 manifest schema/judge instead of a problem. Upstream issue: `campaign-toolkit#252`.
+
+## R1-R3 dependency bisection (branch `rows/p465.1-r1r3-deps`)
+
+This follow-up isolates the three dependency changes between colmat 0.36.0 and
+0.37.0 on the same three 16T cells (`mid-384-c64`, `mid-768-f64`,
+`cube-1024-f64`). Each candidate is the v0.37.0 pin
+`ab8af9df84e730a7fffcbe39fb53e5db096a528d` with one dependency requirement
+pinned back to its 0.36.0 version, committed locally on top of that pin with a
+fixed author/committer and date so the recorder sees `dirty = false`. The pins
+and compile results are in `arms.tsv`; every candidate's full 40-hex colmat
+base commit, local commit sha and dependency change are recorded there.
+
+| arm | colmat base | local commit | dependency change | compile |
+|---|---|---|---|---|
+| b | `17e016a12fdee72c7e118c154890317147587075` | `17e016a12fdee72c7e118c154890317147587075` | 0.36.0 control | ok |
+| c | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | 0.37.0 control | ok |
+| r1 | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `92851c69c55ac4ccb843e21ccefff5f808fc86ad` | `threadteam =0.6.1` in `faer/Cargo.toml` and `faer-ffi/Cargo.toml`; `Cargo.lock` threadteam 0.6.1 | ok |
+| r2 | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `8cc6f4469356e611c6aa954265b94650a92ec4f8` | `t4a-gemm` 0.20.1 and `t4a-gemm-common` 0.20.1 from crates.io; `Cargo.lock` t4a-gemm 0.20.1, t4a-gemm-common 0.20.4 | FAILED: unresolved import `gemm::MixedRealGemmToF64`; missing `gemm_mixed`, `gemm_mixed_c64_scratch`, `gemm_mixed_c64_with_stack` |
+| r3 | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `ae9118e1272a20ed16a76b2dc6ccf9effafdcb1e` | `t4a-private-gemm-x86 =0.1.30`, `bench-internals` feature dropped (0.1.30 has no such feature); `Cargo.lock` 0.1.30 | FAILED: cannot find `private_gemm_x86::bench_internals::cache_elems` |
+
+Compile checks were `cargo build --release` in each scratch checkout at the
+local commit on the evo worker host (rustc/cargo 1.96.0 toolchain from
+`rust-toolchain.toml`). R1 built (`Finished release profile ... in 1m 30s`);
+R2 and R3 failed as recorded in `arms.tsv`, so only the active arms
+`b, c, r1` are submitted. `run.sbatch` reads the active arms from `arms.tsv`
+and alternates `b c r1 / r1 c b / b c r1` (three arm-rounds, `--aa 3` process
+sets, nine process sets per arm per cell). `harvest.py` reads the same
+`arms.tsv`, writes one row per cell with per-arm pins, medians, ratios to the
+b and c controls, CPU sets, not-sampled counts and below-floor counts, and
+per-case ratios.
+
+Results root on evo2: `~/work/p465.1-colmat531-r1r3/` (fresh `results/`,
+`logs/`, `jobs.tsv`, `harness/`, `toolkit/`, `upstream/`, `b/`, `c/`, `r1/`,
+`r2/`, `r3/`, plus the probe scripts). The three active cells and limits are
+unchanged from `cells.tsv` (`mid-384-c64` 00:20:00 / nice 12000,
+`mid-768-f64` 00:10:00 / nice 11000, `cube-1024-f64` 00:20:00 / nice 12000),
+each one exclusive `perf` job named `A-p465.1-<cell>` with `--mem=29000M`.
+
+```sh
+cd ~/work/p465.1-colmat531-r1r3
+bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531-r1r3 --dry-run
+bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531-r1r3 --submit
+```
+
+Harvest after the three jobs finish:
+
+```sh
+cd ~/work/p465.1-colmat531-r1r3
+python3 harvest.py --work-root . --out harvest
+```
+
+The harvest remains strict: missing metadata, a revision/dirty or failed_cells
+mismatch, a missing active arm or round, a non-ok timing row, zero frequency
+samples, or a sampled CPU set differing from the declared set exits non-zero;
+sub-2.85 GHz samples stay visible in the rows.
