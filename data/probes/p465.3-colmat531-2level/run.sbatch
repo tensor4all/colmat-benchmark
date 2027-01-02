@@ -6,17 +6,17 @@
 #SBATCH --exclusive
 #SBATCH --mem=29000M
 #SBATCH -t 00:45:00
-# One p465.3 2-level GEMM grid job on evo2: all six cells (384^3 c64,
-# 768^3 f64, 1024^3 f64 x 12T/16T, both orders) in one exclusive perf
-# allocation, two arms (1454351 flat vs 165e24d two levels), alternating
+# One p465.3 2-level GEMM grid job on evo2: the 16T group (384^3 c64,
+# 768^3 f64, 1024^3 f64, both orders) and the 12T group are submitted as
+# separate exclusive perf jobs (grid16 / grid12; grid runs all six).
+# Two arms (1454351 flat vs 165e24d two levels), three rounds alternating
 # 1454351 165e24d / 165e24d 1454351 / 1454351 165e24d, each round --aa 3,
 # so nine process sets per arm per cell (three engines: colmat, faer,
-# lapack-mkl). The 12T row spans both L3 domains and is admitted as
-# unobserved on 0-15; the harness's local commit places the MKL vendor
-# child on the first 12 CPUs of that wider mask.
+# lapack-mkl). The 12T cells declare the explicit CPU set 0-11 (8 + 4 cores
+# of the two L3 domains); the 16T cells use 0-15.
 #
-# Usage: sbatch run.sbatch cell grid [rounds]
-#        P465_REHEARSE=1 bash run.sbatch rehearse <cell-id> [rounds]
+# Usage: sbatch run.sbatch cell grid16|grid12|grid [rounds]
+#        P465_REHEARSE=1 taskset -c 0-11 bash run.sbatch rehearse <cell-id> [rounds]
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-${P465_WORK_ROOT:-$HOME/work/p465.3-colmat531-2level}}"
 
@@ -25,7 +25,7 @@ HARNESS="$ROOT/harness"
 TOOLKIT="$ROOT/toolkit"
 PROFILE=evo2-zen5-16c-smt-off
 VENDOR=mkl
-HARNESS_SHA=${P465_HARNESS_SHA:-f8e9bd10c66202f1aeb0912470510698eae676cb}
+HARNESS_SHA=${P465_HARNESS_SHA:-4b94f90e54561015f46a6ee4e0dac2b56833967b}
 TOOLKIT_SHA=764e66540baf6577ccf2da340e620173637961b9
 UPSTREAM_SHA=0539947ffb757a739d7e703a7d2fa0c792a909c1
 REHEARSE=${P465_REHEARSE:-0}
@@ -98,6 +98,10 @@ set_cell() {
 
 if [[ "$CELL" == "grid" ]]; then
     CELLS=(mid-384-c64-12 mid-384-c64-16 mid-768-f64-12 mid-768-f64-16 cube-1024-f64-12 cube-1024-f64-16)
+elif [[ "$CELL" == "grid16" ]]; then
+    CELLS=(mid-384-c64-16 mid-768-f64-16 cube-1024-f64-16)
+elif [[ "$CELL" == "grid12" ]]; then
+    CELLS=(mid-384-c64-12 mid-768-f64-12 cube-1024-f64-12)
 else
     CELLS=("$CELL")
 fi
@@ -191,14 +195,9 @@ run_arm_round() {
 
 for CELL in "${CELLS[@]}"; do
     set_cell "$CELL"
-    if [[ "$REHEARSE" == "1" ]]; then
-        # The evo worker has 8 allocated CPUs: rehearse the same shapes/dtypes/orders at 8T.
-        for i in "${!CELL_SELECTORS[@]}"; do
-            CELL_SELECTORS[$i]=${CELL_SELECTORS[$i]%/12}
-            CELL_SELECTORS[$i]=${CELL_SELECTORS[$i]%/16}
-            CELL_SELECTORS[$i]="${CELL_SELECTORS[$i]}/8"
-        done
-    fi
+    # Rehearsal on the evo worker runs the selected cell at its declared thread
+    # count under `taskset -c 0-11` (12 CPUs of the host); the 12T cell is the
+    # rehearsal target.
     mkdir -p "$ROOT/results/$CELL"
     RUNS_TSV="$ROOT/results/$CELL/runs-${SLURM_JOB_ID:-manual}.tsv"
     printf 'cell\tarm\tround\tlabel\tjob_id\trc\tstarted_at\n' > "$RUNS_TSV"

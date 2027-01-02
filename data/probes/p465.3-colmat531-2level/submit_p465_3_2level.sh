@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Submit the p465.3 flat-vs-two-level GEMM grid (12T/16T) as ONE exclusive perf job on evo2.
+# Submit the p465.3 flat-vs-two-level GEMM grid (12T/16T) as TWO exclusive perf jobs
+# on evo2: the 16T cells and the 12T cells each in their own job.
 # Usage: bash submit_p465_3_2level.sh --work-root "$HOME/work/p465.3-colmat531-2level" [--dry-run|--submit]
 set -euo pipefail
 
@@ -40,31 +41,52 @@ while IFS=$'\t' read -r cell tl nc hs; do
 done < "$CELLS_TSV"
 [[ -n "$time_limit" && -n "$nice" && -n "$harness_sha" ]] || { echo "ERROR: cells.tsv has no data row" >&2; exit 2; }
 
-OPTS=(
-    --parsable --partition=perf --time="$time_limit" --nice="$nice"
-    --mem=29000M --exclusive
-    --job-name="A-p465.3-2level-grid"
-    --chdir="$ROOT"
-    --output="$ROOT/logs/grid-%j.out"
-    --export="ALL,P465_WORK_ROOT=${ROOT},P465_HARNESS_SHA=${harness_sha}"
-)
+submit_group() {
+    local group=$1 mode_arg=$2 label=$3
+    local -a opts=(
+        --parsable --partition=perf --time="$time_limit" --nice="$nice"
+        --mem=29000M --exclusive
+        --job-name="A-p465.3-2level-${label}"
+        --chdir="$ROOT"
+        --output="$ROOT/logs/${mode_arg}-%j.out"
+        --export="ALL,P465_WORK_ROOT=${ROOT},P465_HARNESS_SHA=${harness_sha}"
+    )
+    if [[ "$MODE" == "dry-run" ]]; then
+        local dry
+        dry=$(sbatch --test-only "${opts[@]}" "$SCRIPT" cell "$mode_arg" 2>&1) || {
+            echo "ERROR: dry run failed for $group: $dry" >&2; exit 2;
+        }
+        echo "dry_run group=$group job=A-p465.3-2level-${label} $dry"
+        return 0
+    fi
+    local jid
+    jid=$(sbatch "${opts[@]}" "$SCRIPT" cell "$mode_arg")
+    jid=${jid%%;*}
+    [[ "$jid" =~ ^[0-9]+$ ]] || { echo "ERROR: invalid job id '$jid' for $group" >&2; exit 2; }
+    printf '%s\t%s\n' "$group" "$jid" > "$ROOT/.submitted-${mode_arg}"
+    echo "submitted group=$group job_id=$jid job_name=A-p465.3-2level-${label} nice=$nice time_limit=$time_limit"
+}
 
 if [[ "$MODE" == "dry-run" ]]; then
-    dry=$(sbatch --test-only "${OPTS[@]}" "$SCRIPT" cell grid 2>&1) || {
-        echo "ERROR: dry run failed: $dry" >&2; exit 2;
-    }
-    echo "dry_run job=A-p465.3-2level-grid $dry"
+    submit_group 16t grid16 16t
+    submit_group 12t grid12 12t
     exit 0
 fi
 
-jid=$(sbatch "${OPTS[@]}" "$SCRIPT" cell grid)
-jid=${jid%%;*}
-[[ "$jid" =~ ^[0-9]+$ ]] || { echo "ERROR: invalid job id '$jid'" >&2; exit 2; }
+rm -f "$ROOT/.submitted-grid16" "$ROOT/.submitted-grid12"
+submit_group 16t grid16 16t
+submit_group 12t grid12 12t
 JOBS_TSV="$ROOT/jobs.tsv"
 printf 'cell\tsbatch_job_id\tdependency\tsubmitted_at\n' > "$JOBS_TSV"
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 while IFS=$'\t' read -r cell tl nc hs; do
     [[ "$cell" == "cell" ]] && continue
+    case "$cell" in
+        *-16) key=grid16 ;;
+        *-12) key=grid12 ;;
+        *) echo "ERROR: cell '$cell' has no -12/-16 suffix" >&2; exit 2 ;;
+    esac
+    jid=$(cut -f2 "$ROOT/.submitted-${key}")
     printf '%s\t%s\tnone\t%s\n' "$cell" "$jid" "$now" >> "$JOBS_TSV"
 done < "$CELLS_TSV"
-echo "submitted job_id=$jid job_name=A-p465.3-2level-grid nice=$nice time_limit=$time_limit cells=grid"
+rm -f "$ROOT/.submitted-grid16" "$ROOT/.submitted-grid12"

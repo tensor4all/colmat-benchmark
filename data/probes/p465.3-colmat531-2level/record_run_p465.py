@@ -24,6 +24,35 @@ import pathlib
 import sys
 
 
+def install_unobserved_domains_fix():
+    """Admit a profile row with no observer when its measured L3 domains cover every online CPU.
+
+    On evo2 the 12T row declares measured `0-11` (8+4 cores of the two 8-CPU L3 domains) and no
+    observer. `0-11` touches both domains, so `observer_cpus(cpu_sets)` is empty: no CPU lies outside
+    the measured domains and the row is unobserved exactly like 16T. The pinned toolkit's
+    `unobserved_rows` only recognizes rows whose measured set contains every online CPU, so it
+    misses this case. Relax only when the profile declares `observer: ""` and no free observer CPU
+    exists; every other refusal is unchanged.
+    """
+    from campaign_toolkit import record_run as tk
+
+    if getattr(tk, "_p465_unobserved_domains_fix", False):
+        return
+    original_unobserved = tk.unobserved_rows
+
+    def unobserved_rows_with_l3_coverage(profile, cpu_sets):
+        rows = original_unobserved(profile, cpu_sets)
+        if tk.observer_cpus(cpu_sets):
+            return rows
+        declared = {str(r["threads"]) for r in (profile or {}).get("thread_rows", [])
+                    if r.get("observer", None) == ""}
+        extra = [t for t in cpu_sets if t in declared and t not in rows]
+        return sorted(set(rows) | set(extra))
+
+    tk.unobserved_rows = unobserved_rows_with_l3_coverage
+    tk._p465_unobserved_domains_fix = True
+
+
 def install_sidecar_fix():
     from campaign_toolkit import allocation
     from campaign_toolkit import record_run as tk
@@ -59,6 +88,7 @@ def install_sidecar_fix():
 
 
 def main():
+    install_unobserved_domains_fix()
     install_sidecar_fix()
     H = pathlib.Path(os.environ.get(
         "P465_HARNESS", str(pathlib.Path(__file__).resolve().parent / "harness")))
