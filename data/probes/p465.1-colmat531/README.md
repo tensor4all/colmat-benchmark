@@ -1,8 +1,9 @@
 # p465.1: colmat-rs#531 16T GEMM bisection across 0.35.0, 0.36.0, 0.37.0 and main+threadteam main
 
 Four colmat-rs arms on evo2 (`evo2-zen5-16c-smt-off`, 16 CPUs, SMT off, boost 0,
-governor performance, 3.0 GHz cap), three cells at 16 threads, one exclusive
-`perf` Slurm job per cell. Each job measures all four arms alternating
+governor performance, 3.0 GHz cap), four cells at 16 threads (`mid-384-c64`,
+`mid-768-f64`, `cube-1024-f64`, and the cancelled `tall-4096x240x16`, which
+`cube-1024-f64` replaces), one exclusive `perf` Slurm job per cell. Each job measures all four arms alternating
 `a b c d / d c b a / a b c d` (three arm-rounds, each with `--aa 3` process
 sets, so nine process sets per arm per cell), vendor arm MKL, upstream faer
 `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`), harness
@@ -38,12 +39,15 @@ sets, so nine process sets per arm per cell), vendor arm MKL, upstream faer
 
 ## Cells
 
-`cells.tsv` lists the three jobs. Each selects exact harness cells (16 threads,
-both orders; tall covers both f64 and c64):
+`cells.tsv` lists the three active jobs. Each selects exact harness cells (16
+threads, both orders; tall covers both f64 and c64):
 
 - `mid-384-c64`: `gemm-mid/gemm/384x384x384/c64/{c,f}/16`
 - `mid-768-f64`: `gemm-mid/gemm/768x768x768/f64/{c,f}/16`
-- `tall-4096x240x16`: `gemm-tall/gemm/4096x16x240/{f64,c64}/{c,f}/16`
+- `cube-1024-f64`: `gemm-large/gemm/1024x1024x1024/f64/{c,f}/16`
+  (suite `colmat-kernels-large`; replaces the cancelled tall cell)
+- `tall-4096x240x16` (cancelled; kept in `run.sbatch` for reproducing job
+  11269): `gemm-tall/gemm/4096x16x240/{f64,c64}/{c,f}/16`
   (the suite declares gemm shapes as `MxKxN`, so `4096x16x240` is the CSV
   `m=4096, n=240, k=16` case).
 
@@ -51,16 +55,17 @@ both orders; tall covers both f64 and c64):
 
 One cell = one exclusive `perf` Slurm job, job name `A-p465.1-<cell>`, submitted
 from `~/work/p465.1-colmat531` as one `afterany` chain in `cells.tsv` order.
-Each arm-round invokes `scripts/record_run.py` with `--reps 5 --aa 3
---prime-ms 250 --no-publish --allow-local-commits` and repeated `--cells`
-selectors. `--aa 3` is the recorder's v2 minimum (3 engines: colmat, faer,
+Each arm-round invokes the probe wrapper `record_run_p465.py` (the rehearsal
+invokes `rehearse_record.py`), which loads `harness/scripts/record_run.py`, with
+`--reps 5 --aa 3 --prime-ms 250 --no-publish --allow-local-commits` and repeated
+`--cells` selectors. `--aa 3` is the recorder's v2 minimum (3 engines: colmat, faer,
 lapack-mkl); three arm-rounds give nine process sets per arm and the harvest
 takes the median over all process sets. Power state and the idle gate are
 checked around every arm-round. Time limits/nice in `cells.tsv`: the first cell
 `mid-384-c64` gets 00:20:00 / nice 12000 because it builds all four arm binaries
-in its allocation; `mid-768-f64` gets 00:10:00 / nice 11000 and
-`tall-4096x240x16` 00:15:00 / nice 11500 (all by the formula
-10000 + 100 x minutes).
+in its allocation; `mid-768-f64` gets 00:10:00 / nice 11000,
+`tall-4096x240x16` 00:15:00 / nice 11500 and `cube-1024-f64` 00:20:00 / nice
+12000 (all by the formula 10000 + 100 x minutes).
 
 ## Dry run on evo
 
@@ -105,6 +110,13 @@ chain; `sbatch --test-only` passed for 11264-11266:
 
 At the single post-submission check 11267 was PENDING (Resources), with 11268
 and 11269 PENDING (Dependency).
+
+The tall 4096x240x16 16T cell was cancelled on the owner's word (not a
+regression; the owner's error) and replaced by `cube-1024-f64` 16T. Job 11269
+had already completed (exit 0) when the cancellation arrived, so no `scancel`
+was issued; its harvest row is kept as a record. Jobs 11267 and 11268 also
+completed (exit 0) and were harvested with `python3 harvest.py --work-root . --out
+harvest`.
 
 ## Staging and submission on evo2
 
@@ -159,4 +171,4 @@ differing sampled set still fails). The minimal upstream fix is to call
 `_consolidate_sidecars(part_paths, csv_path)` after `_merge_csv_parts()` in the
 verify merge branch of `record_run.py` (or to leave the verify CSV out of
 `cell_csvs`), and to distinguish a missing sidecar as `not_sampled` in the
-manifest schema/judge instead of a problem.
+manifest schema/judge instead of a problem. Upstream issue: `campaign-toolkit#252`.

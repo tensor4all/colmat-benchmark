@@ -4,8 +4,8 @@
 The evo rehearsal runs the same cell path on the 8-CPU evo worker host (boost on,
 fewer CPUs than the 16-CPU evo2 profile). Host identity, placement, boost
 judgement and observer/ancestor audits are bypassed; the CPU set for the 8T row
-is this process's allowed CPUs (oversubscribed), and the allocation judge runs
-against that rehearsal CPU set so the affinity check is exercised end to end.
+is this process's allowed CPUs (8 CPUs, one per thread), and the allocation judge
+runs against that rehearsal CPU set so the affinity check is exercised end to end.
 Every other step (build, verify, timing, manifest, validate, report) is the
 real record_run path, invoked with the same arguments as the evo2 job.
 """
