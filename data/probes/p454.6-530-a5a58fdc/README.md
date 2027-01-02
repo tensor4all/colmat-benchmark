@@ -127,10 +127,47 @@ within ±3 %; the evd arm shows no cell above 1.03 (largest 1.0191 at c64 n=1024
   boost off, governor performance and the 3.0 GHz cap at every check (127 before/after
   power checks ok, idle gate passed in every cell job, one cell needed attempt 2/3).
 
+## Repeat with 7 launches
+
+To check whether the 3-round tridiagonal outliers (`f64 n=4096 16T` at 0.8156 and
+the three `> 1.03` cells) were persistent effects or 3-round sampling noise, job
+`11200` (`A-p454.6-repeat-4cells`, `perf`, `--exclusive -c 16`, nice 12000,
+`COMPLETED`, exit `0:0`, runtime `00:05:20`) repeated those four `tridiag` cells
+with 7 alternating launches per arm (`before, after` x 7), reusing the verified
+before/after probe binaries from job `11167`.
+
+Harvest: `harvest_repeat.py` produced [repeat/rows.tsv](repeat/rows.tsv) (56 rows =
+4 cells x 14), [repeat/summary.tsv](repeat/summary.tsv), and
+[repeat/summary.json](repeat/summary.json) with `missing=[]` and `extra_cells=[]`.
+Sanitized job logs are in `repeat/logs/` and job metadata in
+[repeat/jobs.tsv](repeat/jobs.tsv).
+
+| op | dtype | n | threads | n (launches / samples per arm) | before median (ns) | after median (ns) | after/before (pooled) | after/before (launch medians) | 3-round ratio | before residual | after residual |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tridiag | f64 | 1024 | 8 | 7 / 35 | 12434936 | 12948089 | 1.0413 | 1.0422 | 1.0352 | 0.0520 | 0.0520 |
+| tridiag | f64 | 2048 | 16 | 7 / 14 | 63098190.5 | 64191021.0 | 1.0173 | 1.0186 | 1.0469 | 0.0314 | 0.0314 |
+| tridiag | c64 | 4096 | 16 | 7 / 7 | 1514046532 | 1509010672 | 0.9967 | 0.9967 | 1.0529 | 0.0370 | 0.0370 |
+| tridiag | f64 | 4096 | 16 | 7 / 7 | 398896116 | 402235285 | 1.0084 | 1.0084 | 0.8156 | 0.0214 | 0.0214 |
+
+Conclusion: the 3-round outliers at `c64 n=4096 16T` (1.0529 -> 0.9967),
+`f64 n=4096 16T` (0.8156 -> 1.0084), and `f64 n=2048 16T` (1.0469 -> 1.0173 pooled /
+1.0186 launch-median) were 3-round sampling noise. Only `tridiag f64 n=1024 8T`
+reproduces above 3% (1.0413 pooled / 1.0422 launch-median; after is slower in 7 of 7
+paired launches, 12.4 -> 13.0 ms).
+
+- Environment checks: all 56 rows report host `EVO-X2`, `nproc=16`, and expected
+  allowed CPUs (`0-7` for 8T, `0-15` for 16T). All 56 residuals are finite
+  (`0.0214` to `0.0520`, constant within each arm/cell). Recorded `/proc/cpuinfo`
+  MHz spans `2000.0–3012.7` (same idle-core reading pattern as the main run);
+  114/114 power checks report boost off, governor performance and 3.0 GHz cap, and
+  56/56 idle gates passed (1 retry, attempt 2/3, on `f64 n=1024 8T` after launch 3).
+
 ## Commands (work folder on evo2: ~/work/p454.6-530-a5a58fdc)
 
 ```sh
 python3 submit.py dry
 python3 submit.py submit
 python3 harvest.py
+bash submit-repeat.sh
+python3 harvest_repeat.py
 ```
