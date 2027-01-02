@@ -1,0 +1,42 @@
+{
+  "step": "p467.1",
+  "pr": "tensor4all/colmat-rs#532",
+  "issue": "tensor4all/colmat-rs#40",
+  "branch_name": "perf/40-row-split-task-limit",
+  "description": "Three-arm keyaki scaling verification of colmat-rs#532 (baseline column-only vs main row-split vs PR #532 branch, order=f, householder_apply)",
+  "host_target": "keyaki",
+  "profile_label": "keyaki-zen2-60c-smt-off",
+  "parent_build_job_id": 19149,
+  "pins": {
+    "colmat_baseline": "6a3d1a0b4e7421d7ce98393b365f69a30c4f912f",
+    "colmat_main": "1e5771e63b0e86a581743ff19c12836ff6454781",
+    "colmat_branch": "4f3bd8da57a2558d0593d9066ec1eba14343ad4e",
+    "upstream_faer": "0539947ffb757a739d7e703a7d2fa0c792a909c1",
+    "harness_colmat_benchmark": "bcc3c8086d659fb5485741ed7e9e37ce4ba03b2e",
+    "campaign_toolkit": "6ec21845029aa16175571ac07501bbb1abbbc5e3"
+  },
+  "expected_reused_bin_sha256": {
+    "baseline": "9a79a254716d499b7dad1cfe3cbca4f30ee976b74546fb130cb57a2956531d42",
+    "main": "3fc2c1d6101d44c8b027da7a644a48b4f3a53bbcd9dc95b11dc84376b5e629e4"
+  },
+  "grid": {
+    "family": "householder_apply",
+    "regime": "linalg-tall",
+    "orders": ["f"],
+    "shapes": ["4096x96", "4096x256", "16384x256"],
+    "dtypes": ["f64", "c64"],
+    "variants": ["block", "sequence"],
+    "threads": [16, 32, 60],
+    "total_cells": 36,
+    "backends": ["colmat", "faer", "lapack-openblas"],
+    "reps": 5,
+    "prime_ms": 250,
+    "rounds": 3,
+    "arms": ["baseline", "main", "branch"],
+    "pairing": "interleaved 3-arm rounds: (baseline,main,branch) / (branch,main,baseline) / (baseline,main,branch)"
+  },
+  "compiler_target": {
+    "target_cpu": "default",
+    "target_features": "default"
+  }
+}
