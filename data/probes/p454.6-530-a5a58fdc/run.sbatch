@@ -16,6 +16,7 @@
 #   build                          build before/after probe binaries + sanity
 #   cell <threads> <tier>          run the tier's cells ABBA 3 rounds
 #       tier: small | n4096-f64 | n4096-c64-tridiag | n4096-c64-evd
+#   repeat                         repeat the 4 flagged tridiag cells, 7 launches/arm alternating
 #   rehearse-build                 build both arms without Slurm gates (evo dry run)
 #   rehearse                       one cell of each kind to its record (evo dry run)
 #
@@ -225,7 +226,7 @@ reps_for_n() {
 mode=${1:?mode required}
 shift || true
 
-if [[ "$mode" == "build" || "$mode" == "rehearse-build" || "$mode" == "cell" || "$mode" == "rehearse" ]]; then
+if [[ "$mode" == "build" || "$mode" == "rehearse-build" || "$mode" == "cell" || "$mode" == "repeat" || "$mode" == "rehearse" ]]; then
     check_revs
 fi
 
@@ -378,6 +379,101 @@ PY
         fi
     done
     echo "p454.6 cell done: threads=$threads tier=$tier job=${SLURM_JOB_ID:-unset} records=$(wc -l < "$probe_out") rc=$rc"
+elif [[ "$mode" == "repeat" ]]; then
+    # Repeat the four flagged tridiag cells with 7 launches per arm, alternating
+    # before/after (ABABABA...), reusing the already-built probe binaries.
+    expect_before_sha256=b025c4c9210e1a1a2745045ce3834ba4884276555fd57556bb6cb6aad273662a
+    expect_after_sha256=9ad7679a546d3f2693e172206f611c5f5deca6dc8881326257795ab439c42d71
+    expect_probe_source_sha256=8369d197c049dc871d676da7315155f410bfc8bcd31028de23766da58fcb89fd
+    src_got=$(sha256sum "$W/probe/main.rs" | awk '{print $1}')
+    [[ "$src_got" == "$expect_probe_source_sha256" ]] || {
+        echo "ERROR: probe source sha256 $src_got != $expect_probe_source_sha256" >&2; exit 2;
+    }
+    for arm in before after; do
+        bin=$(probe_bin "$arm")
+        [[ -x "$bin" ]] || { echo "ERROR: missing probe binary $bin" >&2; exit 2; }
+        got=$(sha256sum "$bin" | awk '{print $1}')
+        if [[ "$arm" == "before" ]]; then expect=$expect_before_sha256; else expect=$expect_after_sha256; fi
+        [[ "$got" == "$expect" ]] || {
+            echo "ERROR: $arm binary sha256 $got != $expect" >&2; exit 2;
+        }
+        echo "repeat binary: arm=$arm path=$bin sha256=$got"
+    done
+
+    job=${SLURM_JOB_ID:-manual}
+    mkdir -p "$W/repeat/probe" "$W/repeat/cells"
+    probe_out="$W/repeat/probe/${job}.jsonl"
+    : > "$probe_out"
+    cells_log="$W/repeat/cells/${job}.tsv"
+    printf 'step\tcell_id\tthreads\tarm\tlaunch\tlabel\tstarted_at\tended_at\trc\n' > "$cells_log"
+    specs=(
+        "tridiag|f64|1024|8"
+        "tridiag|f64|2048|16"
+        "tridiag|c64|4096|16"
+        "tridiag|f64|4096|16"
+    )
+    for spec in "${specs[@]}"; do
+        IFS='|' read -r op dt n threads <<< "$spec"
+        read -r MEASURED_CPUS OBSERVER_CPUS < <(cpu_sets_for "$threads")
+        python3 - "$allocated_cpus" "$MEASURED_CPUS" <<'PY'
+import sys
+def expand(spec):
+    out = []
+    for p in spec.split(','):
+        if '-' in p:
+            a, b = p.split('-', 1); out.extend(range(int(a), int(b)+1))
+        else:
+            out.append(int(p))
+    return set(out)
+if not expand(sys.argv[2]) <= expand(sys.argv[1]):
+    raise SystemExit(f'ERROR: measured CPUs {sys.argv[2]} not inside allocated CPUs {sys.argv[1]}')
+PY
+        if [[ "$OBSERVER_CPUS" == "-" && "$threads" != "16" ]]; then
+            echo "ERROR: no observer CPUs outside measured domain for ${threads}T" >&2; exit 2
+        fi
+        echo "p454.6 repeat cell init: op=$op dtype=$dt n=$n threads=$threads measured_cpus=$MEASURED_CPUS observer_cpus=$OBSERVER_CPUS job=$job"
+        if [[ "$OBSERVER_CPUS" != "-" ]]; then
+            taskset -pc "$OBSERVER_CPUS" $$ >/dev/null
+        else
+            taskset -pc "$allocated_cpus" $$ >/dev/null
+        fi
+        reps=$(reps_for_n "$n")
+        for launch in 1 2 3 4 5 6 7; do
+            for arm in before after; do
+                evo2_check_power_state / before
+                evo2_idle_gate "$H" "$allocated_cpus" python3
+                label="p454.6-530-repeat-${arm}-${op}-${dt}-n${n}-t${threads}-l${launch}-j${job}"
+                bin=$(probe_bin "$arm")
+                started=$(date -Iseconds)
+                echo "measure: label=$label threads=$threads measured=$MEASURED_CPUS reps=$reps"
+                local_rc=0
+                tmp_out=$(mktemp "$W/repeat/.probe.XXXXXX")
+                if [[ "$threads" == "16" ]]; then
+                    "$bin" --op "$op" --dtype "$dt" --n "$n" --threads "$threads" \
+                        --reps "$reps" --prime-ms 250 --arm "$arm" --round "$launch" \
+                        --job-id "$job" --label "$label" > "$tmp_out" || local_rc=$?
+                else
+                    taskset -c "$MEASURED_CPUS" "$bin" --op "$op" --dtype "$dt" --n "$n" \
+                        --threads "$threads" --reps "$reps" --prime-ms 250 \
+                        --arm "$arm" --round "$launch" --job-id "$job" --label "$label" \
+                        > "$tmp_out" || local_rc=$?
+                fi
+                cat "$tmp_out" >> "$probe_out"
+                rm -f "$tmp_out"
+                sync "$probe_out" 2>/dev/null || true
+                ended=$(date -Iseconds)
+                printf 'measure\t%s-%s-n%s-t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                    "$op" "$dt" "$n" "$threads" "$threads" "$arm" "$launch" "$label" \
+                    "$started" "$ended" "$local_rc" >> "$cells_log"
+                if [[ "$local_rc" -ne 0 ]]; then
+                    rc=$local_rc
+                    break 3
+                fi
+                evo2_check_power_state / after
+            done
+        done
+    done
+    echo "p454.6 repeat done: job=$job records=$(wc -l < "$probe_out") rc=$rc"
 elif [[ "$mode" == "rehearse" ]]; then
     # One cell of each kind (tridiag and evd) really runs to its record on the
     # rehearsal host, both arms, n=64 f64 1T.
