@@ -49,6 +49,20 @@ are checked around every arm-round; `run.sbatch` re-verifies the active arms'
 commits, parent, colmat version and pinned threadteam rev in `Cargo.toml` and
 `Cargo.lock` before measuring.
 
+## Build and rehearsal on evo
+
+Each active arm was cloned from the tensor4all/colmat-rs branch at the commit
+above and built locally on the evo worker host (rustc/cargo 1.99.0, harness
+`build_for_faer_rev.sh --vendor mkl`, `CARGO_BUILD_JOBS=4`, target directory
+inside the worker slot). Every arm's `Cargo.lock` resolves its branch's
+threadteam rev and colmat 0.37.0 (`locks.tsv`); the binary and lock sha256
+values are in `binaries.sha256` and `locks.tsv`. A rehearsal
+(`P465_REHEARSE=1 bash run.sbatch rehearse mid-384-c64 1`, one arm-round, all
+three active arms, 8T on the evo worker) returned rc=0 for each arm with
+`run.yaml` ok, `library.dirty=false`, `allocation_ok=True`,
+`frequency_ok=True`, `cells=2`, `aa=3`, no failed cells. The evo rehearsal
+results are not measurements and are not committed.
+
 ## Staging and submission on evo2
 
 Results root on evo2: `~/work/p465.3-colmat531-bisect/` (`harness/`, `toolkit/`,
@@ -63,6 +77,15 @@ cd ~/work/p465.3-colmat531-bisect
 bash submit_p465_3.sh --work-root ~/work/p465.3-colmat531-bisect --dry-run
 bash submit_p465_3.sh --work-root ~/work/p465.3-colmat531-bisect --submit
 ```
+
+## Jobs
+
+| cell | job | dependency | time limit | nice | state at single post-submission check |
+|---|---:|---|---|---|---|
+| `mid-384-c64` | 11539 | none | 00:30:00 | 13000 | PENDING (Resources) |
+
+At the single post-submission check (submitted 2027-01-02T18:03:10Z) 11539 was
+PENDING (Resources).
 
 ## Harvest
 
