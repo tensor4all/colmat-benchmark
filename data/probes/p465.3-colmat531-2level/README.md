@@ -69,8 +69,8 @@ per process set, taken as the median over the nine process sets.
 |---|---:|---|---|---|
 | all six | 11542 | 00:45:00 | 14500 | FAILED before measuring: 12T `lapack-mkl` row refused (`vendor placement needs 12 distinct CPUs, got [0..15]`); no 16T cell ran |
 | all six | 11544 | 00:45:00 | 14500 | cancelled while PENDING (superseded by the explicit 12T `0-11` correction) |
-| 16T group | JOB16 | 00:45:00 | 14500 | submitted, harness `4b94f90e` |
-| 12T group | JOB12 | 00:45:00 | 14500 | submitted, harness `4b94f90e` |
+| 16T group | 11547 | 00:45:00 | 14500 | submitted, harness `4b94f90e`; RUNNING at the single post-submission queue check |
+| 12T group | 11548 | 00:45:00 | 14500 | submitted, harness `4b94f90e` |
 
 11542 was submitted at 2027-01-02T19:07:21Z from
 `~/work/p465.3-colmat531-2level` and failed at 2027-01-02T19:10:59Z in its first
@@ -78,6 +78,10 @@ arm-round (`1454351` round 1, `mid-384-c64-12`), so no 16T cell ran and both
 groups are new jobs. Its partial evidence is kept on evo2 as
 `failed-11542-results/` and `jobs-11542.tsv`. Job 11544 was submitted at
 2027-01-02T19:20:36Z and cancelled while PENDING; its table is `jobs-11544.tsv`.
+Jobs 11547 (16T group, `A-p465.3-2level-16t`) and 11548 (12T group,
+`A-p465.3-2level-12t`) were submitted from `~/work/p465.3-colmat531-2level`
+with harness `4b94f90e`. At the single post-submission queue check 11547 was
+RUNNING; the queue was not polled further.
 
 The submit script runs the recorder's own clean-source check on the toolkit and
 harness copies before `sbatch`:
