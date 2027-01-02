@@ -125,10 +125,11 @@ scripts/submit/submit-evo2-new-suite --cell ql-polar --vendor mkl,openblas,aocl 
 - `--threads` is optional (comma-separated, repeated, or `all`; defaults to every thread row
   declared by the suite for `evo2-zen5-16c-smt-off`, e.g. `1,4,8,16` for `ql-polar`). Unknown
   thread counts fail closed with exit `2` before any `sbatch`.
-- `--host` selects a bench host from `campaign_toolkit/hosts.yaml` (default `evo2`);
-  `--work-root` is optional and defaults to the host's work root / campaign directory
-  (`$HOME/work/colmat-evo2` on `evo2`), refusing any path outside a campaign directory under the
-  host's work root.
+- `--host` selects a bench host from `campaign_toolkit/hosts.yaml` (default `evo2`); the
+  local hostname is checked against that entry and a mismatch fails closed with exit `2`. The
+  host table entry takes precedence over any `sbatch.work_root` in the profile. `--work-root` is
+  optional and defaults to the host's work root / campaign directory (`$HOME/work/colmat-evo2` on
+  `evo2`), refusing any path outside a campaign directory under the host's work root.
 - Production submission emits **one `--exclusive` job per `(vendor, threads)` pair**, named
   `colmat-evo2-<cell>-<vendor>-<T>t`, passing `-- --threads <T> --no-publish` explicitly and
   binding the recorder to that thread row's declared observer CPUs (`EVO2_RECORDER_TASKSET=8-15`

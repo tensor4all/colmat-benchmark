@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -765,20 +766,35 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
 DEFAULT_CAMPAIGN_DIR = "colmat-evo2"
 
 
+def observed_hostname() -> str:
+    """Local hostname checked against the bench host table (patchable in offline tests)."""
+    return socket.gethostname()
+
+
 def apply_bench_host(profile: dict, host_arg: str | None = None) -> dict | None:
     """Apply the toolkit bench host table entry selected by --host or the profile.
 
     A profile without a host and no --host keeps its own work_root, so fixture and ohtaka
-    profiles are unchanged.  With the default evo2 entry the work root is the same
-    ``$HOME/work/colmat-evo2`` path and every generated sbatch argv stays byte-identical.
+    profiles are unchanged.  When a host is selected (by --host or profile["host"]), the
+    host table entry takes precedence over any sbatch.work_root in the profile: the work
+    root is derived from the host's work_root and campaign.  The local hostname must match
+    the selected host entry or the run stops with EXIT_USAGE.  With the default evo2 entry
+    the work root is the same ``$HOME/work/colmat-evo2`` path and every generated sbatch
+    argv stays byte-identical.
     """
     host_name = host_arg if host_arg is not None else profile.get("host")
     if not host_name:
         return None
-    from campaign_toolkit import hosts as bench_hosts
-
+    try:
+        from campaign_toolkit import hosts as bench_hosts
+    except ImportError as exc:
+        fail(EXIT_TOOLKIT, f"cannot import campaign_toolkit.hosts: {exc}")
     try:
         host = bench_hosts.resolve_host(host_name)
+    except bench_hosts.HostError as exc:
+        fail(EXIT_USAGE, str(exc))
+    try:
+        bench_hosts.check_hostname(host, observed_hostname())
     except bench_hosts.HostError as exc:
         fail(EXIT_USAGE, str(exc))
     campaign = profile.get("campaign") or DEFAULT_CAMPAIGN_DIR
@@ -786,7 +802,6 @@ def apply_bench_host(profile: dict, host_arg: str | None = None) -> dict | None:
     sb["work_root"] = bench_hosts.work_dir(host, campaign)
     profile["host"] = host.name
     profile["host_work_root"] = bench_hosts.work_root(host)
-    profile["ssh_route"] = bench_hosts.ssh_route(host)
     return host
 
 

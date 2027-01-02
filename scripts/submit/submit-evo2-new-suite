@@ -165,21 +165,45 @@ def expected_csvs_for_thread(regimes, threads, aa=3):
             for repeat in range(aa) for regime in regimes]
 
 
+_HOME_TOKEN_RE = re.compile(r"\$(?:HOME\b|\{HOME\})")
+
+
+def _references_home(raw):
+    text = str(raw).strip()
+    return text == "~" or text.startswith("~/") or bool(_HOME_TOKEN_RE.search(text))
+
+
+def _expand_absolute_work_path(raw, what):
+    expanded = core.expand_env(str(raw)).strip()
+    if not expanded:
+        core.fail(core.EXIT_USAGE, f"{what} is empty")
+    if "$" in expanded or expanded.startswith("~"):
+        core.fail(core.EXIT_USAGE,
+                  f"{what} {raw!r} has an unset variable or unresolved home directory")
+    path = pathlib.Path(expanded)
+    if not path.is_absolute():
+        core.fail(core.EXIT_USAGE, f"{what} {raw!r} must be an absolute path")
+    return path.resolve()
+
+
 def resolve_work_root(profile, work_root_arg):
     home_raw = os.environ.get("HOME", "").strip()
     allowed_raw = str(profile.get("host_work_root") or "$HOME/work").strip()
-    if "$HOME" in allowed_raw and not home_raw:
+    if _references_home(allowed_raw) and not home_raw:
         core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
-    allowed_root = pathlib.Path(core.expand_env(allowed_raw)).resolve()
+    allowed_root = _expand_absolute_work_path(allowed_raw, "host work root")
     raw = str(work_root_arg) if work_root_arg is not None else (profile.get("sbatch") or {}).get("work_root", "")
-    expanded = core.expand_env(raw).strip()
-    if not expanded:
+    raw = str(raw).strip()
+    if not raw:
         core.fail(core.EXIT_USAGE, "work-root is empty (pass --work-root or set sbatch.work_root)")
-    work_root = pathlib.Path(expanded).resolve()
+    if _references_home(raw) and not home_raw:
+        core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
+    work_root = _expand_absolute_work_path(raw, "work-root")
     if work_root == allowed_root or not work_root.is_relative_to(allowed_root):
+        campaign = profile.get("campaign") or "colmat-evo2"
         core.fail(core.EXIT_USAGE,
                   f"work-root {work_root} must be a campaign directory under {allowed_root}/ "
-                  f"(e.g. $HOME/work/colmat-evo2)")
+                  f"(e.g. {allowed_raw.rstrip('/')}/{campaign})")
     return work_root
 
 
@@ -620,6 +644,7 @@ def run(args, profile_path=None):
         core.fail(exc.code, exc.message)
 
     plan = {
+        "host": profile.get("host"),
         "suite": suite,
         "cell": args.cell,
         "target_profile": target,

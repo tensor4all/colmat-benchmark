@@ -33,7 +33,8 @@ It is not colmat's per-PR gate, not tlinalg/tenferro marshalling (their own benc
 not upstream's website bench page. No API change to `colmat` follows from it.
 
 Bench hosts are one table in `campaign_toolkit/hosts.yaml`; `submit-evo2` and
-`submit-evo2-new-suite` take `--host <name>` (default `evo2`) and read the work root and SSH route from it. Weekly runs stay on `evo2`.
+`submit-evo2-new-suite` take `--host <name>` (default `evo2`), read the work root from it,
+and refuse to run when the local hostname does not match the host's entry. Weekly runs stay on `evo2`.
 
 ## Families
 
