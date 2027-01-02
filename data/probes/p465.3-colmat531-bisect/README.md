@@ -82,10 +82,18 @@ bash submit_p465_3.sh --work-root ~/work/p465.3-colmat531-bisect --submit
 
 | cell | job | dependency | time limit | nice | state at single post-submission check |
 |---|---:|---|---|---|---|
-| `mid-384-c64` | 11539 | none | 00:30:00 | 13000 | PENDING (Resources) |
+| `mid-384-c64` | 11539 | none | 00:30:00 | 13000 | failed before measuring (dirty harness/toolkit staging) |
+| `mid-384-c64` | 11540 | none | 00:30:00 | 13000 | PENDING (Resources) |
 
-At the single post-submission check (submitted 2027-01-02T18:03:10Z) 11539 was
-PENDING (Resources).
+11539 was submitted at 2027-01-02T18:03:10Z and failed on its first arm
+(`1e6a9ce` round 1) with `ERROR: v2 requires clean, committed toolkit and
+harness source`: the staged harness and toolkit checkouts were missing tracked
+files under `data/` and `tests/fixture/data/` (staging prune), so the v2 clean
+source check refused before any measurement. Both checkouts were restored with
+`git checkout -- .` (clean status verified) and the cell was resubmitted as
+11540 at 2027-01-02T18:16:30Z; the failed job's table is preserved on evo2 as
+`jobs-11539.tsv`. At the single post-submission check 11540 was PENDING
+(Resources).
 
 ## Harvest
 
