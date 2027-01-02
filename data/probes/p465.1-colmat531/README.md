@@ -235,7 +235,7 @@ git pin `6ce0eafc300746cdc75ce7e5da167605715491fd`). All commits in
 | c | `ab8af9df` | `ab8af9df` | 0.37.0 control pin | ok |
 | r1 | `c9ed2620` | `72b1f091` | `bisect/531-r1-threadteam-061`: `threadteam =0.6.1` in `faer/Cargo.toml` and `faer-ffi/Cargo.toml`; `Cargo.lock` 0.6.1 | ok |
 | r2 | `c9ed2620` | `d8d69495` | `bisect/531-r2-t4a-gemm-0201`: `t4a-gemm =0.20.1`, `t4a-gemm-common =0.20.4`; gates `mixed_matmul` behind `mixed-gemm`; `Cargo.lock` 0.20.1 / 0.20.4 | ok |
-| r3 | `c9ed2620` | `7c6fd3c0` | `bisect/531-r3-private-gemm-0130`: `t4a-private-gemm-x86 =0.1.30`, `bench-internals` drops the optional dep feature; `Cargo.lock` 0.1.30 | ok |
+| r3 | `c9ed2620` | `7c6fd3c0` | `bisect/531-r3-private-gemm-0130`: `t4a-private-gemm-x86 =0.1.30`, `bench-internals` drops the optional dep feature; `Cargo.lock` 0.1.30 | cargo build ok on evo, FAILED in the probe harness: `fbench` pins `t4a-private-gemm-x86 =0.1.33`, conflicting with r3's `=0.1.30`; `active=no` |
 | r2-local | `ab8af9df` | `8cc6f446` | old local-pin t4a-gemm 0.20.1 / gemm-common 0.20.1, deactivated (`active=no`), superseded by r2 | FAILED: unresolved import `gemm::MixedRealGemmToF64`; missing `gemm_mixed`, `gemm_mixed_c64_scratch`, `gemm_mixed_c64_with_stack` |
 | r3-local | `ab8af9df` | `ae9118e1` | old local-pin t4a-private-gemm-x86 0.1.30 without the feature, deactivated (`active=no`), superseded by r3 | FAILED: cannot find `private_gemm_x86::bench_internals::cache_elems` |
 
@@ -245,13 +245,19 @@ change on `ab8af9df`), which the earlier `rows/p465.1-r1r3-deps` run measured
 on jobs 11280-11282: `r1/b` -0.10 % / +0.04 % / -0.08 % on `mid-768-f64` /
 `mid-384-c64` / `cube-1024-f64`, removing the 0.37.0 regression. The old
 local-pin `r2` and `r3` compile failures are kept as inactive rows
-`r2-local` / `r3-local` (`active=no`). All three core branches build on the
-evo worker host with `cargo build --release` (rustc 1.96.0 from
-`rust-toolchain.toml`): r1 1m25s, r2 1m31s, r3 1m57s.
+`r2-local` / `r3-local` (`active=no`). All three core branches build standalone on the evo worker host with
+`cargo build --release` (rustc 1.96.0 from `rust-toolchain.toml`): r1 1m25s,
+r2 1m31s, r3 1m57s. In the probe harness, however, r3 cannot be built: the
+pinned harness `fbench/Cargo.toml` declares `t4a-private-gemm-x86 =0.1.33`
+directly, which conflicts with r3's `=0.1.30` (the rehearsal fails in
+`build_for_faer_rev.sh` with `failed to select a version for
+t4a-private-gemm-x86`). r3 is therefore recorded with `active=no` and the
+probe runs `b, c, r1, r2`; the other two core branches r1 and r2 build and
+rehearse cleanly.
 
-`run.sbatch` reads the five active arms (`b, c, r1, r2, r3`) from `arms.tsv`
-and alternates forward / reverse / forward (`b c r1 r2 r3`, `r3 r2 r1 c b`,
-`b c r1 r2 r3`), three arm-rounds with `--aa 3` process sets each (nine
+`run.sbatch` reads the four active arms (`b, c, r1, r2`) from `arms.tsv`
+and alternates forward / reverse / forward (`b c r1 r2`, `r2 r1 c b`,
+`b c r1 r2`), three arm-rounds with `--aa 3` process sets each (nine
 process sets per arm per cell). `harvest.py` reads the same `arms.tsv` and
 writes per-arm pins, medians, ratios to the `b` and `c` controls, CPU sets,
 `not_sampled` and below-floor counts, and per-case ratios; sub-2.85 GHz
@@ -262,7 +268,20 @@ Results root on evo2: `~/work/p465.1-colmat531-branches/` (fresh `results/`,
 `r2/`, `r3/`, plus the probe scripts). The three cells and limits are unchanged
 (`mid-384-c64` 00:20:00 / nice 12000, `mid-768-f64` 00:10:00 / nice 11000,
 `cube-1024-f64` 00:20:00 / nice 12000), each one exclusive `perf` job named
-`A-p465.1-<cell>` with `--mem=29000M`.
+`A-p465.1-<cell>` with `--mem=29000M`. The rehearsal on evo (`P465_REHEARSE=1
+P465_WORK_ROOT=... bash run.sbatch rehearse mid-384-c64 1`) passed for b, c,
+r1 and r2 (`run.yaml` ok, `matches_declaration=true`); r3 failed at the
+harness build as recorded above. Jobs submitted 2027-01-02T17:34:02Z from
+`~/work/p465.1-colmat531-branches` with no dependency (11282 had completed):
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `mid-384-c64` | 11532 | none | 00:20:00 | 12000 |
+| `mid-768-f64` | 11533 | afterany:11532 | 00:10:00 | 11000 |
+| `cube-1024-f64` | 11534 | afterany:11533 | 00:20:00 | 12000 |
+
+At the single post-submission check 11532-11534 were PENDING (Dependency on
+the queued p199.2 chain); their harvest is still to be recorded.
 
 ```sh
 cd ~/work/p465.1-colmat531-branches
