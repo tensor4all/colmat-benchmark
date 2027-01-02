@@ -65,22 +65,27 @@ in its allocation; `mid-768-f64` gets 00:10:00 / nice 11000 and
 ## Dry run on evo
 
 `rehearse_record.py` runs the real record path on the evo worker host with the
-host/placement/boost/observer/allocation guards bypassed. The evo worker has 8
-allocated CPUs and MKL clamps a 16T row to the 12 online CPUs ("mkl reports
-mkl:12, but this row declares 16 threads"), so the rehearsal measures the same
-three shapes/dtypes/orders at 8T, one invocation round (a b c d, `--aa 3`) per
-kind, on all four arms. All twelve record directories were written and
-validated (`run.yaml` ok, `allocation_ok=False` by design on the shared worker,
-`frequency_ok=True`): mid-384-c64 one round took ~9 min including all four arm
-builds (a ~2.5 min, b ~2.7 min, c ~3.1 min, d ~3.1 min with `-j4` on the busy
-8-CPU worker); with the binaries built, mid-768-f64 one round took 1m16 and
-tall-4096x240x16 2m15. The evo rehearsal results are not measurements and are
-not committed.
+host/placement/boost/observer guards bypassed; the allocation judge runs
+against the rehearsal's 8T CPU set so the affinity check is exercised end to
+end. The evo worker has 8 allocated CPUs and MKL clamps a 16T row to the 12
+online CPUs ("mkl reports mkl:12, but this row declares 16 threads"), so the
+rehearsal measures the same three shapes/dtypes/orders at 8T, one invocation
+round (a b c d, `--aa 3`) per kind, on all four arms. Before the affinity fix
+all twelve record directories were written and validated (`run.yaml` ok,
+`allocation_ok=False` by design on the shared worker, `frequency_ok=True`);
+mid-384-c64 one round took ~9 min including all four arm builds. After the fix
+one rehearsal of `mid-384-c64` (rounds=1, four arms) passed end to end with
+`run.yaml` ok, `allocation_ok=True`, `cells=4` (the verify CSV sidecar is now
+consolidated too), `recorded=4-11`, `matches_declaration=True`,
+`frequency_ok=True`. The evo rehearsal results are not measurements and are not
+committed.
 
 ## Jobs
 
-`sbatch --test-only` passed for all three cells (11258, 11259, 11260). The three
-real jobs were submitted on 2027-01-02T13:42:27Z as one `afterany` chain:
+The first chain (submitted 2027-01-02T13:42:27Z, `sbatch --test-only` 11258-11260)
+failed at the first arm of every cell with `16T: 1 of 4 cells reported no
+Cpus_allowed_list`; its results are kept in `results-failed-11261-11263/` and
+job table in `jobs-11261-11263.tsv` for the diagnosis:
 
 | cell | job | dependency | time limit | nice |
 |---|---:|---|---|---|
@@ -88,14 +93,26 @@ real jobs were submitted on 2027-01-02T13:42:27Z as one `afterany` chain:
 | `mid-768-f64` | 11262 | afterany:11261 | 00:10:00 | 11000 |
 | `tall-4096x240x16` | 11263 | afterany:11262 | 00:15:00 | 11500 |
 
-At the single post-submission check 11261 was still PENDING (Priority), so no
-log or record existed yet.
+The three cells were resubmitted after the fix on 2027-01-02T14:37:33Z into a
+fresh `results/` folder (same cells, limits and nice values) as one `afterany`
+chain; `sbatch --test-only` passed for 11264-11266:
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `mid-384-c64` | 11267 | none | 00:20:00 | 12000 |
+| `mid-768-f64` | 11268 | afterany:11267 | 00:10:00 | 11000 |
+| `tall-4096x240x16` | 11269 | afterany:11268 | 00:15:00 | 11500 |
+
+At the single post-submission check 11267 was PENDING (Resources), with 11268
+and 11269 PENDING (Dependency).
 
 ## Staging and submission on evo2
 
 Results root on evo2: `~/work/p465.1-colmat531/` (`harness/`, `toolkit/`,
 `a/`, `b/`, `c/`, `d/`, `upstream/`, `results/`, `logs/`, `cells.tsv`,
-`jobs.tsv`, `run.sbatch`, `submit_p465_1.sh`, `harvest.py`, `README.md`).
+`jobs.tsv`, `run.sbatch`, `submit_p465_1.sh`, `harvest.py`,
+`record_run_p465.py`, `rehearse_record.py`, `README.md`, plus the preserved
+`results-failed-11261-11263/` and `jobs-11261-11263.tsv`).
 The job script begins with `cd "$SLURM_SUBMIT_DIR"` and is submitted from that
 folder.
 

@@ -3,10 +3,11 @@
 
 The evo rehearsal runs the same cell path on the 8-CPU evo worker host (boost on,
 fewer CPUs than the 16-CPU evo2 profile). Host identity, placement, boost
-judgement, observer/ancestor audits and the allocation judge are bypassed; the
-CPU set for the 8T row is this process's allowed CPUs (oversubscribed). Every
-other step (build, verify, timing, manifest, validate, report) is the real
-record_run path, invoked with the same arguments as the evo2 job.
+judgement and observer/ancestor audits are bypassed; the CPU set for the 8T row
+is this process's allowed CPUs (oversubscribed), and the allocation judge runs
+against that rehearsal CPU set so the affinity check is exercised end to end.
+Every other step (build, verify, timing, manifest, validate, report) is the
+real record_run path, invoked with the same arguments as the evo2 job.
 """
 import importlib.util
 import os
@@ -62,17 +63,5 @@ def _profiles(self):
 
 
 descriptor.Descriptor.profiles = _profiles
-
-# The rehearsal host has fewer CPUs than the 16T row; skip the allocation judge.
-_orig_measured = descriptor.Descriptor.measured
-
-
-def _measured(self):
-    out = dict(_orig_measured.fget(self))
-    out["require_allocation"] = False
-    return out
-
-
-descriptor.Descriptor.measured = property(_measured)
 
 sys.exit(mod.main(sys.argv[1:]))

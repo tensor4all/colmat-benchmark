@@ -345,10 +345,13 @@ def read_freq_values(run_dir, floor_khz):
     below = 0
     for f in files:
         count = 0
+        sample_min = {}
         with f.open(newline="") as fh:
             reader = csv.DictReader(fh)
             if not reader.fieldnames or "freq_khz" not in reader.fieldnames:
                 fail(f"{f}: missing freq_khz column")
+            if "sample" not in reader.fieldnames or "timestamp_unix" not in reader.fieldnames:
+                fail(f"{f}: missing sample/timestamp_unix columns")
             for row in reader:
                 raw = row.get("freq_khz")
                 if raw is None or not str(raw).strip():
@@ -359,14 +362,18 @@ def read_freq_values(run_dir, floor_khz):
                     fail(f"{f}: non-integer freq_khz {raw!r}")
                 if v <= 0:
                     fail(f"{f}: non-positive freq_khz {v}")
+                sample_key = (row.get("timestamp_unix"), row.get("sample"))
+                if not sample_key[0] or not sample_key[1]:
+                    fail(f"{f}: missing timestamp_unix/sample key")
                 count += 1
                 all_vals.append(v)
                 if v != 2000000:
                     active_vals.append(v)
-                if v < floor_khz:
-                    below += 1
+                prev = sample_min.get(sample_key)
+                sample_min[sample_key] = v if prev is None else min(prev, v)
         if count == 0:
             fail(f"{f}: zero frequency samples")
+        below += sum(1 for v in sample_min.values() if v < floor_khz)
     if not all_vals:
         fail(f"{run_dir}: zero frequency samples")
     if not active_vals:
