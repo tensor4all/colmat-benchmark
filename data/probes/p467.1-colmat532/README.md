@@ -59,4 +59,13 @@ SOURCE_CHECK_OK toolkit=6ec21845029aa16175571ac07501bbb1abbbc5e3 dirty=False har
 
 ## Active Job (`4f3bd8da57a2558d0593d9066ec1eba14343ad4e`)
 
-Pending submission record (updated upon `sbatch`).
+- Slurm job ID: `19169`
+- Job name: `A-p467-1-colmat532`
+- Partition / node / allocation: `cpu` / `keyaki` / `-n 1 -c 60`
+- Time limit: `45` min (`45:00`)
+- Nice: `14500` (class A)
+- Submitted at: `2027-01-03T04:04:29+09:00`
+- Queue state (single post-submit check): `RUNNING` on `keyaki` (`TIME 0:03`, `CPUS 60`)
+- Work folder (relative to home on primerose & keyaki): `lab-jobs-local/p467-1-colmat532/`
+- Fetch command (run once `19169` is `COMPLETED` and `keyaki` is idle): `./fetch.sh` from `lab-jobs-local/p467-1-colmat532/`
+- `fbench-branch` (`4f3bd8da57a2558d0593d9066ec1eba14343ad4e`) binary sha256 and `Cargo.lock` sha256 are recorded by `run.sh` into `results/binaries_sha256.tsv` and `results/pin-openblas-branch.env` during job `19169` and will be harvested upon completion.

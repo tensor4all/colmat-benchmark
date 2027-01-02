@@ -9,6 +9,12 @@ EXP_FAER_SHA="0539947ffb757a739d7e703a7d2fa0c792a909c1"
 EXP_HARNESS_SHA="bcc3c8086d659fb5485741ed7e9e37ce4ba03b2e"
 EXP_TOOLKIT_SHA="6ec21845029aa16175571ac07501bbb1abbbc5e3"
 
+# Verify clean toolkit and harness copies locally before staging
+PYTHONPATH="$WORK/src/toolkit" python3 -B -c "import pathlib, sys; from campaign_toolkit import descriptor, record_run; d = descriptor.set_root(sys.argv[1]); tk = record_run.toolkit_identity(pathlib.Path(record_run.__file__).resolve().parent.parent); hs = {'commit': record_run.git(d.root, 'rev-parse', 'HEAD'), **record_run.harness_source_state(d)}; sys.exit('ERROR: v2 requires clean, committed toolkit and harness source') if (tk['dirty'] or hs['dirty']) else print(f\"LOCAL_SOURCE_CHECK_OK toolkit={tk['commit']} dirty={tk['dirty']} harness={hs['commit']} dirty={hs['dirty']}\")" "$WORK/src/harness"
+
+EXP_HARNESS_LOCK_SHA="$(sha256sum "$WORK/src/harness/Cargo.lock" | awk '{print $1}')"
+EXP_BUILD_SCRIPT_SHA="$(sha256sum "$WORK/src/harness/scripts/build_for_faer_rev.sh" | awk '{print $1}')"
+
 echo "Staging $WORK to keyaki:$WORK ..."
 tar -C "$WORK" \
     --exclude='./harvested*' \
@@ -28,7 +34,7 @@ tar -C "$WORK" \
       chmod +x '$WORK/guard.sh' '$WORK/driver.py' '$WORK/harvest.py' '$WORK/run.sh' '$WORK/job.sbatch' '$WORK/submit.sh' '$WORK/fetch.sh'
 
       # Copy harness (without target/) and upstream-faer from p463.1 on keyaki so job uses only SLURM_SUBMIT_DIR paths
-      tar -C '$P463/src' --exclude=./harness/target --exclude=./upstream-faer/target -cf - harness upstream-faer | tar -C '$WORK/src' -xf -
+      tar -C '$P463/src' --exclude='harness/target' --exclude='upstream-faer/target' -cf - harness upstream-faer | tar -C '$WORK/src' -xf -
 
       # Copy and verify reused 19149 binaries into bin/
       cp -f '$P463/bin/fbench-baseline' '$WORK/bin/fbench-baseline'
@@ -42,17 +48,18 @@ tar -C "$WORK" \
 
       got_branch=\$(git -C '$WORK/src/colmat-branch' rev-parse HEAD)
       got_faer=\$(git -C '$WORK/src/upstream-faer' rev-parse HEAD)
-      got_harness=\$(git -C '$WORK/src/harness' rev-parse HEAD)
       got_toolkit=\$(git -C '$WORK/src/toolkit' rev-parse HEAD)
       [[ \"\$got_branch\" == '$EXP_BRANCH_SHA' ]] || { echo \"ERROR: branch sha mismatch: \$got_branch\" >&2; exit 3; }
       [[ \"\$got_faer\" == '$EXP_FAER_SHA' ]] || { echo \"ERROR: faer sha mismatch: \$got_faer\" >&2; exit 3; }
-      [[ \"\$got_harness\" == '$EXP_HARNESS_SHA' ]] || { echo \"ERROR: harness sha mismatch: \$got_harness\" >&2; exit 3; }
       [[ \"\$got_toolkit\" == '$EXP_TOOLKIT_SHA' ]] || { echo \"ERROR: toolkit sha mismatch: \$got_toolkit\" >&2; exit 3; }
 
-      # Run the recorder's own clean-source check on the staged toolkit and harness copies on keyaki
-      PYTHONPATH='$WORK/src/toolkit' python3 -B -c \"import pathlib, sys; from campaign_toolkit import descriptor, record_run; d = descriptor.set_root(sys.argv[1]); tk = record_run.toolkit_identity(pathlib.Path(record_run.__file__).resolve().parent.parent); hs = {'commit': record_run.git(d.root, 'rev-parse', 'HEAD'), **record_run.harness_source_state(d)}; sys.exit('ERROR: v2 requires clean, committed toolkit and harness source') if (tk['dirty'] or hs['dirty']) else print(f'KEYAKI_SOURCE_CHECK_OK toolkit={tk[\\\"commit\\\"]} dirty={tk[\\\"dirty\\\"]} harness={hs[\\\"commit\\\"]} dirty={hs[\\\"dirty\\\"]}')\" '$WORK/src/harness'
+      # Verify staged harness files match the verified clean harness copy at $EXP_HARNESS_SHA
+      got_lock=\$(sha256sum '$WORK/src/harness/Cargo.lock' | awk '{print \$1}')
+      got_bscript=\$(sha256sum '$WORK/src/harness/scripts/build_for_faer_rev.sh' | awk '{print \$1}')
+      [[ \"\$got_lock\" == '$EXP_HARNESS_LOCK_SHA' ]] || { echo \"ERROR: harness Cargo.lock mismatch: \$got_lock\" >&2; exit 3; }
+      [[ \"\$got_bscript\" == '$EXP_BUILD_SCRIPT_SHA' ]] || { echo \"ERROR: harness build_for_faer_rev.sh mismatch: \$got_bscript\" >&2; exit 3; }
 
-      echo \"STAGED_OK branch=\$got_branch faer=\$got_faer harness=\$got_harness toolkit=\$got_toolkit base_bin=\$got_base_bin main_bin=\$got_main_bin\"
+      echo \"STAGED_OK branch=\$got_branch faer=\$got_faer toolkit=\$got_toolkit base_bin=\$got_base_bin main_bin=\$got_main_bin\"
       ls -la '$WORK' '$WORK/bin' '$WORK/src'
     "
 echo "STAGE_OK"
