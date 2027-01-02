@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -1267,12 +1268,13 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         profile = json.loads(fixture.profile.read_text())
         profile["host"] = "evo2"
         profile["campaign"] = "colmat-evo2"
-        profile["sbatch"]["work_root"] = "$HOME/work/colmat-evo2"
+        profile["sbatch"].pop("work_root", None)
         profile["sbatch"]["job_name_prefix"] = real["sbatch"]["job_name_prefix"]
         profile["sbatch"]["base_args"] = real["sbatch"]["base_args"]
         profile["sbatch"]["allowed_cells"] = real["sbatch"]["allowed_cells"]
         fixture.profile.write_text(json.dumps(profile))
         fixture.env["HOME"] = str(fixture.root)
+        fixture.env["PYTHONUSERBASE"] = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
         fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
         for name in ("small-mkl", "small-openblas"):
             dst = fixture.root / "work" / "colmat-evo2" / name
@@ -1305,11 +1307,12 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             "host": "evo3", "campaign": "colmat-evo2",
             "sbatch": {"work_root": "$HOME/work/colmat-evo2"},
         }
-        second = preflight_core.bench_hosts.Host(
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
             name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
             hostname="EVO-X3", hardware_profile=PROFILE_NAME,
             work_root="$HOME/bench-work", notes="made-up second host for tests")
-        with mock.patch.dict(preflight_core.bench_hosts.HOSTS, {"evo3": second}):
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}):
             preflight_core.apply_bench_host(profile)
         self.assertEqual("$HOME/bench-work/colmat-evo2", profile["sbatch"]["work_root"])
         self.assertEqual("$HOME/bench-work", profile["host_work_root"])

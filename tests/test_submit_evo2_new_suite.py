@@ -1067,6 +1067,7 @@ class RecordingPathTest(unittest.TestCase):
             path_val = str(no_scontrol_bin)
         env_patch = {
             "HOME": str(self.tmp),
+            "PYTHONUSERBASE": os.environ.get("PYTHONUSERBASE") or site.getuserbase(),
             "PATH": path_val,
             "TEST_SLURM_STATE": str(self.state_dir),
             "TEST_GIT_REPO": str(self.git_repo),

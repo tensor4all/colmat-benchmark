@@ -41,7 +41,6 @@ try:
 except ImportError:  # pragma: no cover
     from . import evo2_submit_guard as submit_guard
 
-from campaign_toolkit import hosts as bench_hosts
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -776,6 +775,8 @@ def apply_bench_host(profile: dict, host_arg: str | None = None) -> dict | None:
     host_name = host_arg if host_arg is not None else profile.get("host")
     if not host_name:
         return None
+    from campaign_toolkit import hosts as bench_hosts
+
     try:
         host = bench_hosts.resolve_host(host_name)
     except bench_hosts.HostError as exc:
