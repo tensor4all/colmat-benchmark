@@ -75,6 +75,8 @@ def read_arm(run_dir):
     rounds = {}
     cases = {}
     for f in sorted(run_dir.glob("run[0-9]-*.csv")):
+        if f.name.endswith(".freq.csv"):
+            continue
         m = re.match(r"run(\d+)-", f.name)
         rnd = int(m.group(1))
         sums = {}
