@@ -14,7 +14,7 @@
 # Usage: sbatch run.sbatch <cell-id>
 #        P465_REHEARSE=1 bash run.sbatch rehearse <cell-id> [rounds]
 set -euo pipefail
-cd "${SLURM_SUBMIT_DIR:-$HOME/work/p465.1-colmat531}"
+cd "${SLURM_SUBMIT_DIR:-${P465_WORK_ROOT:-$HOME/work/p465.1-colmat531}}"
 
 ROOT=${P465_WORK_ROOT:-$PWD}
 HARNESS="$ROOT/harness"
@@ -28,7 +28,8 @@ UPSTREAM_SHA=0539947ffb757a739d7e703a7d2fa0c792a909c1
 ARM_A_SHA=7b9ad9af145a9ee61eff22def10fdc9453562398
 ARM_B_SHA=17e016a12fdee72c7e118c154890317147587075
 ARM_C_SHA=ab8af9df84e730a7fffcbe39fb53e5db096a528d
-ARM_D_SHA=1e5771e63b0e86a581743ff19c12836ff6454781
+ARM_D_BASE_SHA=1e5771e63b0e86a581743ff19c12836ff6454781
+ARM_D_SHA=d7a2df872abf0ea47468b1122e4ddd1b87609f47
 THREADTEAM_SHA=cc9a71b71a37293b4fe672286e2b1e0cb8141096
 REHEARSE=${P465_REHEARSE:-0}
 
@@ -62,8 +63,10 @@ check_revs() {
     [[ "$got" == "$ARM_C_SHA" ]] || { echo "ERROR: arm c $got != $ARM_C_SHA" >&2; exit 2; }
     got=$(git -C "$ROOT/d" rev-parse HEAD)
     [[ "$got" == "$ARM_D_SHA" ]] || { echo "ERROR: arm d $got != $ARM_D_SHA" >&2; exit 2; }
+    got=$(git -C "$ROOT/d" rev-parse HEAD^)
+    [[ "$got" == "$ARM_D_BASE_SHA" ]] || { echo "ERROR: arm d parent $got != $ARM_D_BASE_SHA" >&2; exit 2; }
     grep -q "rev = \"$THREADTEAM_SHA\"" "$ROOT/d/faer/Cargo.toml" || { echo "ERROR: arm d does not pin threadteam $THREADTEAM_SHA" >&2; exit 2; }
-    for arm in a b c; do
+    for arm in a b c d; do
         [[ -z "$(git -C "$ROOT/$arm" status --porcelain --untracked-files=no)" ]] || { echo "ERROR: arm $arm has tracked modifications" >&2; exit 2; }
     done
 }
@@ -91,9 +94,14 @@ case "$CELL" in
 esac
 
 if [[ "$REHEARSE" == "1" ]]; then
+    # The evo worker has 8 allocated CPUs and MKL clamps a 16T row to its 12 online
+    # CPUs, so the evo rehearsal measures the same shapes/dtypes/orders at 8T.
+    for i in "${!CELL_SELECTORS[@]}"; do
+        CELL_SELECTORS[$i]=${CELL_SELECTORS[$i]/\/16/\/8}
+    done
     export FBENCH_ALLOW_BOOST=${FBENCH_ALLOW_BOOST:-1}
     export PINNED_MAX_BUSY=${PINNED_MAX_BUSY:-1.0}
-    export PINNED_IDLE_SECONDS=${PINNED_IDLE_SECONDS:-0}
+    export PINNED_IDLE_SECONDS=${PINNED_IDLE_SECONDS:-1}
     export PINNED_RETRIES=1
     export CARGO_BUILD_JOBS=${P465_BUILD_JOBS:-4}
     export P465_HARNESS="$HARNESS"
@@ -133,8 +141,13 @@ run_arm_round() {
         --vendor "$VENDOR"
         --checkout "$checkout"
         --upstream "$ROOT/upstream"
-        --cells "${CELL_SELECTORS[@]}"
-        --reps 5 --aa 1 --prime-ms 250
+    )
+    local sel
+    for sel in "${CELL_SELECTORS[@]}"; do
+        args+=(--cells "$sel")
+    done
+    args+=(
+        --reps 5 --aa 3 --prime-ms 250
         --label "$label"
         --job-id "${SLURM_JOB_ID:-manual}"
         --no-publish --allow-local-commits

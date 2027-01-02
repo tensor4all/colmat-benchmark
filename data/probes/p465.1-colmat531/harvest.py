@@ -16,12 +16,13 @@ ARM_SHA = {
     "a": "7b9ad9af145a9ee61eff22def10fdc9453562398",
     "b": "17e016a12fdee72c7e118c154890317147587075",
     "c": "ab8af9df84e730a7fffcbe39fb53e5db096a528d",
-    "d": "1e5771e63b0e86a581743ff19c12836ff6454781",
+    "d": "d7a2df872abf0ea47468b1122e4ddd1b87609f47",
 }
 ROWS_COLS = [
     "cell", "job_id", "host", "nproc",
-    "a_sha", "b_sha", "c_sha", "d_sha",
-    "a_rounds", "b_rounds", "c_rounds", "d_rounds",
+    "a_sha", "b_sha", "c_sha", "d_sha", "d_base_sha",
+    "a_runs", "b_runs", "c_runs", "d_runs",
+    "a_samples", "b_samples", "c_samples", "d_samples",
     "a_mhz_median", "b_mhz_median", "c_mhz_median", "d_mhz_median",
     "a_colmat_ms", "b_colmat_ms", "c_colmat_ms", "d_colmat_ms",
     "b_vs_a_pct", "c_vs_a_pct", "d_vs_a_pct", "c_vs_b_pct", "d_vs_c_pct",
@@ -81,13 +82,18 @@ def mhz_stats(run_dirs):
     return statistics.median(vals) / 1000.0
 
 
-def read_round(run_dir):
-    """One invocation directory is one arm-round: return engine sums and case sums."""
-    engines = {}
-    cases = {}
+def read_samples(run_dir):
+    """One invocation directory holds --aa process sets (run0, run1, ...). Return one
+    (engine sums, case sums) pair per process set."""
+    groups = {}
     for f in sorted(run_dir.glob("run[0-9]*-*.csv")):
         if f.name.endswith(".freq.csv"):
             continue
+        m = re.match(r"run(\d+)-", f.name)
+        if not m:
+            continue
+        rnd = int(m.group(1))
+        engines, cases = groups.setdefault(rnd, ({}, {}))
         with f.open(newline="") as fh:
             for row in csv.DictReader(fh):
                 if row.get("status") != "ok":
@@ -101,7 +107,7 @@ def read_round(run_dir):
                     str(row.get("threads", "16")), eng,
                 )
                 cases[key] = cases.get(key, 0.0) + total
-    return engines, cases
+    return [groups[k] for k in sorted(groups)]
 
 
 def run_dirs_for(arm_root):
@@ -163,9 +169,9 @@ def main():
         arm_mhz = {arm: mhz_stats(arm_dirs[arm]) for arm in ARMS}
         for arm in ARMS:
             for d in arm_dirs[arm]:
-                eng, cases = read_round(d)
-                arm_eng[arm].append(eng)
-                arm_cases[arm].append(cases)
+                for eng, cases in read_samples(d):
+                    arm_eng[arm].append(eng)
+                    arm_cases[arm].append(cases)
 
         def eng_median(arm, engine):
             return median_or_zero([e.get(engine) for e in arm_eng[arm]])
@@ -181,8 +187,11 @@ def main():
             "host": b_meta["host"], "nproc": b_meta["nproc"],
             "a_sha": ARM_SHA["a"], "b_sha": ARM_SHA["b"],
             "c_sha": ARM_SHA["c"], "d_sha": ARM_SHA["d"],
-            "a_rounds": len(arm_dirs["a"]), "b_rounds": len(arm_dirs["b"]),
-            "c_rounds": len(arm_dirs["c"]), "d_rounds": len(arm_dirs["d"]),
+            "d_base_sha": "1e5771e63b0e86a581743ff19c12836ff6454781",
+            "a_runs": len(arm_dirs["a"]), "b_runs": len(arm_dirs["b"]),
+            "c_runs": len(arm_dirs["c"]), "d_runs": len(arm_dirs["d"]),
+            "a_samples": len(arm_eng["a"]), "b_samples": len(arm_eng["b"]),
+            "c_samples": len(arm_eng["c"]), "d_samples": len(arm_eng["d"]),
             "a_mhz_median": f"{arm_mhz['a']:.3f}",
             "b_mhz_median": f"{arm_mhz['b']:.3f}",
             "c_mhz_median": f"{arm_mhz['c']:.3f}",

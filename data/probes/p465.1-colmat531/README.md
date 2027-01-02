@@ -16,7 +16,7 @@ vendor arm MKL, upstream faer
 | a | `7b9ad9af145a9ee61eff22def10fdc9453562398` | 0.35.0 | 0.6.1 (crates.io) | 0.20.1 (crates.io) | 0.1.30 |
 | b | `17e016a12fdee72c7e118c154890317147587075` | 0.36.0 | 0.6.1 (crates.io) | 0.20.1 (crates.io) | 0.1.30 |
 | c | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | 0.37.0 | 0.7.3 (crates.io) | 0.22.0 (`6ce0eafc300746cdc75ce7e5da167605715491fd`) | 0.1.33 |
-| d | `1e5771e63b0e86a581743ff19c12836ff6454781` | main (0.37.0) | 0.7.6 (`cc9a71b71a37293b4fe672286e2b1e0cb8141096`, git rev) | 0.22.0 (`6ce0eafc300746cdc75ce7e5da167605715491fd`) | 0.1.33 |
+| d | `d7a2df872abf0ea47468b1122e4ddd1b87609f47` (parent `1e5771e63b0e86a581743ff19c12836ff6454781`) | main (0.37.0) | 0.7.6 (`cc9a71b71a37293b4fe672286e2b1e0cb8141096`, git rev) | 0.22.0 (`6ce0eafc300746cdc75ce7e5da167605715491fd`) | 0.1.33 |
 
 - 0.36.0 is tag `v0.36.0` = `17e016a12fdee72c7e118c154890317147587075`.
 - 0.37.0 pin is `ab8af9df84e730a7fffcbe39fb53e5db096a528d` (the p281.6 pin; the
@@ -24,9 +24,13 @@ vendor arm MKL, upstream faer
 - Arm d is colmat-rs main `1e5771e63b0e86a581743ff19c12836ff6454781` with
   `faer/Cargo.toml`'s `threadteam` dependency changed to the git rev
   `cc9a71b71a37293b4fe672286e2b1e0cb8141096` (threadteam 0.7.6, "pin once per
-  Team", threadteam-rs#157). The checkout is dirty by design (only
-  `faer/Cargo.toml` and `Cargo.lock` changed) and its run.yaml records
-  `library.commit = 1e5771e6...`, `dirty = true`. No extra arm is needed: both
+  Team", threadteam-rs#157) and `Cargo.lock` updated to 0.7.6. Because the
+  recorder's v2 check requires clean committed library checkouts, the patch is a
+  deterministic local commit on top of main:
+  `d7a2df872abf0ea47468b1122e4ddd1b87609f47` (parent
+  `1e5771e63b0e86a581743ff19c12836ff6454781`, fixed author/committer and date;
+  only `faer/Cargo.toml` and `Cargo.lock` changed). run.yaml records
+  `library.commit = d7a2df87...`, `dirty = false`. No extra arm is needed: both
   0.7.3 and 0.7.6 are 0.7.x, no 0.8 pin is involved.
 - a and b pin identical dependencies; the only difference between them is colmat
   0.36.0's own code. c adds threadteam 0.7.3, t4a-gemm 0.22.0 and
@@ -47,16 +51,45 @@ both orders; tall covers both f64 and c64):
 
 One cell = one exclusive `perf` Slurm job, job name `A-p465.1-<cell>`, submitted
 from `~/work/p465.1-colmat531` as one `afterany` chain in `cells.tsv` order.
-Each arm-round invokes `scripts/record_run.py` with `--reps 5 --aa 1
---prime-ms 250 --no-publish --allow-local-commits` and `--cells` selectors;
-three rounds per arm are the median over three process sets. Power state and
-the idle gate are checked around every arm-round.
+Each arm-round invokes `scripts/record_run.py` with `--reps 5 --aa 3
+--prime-ms 250 --no-publish --allow-local-commits` and repeated `--cells`
+selectors. `--aa 3` is the recorder's v2 minimum (3 engines: colmat, faer,
+lapack-mkl); three arm-rounds give nine process sets per arm and the harvest
+takes the median over all process sets. Power state and the idle gate are
+checked around every arm-round. Time limits/nice in `cells.tsv`: the first cell
+`mid-384-c64` gets 00:20:00 / nice 12000 because it builds all four arm binaries
+in its allocation; `mid-768-f64` gets 00:10:00 / nice 11000 and
+`tall-4096x240x16` 00:15:00 / nice 11500 (all by the formula
+10000 + 100 x minutes).
 
 ## Dry run on evo
 
 `rehearse_record.py` runs the real record path on the evo worker host with the
-host/placement/boost/observer/allocation guards bypassed (the 16T row is
-oversubscribed on the 8-CPU worker). Results of the dry run are recorded below.
+host/placement/boost/observer/allocation guards bypassed. The evo worker has 8
+allocated CPUs and MKL clamps a 16T row to the 12 online CPUs ("mkl reports
+mkl:12, but this row declares 16 threads"), so the rehearsal measures the same
+three shapes/dtypes/orders at 8T, one invocation round (a b c d, `--aa 3`) per
+kind, on all four arms. All twelve record directories were written and
+validated (`run.yaml` ok, `allocation_ok=False` by design on the shared worker,
+`frequency_ok=True`): mid-384-c64 one round took ~9 min including all four arm
+builds (a ~2.5 min, b ~2.7 min, c ~3.1 min, d ~3.1 min with `-j4` on the busy
+8-CPU worker); with the binaries built, mid-768-f64 one round took 1m16 and
+tall-4096x240x16 2m15. The evo rehearsal results are not measurements and are
+not committed.
+
+## Jobs
+
+`sbatch --test-only` passed for all three cells (11258, 11259, 11260). The three
+real jobs were submitted on 2027-01-02T13:42:27Z as one `afterany` chain:
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `mid-384-c64` | 11261 | none | 00:20:00 | 12000 |
+| `mid-768-f64` | 11262 | afterany:11261 | 00:10:00 | 11000 |
+| `tall-4096x240x16` | 11263 | afterany:11262 | 00:15:00 | 11500 |
+
+At the single post-submission check 11261 was still PENDING (Priority), so no
+log or record existed yet.
 
 ## Staging and submission on evo2
 
