@@ -523,6 +523,23 @@ class SubmitTest(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertEqual(self.submitted, [])
 
+    def test_empty_host_option_is_refused_before_sbatch(self):
+        for bad in ("", "   "):
+            with self.subTest(host=bad):
+                code = self.submit("--dry-run", "--host", bad,
+                                   work_root=self.work_root, observed_hostname="EVO-X3")
+                self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+                self.assertIn("--host must not be empty", self.stderr)
+                self.assertEqual(self.commands, [])
+                self.assertEqual(self.submitted, [])
+
+    def test_unset_home_error_names_host_work_root(self):
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            with self.assertRaises(M.core.PreflightError) as ctx:
+                M.resolve_work_root({"host_work_root": "$HOME/bench-work"}, None)
+        self.assertEqual(ctx.exception.code, M.core.EXIT_USAGE)
+        self.assertIn("$HOME/bench-work/", ctx.exception.message)
+
     def test_work_root_outside_home_work_is_refused(self):
         outside = self.tmp / "outside"
         outside.mkdir()

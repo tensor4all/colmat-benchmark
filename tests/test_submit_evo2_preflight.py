@@ -1423,6 +1423,38 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("unknown bench host", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
+    def test_empty_host_option_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["host"] = "evo2"
+        fixture.profile.write_text(json.dumps(profile))
+        for bad in ("", "   "):
+            with self.subTest(host=bad):
+                done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                                      "--host", bad, "--dry-run")
+                self.assertEqual(2, done.returncode, done.stderr)
+                self.assertIn("--host must not be empty", done.stderr)
+                self.assertEqual([], fixture.sbatch_calls())
+
+    def test_empty_host_option_is_refused_by_apply_bench_host(self):
+        for bad in ("", " \t "):
+            with self.subTest(host=bad):
+                with self.assertRaises(preflight_core.PreflightError) as ctx:
+                    preflight_core.apply_bench_host(
+                        {"host": "evo2", "campaign": "colmat-evo2"}, bad)
+                self.assertEqual(preflight_core.EXIT_USAGE, ctx.exception.code)
+                self.assertIn("--host must not be empty", ctx.exception.message)
+
+    def test_hostname_oserror_fails_cleanly_with_exit_usage(self):
+        profile = {"host": "evo2", "campaign": "colmat-evo2"}
+        with mock.patch.object(preflight_core, "observed_hostname",
+                               side_effect=OSError("gethostname failed")):
+            with self.assertRaises(preflight_core.PreflightError) as ctx:
+                preflight_core.apply_bench_host(profile)
+        self.assertEqual(preflight_core.EXIT_USAGE, ctx.exception.code)
+        self.assertIn("cannot determine the local hostname", ctx.exception.message)
+
     def test_profile_without_exclusive_is_refused_before_sbatch(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))

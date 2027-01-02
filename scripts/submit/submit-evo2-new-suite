@@ -190,14 +190,16 @@ def resolve_work_root(profile, work_root_arg):
     home_raw = os.environ.get("HOME", "").strip()
     allowed_raw = str(profile.get("host_work_root") or "$HOME/work").strip()
     if _references_home(allowed_raw) and not home_raw:
-        core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
+        core.fail(core.EXIT_USAGE,
+                  f"HOME is not set; work-root must live under {allowed_raw.rstrip('/')}/")
     allowed_root = _expand_absolute_work_path(allowed_raw, "host work root")
     raw = str(work_root_arg) if work_root_arg is not None else (profile.get("sbatch") or {}).get("work_root", "")
     raw = str(raw).strip()
     if not raw:
         core.fail(core.EXIT_USAGE, "work-root is empty (pass --work-root or set sbatch.work_root)")
     if _references_home(raw) and not home_raw:
-        core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
+        core.fail(core.EXIT_USAGE,
+                  f"HOME is not set; work-root must live under {allowed_raw.rstrip('/')}/")
     work_root = _expand_absolute_work_path(raw, "work-root")
     if work_root == allowed_root or not work_root.is_relative_to(allowed_root):
         campaign = profile.get("campaign") or "colmat-evo2"

@@ -782,19 +782,31 @@ def apply_bench_host(profile: dict, host_arg: str | None = None) -> dict | None:
     the work root is the same ``$HOME/work/colmat-evo2`` path and every generated sbatch
     argv stays byte-identical.
     """
-    host_name = host_arg if host_arg is not None else profile.get("host")
-    if not host_name:
-        return None
+    if host_arg is not None:
+        host_name = str(host_arg).strip()
+        if not host_name:
+            fail(EXIT_USAGE, "--host must not be empty")
+    else:
+        host_name = profile.get("host")
+        if not host_name:
+            return None
     try:
         from campaign_toolkit import hosts as bench_hosts
     except ImportError as exc:
         fail(EXIT_TOOLKIT, f"cannot import campaign_toolkit.hosts: {exc}")
+    except RuntimeError as exc:
+        # HostError (a RuntimeError) raised while hosts._load_table() runs at import.
+        fail(EXIT_USAGE, f"cannot load campaign_toolkit host table: {exc}")
     try:
         host = bench_hosts.resolve_host(host_name)
     except bench_hosts.HostError as exc:
         fail(EXIT_USAGE, str(exc))
     try:
-        bench_hosts.check_hostname(host, observed_hostname())
+        observed = observed_hostname()
+    except OSError as exc:
+        fail(EXIT_USAGE, f"cannot determine the local hostname: {exc}")
+    try:
+        bench_hosts.check_hostname(host, observed)
     except bench_hosts.HostError as exc:
         fail(EXIT_USAGE, str(exc))
     campaign = profile.get("campaign") or DEFAULT_CAMPAIGN_DIR
