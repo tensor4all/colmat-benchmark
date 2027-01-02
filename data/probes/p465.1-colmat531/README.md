@@ -280,8 +280,8 @@ harness build as recorded above. Jobs submitted 2027-01-02T17:34:02Z from
 | `mid-768-f64` | 11533 | afterany:11532 | 00:10:00 | 11000 |
 | `cube-1024-f64` | 11534 | afterany:11533 | 00:20:00 | 12000 |
 
-At the single post-submission check 11532-11534 were PENDING (Dependency on
-the queued p199.2 chain); their harvest is still to be recorded.
+At the single post-submission check 11532 was PENDING (Resources), and 11533
+and 11534 were PENDING (Dependency); their harvest is still to be recorded.
 
 ```sh
 cd ~/work/p465.1-colmat531-branches
