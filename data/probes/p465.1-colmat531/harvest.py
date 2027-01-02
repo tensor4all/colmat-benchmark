@@ -24,41 +24,91 @@ from pathlib import Path
 
 import yaml
 
-ARMS = ("a", "b", "c", "d")
+DEFAULT_ARMS = ("a", "b", "c", "d")
 ARM_SHA = {
     "a": "7b9ad9af145a9ee61eff22def10fdc9453562398",
     "b": "17e016a12fdee72c7e118c154890317147587075",
     "c": "ab8af9df84e730a7fffcbe39fb53e5db096a528d",
     "d": "d7a2df872abf0ea47468b1122e4ddd1b87609f47",
 }
-D_BASE_SHA = "1e5771e63b0e86a581743ff19c12836ff6454781"
 EXPECTED_UPSTREAM = "0539947ffb757a739d7e703a7d2fa0c792a909c1"
 EXPECTED_HARNESS = "8237bb8201f196ad799a0f0598a8930057ef8da7"
 EXPECTED_TOOLKIT = "764e66540baf6577ccf2da340e620173637961b9"
 EXPECTED_ROUNDS = 3
-ROWS_COLS = [
-    "cell", "job_id", "host", "nproc",
-    "a_sha", "b_sha", "c_sha", "d_sha", "d_base_sha",
-    "a_runs", "b_runs", "c_runs", "d_runs",
-    "a_samples", "b_samples", "c_samples", "d_samples",
-    "a_mhz_median", "b_mhz_median", "c_mhz_median", "d_mhz_median",
-    "a_colmat_ms", "b_colmat_ms", "c_colmat_ms", "d_colmat_ms",
-    "b_vs_a_pct", "c_vs_a_pct", "d_vs_a_pct", "c_vs_b_pct", "d_vs_c_pct",
-    "a_faer_ms", "b_faer_ms", "c_faer_ms", "d_faer_ms",
-    "b_faer_vs_a_pct", "c_faer_vs_a_pct", "d_faer_vs_a_pct",
-    "a_cpu_set", "b_cpu_set", "c_cpu_set", "d_cpu_set",
-    "a_not_sampled", "b_not_sampled", "c_not_sampled", "d_not_sampled",
-    "affinity_status",
-    "a_below_floor", "b_below_floor", "c_below_floor", "d_below_floor",
-    "below_floor_total",
-    "allocation_ok", "frequency_ok",
-]
-CASE_COLS = [
-    "cell", "regime", "family", "dtype", "order", "m", "n", "k", "batch",
-    "threads", "engine",
-    "a_ms", "b_ms", "c_ms", "d_ms",
-    "b_vs_a_pct", "c_vs_a_pct", "d_vs_a_pct", "c_vs_b_pct", "d_vs_c_pct",
-]
+
+
+def rows_cols(arms):
+    cols = ["cell", "job_id", "host", "nproc"]
+    for arm in arms:
+        cols += [f"{arm}_sha", f"{arm}_base_sha"]
+    for field in ("runs", "samples", "mhz_median", "colmat_ms"):
+        for arm in arms:
+            cols.append(f"{arm}_{field}")
+    for arm in arms:
+        if "b" in arms and arm != "b":
+            cols.append(f"{arm}_vs_b_pct")
+        if "c" in arms and arm != "c":
+            cols.append(f"{arm}_vs_c_pct")
+    for arm in arms:
+        cols.append(f"{arm}_faer_ms")
+    for arm in arms:
+        if "b" in arms and arm != "b":
+            cols.append(f"{arm}_faer_vs_b_pct")
+        if "c" in arms and arm != "c":
+            cols.append(f"{arm}_faer_vs_c_pct")
+    for arm in arms:
+        cols.append(f"{arm}_cpu_set")
+    for arm in arms:
+        cols.append(f"{arm}_not_sampled")
+    cols.append("affinity_status")
+    for arm in arms:
+        cols.append(f"{arm}_below_floor")
+    cols += ["below_floor_total", "allocation_ok", "frequency_ok"]
+    return cols
+
+
+def case_cols(arms):
+    cols = ["cell", "regime", "family", "dtype", "order", "m", "n", "k", "batch",
+            "threads", "engine"]
+    for arm in arms:
+        cols.append(f"{arm}_ms")
+    for arm in arms:
+        if "b" in arms and arm != "b":
+            cols.append(f"{arm}_vs_b_pct")
+        if "c" in arms and arm != "c":
+            cols.append(f"{arm}_vs_c_pct")
+    return cols
+
+
+def load_arms(work):
+    path = work / "arms.tsv"
+    if not path.is_file():
+        return list(DEFAULT_ARMS), dict(ARM_SHA), {arm: ARM_SHA[arm] for arm in DEFAULT_ARMS}
+    arms, shas, bases = [], {}, {}
+    with path.open(newline="") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        need = {"arm", "colmat_base", "commit", "active", "dependency_change", "compile_status"}
+        if not reader.fieldnames or need - set(reader.fieldnames):
+            fail(f"{path}: missing columns {sorted(need - set(reader.fieldnames or []))}")
+        for row in reader:
+            arm = require_nonempty_str(row.get("arm"), f"{path}: arm")
+            if arm in shas:
+                fail(f"{path}: duplicate arm {arm!r}")
+            commit = require_nonempty_str(row.get("commit"), f"{path}: {arm} commit")
+            base = require_nonempty_str(row.get("colmat_base"), f"{path}: {arm} colmat_base")
+            for label, value in (("commit", commit), ("colmat_base", base)):
+                if len(value) != 40 or any(ch not in "0123456789abcdef" for ch in value):
+                    fail(f"{path}: {arm} {label} {value!r} is not a full 40-hex commit")
+            active = row.get("active")
+            if active not in ("yes", "no"):
+                fail(f"{path}: {arm} active is {active!r}, expected yes or no")
+            shas[arm] = commit
+            bases[arm] = base
+            if active == "yes":
+                arms.append(arm)
+    if not arms:
+        fail(f"{path}: no active arms")
+    return arms, shas, bases
 
 
 def fail(message):
@@ -462,6 +512,9 @@ def main():
     work = Path(args.work_root)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    global ARM_SHA
+    arms, shas, bases = load_arms(work)
+    ARM_SHA = shas
 
     cells = []
     with (work / "cells.tsv").open(newline="") as fh:
@@ -495,16 +548,16 @@ def main():
     case_out = []
     for cell in cells:
         cell_root = work / "results" / cell
-        arm_dirs = {arm: run_dirs_for(cell_root / arm) for arm in ARMS}
-        missing = [arm for arm in ARMS if not arm_dirs[arm]]
+        arm_dirs = {arm: run_dirs_for(cell_root / arm) for arm in arms}
+        missing = [arm for arm in arms if not arm_dirs[arm]]
         if missing:
             fail(f"missing results for {cell}: arms {missing}")
-        bad_counts = {arm: len(arm_dirs[arm]) for arm in ARMS if len(arm_dirs[arm]) != EXPECTED_ROUNDS}
+        bad_counts = {arm: len(arm_dirs[arm]) for arm in arms if len(arm_dirs[arm]) != EXPECTED_ROUNDS}
         if bad_counts:
             fail(f"{cell}: expected {EXPECTED_ROUNDS} arm-round run dirs per arm, got {bad_counts}")
 
-        arm_meta = {arm: [read_meta(d, arm, cell) for d in arm_dirs[arm]] for arm in ARMS}
-        all_meta = [m for arm in ARMS for m in arm_meta[arm]]
+        arm_meta = {arm: [read_meta(d, arm, cell) for d in arm_dirs[arm]] for arm in arms}
+        all_meta = [m for arm in arms for m in arm_meta[arm]]
         hosts = sorted({m["host"] for m in all_meta})
         nprocs = sorted({m["nproc"] for m in all_meta})
         job_values = sorted({m["job_id"] for m in all_meta})
@@ -515,13 +568,13 @@ def main():
         if job_values != [job_ids[cell]]:
             fail(f"{cell}: run.yaml --job-id values {job_values} != jobs.tsv {job_ids[cell]}")
 
-        arm_eng = {arm: [] for arm in ARMS}
-        arm_cases = {arm: [] for arm in ARMS}
+        arm_eng = {arm: [] for arm in arms}
+        arm_cases = {arm: [] for arm in arms}
         arm_mhz = {}
         arm_below = {}
         arm_cpu_set = {}
         arm_not_sampled = {}
-        for arm in ARMS:
+        for arm in arms:
             for d, meta in zip(arm_dirs[arm], arm_meta[arm]):
                 for eng, cases in read_samples(d, meta):
                     arm_eng[arm].append(eng)
@@ -532,8 +585,8 @@ def main():
         def eng_median(arm, engine):
             return strict_median([e.get(engine) for e in arm_eng[arm]], f"{cell} arm {arm} {engine}")
 
-        col = {arm: eng_median(arm, "colmat") for arm in ARMS}
-        faer = {arm: eng_median(arm, "faer") for arm in ARMS}
+        col = {arm: eng_median(arm, "colmat") for arm in arms}
+        faer = {arm: eng_median(arm, "faer") for arm in arms}
         allocation_ok = all(m["allocation_ok"] for m in all_meta)
         frequency_ok = all(m["frequency_ok"] for m in all_meta)
         if not frequency_ok:
@@ -546,56 +599,52 @@ def main():
             fail(f"{cell}: run.yaml allocation.ok is false but every sampled CPU set matches")
         affinity_status = "ok" if total_not_sampled == 0 else "not_sampled"
         below_total = sum(arm_below.values())
-        rows_out.append({
-            "cell": cell, "job_id": job_ids[cell],
-            "host": hosts[0], "nproc": nprocs[0],
-            "a_sha": ARM_SHA["a"], "b_sha": ARM_SHA["b"],
-            "c_sha": ARM_SHA["c"], "d_sha": ARM_SHA["d"],
-            "d_base_sha": D_BASE_SHA,
-            "a_runs": len(arm_dirs["a"]), "b_runs": len(arm_dirs["b"]),
-            "c_runs": len(arm_dirs["c"]), "d_runs": len(arm_dirs["d"]),
-            "a_samples": len(arm_eng["a"]), "b_samples": len(arm_eng["b"]),
-            "c_samples": len(arm_eng["c"]), "d_samples": len(arm_eng["d"]),
-            "a_mhz_median": f"{arm_mhz['a']:.3f}",
-            "b_mhz_median": f"{arm_mhz['b']:.3f}",
-            "c_mhz_median": f"{arm_mhz['c']:.3f}",
-            "d_mhz_median": f"{arm_mhz['d']:.3f}",
-            "a_colmat_ms": f"{col['a']:.6f}",
-            "b_colmat_ms": f"{col['b']:.6f}",
-            "c_colmat_ms": f"{col['c']:.6f}",
-            "d_colmat_ms": f"{col['d']:.6f}",
-            "b_vs_a_pct": fmt_pct(pct(col["a"], col["b"], f"{cell} colmat b/a")),
-            "c_vs_a_pct": fmt_pct(pct(col["a"], col["c"], f"{cell} colmat c/a")),
-            "d_vs_a_pct": fmt_pct(pct(col["a"], col["d"], f"{cell} colmat d/a")),
-            "c_vs_b_pct": fmt_pct(pct(col["b"], col["c"], f"{cell} colmat c/b")),
-            "d_vs_c_pct": fmt_pct(pct(col["c"], col["d"], f"{cell} colmat d/c")),
-            "a_faer_ms": f"{faer['a']:.6f}",
-            "b_faer_ms": f"{faer['b']:.6f}",
-            "c_faer_ms": f"{faer['c']:.6f}",
-            "d_faer_ms": f"{faer['d']:.6f}",
-            "b_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["b"], f"{cell} faer b/a")),
-            "c_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["c"], f"{cell} faer c/a")),
-            "d_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["d"], f"{cell} faer d/a")),
-            "a_cpu_set": arm_cpu_set["a"], "b_cpu_set": arm_cpu_set["b"],
-            "c_cpu_set": arm_cpu_set["c"], "d_cpu_set": arm_cpu_set["d"],
-            "a_not_sampled": arm_not_sampled["a"], "b_not_sampled": arm_not_sampled["b"],
-            "c_not_sampled": arm_not_sampled["c"], "d_not_sampled": arm_not_sampled["d"],
-            "affinity_status": affinity_status,
-            "a_below_floor": arm_below["a"], "b_below_floor": arm_below["b"],
-            "c_below_floor": arm_below["c"], "d_below_floor": arm_below["d"],
-            "below_floor_total": below_total,
-            "allocation_ok": str(allocation_ok),
-            "frequency_ok": str(frequency_ok),
-        })
+        row = {"cell": cell, "job_id": job_ids[cell],
+               "host": hosts[0], "nproc": nprocs[0]}
+        for arm in arms:
+            row[f"{arm}_sha"] = shas[arm]
+            row[f"{arm}_base_sha"] = bases[arm]
+            row[f"{arm}_runs"] = len(arm_dirs[arm])
+            row[f"{arm}_samples"] = len(arm_eng[arm])
+            row[f"{arm}_mhz_median"] = f"{arm_mhz[arm]:.3f}"
+            row[f"{arm}_colmat_ms"] = f"{col[arm]:.6f}"
+        for arm in arms:
+            if "b" in arms and arm != "b":
+                row[f"{arm}_vs_b_pct"] = fmt_pct(pct(col["b"], col[arm], f"{cell} colmat {arm}/b"))
+            if "c" in arms and arm != "c":
+                row[f"{arm}_vs_c_pct"] = fmt_pct(pct(col["c"], col[arm], f"{cell} colmat {arm}/c"))
+        for arm in arms:
+            row[f"{arm}_faer_ms"] = f"{faer[arm]:.6f}"
+        for arm in arms:
+            if "b" in arms and arm != "b":
+                row[f"{arm}_faer_vs_b_pct"] = fmt_pct(pct(faer["b"], faer[arm], f"{cell} faer {arm}/b"))
+            if "c" in arms and arm != "c":
+                row[f"{arm}_faer_vs_c_pct"] = fmt_pct(pct(faer["c"], faer[arm], f"{cell} faer {arm}/c"))
+        for arm in arms:
+            row[f"{arm}_cpu_set"] = arm_cpu_set[arm]
+        for arm in arms:
+            row[f"{arm}_not_sampled"] = arm_not_sampled[arm]
+        row["affinity_status"] = affinity_status
+        for arm in arms:
+            row[f"{arm}_below_floor"] = arm_below[arm]
+        row["below_floor_total"] = below_total
+        row["allocation_ok"] = str(allocation_ok)
+        row["frequency_ok"] = str(frequency_ok)
+        rows_out.append(row)
+        summary = " ".join(f"{arm}={col[arm]:.6f}" for arm in arms)
+        ratios = []
+        for arm in arms:
+            if "b" in arms and arm != "b":
+                ratios.append(f"{arm}/b {pct(col['b'], col[arm], f'{arm}/b'):+.2f}%")
+            if "c" in arms and arm != "c":
+                ratios.append(f"{arm}/c {pct(col['c'], col[arm], f'{arm}/c'):+.2f}%")
         print(
-            f"{cell}: colmat a={col['a']:.6f} b={col['b']:.6f} c={col['c']:.6f} d={col['d']:.6f} ms "
-            f"(b/a {pct(col['a'], col['b'], 'b/a'):+.2f}%, c/a {pct(col['a'], col['c'], 'c/a'):+.2f}%, "
-            f"d/a {pct(col['a'], col['d'], 'd/a'):+.2f}%, d/c {pct(col['c'], col['d'], 'd/c'):+.2f}%); "
+            f"{cell}: colmat {summary} ms ({', '.join(ratios)}); "
             f"affinity={affinity_status} below_floor={below_total}"
         )
 
         keys = set()
-        for arm in ARMS:
+        for arm in arms:
             for cases in arm_cases[arm]:
                 keys.update(cases)
         for key in sorted(keys):
@@ -603,27 +652,30 @@ def main():
             med = {
                 arm: strict_median([c.get(key) for c in arm_cases[arm]],
                                    f"{cell} arm {arm} case {key}")
-                for arm in ARMS
+                for arm in arms
             }
-            case_out.append({
+            case_row = {
                 "cell": cell, "regime": regime, "family": family, "dtype": dtype,
                 "order": order, "m": m, "n": n, "k": k, "batch": batch,
                 "threads": threads, "engine": engine,
-                "a_ms": f"{med['a']:.6f}", "b_ms": f"{med['b']:.6f}",
-                "c_ms": f"{med['c']:.6f}", "d_ms": f"{med['d']:.6f}",
-                "b_vs_a_pct": fmt_pct(pct(med["a"], med["b"], f"{cell} case b/a")),
-                "c_vs_a_pct": fmt_pct(pct(med["a"], med["c"], f"{cell} case c/a")),
-                "d_vs_a_pct": fmt_pct(pct(med["a"], med["d"], f"{cell} case d/a")),
-                "c_vs_b_pct": fmt_pct(pct(med["b"], med["c"], f"{cell} case c/b")),
-                "d_vs_c_pct": fmt_pct(pct(med["c"], med["d"], f"{cell} case d/c")),
-            })
+            }
+            for arm in arms:
+                case_row[f"{arm}_ms"] = f"{med[arm]:.6f}"
+            for arm in arms:
+                if "b" in arms and arm != "b":
+                    case_row[f"{arm}_vs_b_pct"] = fmt_pct(
+                        pct(med["b"], med[arm], f"{cell} case {arm}/b"))
+                if "c" in arms and arm != "c":
+                    case_row[f"{arm}_vs_c_pct"] = fmt_pct(
+                        pct(med["c"], med[arm], f"{cell} case {arm}/c"))
+            case_out.append(case_row)
 
     with (out / "rows.tsv").open("w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=ROWS_COLS, delimiter="\t", lineterminator="\n")
+        w = csv.DictWriter(fh, fieldnames=rows_cols(arms), delimiter="\t", lineterminator="\n")
         w.writeheader()
         w.writerows(rows_out)
     with (out / "case-ratios.tsv").open("w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=CASE_COLS, delimiter="\t", lineterminator="\n")
+        w = csv.DictWriter(fh, fieldnames=case_cols(arms), delimiter="\t", lineterminator="\n")
         w.writeheader()
         w.writerows(case_out)
     print(f"wrote {len(rows_out)} rows and {len(case_out)} case ratios to {out}")
