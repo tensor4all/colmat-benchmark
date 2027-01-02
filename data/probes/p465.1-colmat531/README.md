@@ -82,8 +82,12 @@ mid-384-c64 one round took ~9 min including all four arm builds. After the fix
 one rehearsal of `mid-384-c64` (rounds=1, four arms) passed end to end with
 `run.yaml` ok, `allocation_ok=True`, `cells=4` (the verify CSV sidecar is now
 consolidated too), `recorded=4-11`, `matches_declaration=True`,
-`frequency_ok=True`. The evo rehearsal results are not measurements and are not
-committed.
+`frequency_ok=True`. The replacement cell `cube-1024-f64` was rehearsed the same
+way (`P465_REHEARSE=1 bash run.sbatch rehearse cube-1024-f64 1`): all four arms
+returned rc=0 and each `run.yaml` was ok with `allocation_ok=True`, `cells=4`,
+`recorded=4-11`, `matches_declaration=True`, `frequency_ok=True` (below-floor
+samples on the boost-on shared worker were recorded without failing). The evo
+rehearsal results are not measurements and are not committed.
 
 ## Jobs
 
@@ -118,6 +122,16 @@ was issued; its harvest row is kept as a record. Jobs 11267 and 11268 also
 completed (exit 0) and were harvested with `python3 harvest.py --work-root . --out
 harvest`.
 
+The replacement cell `cube-1024-f64` was submitted on its own after that
+harvest, from `~/work/p465.1-colmat531` with no dependency (11268 had already
+completed):
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `cube-1024-f64` | 11276 | none | 00:20:00 | 12000 |
+
+At the single post-submission check 11276 was PENDING (Resources).
+
 ## Staging and submission on evo2
 
 Results root on evo2: `~/work/p465.1-colmat531/` (`harness/`, `toolkit/`,
@@ -136,7 +150,7 @@ bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531 --submit
 
 ## Harvest
 
-After the three jobs finish:
+After the jobs finish:
 
 ```sh
 cd ~/work/p465.1-colmat531
