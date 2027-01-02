@@ -1,0 +1,86 @@
+diff --git a/benchmarks/profiles.yaml b/benchmarks/profiles.yaml
+index e92bac85..f1d302e6 100644
+--- a/benchmarks/profiles.yaml
++++ b/benchmarks/profiles.yaml
+@@ -98,6 +98,7 @@ profiles:
+       - {threads: 1, measured: "0", observer: "8-15"}
+       - {threads: 4, measured: "0-3", observer: "8-15"}
+       - {threads: 8, measured: "0-7", observer: "8-15"}
++      - {threads: 12, measured: "0-15", observer: ""}
+       - {threads: 16, measured: "0-15", observer: ""}
+   # The second host of the campaign, measured after evo2 and before ohtaka (campaign-toolkit#92):
+   # i9-13900HX, SMT off, measured in the Docker bench image, P-cores 0-7 only (1T and 8T). The
+diff --git a/benchmarks/suites/colmat-kernels-large.yaml b/benchmarks/suites/colmat-kernels-large.yaml
+index fdefc3e7..76047653 100644
+--- a/benchmarks/suites/colmat-kernels-large.yaml
++++ b/benchmarks/suites/colmat-kernels-large.yaml
+@@ -200,8 +200,8 @@ runs:
+     # (colmat-benchmark#137). `profile_threads` scopes that row to evo2, so the other profiles' grid
+     # is unchanged. The one cpu_sets entry (the schema wants one) is evo2's own `thread_rows`,
+     # 0 / 0-3 / 0-7 / 0-15, unchanged; zen5-cpu is retired (docs/zen5-cpu-retired.md). The toolkit admits the 16T row only with SMT off.
+-    profile_threads: {evo2-zen5-16c: [4, 8, 16], evo2-zen5-16c-smt-off: [4, 8, 16]}
+-    cpu_sets: {evo2-zen5-16c: ["0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0-3", "0-7", "0-15"]}
++    profile_threads: {evo2-zen5-16c: [4, 8, 16], evo2-zen5-16c-smt-off: [4, 8, 12, 16]}
++    cpu_sets: {evo2-zen5-16c: ["0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0-3", "0-7", "0-15", "0-15"]}
+     dtypes: [f64, c64]
+     # C (row-major) and F (column-major) for every case, as a declared axis: faer's
+     # gemm and its Householder paths dispatch differently on layout, and the fork's
+diff --git a/benchmarks/suites/colmat-kernels.yaml b/benchmarks/suites/colmat-kernels.yaml
+index 46d0666e..309018f7 100644
+--- a/benchmarks/suites/colmat-kernels.yaml
++++ b/benchmarks/suites/colmat-kernels.yaml
+@@ -205,8 +205,8 @@ runs:
+     # is unchanged. The one cpu_sets entry (the schema wants one) is evo2's own `thread_rows`,
+     # 1 / 0-3 / 0-7 / 0-15 for evo2-zen5-16c and 0 / 0-3 / 0-7 / 0-15 for evo2-zen5-16c-smt-off;
+     # zen5-cpu is retired (docs/zen5-cpu-retired.md). The toolkit admits the 16T row only with SMT off.
+-    profile_threads: {evo2-zen5-16c: [1, 4, 8, 16], evo2-zen5-16c-smt-off: [1, 4, 8, 16]}
+-    cpu_sets: {evo2-zen5-16c: ["1", "0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0", "0-3", "0-7", "0-15"]}
++    profile_threads: {evo2-zen5-16c: [1, 4, 8, 16], evo2-zen5-16c-smt-off: [1, 4, 8, 12, 16]}
++    cpu_sets: {evo2-zen5-16c: ["1", "0-3", "0-7", "0-15"], evo2-zen5-16c-smt-off: ["0", "0-3", "0-7", "0-15", "0-15"]}
+     # All four native dtypes: `f32`/`c32` reach the same kernels and the harness can
+     # measure them since `docs/harness-dtype-axis.md`. The optimization loop selects the
+     # 64 and 32 cells explicitly; a full run measures the whole grid for every dtype.
+diff --git a/fbench/src/vendor_placement.rs b/fbench/src/vendor_placement.rs
+index 07a57e07..7433a02d 100644
+--- a/fbench/src/vendor_placement.rs
++++ b/fbench/src/vendor_placement.rs
+@@ -22,10 +22,23 @@ fn validate_mask(cpus: &[usize], workers: usize) -> Result<(), String> {
+     }
+ }
+ 
++/// A row may declare a wider mask than its thread budget (an unobserved 12T row on
++/// the 16-CPU evo2 profile declares `0-15`): the colmat and faer rows stay unpinned
++/// on the whole mask (`placement::assign`), while the vendor child is pinned to the
++/// first `workers` CPUs of the allowed mask, one thread per CPU.
++fn select_places(allowed: &[usize], workers: usize) -> Vec<usize> {
++    if allowed.len() > workers {
++        allowed[..workers].to_vec()
++    } else {
++        allowed.to_vec()
++    }
++}
++
+ /// OpenMP can consume affinity variables in a loader constructor, before Rust main.
+ pub fn prepare(cmd: &mut Command, workers: usize) -> Result<(), String> {
+     let status = std::fs::read_to_string("/proc/thread-self/status").map_err(|e| e.to_string())?;
+-    let cpus = run_record::allowed_cpus(&status).ok_or("cannot read process CPU mask")?;
++    let allowed = run_record::allowed_cpus(&status).ok_or("cannot read process CPU mask")?;
++    let cpus = select_places(&allowed, workers);
+     validate_mask(&cpus, workers)?;
+     cmd.env(MASK, run_record::format_cpu_list(&cpus));
+     if vendor::NAME == "openblas" {
+@@ -175,6 +188,14 @@ mod tests {
+         assert!(validate_mask(&[2, 2], 2).is_err());
+     }
+ 
++    #[test]
++    fn wider_mask_selects_the_first_workers_cpus() {
++        let wide: Vec<usize> = (0..16).collect();
++        assert_eq!(select_places(&wide, 12), (0..12).collect::<Vec<_>>());
++        assert_eq!(select_places(&[4, 5, 6, 7, 8, 9, 10, 11], 8), (4..12).collect::<Vec<_>>());
++        assert_eq!(select_places(&[0, 1], 4), vec![0, 1]);
++    }
++
+     #[test]
+     fn rejects_stacked_unbound_and_extra_workers() {
+         let good = [(11, vec![7]), (12, vec![2])];
