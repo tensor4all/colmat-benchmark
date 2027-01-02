@@ -61,7 +61,10 @@ def load_env():
     for k in ("P454_SLOT_DIR", "P454_BEFORE_REPO", "P454_AFTER_REPO", "P454_HARNESS_DIR"):
         if os.environ.get(k):
             env[k] = os.environ[k]
-    slot = pathlib.Path(env.get("P454_SLOT_DIR", str(pathlib.Path.home() / "projects/workers/evo-w8/p454.6-530-a5a58fdc"))).expanduser()
+    slot_dir = env.get("P454_SLOT_DIR")
+    if not slot_dir:
+        sys.exit("P454_SLOT_DIR missing: set it in pins.env or the environment")
+    slot = pathlib.Path(slot_dir).expanduser()
     env["P454_SLOT_DIR"] = str(slot)
     env.setdefault("P454_BEFORE_REPO", str(slot / "colmat-before"))
     env.setdefault("P454_AFTER_REPO", str(slot / "colmat-after"))

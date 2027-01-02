@@ -3,7 +3,7 @@
 Before = `1e5771e63b0e86a581743ff19c12836ff6454781` (merge-base of colmat-rs `main` and PR #530).
 After  = `a5a58fdc059143cc5fc64716150ed733facbaa65` (PR #530 head named by the owner order).
 
-Not covered: the colmat-rs#530 PR head has since advanced to `b9e01e0d`, which was not measured here. Upstream faer is not linked: this probe compares colmat BEFORE vs AFTER directly.
+Not covered: the colmat-rs#530 PR head has since advanced to `b9e01e0ddd39f78ff1c6b532e1184f7b947d0533`, which was not measured here. Upstream faer is not linked: this probe compares colmat BEFORE vs AFTER directly.
 
 ## Probe
 
