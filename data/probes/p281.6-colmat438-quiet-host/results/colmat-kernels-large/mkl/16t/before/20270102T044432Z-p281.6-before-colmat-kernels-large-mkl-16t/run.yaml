@@ -1,0 +1,677 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: colmat-kernels-large
+suite_file: benchmarks/suites/colmat-kernels-large.yaml
+suite_sha256: 2bdf8622608a767f00a672bc143c5ab2419b3f0608ce3c6c5c2943bb511de43b
+timestamp: '2027-01-02T04:46:14.437338Z'
+command: scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels-large --vendor
+  mkl --checkout ~/work/p281.6/before --upstream ~/work/p281.6/upstream
+  --families gemm --regimes gemm-large --dtypes f64,c64 --threads 16 --reps 5 --aa
+  3 --prime-ms 250 --label p281.6-before-colmat-kernels-large-mkl-16t --job-id 10961
+  --no-publish --allow-local-commits
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: 7b9ad9af145a9ee61eff22def10fdc9453562398
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: ~/work/p281.6/before
+  version: 0.35.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: null
+  dirty: false
+  measured_path: ~/work/p281.6/upstream
+vendor:
+  name: mkl
+  linkage: shared
+  version: '2026.2'
+  config: null
+  corename: null
+  parallel: null
+  procs: null
+  build_env: MKLROOT=/opt/intel/oneapi/mkl/2026.2 MKL_THREADING_LIB=/opt/intel/oneapi/compiler/2026.2/lib/libiomp5.so
+    vendor_trsyl3=yes
+harness:
+  commit: 8237bb8201f196ad799a0f0598a8930057ef8da7
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: null
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+local_commits_allowed: true
+toolkit:
+  commit: 764e66540baf6577ccf2da340e620173637961b9
+  dirty: false
+  measured_path: ~/work/p281.6/toolkit
+binary:
+  path: ~/work/p281.6/harness/target/faer-rev/7b9ad9af145a-mkl/release/fbench
+  sha256: 75a502ed5241bf88aaaf98575949fae957512fdc877ba2b901b2d7cdbe86220b
+verification_files:
+- verify-gemm-large-16t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 16
+  cpu_sets:
+    '16': 0-15
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '16':
+        placement: allocated
+        declared: 0-15
+        recorded: 0-15
+        recorded_count: 16
+        nodes: '16'
+        cells: 4
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 0.2
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 138
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 2000000
+      median: 2962420.0
+      mean: 2597012.393
+    below_floor_cells:
+    - cell: run0-gemm-large-16t
+      round: 0
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 46
+      sample_count: 101
+      freq_khz:
+        min: 2000000
+        median: 2961978.0
+        mean: 2592413.098
+    - cell: run1-gemm-large-16t
+      round: 1
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 46
+      sample_count: 102
+      freq_khz:
+        min: 2000000
+        median: 2962590.0
+        mean: 2607459.627
+    - cell: run2-gemm-large-16t
+      round: 2
+      threads: 16
+      min_freq_khz: 2850000
+      below_floor_count: 46
+      sample_count: 101
+      freq_khz:
+        min: 2000000
+        median: 2961874.5
+        mean: 2591061.015
+    rows:
+      '16':
+        cpus: 0-15
+        observer_cpus: null
+        observer_source: the profile's thread_rows
+        unobserved: true
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-large-16t.freq.csv
+        - run1-gemm-large-16t.freq.csv
+        - run2-gemm-large-16t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-large-16t.freq.csv
+          cell: run0-gemm-large-16t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2961978.0
+            mean: 2592413.098
+          temp_max_c: 54.0
+          sample_count: 101
+          freq_khz_samples:
+          - 2964307
+          - 2951457
+          - 2978752
+          - 2000000
+          - 2956973
+          - 2958581
+          - 2944483
+          - 2970445
+          - 2958573
+          - 2957363
+          - 2949744
+          - 2957633
+          - 2962789
+          - 2982369
+          - 2959129
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2956282
+          - 2960353
+          - 2953866
+          - 2958248
+          - 2973565
+          - 2957247
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2950721
+          - 2963244
+          - 2966972
+          - 2960486
+          - 2976526
+          - 2953771
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2959366
+          - 2946621
+          - 2952350
+          - 2949322
+          - 2956387
+          - 2964684
+          - 2957995
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2961396
+          - 2974472
+          - 2967554
+          - 2949464
+          - 2961858
+          - 2958749
+          - 2963896
+          - 2955099
+          - 2960410
+          - 2977983
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2958264
+          - 2961185
+          - 2954038
+          - 2945711
+          - 2955918
+          - 2000000
+          - 2966408
+          - 2969309
+          - 2956944
+          - 2968711
+          - 2000000
+          - 2957295
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2953215
+          - 2966070
+          frequency_below_floor: true
+          below_floor_count: 46
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-large-16t.freq.csv
+          cell: run1-gemm-large-16t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2962590.0
+            mean: 2607459.627
+          temp_max_c: 52.875
+          sample_count: 102
+          freq_khz_samples:
+          - 2953453
+          - 2982056
+          - 2936257
+          - 2969944
+          - 2957582
+          - 2959014
+          - 2992142
+          - 2000000
+          - 2968754
+          - 2964696
+          - 2943814
+          - 2956992
+          - 2970517
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2948490
+          - 2986485
+          - 2952356
+          - 2956138
+          - 2955809
+          - 2959106
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2956552
+          - 2989895
+          - 2997861
+          - 2982217
+          - 2954424
+          - 2976660
+          - 2959677
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2964915
+          - 2962535
+          - 2959850
+          - 2960124
+          - 2959446
+          - 2970991
+          - 2956747
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2961523
+          - 2956074
+          - 2960765
+          - 2962385
+          - 2961803
+          - 2961667
+          - 2960682
+          - 2000000
+          - 2969337
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2955835
+          - 2962832
+          - 2979419
+          - 2968581
+          - 2956770
+          - 2951047
+          - 2960108
+          - 2957354
+          - 2968706
+          - 2962848
+          - 2000000
+          - 2957361
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2963698
+          - 2951900
+          - 2962651
+          - 2962555
+          - 2947899
+          - 2000000
+          frequency_below_floor: true
+          below_floor_count: 46
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-large-16t.freq.csv
+          cell: run2-gemm-large-16t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2961874.5
+            mean: 2591061.015
+          temp_max_c: 51.875
+          sample_count: 101
+          freq_khz_samples:
+          - 2965967
+          - 2964253
+          - 2951309
+          - 2967732
+          - 2950528
+          - 2973979
+          - 2956930
+          - 2988945
+          - 2967353
+          - 2963165
+          - 2985783
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2967409
+          - 2961235
+          - 2954958
+          - 2953214
+          - 2956077
+          - 2957975
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2956098
+          - 2958866
+          - 2954724
+          - 2947928
+          - 2957743
+          - 2961762
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2954709
+          - 2971698
+          - 2959512
+          - 2961679
+          - 2958268
+          - 2970642
+          - 2960345
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2950248
+          - 2983731
+          - 2963543
+          - 2000000
+          - 2963722
+          - 2000000
+          - 2965799
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2957380
+          - 2956546
+          - 2934413
+          - 2956648
+          - 2955887
+          - 2000000
+          - 2963127
+          - 2963594
+          - 2964667
+          - 2955279
+          - 2958555
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2000000
+          - 2962033
+          - 2953218
+          - 2973423
+          - 2956135
+          - 2955429
+          - 2957406
+          - 2956182
+          - 2956319
+          - 2958563
+          - 2957604
+          - 2000000
+          frequency_below_floor: true
+          below_floor_count: 46
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        pinned_script:
+          path: ~/work/p281.6/harness/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 3
+        freq_khz:
+          min: 2000000
+          median: 2962420.0
+          mean: 2597012.393
+        temp_max_c: 54.0
+        sample_count: 304
+        status: below_min_freq
+        problems:
+        - 'run0-gemm-large-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-large-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-large-16t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 138
+  observer:
+    affinity: 0-15
+    free_cpus: ''
+    source: os.sched_getaffinity(0) in the recording process
+    caveat: 'observer unavailable: no CPU lies outside the measured L3 domains'
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 3
+  sibling_aware: true
+  logs:
+  - run0-gemm-large-16t.guard
+  - run1-gemm-large-16t.guard
+  - run2-gemm-large-16t.guard
+  - verify-gemm-large-16t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: mkl
+  version: '2026.2'
+  commit: null
+  path: null
+  note: linked shared, kernel not reported by the vendor
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-gemm-large-16t.csv
+- run1-gemm-large-16t.csv
+- run2-gemm-large-16t.csv
+run_spec:
+  populations:
+  - regime: gemm-large
+    families:
+    - gemm
+    n:
+    - 1024x1024x1024
+    - 1536x1536x1536
+    batch:
+    - 1
+  dtypes:
+  - f64
+  - c64
+  order:
+  - c
+  - f
+  engines:
+  - colmat
+  - faer
+  - lapack-mkl
+  aa: 3
+  covers_declared_suite: false

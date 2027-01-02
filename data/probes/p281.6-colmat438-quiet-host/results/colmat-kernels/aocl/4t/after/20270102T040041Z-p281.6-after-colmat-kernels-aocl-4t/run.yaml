@@ -1,0 +1,1812 @@
+schema_version: 1
+target_profile: evo2-zen5-16c-smt-off
+suite_id: colmat-kernels
+suite_file: benchmarks/suites/colmat-kernels.yaml
+suite_sha256: 040e7e581aae759460207bc6bf4a561b82c777f023da948b80ba6df7822b9e6a
+timestamp: '2027-01-02T04:06:52.535260Z'
+command: scripts/record_run.py evo2-zen5-16c-smt-off colmat-kernels --vendor aocl
+  --checkout ~/work/p281.6/after --upstream ~/work/p281.6/upstream
+  --families gemm --regimes gemm-small,gemm-mid,gemm-tall,gemm-wide --dtypes f64,c64,f32,c32
+  --threads 4 --reps 5 --aa 3 --prime-ms 250 --label p281.6-after-colmat-kernels-aocl-4t
+  --job-id 10955 --no-publish --allow-local-commits
+library:
+  url: https://github.com/tensor4all/colmat-rs
+  commit: ab8af9df84e730a7fffcbe39fb53e5db096a528d
+  dirty: false
+  features:
+  - std
+  - rayon
+  measured_path: ~/work/p281.6/after
+  version: 0.37.0
+upstream:
+  url: https://codeberg.org/sarah-quinones/faer
+  commit: 0539947ffb757a739d7e703a7d2fa0c792a909c1
+  version: 0.24.4
+  ref: null
+  dirty: false
+  measured_path: ~/work/p281.6/upstream
+vendor:
+  name: aocl
+  linkage: shared
+  version: 5.2.0
+  config: AOCL-BLAS 5.2.0 Build 20251223; AOCL-LAPACK 5.2.0 Build 20251223, supports
+    LAPACK 3.12.0; mapped=/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libaoclutils.so:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libblis-mt.so.5.2.0:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libflame.so:/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0
+  corename: blis=zen5, flame=avx512
+  parallel: openmp
+  procs: null
+  build_env: AOCL_ROOT=/opt/AMD/aocl/5.2.0/gcc rpath=/opt/AMD/aocl/5.2.0/gcc/lib_LP64
+    vendor_trsyl3=yes
+harness:
+  commit: 8237bb8201f196ad799a0f0598a8930057ef8da7
+  dirty: false
+  outputs_dirty: true
+  excluded_outputs:
+  - data/results
+  - result
+  excluded_sibling_outputs: []
+harness_env:
+  FBENCH_ORDER: null
+  FBENCH_PROFILE: evo2-zen5-16c-smt-off
+  FBENCH_CELL_CAPS: null
+  FBENCH_CELL_OMIT: null
+local_commits_allowed: true
+toolkit:
+  commit: 764e66540baf6577ccf2da340e620173637961b9
+  dirty: false
+  measured_path: ~/work/p281.6/toolkit
+binary:
+  path: ~/work/p281.6/harness/target/faer-rev/ab8af9df84e7-aocl/release/fbench
+  sha256: 202ff253f4b0ba9bd65022fa1759fd95e0b153d626c880b45981848a832799a3
+verification_files:
+- verify-gemm-small-4t.csv
+- verify-gemm-mid-4t.csv
+- verify-gemm-tall-4t.csv
+- verify-gemm-wide-4t.csv
+host:
+  power:
+    cpufreq_boost: '0'
+    amd_pstate_status: active
+    governor: performance
+    energy_performance_preference: performance
+    scaling_max_freq_khz: '3000000'
+    cpufreq_boost_per_cpu:
+      online: 0-15
+      values:
+        '0': '0'
+        '1': '0'
+        '2': '0'
+        '3': '0'
+        '4': '0'
+        '5': '0'
+        '6': '0'
+        '7': '0'
+        '8': '0'
+        '9': '0'
+        '10': '0'
+        '11': '0'
+        '12': '0'
+        '13': '0'
+        '14': '0'
+        '15': '0'
+      were_all_zero: true
+    smt:
+      active: '0'
+      control: notsupported
+    boost_disabled: true
+  numa:
+    nodes: 1
+    cpulists:
+      '0': 0-15
+    balancing: '0'
+  role: measurement
+  hostname: EVO-X2
+  cpu: AMD Ryzen AI MAX+ 395
+  os: Linux 7.0.0-44-generic
+  arch: x86_64
+  logical_cpus: 16
+  l3: 64 MiB (2 instances)
+  l3_domains: '0-7: 32 MiB shared; 8-15: 32 MiB shared'
+  notes: 'AMD Ryzen AI MAX+ 395 (Strix Halo) with SMT disabled in BIOS: 16 physical
+    / 16 logical cores (`online` 0-15, `smt/active` 0, `smt/control` `notsupported`,
+    every CPU''s `thread_siblings_list` is itself), 1 NUMA node (node0, CPUs 0-15).
+    L3 is 64 MiB in two 32 MiB instances (`cache/index3/shared_cpu_list` = 0-7 for
+    CPUs 0-7 and 8-15 for CPUs 8-15, `size` 32768K). CAVEAT: host evo2-zen5-16c-smt-off:
+    BIOS CPB=ON with boost disabled on the OS side (`/sys/devices/system/cpu/cpufreq/boost`
+    = 0, 3.0 GHz cap with `scaling_max_freq` = `cpuinfo_max_freq` = 3000000), SMT
+    off (16 physical / 16 logical CPUs, nproc=16), `amd_pstate` active, governor performance,
+    EPP performance. Rows recorded under this profile are NOT directly comparable
+    with the already-published `evo2-zen5-16c` rows (which were recorded with SMT
+    on and boost on).'
+build:
+  toolchain:
+    rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)
+
+      binary: rustc
+
+      commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+
+      commit-date: 2026-11-09
+
+      host: x86_64-unknown-linux-gnu
+
+      release: 1.100.0
+
+      LLVM version: 23.1.5
+
+      '
+    rustc_release: 1.100.0
+    rustflags: null
+    target_cpu: null
+threads:
+  counts:
+  - 4
+  cpu_sets:
+    '4': 0-3
+  pinned: true
+  allocation:
+    source: Cpus_allowed_list of /proc/self/status, read inside the measured process
+      (the harness's <csv>.affinity sidecar)
+    required_placement: allocated
+    ok: true
+    rows:
+      '4':
+        placement: allocated
+        declared: 0-3
+        recorded: 0-3
+        recorded_count: 4
+        nodes: '4'
+        cells: 16
+        matches_declaration: true
+        symmetric: true
+        problems: []
+  frequency:
+    interval_s: 0.2
+    source: 'sysfs: each measured CPU''s cpufreq/scaling_cur_freq and the highest
+      /sys/class/hwmon/hwmon*/temp*_input'
+    ok: true
+    frequency_below_floor: true
+    below_floor_count: 49
+    min_freq_khz: 2850000
+    freq_khz:
+      min: 2000000
+      median: 2966644.0
+      mean: 2941892.002
+    below_floor_cells:
+    - cell: run0-gemm-small-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 9
+      sample_count: 83
+      freq_khz:
+        min: 2000000
+        median: 2967561.0
+        mean: 2904473.711
+    - cell: run0-gemm-mid-4t
+      round: 0
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 6
+      sample_count: 192
+      freq_khz:
+        min: 2000000
+        median: 2967274.5
+        mean: 2947863.161
+    - cell: run1-gemm-small-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 10
+      sample_count: 83
+      freq_khz:
+        min: 2000000
+        median: 2965250.0
+        mean: 2897821.298
+    - cell: run1-gemm-mid-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 7
+      sample_count: 191
+      freq_khz:
+        min: 2000000
+        median: 2965578.0
+        mean: 2942277.103
+    - cell: run1-gemm-tall-4t
+      round: 1
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 1
+      sample_count: 88
+      freq_khz:
+        min: 2000000
+        median: 2966596.0
+        mean: 2960538.145
+    - cell: run2-gemm-small-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 9
+      sample_count: 83
+      freq_khz:
+        min: 2000000
+        median: 2966359.0
+        mean: 2905119.328
+    - cell: run2-gemm-mid-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 6
+      sample_count: 191
+      freq_khz:
+        min: 2000000
+        median: 2965987.5
+        mean: 2944332.353
+    - cell: run2-gemm-tall-4t
+      round: 2
+      threads: 4
+      min_freq_khz: 2850000
+      below_floor_count: 1
+      sample_count: 88
+      freq_khz:
+        min: 2000000
+        median: 2966132.5
+        mean: 2964885.98
+    rows:
+      '4':
+        cpus: 0-3
+        observer_cpus: 8-15
+        observer_source: the profile's thread_rows
+        unobserved: false
+        min_freq_khz: 2850000
+        samples:
+        - run0-gemm-small-4t.freq.csv
+        - run0-gemm-mid-4t.freq.csv
+        - run0-gemm-tall-4t.freq.csv
+        - run0-gemm-wide-4t.freq.csv
+        - run1-gemm-small-4t.freq.csv
+        - run1-gemm-mid-4t.freq.csv
+        - run1-gemm-tall-4t.freq.csv
+        - run1-gemm-wide-4t.freq.csv
+        - run2-gemm-small-4t.freq.csv
+        - run2-gemm-mid-4t.freq.csv
+        - run2-gemm-tall-4t.freq.csv
+        - run2-gemm-wide-4t.freq.csv
+        cell_measurements:
+        - sample_file: run0-gemm-small-4t.freq.csv
+          cell: run0-gemm-small-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2967561.0
+            mean: 2904473.711
+          temp_max_c: 43.375
+          sample_count: 83
+          freq_khz_samples:
+          - 2000000
+          - 2976609
+          - 2000000
+          - 2000000
+          - 2971617
+          - 2974575
+          - 2000000
+          - 2965220
+          - 2963818
+          - 2965313
+          - 2965330
+          - 2979847
+          - 2954054
+          - 2972703
+          - 2970744
+          - 2962444
+          - 2958568
+          - 2956402
+          - 2984898
+          - 2959075
+          - 2957727
+          - 2965443
+          - 2000000
+          - 2965039
+          - 2962137
+          - 2000000
+          - 2969775
+          - 2968919
+          - 2962311
+          - 2956826
+          - 2973063
+          - 2964015
+          - 2961435
+          - 2966646
+          - 2972299
+          - 2955768
+          - 2959035
+          - 2968338
+          - 2973218
+          - 2973352
+          - 2956821
+          - 2992493
+          - 2000000
+          - 2973849
+          - 2968808
+          - 2000000
+          - 2974231
+          - 2969719
+          - 2959640
+          - 2972715
+          - 2967049
+          - 2961285
+          - 2961093
+          - 2966863
+          - 2975342
+          - 2949659
+          - 2963166
+          - 2966378
+          - 2961660
+          - 2973683
+          - 2964335
+          - 2962914
+          - 2948634
+          - 2953036
+          - 2974523
+          - 2972462
+          - 2000000
+          - 2974195
+          - 2960407
+          - 2953494
+          - 2978109
+          - 2964013
+          - 2972975
+          - 2969898
+          - 2965132
+          - 2972471
+          - 2968114
+          - 2977305
+          - 2951526
+          - 2962389
+          - 2968641
+          - 2962636
+          - 2961865
+          frequency_below_floor: true
+          below_floor_count: 9
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-gemm-mid-4t.freq.csv
+          cell: run0-gemm-mid-4t
+          round: 0
+          freq_khz:
+            min: 2000000
+            median: 2967274.5
+            mean: 2947863.161
+          temp_max_c: 46.375
+          sample_count: 192
+          freq_khz_samples:
+          - 2955221
+          - 2953791
+          - 2953593
+          - 2967303
+          - 2979569
+          - 2969153
+          - 2969720
+          - 2974468
+          - 2971902
+          - 2955347
+          - 2958535
+          - 2971406
+          - 2972930
+          - 2970388
+          - 2955429
+          - 2965496
+          - 2973086
+          - 2970785
+          - 2966679
+          - 2991896
+          - 2975351
+          - 2957469
+          - 2968723
+          - 2968526
+          - 2962158
+          - 2989761
+          - 2963272
+          - 2970083
+          - 2981554
+          - 2962768
+          - 2995535
+          - 2972752
+          - 2961838
+          - 2967114
+          - 2958761
+          - 2961277
+          - 2962551
+          - 2961408
+          - 2979801
+          - 2968965
+          - 2964163
+          - 2980664
+          - 2958067
+          - 2935498
+          - 2953824
+          - 2962311
+          - 2975303
+          - 2967075
+          - 2961581
+          - 2956684
+          - 2962205
+          - 2971700
+          - 2962499
+          - 2961410
+          - 2964732
+          - 2952207
+          - 2968232
+          - 2966627
+          - 2960813
+          - 2959980
+          - 2968503
+          - 2973683
+          - 2964416
+          - 2963684
+          - 2968454
+          - 2969661
+          - 2968436
+          - 2947750
+          - 2989378
+          - 2974634
+          - 2969058
+          - 2974950
+          - 2985302
+          - 2970650
+          - 2956822
+          - 2971024
+          - 2970111
+          - 2953411
+          - 2963921
+          - 2968286
+          - 2962206
+          - 2972048
+          - 2972845
+          - 2959603
+          - 2971051
+          - 2966735
+          - 2969366
+          - 2972080
+          - 2971008
+          - 2000000
+          - 2000000
+          - 2967778
+          - 2960059
+          - 2959403
+          - 2957655
+          - 2963976
+          - 2970774
+          - 2000000
+          - 2000000
+          - 2976343
+          - 2958300
+          - 2964003
+          - 2960912
+          - 2962810
+          - 2961654
+          - 2978084
+          - 2975635
+          - 2957769
+          - 2956488
+          - 2963173
+          - 2953712
+          - 2971985
+          - 2985488
+          - 2962212
+          - 2963200
+          - 2959392
+          - 2974008
+          - 2961208
+          - 2971521
+          - 2977087
+          - 2949895
+          - 2960907
+          - 2968984
+          - 2963999
+          - 2958328
+          - 2968918
+          - 2979748
+          - 2958020
+          - 2954234
+          - 2968969
+          - 2976754
+          - 2966937
+          - 2994756
+          - 2967632
+          - 2956974
+          - 2963805
+          - 2967781
+          - 2950880
+          - 2962560
+          - 2960464
+          - 2967379
+          - 2975966
+          - 2955937
+          - 2966497
+          - 2965990
+          - 2975894
+          - 2967105
+          - 2965124
+          - 2965165
+          - 2970063
+          - 2978051
+          - 2977642
+          - 2962787
+          - 2965420
+          - 2964003
+          - 2976685
+          - 2967246
+          - 2968207
+          - 2965867
+          - 2977610
+          - 2963073
+          - 2966094
+          - 2968214
+          - 2964879
+          - 2976676
+          - 2970553
+          - 2977306
+          - 2972284
+          - 2955018
+          - 2973450
+          - 2973720
+          - 2962665
+          - 2977154
+          - 2971085
+          - 2961288
+          - 2967221
+          - 2966745
+          - 2964501
+          - 2960446
+          - 2983286
+          - 2966920
+          - 2969634
+          - 2973599
+          - 2964012
+          - 2000000
+          - 2970852
+          - 3000058
+          - 2973147
+          - 2972177
+          - 2987245
+          - 2000000
+          - 2969115
+          frequency_below_floor: true
+          below_floor_count: 6
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run0-gemm-tall-4t.freq.csv
+          cell: run0-gemm-tall-4t
+          round: 0
+          freq_khz:
+            min: 2938517
+            median: 2967062.0
+            mean: 2967840.057
+          temp_max_c: 46.0
+          sample_count: 88
+          freq_khz_samples:
+          - 2969162
+          - 2965264
+          - 2966027
+          - 2974770
+          - 2982953
+          - 2964708
+          - 2965959
+          - 2966572
+          - 2962530
+          - 2961090
+          - 2947275
+          - 2969020
+          - 2965067
+          - 2969336
+          - 2981154
+          - 2966276
+          - 2976043
+          - 2973265
+          - 2963786
+          - 2970211
+          - 2972209
+          - 2963682
+          - 2949343
+          - 2974404
+          - 2966415
+          - 2963337
+          - 2971104
+          - 2964709
+          - 2958369
+          - 2966994
+          - 2961188
+          - 2976615
+          - 2967943
+          - 2967280
+          - 2974770
+          - 2962096
+          - 2962589
+          - 2960879
+          - 2979959
+          - 2960679
+          - 2990810
+          - 2973251
+          - 2968201
+          - 2938517
+          - 2970473
+          - 2958095
+          - 2964707
+          - 2972559
+          - 2978896
+          - 2961591
+          - 2969969
+          - 2967822
+          - 2973331
+          - 2984207
+          - 2966037
+          - 2966716
+          - 2961241
+          - 2958355
+          - 2973960
+          - 2972008
+          - 2964584
+          - 2962215
+          - 2965304
+          - 2965139
+          - 2962357
+          - 2958150
+          - 2955318
+          - 2969006
+          - 2957476
+          - 2954254
+          - 2960945
+          - 2973114
+          - 2959117
+          - 2969656
+          - 2953841
+          - 2972542
+          - 2967729
+          - 2969458
+          - 2973561
+          - 2950838
+          - 2960439
+          - 2957708
+          - 2965326
+          - 2969915
+          - 2971423
+          - 2964529
+          - 2949949
+          - 2962396
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run0-gemm-wide-4t.freq.csv
+          cell: run0-gemm-wide-4t
+          round: 0
+          freq_khz:
+            min: 2956375
+            median: 2965723.5
+            mean: 2967824.052
+          temp_max_c: 45.375
+          sample_count: 29
+          freq_khz_samples:
+          - 2973393
+          - 2961498
+          - 2959241
+          - 2960081
+          - 2970708
+          - 2956657
+          - 2969775
+          - 2962527
+          - 2962921
+          - 2983714
+          - 2964468
+          - 2971897
+          - 2960083
+          - 2958426
+          - 2983730
+          - 2962761
+          - 2970158
+          - 2965040
+          - 2959049
+          - 2972353
+          - 2960365
+          - 2977895
+          - 2956375
+          - 2959223
+          - 2965723
+          - 2958120
+          - 2967553
+          - 2962403
+          - 2968956
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run1-gemm-small-4t.freq.csv
+          cell: run1-gemm-small-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2965250.0
+            mean: 2897821.298
+          temp_max_c: 44.75
+          sample_count: 83
+          freq_khz_samples:
+          - 2973218
+          - 2000000
+          - 2000000
+          - 2974748
+          - 2981177
+          - 2000000
+          - 2000000
+          - 2961321
+          - 2971904
+          - 2965950
+          - 2963176
+          - 2971457
+          - 2956360
+          - 2964993
+          - 2960345
+          - 2960161
+          - 2974526
+          - 2975397
+          - 2954407
+          - 2960968
+          - 2957373
+          - 2000000
+          - 2969634
+          - 2962485
+          - 2000000
+          - 2956256
+          - 2962907
+          - 2963057
+          - 2955570
+          - 2956641
+          - 2963301
+          - 2956728
+          - 2968172
+          - 2963362
+          - 2984085
+          - 2973488
+          - 2968052
+          - 2958503
+          - 2957966
+          - 2974295
+          - 2958306
+          - 2993399
+          - 2973312
+          - 2969434
+          - 2000000
+          - 2976710
+          - 2968102
+          - 2000000
+          - 2964534
+          - 2950235
+          - 2974248
+          - 2960145
+          - 2966534
+          - 2974166
+          - 2957209
+          - 2977103
+          - 2961906
+          - 2962439
+          - 2962923
+          - 2966261
+          - 2961459
+          - 2966467
+          - 2986658
+          - 2976933
+          - 2961713
+          - 2000000
+          - 2975457
+          - 2961238
+          - 2000000
+          - 2963853
+          - 2958984
+          - 2969560
+          - 2968472
+          - 2963613
+          - 2972839
+          - 2961165
+          - 2967533
+          - 2961034
+          - 2961112
+          - 2958079
+          - 2963318
+          - 2978297
+          - 2973197
+          frequency_below_floor: true
+          below_floor_count: 10
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-mid-4t.freq.csv
+          cell: run1-gemm-mid-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2965578.0
+            mean: 2942277.103
+          temp_max_c: 47.375
+          sample_count: 191
+          freq_khz_samples:
+          - 2967831
+          - 2969731
+          - 2970508
+          - 2980566
+          - 2949175
+          - 2964133
+          - 2968533
+          - 2967103
+          - 2970194
+          - 2978007
+          - 2976603
+          - 2969774
+          - 2974377
+          - 2961025
+          - 2967048
+          - 2960063
+          - 2962728
+          - 2959039
+          - 2987082
+          - 2973115
+          - 2959864
+          - 2979340
+          - 2964454
+          - 2967172
+          - 2959163
+          - 2965427
+          - 2975101
+          - 2965515
+          - 2978481
+          - 2970262
+          - 2971987
+          - 2964747
+          - 2962139
+          - 2974175
+          - 2977138
+          - 2962796
+          - 2960969
+          - 2000000
+          - 2970585
+          - 2961104
+          - 2959889
+          - 2988480
+          - 2969822
+          - 2962392
+          - 2965396
+          - 2959691
+          - 2962433
+          - 2971679
+          - 2960401
+          - 2958876
+          - 2975621
+          - 2971279
+          - 2971696
+          - 2960752
+          - 2972197
+          - 2958405
+          - 2989671
+          - 2973057
+          - 2959944
+          - 2969123
+          - 2977822
+          - 2955178
+          - 2956604
+          - 2958091
+          - 2965541
+          - 2961001
+          - 2958187
+          - 2988860
+          - 2974714
+          - 2967414
+          - 2955749
+          - 2984099
+          - 2960971
+          - 2956155
+          - 2955065
+          - 2979125
+          - 2956413
+          - 2972542
+          - 2958122
+          - 2969316
+          - 2000000
+          - 2963119
+          - 2968483
+          - 2974632
+          - 2969660
+          - 2974726
+          - 2000000
+          - 2965143
+          - 2976244
+          - 2969762
+          - 2972377
+          - 2966965
+          - 2990255
+          - 2968566
+          - 2991949
+          - 2000000
+          - 2976045
+          - 2967006
+          - 2967558
+          - 2970230
+          - 2953362
+          - 2965508
+          - 2957825
+          - 2962160
+          - 2967951
+          - 2957945
+          - 2965570
+          - 2960943
+          - 2967508
+          - 2974328
+          - 2978159
+          - 2961604
+          - 2961117
+          - 2961420
+          - 2974354
+          - 2957145
+          - 2968481
+          - 2964573
+          - 2970561
+          - 2969828
+          - 2968529
+          - 2960819
+          - 2969068
+          - 2961965
+          - 2967406
+          - 2960265
+          - 2987776
+          - 2969815
+          - 2957603
+          - 2962545
+          - 2965181
+          - 2971063
+          - 2976420
+          - 2964345
+          - 2969195
+          - 2963954
+          - 2000000
+          - 2958115
+          - 2962493
+          - 2962331
+          - 2000000
+          - 2966334
+          - 2961848
+          - 2959854
+          - 2953836
+          - 2969916
+          - 2966137
+          - 2966717
+          - 2963180
+          - 2960744
+          - 2968455
+          - 2971231
+          - 2962620
+          - 2963301
+          - 2967141
+          - 2962330
+          - 2974659
+          - 2962840
+          - 2969178
+          - 2969822
+          - 2961768
+          - 2964759
+          - 2969033
+          - 2961331
+          - 2974074
+          - 2961093
+          - 2953516
+          - 2963412
+          - 2975153
+          - 2963551
+          - 2959677
+          - 2960446
+          - 2974567
+          - 2964624
+          - 2979644
+          - 2963961
+          - 2961195
+          - 2964274
+          - 2961509
+          - 2959572
+          - 2958890
+          - 2982321
+          - 2956243
+          - 2962717
+          - 2977290
+          - 2961314
+          - 2968098
+          - 2000000
+          - 2963595
+          - 2962008
+          - 2959953
+          frequency_below_floor: true
+          below_floor_count: 7
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-tall-4t.freq.csv
+          cell: run1-gemm-tall-4t
+          round: 1
+          freq_khz:
+            min: 2000000
+            median: 2966596.0
+            mean: 2960538.145
+          temp_max_c: 46.875
+          sample_count: 88
+          freq_khz_samples:
+          - 2966651
+          - 2964286
+          - 2959567
+          - 2962731
+          - 2986364
+          - 2963462
+          - 2962111
+          - 2960311
+          - 2959879
+          - 2963073
+          - 2986978
+          - 2964990
+          - 2965529
+          - 2965362
+          - 2975414
+          - 2963494
+          - 2963017
+          - 2970404
+          - 2971267
+          - 2975068
+          - 2958034
+          - 2969641
+          - 2988202
+          - 2952948
+          - 2972531
+          - 2965846
+          - 2960989
+          - 2971562
+          - 2970944
+          - 2958941
+          - 2972736
+          - 2961116
+          - 2962315
+          - 2971871
+          - 2943204
+          - 2959612
+          - 2984147
+          - 2969383
+          - 2968843
+          - 2960302
+          - 2958698
+          - 2963511
+          - 2971925
+          - 2000000
+          - 2960595
+          - 2965620
+          - 2976586
+          - 2968567
+          - 2963839
+          - 2967414
+          - 2966000
+          - 2962500
+          - 2966732
+          - 2972918
+          - 2972917
+          - 2993118
+          - 2966165
+          - 2956994
+          - 2977924
+          - 2961230
+          - 2975061
+          - 2965894
+          - 2959544
+          - 2960590
+          - 2972012
+          - 2966512
+          - 2967838
+          - 2972796
+          - 2995378
+          - 2966149
+          - 2961571
+          - 2968951
+          - 2974640
+          - 2956469
+          - 2973132
+          - 2971724
+          - 2958474
+          - 2958669
+          - 2960228
+          - 2970636
+          - 2972106
+          - 2972908
+          - 2954230
+          - 2954668
+          - 2959029
+          - 2954848
+          - 2967180
+          - 2967503
+          frequency_below_floor: true
+          below_floor_count: 1
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run1-gemm-wide-4t.freq.csv
+          cell: run1-gemm-wide-4t
+          round: 1
+          freq_khz:
+            min: 2944463
+            median: 2964400.0
+            mean: 2964187.819
+          temp_max_c: 46.125
+          sample_count: 29
+          freq_khz_samples:
+          - 2964822
+          - 2965924
+          - 2961425
+          - 2963488
+          - 2944463
+          - 2957231
+          - 2959288
+          - 2970863
+          - 2967065
+          - 2959036
+          - 2972520
+          - 2955147
+          - 2962467
+          - 2972738
+          - 2952576
+          - 2971634
+          - 2969677
+          - 2958865
+          - 2971006
+          - 2962198
+          - 2960128
+          - 2969984
+          - 2956724
+          - 2955095
+          - 2962002
+          - 2951312
+          - 2969969
+          - 2958455
+          - 2966358
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        - sample_file: run2-gemm-small-4t.freq.csv
+          cell: run2-gemm-small-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2966359.0
+            mean: 2905119.328
+          temp_max_c: 45.375
+          sample_count: 83
+          freq_khz_samples:
+          - 2000000
+          - 2000000
+          - 2974353
+          - 2000000
+          - 2942758
+          - 2000000
+          - 2971725
+          - 2970433
+          - 2970417
+          - 2967121
+          - 2971963
+          - 2957572
+          - 2963866
+          - 2966078
+          - 2957523
+          - 2963489
+          - 2968198
+          - 2963800
+          - 2977531
+          - 2988165
+          - 2967981
+          - 2952995
+          - 2963873
+          - 2000000
+          - 2953587
+          - 2961969
+          - 2943645
+          - 2958238
+          - 2978597
+          - 2970443
+          - 2964318
+          - 2961333
+          - 2955510
+          - 2977268
+          - 2953260
+          - 2959470
+          - 2965302
+          - 2964774
+          - 2970663
+          - 2965775
+          - 2948632
+          - 2969950
+          - 2967986
+          - 2000000
+          - 2957011
+          - 2950756
+          - 2000000
+          - 2973691
+          - 2976654
+          - 2944123
+          - 2960154
+          - 2965376
+          - 2961587
+          - 2960551
+          - 2967391
+          - 2966351
+          - 2967450
+          - 2968542
+          - 2964852
+          - 2969606
+          - 2968752
+          - 2971496
+          - 2964367
+          - 2944325
+          - 2000000
+          - 2972499
+          - 2972692
+          - 2000000
+          - 2972345
+          - 2972210
+          - 2951244
+          - 2981638
+          - 2967313
+          - 2958412
+          - 2974100
+          - 2970846
+          - 2961103
+          - 2961004
+          - 2980557
+          - 2949899
+          - 2952379
+          - 2961095
+          - 2967673
+          frequency_below_floor: true
+          below_floor_count: 9
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-mid-4t.freq.csv
+          cell: run2-gemm-mid-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2965987.5
+            mean: 2944332.353
+          temp_max_c: 48.0
+          sample_count: 191
+          freq_khz_samples:
+          - 2972075
+          - 2976049
+          - 2972039
+          - 2972433
+          - 2971405
+          - 2970975
+          - 2971252
+          - 2961478
+          - 2958479
+          - 2959239
+          - 2958348
+          - 2958397
+          - 2964322
+          - 2962850
+          - 2961218
+          - 2966233
+          - 2955522
+          - 2957448
+          - 2963552
+          - 2962013
+          - 2955487
+          - 2961165
+          - 2962114
+          - 2969138
+          - 2950874
+          - 2976074
+          - 2962782
+          - 2964136
+          - 2970775
+          - 2965153
+          - 2958570
+          - 2965993
+          - 2968164
+          - 2962109
+          - 2960363
+          - 2967653
+          - 2968993
+          - 2964646
+          - 2959927
+          - 2964344
+          - 2000000
+          - 2967683
+          - 2960006
+          - 2964989
+          - 2960033
+          - 2962597
+          - 2972225
+          - 2960549
+          - 2970891
+          - 2973001
+          - 2972917
+          - 2962868
+          - 2958934
+          - 2962016
+          - 2971983
+          - 2958679
+          - 2972626
+          - 2966064
+          - 2970751
+          - 2976430
+          - 2972734
+          - 2972430
+          - 2985189
+          - 2971758
+          - 2968688
+          - 2965214
+          - 2962027
+          - 2980088
+          - 2959986
+          - 2965982
+          - 2964753
+          - 2973022
+          - 2962670
+          - 2958909
+          - 2000000
+          - 2970297
+          - 2971506
+          - 2952761
+          - 2968444
+          - 2960374
+          - 2963287
+          - 2968189
+          - 2970357
+          - 2980353
+          - 2000000
+          - 2974527
+          - 2960121
+          - 2969791
+          - 2970310
+          - 2965608
+          - 2975931
+          - 2965905
+          - 2000000
+          - 2000000
+          - 2978543
+          - 2972651
+          - 2967004
+          - 2959531
+          - 2969472
+          - 2950045
+          - 2967453
+          - 2959271
+          - 2967271
+          - 2960971
+          - 2966676
+          - 2978678
+          - 2955624
+          - 2972029
+          - 2969583
+          - 2969038
+          - 2965740
+          - 2975109
+          - 2980717
+          - 2962471
+          - 2971495
+          - 2968572
+          - 2965654
+          - 2977395
+          - 2960991
+          - 2965000
+          - 2961108
+          - 2963541
+          - 2965837
+          - 2960485
+          - 2960796
+          - 2965669
+          - 2960099
+          - 2993170
+          - 2968835
+          - 2963300
+          - 2972523
+          - 2958260
+          - 2964241
+          - 2968208
+          - 2957117
+          - 2968901
+          - 2963512
+          - 2973700
+          - 2962436
+          - 2961144
+          - 2968144
+          - 2981979
+          - 2962432
+          - 2968117
+          - 2966318
+          - 2965186
+          - 2959724
+          - 2987133
+          - 2971262
+          - 2955473
+          - 2955485
+          - 2969770
+          - 2969108
+          - 2960216
+          - 2977284
+          - 2975649
+          - 2968471
+          - 2967889
+          - 2974457
+          - 2961399
+          - 2977410
+          - 2962160
+          - 2959723
+          - 2961659
+          - 2958125
+          - 2976564
+          - 2976986
+          - 2956445
+          - 2964265
+          - 2973303
+          - 2968809
+          - 2986120
+          - 2964627
+          - 2960793
+          - 2961727
+          - 2959739
+          - 2949034
+          - 2961271
+          - 2971051
+          - 2975581
+          - 2962801
+          - 2966127
+          - 2969532
+          - 2964764
+          - 2960963
+          - 2000000
+          - 2958162
+          - 2968004
+          - 2967298
+          - 2956134
+          - 2965666
+          frequency_below_floor: true
+          below_floor_count: 6
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-tall-4t.freq.csv
+          cell: run2-gemm-tall-4t
+          round: 2
+          freq_khz:
+            min: 2000000
+            median: 2966132.5
+            mean: 2964885.98
+          temp_max_c: 47.625
+          sample_count: 88
+          freq_khz_samples:
+          - 2965147
+          - 2961120
+          - 2962555
+          - 2961448
+          - 2963530
+          - 2951176
+          - 2960427
+          - 2962405
+          - 2958079
+          - 2961443
+          - 2986211
+          - 2966620
+          - 2965860
+          - 2966820
+          - 2962319
+          - 2960972
+          - 2963564
+          - 2965808
+          - 2965834
+          - 2946676
+          - 2970091
+          - 2962762
+          - 2978431
+          - 2959786
+          - 2958492
+          - 2964939
+          - 2972512
+          - 2986756
+          - 2966860
+          - 2970543
+          - 2961927
+          - 2967420
+          - 2968962
+          - 2965897
+          - 2959143
+          - 2971829
+          - 2959920
+          - 2966222
+          - 2969697
+          - 2969213
+          - 2000000
+          - 2969810
+          - 2961300
+          - 2964052
+          - 2964926
+          - 2961476
+          - 2953836
+          - 2972808
+          - 2962628
+          - 2967286
+          - 2963410
+          - 2970175
+          - 2959635
+          - 2975838
+          - 2983723
+          - 2972653
+          - 2961551
+          - 2962746
+          - 2963861
+          - 2961250
+          - 2971372
+          - 2964885
+          - 2987464
+          - 2954331
+          - 2965684
+          - 2974052
+          - 2957750
+          - 2963343
+          - 2963446
+          - 2964472
+          - 2969374
+          - 2974766
+          - 2970296
+          - 2953414
+          - 2971485
+          - 2964035
+          - 2954558
+          - 2973587
+          - 2955494
+          - 2971483
+          - 2955998
+          - 2951689
+          - 2968932
+          - 2975374
+          - 2977256
+          - 2960200
+          - 2967369
+          - 2972756
+          frequency_below_floor: true
+          below_floor_count: 1
+          status: below_min_freq
+          problems:
+          - the measured CPUs fell to 2000000 kHz, below the profile's min_freq_khz
+            2850000
+        - sample_file: run2-gemm-wide-4t.freq.csv
+          cell: run2-gemm-wide-4t
+          round: 2
+          freq_khz:
+            min: 2948779
+            median: 2968587.5
+            mean: 2968899.828
+          temp_max_c: 46.625
+          sample_count: 29
+          freq_khz_samples:
+          - 2962768
+          - 2948779
+          - 2967516
+          - 2971263
+          - 2955910
+          - 2974013
+          - 2960137
+          - 2967802
+          - 2968905
+          - 2970269
+          - 2957635
+          - 2977170
+          - 2973871
+          - 2972157
+          - 2980316
+          - 2968412
+          - 2959715
+          - 2970559
+          - 2962161
+          - 2972978
+          - 2968581
+          - 2990819
+          - 2966998
+          - 2976011
+          - 2958214
+          - 2974452
+          - 2962574
+          - 2965577
+          - 2967854
+          frequency_below_floor: false
+          below_floor_count: 0
+          status: ok
+          problems: []
+        pinned_script:
+          path: ~/work/p281.6/harness/benchmarks/scripts/pinned.sh
+          sha256: af05f1e8b020357965a5ea7ee8d389915db8ed6c0c227dedd9c613c28b5d5a03
+          protocol: b1
+        cells: 12
+        freq_khz:
+          min: 2000000
+          median: 2966644.0
+          mean: 2941892.002
+        temp_max_c: 48.0
+        sample_count: 1174
+        status: below_min_freq
+        problems:
+        - 'run0-gemm-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run0-gemm-mid-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-mid-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run1-gemm-tall-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-small-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-mid-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        - 'run2-gemm-tall-4t.freq.csv: the measured CPUs fell to 2000000 kHz, below
+          the profile''s min_freq_khz 2850000'
+        frequency_below_floor: true
+        below_floor_count: 49
+  observer:
+    affinity: 8-15
+    free_cpus: 8-15
+    source: os.sched_getaffinity(0) in the recording process
+    ancestor_sampling:
+      sample_count: 1
+      last_busy_sample: null
+  env:
+    OPENBLAS_NUM_THREADS: null
+    MKL_NUM_THREADS: null
+    MKL_DOMAIN_NUM_THREADS: null
+    MKL_INTERFACE_LAYER: null
+    MKL_THREADING_LAYER: null
+    MKL_DYNAMIC: null
+    MKL_ENABLE_INSTRUCTIONS: null
+    MKL_CBWR: null
+    BLIS_NUM_THREADS: null
+    FLA_NUM_THREADS: null
+    OMP_NUM_THREADS: null
+    OMP_THREAD_LIMIT: null
+    OMP_PROC_BIND: null
+    OMP_PLACES: null
+    KMP_AFFINITY: null
+    GOMP_CPU_AFFINITY: null
+    RAYON_NUM_THREADS: null
+  note: the vendor's budget is set by the harness from the row's thread count and
+    read back before each measurement; these variables were removed from the measured
+    process's environment so it cannot inherit a different one
+timing_policy:
+  version: 2
+  minimum_untimed_priming_ms: 250
+  statistic: median
+  row_rotation_step: 1
+  repetitions: 5
+  notes: descriptive process medians under a rotating engine-order schedule; raw samples
+    and the verification census are retained
+guards:
+  idle_window_seconds: 3
+  max_busy_percent: 5.0
+  attempts: 3
+  sibling_aware: true
+  logs:
+  - run0-gemm-mid-4t.guard
+  - run0-gemm-small-4t.guard
+  - run0-gemm-tall-4t.guard
+  - run0-gemm-wide-4t.guard
+  - run1-gemm-mid-4t.guard
+  - run1-gemm-small-4t.guard
+  - run1-gemm-tall-4t.guard
+  - run1-gemm-wide-4t.guard
+  - run2-gemm-mid-4t.guard
+  - run2-gemm-small-4t.guard
+  - run2-gemm-tall-4t.guard
+  - run2-gemm-wide-4t.guard
+  - verify-gemm-mid-4t.guard
+  - verify-gemm-small-4t.guard
+  - verify-gemm-tall-4t.guard
+  - verify-gemm-wide-4t.guard
+providers:
+- name: colmat
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: faer
+  version: null
+  commit: null
+  path: null
+  note: the provider in the measured revision; see library and upstream above
+- name: aocl
+  version: 5.2.0
+  commit: null
+  path: null
+  note: linked shared, kernel dispatched to blis=zen5, flame=avx512, config AOCL-BLAS
+    5.2.0 Build 20251223; AOCL-LAPACK 5.2.0 Build 20251223, supports LAPACK 3.12.0;
+    mapped=/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libaoclutils.so:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libblis-mt.so.5.2.0:/opt/AMD/aocl/5.2.0/gcc/lib_LP64/libflame.so:/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0
+invalidated_by:
+- faer/src/**
+- faer-traits/src/**
+- faer-macros/src/**
+- Cargo.toml
+- Cargo.lock
+result_files:
+- run0-gemm-small-4t.csv
+- run0-gemm-mid-4t.csv
+- run0-gemm-tall-4t.csv
+- run0-gemm-wide-4t.csv
+- run1-gemm-small-4t.csv
+- run1-gemm-mid-4t.csv
+- run1-gemm-tall-4t.csv
+- run1-gemm-wide-4t.csv
+- run2-gemm-small-4t.csv
+- run2-gemm-mid-4t.csv
+- run2-gemm-tall-4t.csv
+- run2-gemm-wide-4t.csv
+run_spec:
+  populations:
+  - regime: gemm-small
+    families:
+    - gemm
+    n:
+    - 32x32x32
+    - 64x64x64
+    - 96x96x96
+    batch:
+    - 1
+  - regime: gemm-mid
+    families:
+    - gemm
+    n:
+    - 128x128x128
+    - 192x192x192
+    - 256x256x256
+    - 384x384x384
+    - 512x512x512
+    - 768x768x768
+    batch:
+    - 1
+  - regime: gemm-tall
+    families:
+    - gemm
+    n:
+    - 4096x64x64
+    - 16x4096x240
+    - 4096x16x240
+    batch:
+    - 1
+  - regime: gemm-wide
+    families:
+    - gemm
+    n:
+    - 64x64x4096
+    batch:
+    - 1
+  dtypes:
+  - f64
+  - c64
+  - f32
+  - c32
+  order:
+  - c
+  - f
+  engines:
+  - colmat
+  - faer
+  - lapack-aocl
+  aa: 3
+  covers_declared_suite: false

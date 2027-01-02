@@ -170,7 +170,8 @@ the earlier group has ended; held groups stay held until then.
 | 4 | #470 | none in queue | colmat-rs#470 adoption cells; no job matching #470 was in the evo2 queue at staging, so nothing was held or released. |
 | 5 | p310.2 | none in queue | p310.2 GEVD residual cells; no matching job was in the evo2 queue at staging, so nothing was held or released. |
 | 6 | p281.5 | `4617` `4619` `4621` `4623` `4625` `4627` `4629` (held); `4607`–`4615` completed | colmat-rs#438 full-matmul before `7b9ad9af` / after `8b04bff6` on the evo2 small gemm grid. Not a p276.2 repeat: p276.2 has only the before revision `7b9ad9af` at earlier harness revisions (`b21e217b`, `ddb251af`, `ab39658f`, `06905cbf` per cell), while p281.5 adds the after revision at harness `8237bb82`. |
-| 7 | hh143 | `4633`–`4696` (held) | tlinalg-rs#143 control/blocked/recursive/coarse cells; last in the order. |
+| 7 | p281.6 | `10946`–`10967` (one `afterany` chain, nice 15500, 00:55:00) | colmat-rs#438 quiet-host evo2 acceptance row before `7b9ad9af145a9ee61eff22def10fdc9453562398` / after `ab8af9df84e730a7fffcbe39fb53e5db096a528d` on the gemm grid: 12 small (`colmat-kernels`) and 9 large (`colmat-kernels-large`, `gemm-large`) cells; results in `~/work/p281.6/`; submitted 2027-01-01T23:19:44Z behind the jobs already queued. |
+| 8 | hh143 | `4633`–`4696` (held) | tlinalg-rs#143 control/blocked/recursive/coarse cells; last in the order. |
 
 Staging read-back at 2026-12-27 02:58 JST: `4633`–`4696`, `4464`–`4493`, and `4617` `4619` `4621`
 `4623` `4625` `4627` `4629` are `JobHeldUser`; `4630` is pending (Resources, not held); `4615` completed;
