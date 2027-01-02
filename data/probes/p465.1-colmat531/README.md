@@ -178,9 +178,12 @@ previous harvest: after running the command above for the three active cells,
 the `tall-4096x240x16` row of `rows.tsv` and its 12 `case-ratios.tsv` rows were
 appended unchanged from the prior harvest (both files are committed here).
 
-Harvest results (`rows.tsv`, medians over nine process sets per arm; all cells
-have `affinity_status=ok`, `allocation_ok=True`, `frequency_ok=True`, and both
-orders plus all three engines in `case-ratios.tsv`):
+The original a/b/c/d harvest results (jobs 11267-11276; medians over nine
+process sets per arm; all cells have `affinity_status=ok`,
+`allocation_ok=True`, `frequency_ok=True`, and both orders plus all three
+engines in `case-ratios.tsv`) are kept here as the record. The committed
+`rows.tsv`, `case-ratios.tsv` and `jobs.tsv` files now hold the R1-R3 harvest
+(jobs 11280-11282, arms b/c/r1) described below.
 
 | cell | job | a ms | b ms | c ms | d ms | b/a | c/a | d/a | c/b | d/c | below floor |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -214,3 +217,88 @@ differing sampled set still fails). The minimal upstream fix is to call
 verify merge branch of `record_run.py` (or to leave the verify CSV out of
 `cell_csvs`), and to distinguish a missing sidecar as `not_sampled` in the
 manifest schema/judge instead of a problem. Upstream issue: `campaign-toolkit#252`.
+
+## R1-R3 dependency bisection (branch `rows/p465.1-r1r3-deps`)
+
+This follow-up isolates the three dependency changes between colmat 0.36.0 and
+0.37.0 on the same three 16T cells (`mid-384-c64`, `mid-768-f64`,
+`cube-1024-f64`). Each candidate is the v0.37.0 pin
+`ab8af9df84e730a7fffcbe39fb53e5db096a528d` with one dependency requirement
+pinned back to its 0.36.0 version, committed locally on top of that pin with a
+fixed author/committer and date so the recorder sees `dirty = false`. The pins
+and compile results are in `arms.tsv`; every candidate's full 40-hex colmat
+base commit, local commit sha and dependency change are recorded there.
+
+| arm | colmat base | local commit | dependency change | compile |
+|---|---|---|---|---|
+| b | `17e016a12fdee72c7e118c154890317147587075` | `17e016a12fdee72c7e118c154890317147587075` | 0.36.0 control | ok |
+| c | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | 0.37.0 control | ok |
+| r1 | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `92851c69c55ac4ccb843e21ccefff5f808fc86ad` | `threadteam =0.6.1` in `faer/Cargo.toml` and `faer-ffi/Cargo.toml`; `Cargo.lock` threadteam 0.6.1 | ok |
+| r2 | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `8cc6f4469356e611c6aa954265b94650a92ec4f8` | `t4a-gemm` 0.20.1 and `t4a-gemm-common` 0.20.1 from crates.io; `Cargo.lock` t4a-gemm 0.20.1, t4a-gemm-common 0.20.4 | FAILED: unresolved import `gemm::MixedRealGemmToF64`; missing `gemm_mixed`, `gemm_mixed_c64_scratch`, `gemm_mixed_c64_with_stack` |
+| r3 | `ab8af9df84e730a7fffcbe39fb53e5db096a528d` | `ae9118e1272a20ed16a76b2dc6ccf9effafdcb1e` | `t4a-private-gemm-x86 =0.1.30`, `bench-internals` feature dropped (0.1.30 has no such feature); `Cargo.lock` 0.1.30 | FAILED: cannot find `private_gemm_x86::bench_internals::cache_elems` |
+
+Compile checks were `cargo build --release` in each scratch checkout at the
+local commit on the evo worker host (rustc/cargo 1.96.0 toolchain from
+`rust-toolchain.toml`). R1 built (`Finished release profile ... in 1m 30s`);
+R2 and R3 failed as recorded in `arms.tsv`, so only the active arms
+`b, c, r1` are submitted. `run.sbatch` reads the active arms from `arms.tsv`
+and alternates `b c r1 / r1 c b / b c r1` (three arm-rounds, `--aa 3` process
+sets, nine process sets per arm per cell). `harvest.py` reads the same
+`arms.tsv`, writes one row per cell with per-arm pins, medians, ratios to the
+b and c controls, CPU sets, not-sampled counts and below-floor counts, and
+per-case ratios.
+
+Results root on evo2: `~/work/p465.1-colmat531-r1r3/` (fresh `results/`,
+`logs/`, `jobs.tsv`, `harness/`, `toolkit/`, `upstream/`, `b/`, `c/`, `r1/`,
+`r2/`, `r3/`, plus the probe scripts). The three active cells and limits are
+unchanged from `cells.tsv` (`mid-384-c64` 00:20:00 / nice 12000,
+`mid-768-f64` 00:10:00 / nice 11000, `cube-1024-f64` 00:20:00 / nice 12000),
+each one exclusive `perf` job named `A-p465.1-<cell>` with `--mem=29000M`.
+
+```sh
+cd ~/work/p465.1-colmat531-r1r3
+bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531-r1r3 --dry-run
+bash submit_p465_1.sh --work-root ~/work/p465.1-colmat531-r1r3 --submit
+```
+
+Harvest after the three jobs finish:
+
+```sh
+cd ~/work/p465.1-colmat531-r1r3
+python3 harvest.py --work-root . --out harvest
+```
+
+The harvest remains strict: missing metadata, a revision/dirty or failed_cells
+mismatch, a missing active arm or round, a non-ok timing row, zero frequency
+samples, or a sampled CPU set differing from the declared set exits non-zero;
+sub-2.85 GHz samples stay visible in the rows.
+
+Jobs (submitted 2027-01-02T16:37:59Z from `~/work/p465.1-colmat531-r1r3`):
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `mid-384-c64` | 11280 | none | 00:20:00 | 12000 |
+| `mid-768-f64` | 11281 | afterany:11280 | 00:10:00 | 11000 |
+| `cube-1024-f64` | 11282 | afterany:11281 | 00:20:00 | 12000 |
+
+All three completed (exit 0) and were harvested with the command above
+(`rc=0`, 3 rows, 18 case ratios). The committed `rows.tsv`,
+`case-ratios.tsv`, `jobs.tsv` and the three sanitized logs
+(`logs/mid-384-c64-11280.out`, `logs/mid-768-f64-11281.out`,
+`logs/cube-1024-f64-11282.out`) hold that harvest; `binaries.sha256` includes
+the r1 binary sha (`6da5e5c01c9850c272b3a1f70c0a24c45529bbf4a3be4046a485cc59999ea0fa`).
+All cells have `affinity_status=ok`, `allocation_ok=True`,
+`frequency_ok=True` and `not_sampled=0`; both orders and all three engines are
+in `case-ratios.tsv`.
+
+| cell | job | b ms | c ms | r1 ms | r1/b | r1/c | c/b | b faer ms | c faer ms | r1 faer ms | b faer/c | c faer/b | r1 faer/b | r1 faer/c | below floor |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mid-384-c64` | 11280 | 1.138043 | 1.315158 | 1.138482 | +0.04 % | -13.43 % | +15.56 % | 1.862659 | 1.867989 | 1.865917 | -0.29 % | +0.29 % | +0.17 % | -0.11 % | 0 |
+| `mid-768-f64` | 11281 | 2.372716 | 2.679336 | 2.370355 | -0.10 % | -11.53 % | +12.92 % | 3.878182 | 3.870897 | 3.880387 | +0.19 % | -0.19 % | +0.06 % | +0.25 % | 0 |
+| `cube-1024-f64` | 11282 | 4.670474 | 4.876730 | 4.666786 | -0.08 % | -4.31 % | +4.42 % | 5.609977 | 5.468819 | 5.447499 | +2.58 % | -2.52 % | -2.90 % | -0.39 % | 8 (b 3, c 2, r1 3) |
+
+Pinning `threadteam` back to 0.6.1 (`r1`, `92851c69`) removes the 0.37.0
+regression in all three cells: `r1/b` is +0.04 %, -0.10 % and -0.08 %
+against `c/b` +15.56 %, +12.92 % and +4.42 %; `r1/c` is -13.43 %, -11.53 %
+and -4.31 %. faer stays within +-2.9 % across arms; the 8 sub-2.85 GHz
+samples in `cube-1024-f64` (b 3, c 2, r1 3) stay visible in the rows.
