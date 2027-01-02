@@ -83,7 +83,7 @@ bash submit_p465_3.sh --work-root ~/work/p465.3-colmat531-bisect --submit
 | cell | job | dependency | time limit | nice | state at single post-submission check |
 |---|---:|---|---|---|---|
 | `mid-384-c64` | 11539 | none | 00:30:00 | 13000 | failed before measuring (dirty harness/toolkit staging) |
-| `mid-384-c64` | 11540 | none | 00:30:00 | 13000 | PENDING (Resources) |
+| `mid-384-c64` | 11540 | none | 00:30:00 | 13000 | COMPLETED (exit 0) |
 
 11539 was submitted at 2027-01-02T18:03:10Z and failed on its first arm
 (`1e6a9ce` round 1) with `ERROR: v2 requires clean, committed toolkit and
@@ -93,7 +93,9 @@ source check refused before any measurement. Both checkouts were restored with
 `git checkout -- .` (clean status verified) and the cell was resubmitted as
 11540 at 2027-01-02T18:16:30Z; the failed job's table is preserved on evo2 as
 `jobs-11539.tsv`. At the single post-submission check 11540 was PENDING
-(Resources).
+(Resources); it completed with exit 0 and its sanitized log is
+`logs/mid-384-c64-11540.out` (the failed job's log is
+`logs/mid-384-c64-11539.out`).
 
 ## Harvest
 
@@ -110,3 +112,22 @@ non-ok timing row, zero frequency samples, or a sampled CPU set that differs
 from the declared set. It writes `rows.tsv` (one row per cell) and
 `case-ratios.tsv` (per-case per-engine medians for the active arms), with the
 ratios `0bbd67a vs 1e6a9ce` and `1454351 vs 1e6a9ce` (colmat and faer).
+
+Harvest results (job 11540, medians over nine process sets per arm; all
+`affinity_status=ok`, `allocation_ok=True`, `frequency_ok=True`, below_floor=0):
+
+| arm | role | `colmat_ms` (c+f sum) | vs `1e6a9ce` | `faer_ms` (c+f sum) | faer vs `1e6a9ce` |
+|---|---|---:|---:|---:|---:|
+| `1e6a9ce` | parent baseline | 1.139481 | — | 1.866990 | — |
+| `0bbd67a` | two-level candidate | 1.314669 | +15.37 % | 1.864910 | -0.11 % |
+| `1454351` | flat control | 1.140732 | +0.11 % | 1.868252 | +0.07 % |
+
+Per-case `case-ratios.tsv` (384x384x384 c64 16T): colmat order c 0bbd67a
++15.51 % / 1454351 +0.26 %, order f +14.75 % / -0.15 %; faer and lapack-mkl
+stay within ±0.5 %. The regression is colmat-only and reproduced by the
+two-level candidate `0bbd67a`, not by the flat 0.7.3 control `1454351`.
+
+`submit_p465_3.sh` and `submit_p465_1.sh` run the recorder's own clean-source
+check (`campaign_toolkit.record_run.toolkit_identity` and
+`harness_source_state`) on the toolkit and harness copies before any `sbatch`
+and exit non-zero when either is dirty.

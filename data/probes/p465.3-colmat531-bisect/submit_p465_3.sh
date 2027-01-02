@@ -20,14 +20,17 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="$ROOT/run.sbatch"
 CELLS_TSV="$ROOT/cells.tsv"
 HARNESS="$ROOT/harness"
+TOOLKIT="$ROOT/toolkit"
 [[ -f "$SCRIPT" ]] || SCRIPT="$SCRIPT_DIR/run.sbatch"
 [[ -f "$CELLS_TSV" ]] || CELLS_TSV="$SCRIPT_DIR/cells.tsv"
 [[ -f "$SCRIPT" ]] || { echo "ERROR: run.sbatch not found" >&2; exit 2; }
 [[ -f "$CELLS_TSV" ]] || { echo "ERROR: cells.tsv not found" >&2; exit 2; }
 [[ -x "$SCRIPT" ]] || chmod +x "$SCRIPT"
 [[ -d "$HARNESS" ]] || { echo "ERROR: harness not found: $HARNESS" >&2; exit 2; }
+[[ -d "$TOOLKIT" ]] || { echo "ERROR: toolkit not found: $TOOLKIT" >&2; exit 2; }
 mkdir -p "$ROOT/logs"
 cd "$ROOT"
+PYTHONPATH="$TOOLKIT" P465_HARNESS="$HARNESS" P465_TOOLKIT="$TOOLKIT" python3 -c 'import os,pathlib,sys; from campaign_toolkit import record_run as r, descriptor; d=descriptor.set_root(pathlib.Path(os.environ["P465_HARNESS"])); tk=r.toolkit_identity(pathlib.Path(os.environ["P465_TOOLKIT"])); h={"commit": r.git(d.root,"rev-parse","HEAD"), **r.harness_source_state(d)}; bad=tk["dirty"] or h["dirty"]; print("ERROR: v2 requires clean, committed toolkit and harness source" if bad else "source check ok: toolkit=%s harness=%s" % (tk["commit"], h["commit"])); sys.exit(1 if bad else 0)' || exit 1
 JOBS_TSV="$ROOT/jobs.tsv"
 if [[ "$MODE" == "submit" ]]; then
     printf 'cell\tsbatch_job_id\tdependency\tsubmitted_at\n' > "$JOBS_TSV"
