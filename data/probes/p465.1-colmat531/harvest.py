@@ -4,12 +4,25 @@
 Usage (on the host where ~/work/p465.1-colmat531/results lives):
     python3 harvest.py --work-root "$HOME/work/p465.1-colmat531" \
         --out data/probes/p465.1-colmat531
+
+The harvest is strict: a missing run.yaml field, a library/upstream/harness/toolkit
+revision that does not match the probe pins, a dirty checkout, a non-empty
+failed_cells list, a missing arm/round, a non-ok timing row, zero frequency samples,
+or a sampled CPU set that differs from the declared set is an error (non-zero exit),
+never a silently dropped row or a zero default. A timing CSV with no
+`<csv>.affinity` sidecar is recorded as `not_sampled` in the rows (distinct from
+`ok` and from a mismatch); a sampled set that differs is an error. Frequency
+samples below the profile floor are counted into the rows (per arm and total).
 """
 import argparse
 import csv
+import math
 import re
 import statistics
+import sys
 from pathlib import Path
+
+import yaml
 
 ARMS = ("a", "b", "c", "d")
 ARM_SHA = {
@@ -18,6 +31,11 @@ ARM_SHA = {
     "c": "ab8af9df84e730a7fffcbe39fb53e5db096a528d",
     "d": "d7a2df872abf0ea47468b1122e4ddd1b87609f47",
 }
+D_BASE_SHA = "1e5771e63b0e86a581743ff19c12836ff6454781"
+EXPECTED_UPSTREAM = "0539947ffb757a739d7e703a7d2fa0c792a909c1"
+EXPECTED_HARNESS = "8237bb8201f196ad799a0f0598a8930057ef8da7"
+EXPECTED_TOOLKIT = "764e66540baf6577ccf2da340e620173637961b9"
+EXPECTED_ROUNDS = 3
 ROWS_COLS = [
     "cell", "job_id", "host", "nproc",
     "a_sha", "b_sha", "c_sha", "d_sha", "d_base_sha",
@@ -28,6 +46,11 @@ ROWS_COLS = [
     "b_vs_a_pct", "c_vs_a_pct", "d_vs_a_pct", "c_vs_b_pct", "d_vs_c_pct",
     "a_faer_ms", "b_faer_ms", "c_faer_ms", "d_faer_ms",
     "b_faer_vs_a_pct", "c_faer_vs_a_pct", "d_faer_vs_a_pct",
+    "a_cpu_set", "b_cpu_set", "c_cpu_set", "d_cpu_set",
+    "a_not_sampled", "b_not_sampled", "c_not_sampled", "d_not_sampled",
+    "affinity_status",
+    "a_below_floor", "b_below_floor", "c_below_floor", "d_below_floor",
+    "below_floor_total",
     "allocation_ok", "frequency_ok",
 ]
 CASE_COLS = [
@@ -38,75 +61,269 @@ CASE_COLS = [
 ]
 
 
-def section_flag(text, key):
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith("  ") and not line.startswith("    ") and line.strip() == key + ":":
-            for line2 in lines[i + 1:]:
-                if line2.strip() and not line2.startswith("    "):
-                    break
-                m = re.match(r"^    ok:\s*(true|false)\s*$", line2)
-                if m:
-                    return m.group(1) == "true"
-    return False
+def fail(message):
+    raise SystemExit(f"ERROR: {message}")
 
 
-def read_meta(run_dir):
-    text = (run_dir / "run.yaml").read_text()
-    m = re.search(r"^  hostname:\s*(\S+)\s*$", text, re.M)
-    host = m.group(1) if m else ""
-    m = re.search(r"^  logical_cpus:\s*(\d+)\s*$", text, re.M)
-    nproc = int(m.group(1)) if m else 0
-    m = re.search(r"--job-id\s+(\S+)", text)
-    job_from_yaml = m.group(1) if m else ""
+def require(mapping, key, where):
+    if not isinstance(mapping, dict) or key not in mapping:
+        fail(f"{where}: missing '{key}'")
+    return mapping[key]
+
+
+def require_nonempty_str(value, where):
+    if not isinstance(value, str) or not value.strip():
+        fail(f"{where}: missing or empty value {value!r}")
+    return value.strip()
+
+
+def require_int(value, where, minimum=None):
+    if not isinstance(value, int) or isinstance(value, bool):
+        fail(f"{where}: expected an integer, got {value!r}")
+    if minimum is not None and value < minimum:
+        fail(f"{where}: expected >= {minimum}, got {value}")
+    return value
+
+
+def parse_cpu_list(text, where):
+    cpus = set()
+    if not isinstance(text, str) or not text.strip():
+        fail(f"{where}: missing or empty CPU list {text!r}")
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            fail(f"{where}: malformed CPU list {text!r}")
+        if "-" in part:
+            lo, sep, hi = part.partition("-")
+            if not lo.isdigit() or not hi.isdigit() or int(lo) > int(hi):
+                fail(f"{where}: malformed CPU range {part!r} in {text!r}")
+            cpus.update(range(int(lo), int(hi) + 1))
+        else:
+            if not part.isdigit():
+                fail(f"{where}: malformed CPU id {part!r} in {text!r}")
+            cpus.add(int(part))
+    return cpus
+
+
+def format_cpu_list(cpus):
+    values = sorted(cpus)
+    if not values:
+        return ""
+    out = []
+    start = prev = values[0]
+    for cpu in values[1:]:
+        if cpu == prev + 1:
+            prev = cpu
+            continue
+        out.append(str(start) if start == prev else f"{start}-{prev}")
+        start = prev = cpu
+    out.append(str(start) if start == prev else f"{start}-{prev}")
+    return ",".join(out)
+
+
+def read_sidecar(csv_path):
+    path = Path(str(csv_path) + ".affinity")
+    if not path.is_file():
+        return None
+    fields = {}
+    for line in path.read_text().splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip()
+    if "observed_cpus" not in fields:
+        fail(f"{path}: missing observed_cpus")
+    if "placement" not in fields:
+        fail(f"{path}: missing placement")
+    return fields
+
+
+def read_meta(run_dir, arm, cell):
+    path = run_dir / "run.yaml"
+    if not path.is_file():
+        fail(f"{run_dir}: run.yaml is missing")
+    try:
+        doc = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        fail(f"{path}: invalid YAML ({exc})")
+    if not isinstance(doc, dict):
+        fail(f"{path}: run.yaml is not a mapping")
+
+    host = require(doc, "host", str(path))
+    hostname = require_nonempty_str(require(host, "hostname", f"{path}: host"), f"{path}: host.hostname")
+    logical_cpus = require_int(require(host, "logical_cpus", f"{path}: host"),
+                               f"{path}: host.logical_cpus", minimum=1)
+
+    command = require_nonempty_str(require(doc, "command", str(path)), f"{path}: command")
+    m = re.search(r"--job-id\s+(\S+)", command)
+    if not m:
+        fail(f"{path}: command has no --job-id")
+    job_id = require_nonempty_str(m.group(1), f"{path}: --job-id")
+    if not job_id.isdigit():
+        fail(f"{path}: --job-id {job_id!r} is not numeric")
+
+    library = require(doc, "library", str(path))
+    commit = require_nonempty_str(require(library, "commit", f"{path}: library"),
+                                  f"{path}: library.commit")
+    if commit != ARM_SHA[arm]:
+        fail(f"{path}: library.commit {commit} != arm {arm} pin {ARM_SHA[arm]}")
+    dirty = require(library, "dirty", f"{path}: library")
+    if dirty is not False:
+        fail(f"{path}: library.dirty is {dirty!r}, expected false")
+
+    upstream = require(doc, "upstream", str(path))
+    up_commit = require_nonempty_str(require(upstream, "commit", f"{path}: upstream"),
+                                     f"{path}: upstream.commit")
+    if up_commit != EXPECTED_UPSTREAM:
+        fail(f"{path}: upstream.commit {up_commit} != {EXPECTED_UPSTREAM}")
+    if require(upstream, "dirty", f"{path}: upstream") is not False:
+        fail(f"{path}: upstream.dirty is not false")
+
+    harness = require(doc, "harness", str(path))
+    harness_commit = require_nonempty_str(require(harness, "commit", f"{path}: harness"),
+                                          f"{path}: harness.commit")
+    if harness_commit != EXPECTED_HARNESS:
+        fail(f"{path}: harness.commit {harness_commit} != {EXPECTED_HARNESS}")
+    if require(harness, "dirty", f"{path}: harness") is not False:
+        fail(f"{path}: harness.dirty is not false")
+
+    toolkit = require(doc, "toolkit", str(path))
+    toolkit_commit = require_nonempty_str(require(toolkit, "commit", f"{path}: toolkit"),
+                                          f"{path}: toolkit.commit")
+    if toolkit_commit != EXPECTED_TOOLKIT:
+        fail(f"{path}: toolkit.commit {toolkit_commit} != {EXPECTED_TOOLKIT}")
+    if require(toolkit, "dirty", f"{path}: toolkit") is not False:
+        fail(f"{path}: toolkit.dirty is not false")
+
+    failed_cells = doc.get("failed_cells", [])
+    if not isinstance(failed_cells, list):
+        fail(f"{path}: failed_cells is not a list: {failed_cells!r}")
+    if failed_cells:
+        fail(f"{path}: recorded failed_cells: {failed_cells}")
+
+    threads = require(doc, "threads", str(path))
+    allocation = require(threads, "allocation", f"{path}: threads")
+    frequency = require(threads, "frequency", f"{path}: threads")
+    allocation_ok = require(allocation, "ok", f"{path}: threads.allocation")
+    if not isinstance(allocation_ok, bool):
+        fail(f"{path}: threads.allocation.ok is not a bool: {allocation_ok!r}")
+    frequency_ok = require(frequency, "ok", f"{path}: threads.frequency")
+    if not isinstance(frequency_ok, bool):
+        fail(f"{path}: threads.frequency.ok is not a bool: {frequency_ok!r}")
+    required_placement = require_nonempty_str(
+        require(allocation, "required_placement", f"{path}: threads.allocation"),
+        f"{path}: threads.allocation.required_placement")
+    if required_placement not in ("allocated", "declared"):
+        fail(f"{path}: unknown required_placement {required_placement!r}")
+    cpu_sets = require(threads, "cpu_sets", f"{path}: threads")
+    if not isinstance(cpu_sets, dict) or not cpu_sets:
+        fail(f"{path}: threads.cpu_sets is missing or empty")
+
+    run_spec = require(doc, "run_spec", str(path))
+    aa = require_int(require(run_spec, "aa", f"{path}: run_spec"), f"{path}: run_spec.aa", minimum=1)
+    engines = require(run_spec, "engines", f"{path}: run_spec")
+    if not isinstance(engines, list) or not engines or not all(isinstance(e, str) and e for e in engines):
+        fail(f"{path}: run_spec.engines is missing or empty")
+    cells = require(run_spec, "cells", f"{path}: run_spec")
+    if not isinstance(cells, list) or not cells:
+        fail(f"{path}: run_spec.cells is missing or empty")
+    thread_keys = sorted({str(require(c, "threads", f"{path}: run_spec.cells[]")) for c in cells})
+    if len(thread_keys) != 1:
+        fail(f"{path}: selected cells span multiple thread counts {thread_keys}; harvest expects one row")
+    thread_key = thread_keys[0]
+    if thread_key not in cpu_sets:
+        fail(f"{path}: threads.cpu_sets has no {thread_key!r} row")
+    declared = require_nonempty_str(cpu_sets[thread_key], f"{path}: threads.cpu_sets[{thread_key}]")
+    declared_set = parse_cpu_list(declared, f"{path}: threads.cpu_sets[{thread_key}]")
+
+    floor_khz = require_int(require(frequency, "min_freq_khz", f"{path}: threads.frequency"),
+                            f"{path}: threads.frequency.min_freq_khz", minimum=1)
+    manifest_below = require_int(
+        require(frequency, "below_floor_count", f"{path}: threads.frequency"),
+        f"{path}: threads.frequency.below_floor_count", minimum=0)
+    freq_rows = require(frequency, "rows", f"{path}: threads.frequency")
+    if not isinstance(freq_rows, dict) or thread_key not in freq_rows:
+        fail(f"{path}: threads.frequency.rows has no {thread_key!r} row")
+    row_below = require_int(
+        require(freq_rows[thread_key], "below_floor_count",
+                f"{path}: threads.frequency.rows[{thread_key}]"),
+        f"{path}: threads.frequency.rows[{thread_key}].below_floor_count", minimum=0)
+    if row_below != manifest_below:
+        fail(f"{path}: frequency.below_floor_count {manifest_below} != row count {row_below}")
+
     return {
-        "host": host,
-        "nproc": nproc,
-        "allocation_ok": section_flag(text, "allocation"),
-        "frequency_ok": section_flag(text, "frequency"),
-        "job_id": job_from_yaml,
+        "path": path,
+        "host": hostname,
+        "nproc": logical_cpus,
+        "job_id": job_id,
+        "allocation_ok": allocation_ok,
+        "frequency_ok": frequency_ok,
+        "required_placement": required_placement,
+        "thread_key": thread_key,
+        "declared": declared,
+        "declared_set": declared_set,
+        "floor_khz": floor_khz,
+        "manifest_below": manifest_below,
+        "aa": aa,
+        "engines": list(engines),
     }
 
 
-def mhz_stats(run_dirs):
-    vals = []
-    for run_dir in run_dirs:
-        for f in sorted(run_dir.glob("run[0-9]*-*.freq.csv")):
-            with f.open(newline="") as fh:
-                for row in csv.DictReader(fh):
-                    v = int(row["freq_khz"])
-                    if v != 2000000:
-                        vals.append(v)
-    if not vals:
-        return 0.0
-    return statistics.median(vals) / 1000.0
+def timing_csvs(run_dir):
+    return sorted(f for f in run_dir.glob("run[0-9]*-*.csv") if not f.name.endswith(".freq.csv"))
 
 
-def read_samples(run_dir):
+def read_samples(run_dir, meta):
     """One invocation directory holds --aa process sets (run0, run1, ...). Return one
-    (engine sums, case sums) pair per process set."""
+    (engine sums, case sums) pair per process set; refuse missing or non-ok samples."""
+    files = timing_csvs(run_dir)
+    if not files:
+        fail(f"{run_dir}: no run[0-9]*-*.csv timing CSV")
     groups = {}
-    for f in sorted(run_dir.glob("run[0-9]*-*.csv")):
-        if f.name.endswith(".freq.csv"):
-            continue
+    for f in files:
         m = re.match(r"run(\d+)-", f.name)
         if not m:
-            continue
+            fail(f"{f}: unexpected timing CSV name")
         rnd = int(m.group(1))
-        engines, cases = groups.setdefault(rnd, ({}, {}))
+        if rnd in groups:
+            fail(f"{run_dir}: duplicate process set run{rnd}")
+        freq_file = f.with_name(f.stem + ".freq.csv")
+        if not freq_file.is_file():
+            fail(f"{run_dir}: missing frequency samples {freq_file.name}")
+        engines, cases = {}, {}
         with f.open(newline="") as fh:
-            for row in csv.DictReader(fh):
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames:
+                fail(f"{f}: empty CSV (no header)")
+            needed = {"status", "row", "total_ms", "regime", "family", "dtype",
+                      "order", "m", "n", "k", "batch", "threads"}
+            missing = needed - set(reader.fieldnames)
+            if missing:
+                fail(f"{f}: missing CSV columns {sorted(missing)}")
+            for row in reader:
                 if row.get("status") != "ok":
-                    continue
-                eng = row["row"]
-                total = float(row["total_ms"])
+                    fail(f"{f}: row status {row.get('status')!r} is not 'ok'")
+                eng = require_nonempty_str(row.get("row"), f"{f}: row")
+                raw_total = require_nonempty_str(row.get("total_ms"), f"{f}: total_ms")
+                try:
+                    total = float(raw_total)
+                except ValueError:
+                    fail(f"{f}: non-numeric total_ms {raw_total!r}")
+                if not math.isfinite(total):
+                    fail(f"{f}: non-finite total_ms {raw_total!r}")
+                threads = require_nonempty_str(row.get("threads"), f"{f}: threads")
                 engines[eng] = engines.get(eng, 0.0) + total
                 key = (
                     row["regime"], row["family"], row["dtype"], row["order"],
                     row["m"], row["n"], row["k"], row["batch"],
-                    str(row.get("threads", "16")), eng,
+                    threads, eng,
                 )
                 cases[key] = cases.get(key, 0.0) + total
+        expected_engines = set(meta["engines"])
+        if set(engines) != expected_engines:
+            fail(f"{f}: engines {sorted(engines)} != run_spec engines {sorted(expected_engines)}")
+        groups[rnd] = (engines, cases)
+    if sorted(groups) != list(range(meta["aa"])):
+        fail(f"{run_dir}: process sets {sorted(groups)} != expected aa={meta['aa']} (0..{meta['aa'] - 1})")
     return [groups[k] for k in sorted(groups)]
 
 
@@ -120,13 +337,109 @@ def run_dirs_for(arm_root):
     return out
 
 
-def median_or_zero(vals):
-    vals = [v for v in vals if v is not None]
-    return statistics.median(vals) if vals else 0.0
+def read_freq_values(run_dir, floor_khz):
+    files = sorted(run_dir.glob("run[0-9]*-*.freq.csv"))
+    if not files:
+        fail(f"{run_dir}: no run[0-9]*-*.freq.csv frequency files")
+    all_vals, active_vals = [], []
+    below = 0
+    for f in files:
+        count = 0
+        with f.open(newline="") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames or "freq_khz" not in reader.fieldnames:
+                fail(f"{f}: missing freq_khz column")
+            for row in reader:
+                raw = row.get("freq_khz")
+                if raw is None or not str(raw).strip():
+                    fail(f"{f}: empty freq_khz sample")
+                try:
+                    v = int(raw)
+                except ValueError:
+                    fail(f"{f}: non-integer freq_khz {raw!r}")
+                if v <= 0:
+                    fail(f"{f}: non-positive freq_khz {v}")
+                count += 1
+                all_vals.append(v)
+                if v != 2000000:
+                    active_vals.append(v)
+                if v < floor_khz:
+                    below += 1
+        if count == 0:
+            fail(f"{f}: zero frequency samples")
+    if not all_vals:
+        fail(f"{run_dir}: zero frequency samples")
+    if not active_vals:
+        fail(f"{run_dir}: no active (non-2GHz-idle) frequency samples")
+    return all_vals, active_vals, below
 
 
-def pct(base, val):
-    return 100.0 * (val - base) / base if base else 0.0
+def mhz_stats(run_dirs, metas):
+    active = []
+    below_by_run = []
+    for run_dir, meta in zip(run_dirs, metas):
+        _all_vals, active_vals, below = read_freq_values(run_dir, meta["floor_khz"])
+        active.extend(active_vals)
+        if below != meta["manifest_below"]:
+            fail(f"{run_dir}: {below} frequency samples below floor {meta['floor_khz']} kHz "
+                 f"but run.yaml records below_floor_count={meta['manifest_below']}")
+        below_by_run.append(below)
+    return statistics.median(active) / 1000.0, sum(below_by_run)
+
+
+def affinity_stats(run_dirs, metas):
+    """Return (cpu_set_text, not_sampled_count). A sampled set that differs from the
+    declared set, or a wrong placement, is an error; a missing sidecar is counted as
+    `not_sampled` (distinct from ok and from mismatch)."""
+    observed_sets = set()
+    not_sampled = 0
+    for run_dir, meta in zip(run_dirs, metas):
+        files = timing_csvs(run_dir)
+        if not files:
+            fail(f"{run_dir}: no timing CSV for affinity check")
+        for csv_path in files:
+            fields = read_sidecar(csv_path)
+            if fields is None:
+                not_sampled += 1
+                continue
+            observed = require_nonempty_str(fields.get("observed_cpus"),
+                                            f"{csv_path}.affinity: observed_cpus")
+            placement = require_nonempty_str(fields.get("placement"),
+                                             f"{csv_path}.affinity: placement")
+            if placement not in ("allocated", "declared"):
+                fail(f"{csv_path}.affinity: unknown placement {placement!r}")
+            observed_set = parse_cpu_list(observed, f"{csv_path}.affinity: observed_cpus")
+            if observed_set != meta["declared_set"]:
+                fail(f"{csv_path}: sampled Cpus_allowed_list {observed} differs from declared "
+                     f"{meta['declared']}")
+            if placement != meta["required_placement"]:
+                fail(f"{csv_path}: sampled placement {placement!r} != required "
+                     f"{meta['required_placement']!r}")
+            observed_sets.add(format_cpu_list(observed_set))
+    if len(observed_sets) > 1:
+        fail(f"{run_dir}: sampled cells ran on different CPU sets: {sorted(observed_sets)}")
+    if not_sampled:
+        return "not_sampled", not_sampled
+    return next(iter(observed_sets), "not_sampled"), 0
+
+
+def strict_median(vals, label):
+    if not vals:
+        fail(f"{label}: no samples")
+    if any(v is None for v in vals):
+        fail(f"{label}: missing sample(s) among {len(vals)} values")
+    for v in vals:
+        if not math.isfinite(v):
+            fail(f"{label}: non-finite sample {v!r}")
+    return statistics.median(vals)
+
+
+def pct(base, val, label):
+    if base is None or val is None:
+        fail(f"{label}: missing value for percentage")
+    if base == 0:
+        fail(f"{label}: zero base for percentage")
+    return 100.0 * (val - base) / base
 
 
 def fmt_pct(v):
@@ -146,13 +459,30 @@ def main():
     cells = []
     with (work / "cells.tsv").open(newline="") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
-            cells.append(row["cell"])
-    job_ids = {}
+            cell = require_nonempty_str(row.get("cell"), "cells.tsv: cell")
+            if cell in cells:
+                fail(f"cells.tsv: duplicate cell {cell!r}")
+            cells.append(cell)
+    if not cells:
+        fail("cells.tsv: no cells")
+
     jobs_tsv = work / "jobs.tsv"
-    if jobs_tsv.exists():
-        with jobs_tsv.open(newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
-                job_ids[row["cell"]] = row["sbatch_job_id"]
+    if not jobs_tsv.is_file():
+        fail(f"{jobs_tsv}: missing job-id table")
+    job_ids = {}
+    with jobs_tsv.open(newline="") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        if not reader.fieldnames or "cell" not in reader.fieldnames or "sbatch_job_id" not in reader.fieldnames:
+            fail(f"{jobs_tsv}: missing cell/sbatch_job_id columns")
+        for row in reader:
+            cell = require_nonempty_str(row.get("cell"), f"{jobs_tsv}: cell")
+            jid = require_nonempty_str(row.get("sbatch_job_id"), f"{jobs_tsv}: sbatch_job_id")
+            if not jid.isdigit():
+                fail(f"{jobs_tsv}: sbatch_job_id {jid!r} for {cell} is not numeric")
+            job_ids[cell] = jid
+    for cell in cells:
+        if cell not in job_ids:
+            fail(f"{jobs_tsv}: no job id for cell {cell}")
 
     rows_out = []
     case_out = []
@@ -161,33 +491,60 @@ def main():
         arm_dirs = {arm: run_dirs_for(cell_root / arm) for arm in ARMS}
         missing = [arm for arm in ARMS if not arm_dirs[arm]]
         if missing:
-            print(f"missing results for {cell}: arms {missing}")
-            continue
+            fail(f"missing results for {cell}: arms {missing}")
+        bad_counts = {arm: len(arm_dirs[arm]) for arm in ARMS if len(arm_dirs[arm]) != EXPECTED_ROUNDS}
+        if bad_counts:
+            fail(f"{cell}: expected {EXPECTED_ROUNDS} arm-round run dirs per arm, got {bad_counts}")
+
+        arm_meta = {arm: [read_meta(d, arm, cell) for d in arm_dirs[arm]] for arm in ARMS}
+        all_meta = [m for arm in ARMS for m in arm_meta[arm]]
+        hosts = sorted({m["host"] for m in all_meta})
+        nprocs = sorted({m["nproc"] for m in all_meta})
+        job_values = sorted({m["job_id"] for m in all_meta})
+        if len(hosts) != 1:
+            fail(f"{cell}: run.yaml hostname differs across arms/runs: {hosts}")
+        if len(nprocs) != 1:
+            fail(f"{cell}: run.yaml logical_cpus differs across arms/runs: {nprocs}")
+        if job_values != [job_ids[cell]]:
+            fail(f"{cell}: run.yaml --job-id values {job_values} != jobs.tsv {job_ids[cell]}")
+
         arm_eng = {arm: [] for arm in ARMS}
         arm_cases = {arm: [] for arm in ARMS}
-        arm_meta = {arm: [read_meta(d) for d in arm_dirs[arm]] for arm in ARMS}
-        arm_mhz = {arm: mhz_stats(arm_dirs[arm]) for arm in ARMS}
+        arm_mhz = {}
+        arm_below = {}
+        arm_cpu_set = {}
+        arm_not_sampled = {}
         for arm in ARMS:
-            for d in arm_dirs[arm]:
-                for eng, cases in read_samples(d):
+            for d, meta in zip(arm_dirs[arm], arm_meta[arm]):
+                for eng, cases in read_samples(d, meta):
                     arm_eng[arm].append(eng)
                     arm_cases[arm].append(cases)
+            arm_mhz[arm], arm_below[arm] = mhz_stats(arm_dirs[arm], arm_meta[arm])
+            arm_cpu_set[arm], arm_not_sampled[arm] = affinity_stats(arm_dirs[arm], arm_meta[arm])
 
         def eng_median(arm, engine):
-            return median_or_zero([e.get(engine) for e in arm_eng[arm]])
+            return strict_median([e.get(engine) for e in arm_eng[arm]], f"{cell} arm {arm} {engine}")
 
         col = {arm: eng_median(arm, "colmat") for arm in ARMS}
         faer = {arm: eng_median(arm, "faer") for arm in ARMS}
-        b_meta = arm_meta["a"][0]
-        job_id = job_ids.get(cell) or b_meta["job_id"]
-        allocation_ok = all(m["allocation_ok"] for arm in ARMS for m in arm_meta[arm])
-        frequency_ok = all(m["frequency_ok"] for arm in ARMS for m in arm_meta[arm])
+        allocation_ok = all(m["allocation_ok"] for m in all_meta)
+        frequency_ok = all(m["frequency_ok"] for m in all_meta)
+        if not frequency_ok:
+            fail(f"{cell}: run.yaml frequency.ok is false")
+        total_not_sampled = sum(arm_not_sampled.values())
+        if allocation_ok and total_not_sampled:
+            fail(f"{cell}: run.yaml allocation.ok is true but {total_not_sampled} timing CSV(s) "
+                 f"have no affinity sidecar (not sampled)")
+        if not allocation_ok and total_not_sampled == 0:
+            fail(f"{cell}: run.yaml allocation.ok is false but every sampled CPU set matches")
+        affinity_status = "ok" if total_not_sampled == 0 else "not_sampled"
+        below_total = sum(arm_below.values())
         rows_out.append({
-            "cell": cell, "job_id": job_id,
-            "host": b_meta["host"], "nproc": b_meta["nproc"],
+            "cell": cell, "job_id": job_ids[cell],
+            "host": hosts[0], "nproc": nprocs[0],
             "a_sha": ARM_SHA["a"], "b_sha": ARM_SHA["b"],
             "c_sha": ARM_SHA["c"], "d_sha": ARM_SHA["d"],
-            "d_base_sha": "1e5771e63b0e86a581743ff19c12836ff6454781",
+            "d_base_sha": D_BASE_SHA,
             "a_runs": len(arm_dirs["a"]), "b_runs": len(arm_dirs["b"]),
             "c_runs": len(arm_dirs["c"]), "d_runs": len(arm_dirs["d"]),
             "a_samples": len(arm_eng["a"]), "b_samples": len(arm_eng["b"]),
@@ -200,25 +557,34 @@ def main():
             "b_colmat_ms": f"{col['b']:.6f}",
             "c_colmat_ms": f"{col['c']:.6f}",
             "d_colmat_ms": f"{col['d']:.6f}",
-            "b_vs_a_pct": fmt_pct(pct(col["a"], col["b"])),
-            "c_vs_a_pct": fmt_pct(pct(col["a"], col["c"])),
-            "d_vs_a_pct": fmt_pct(pct(col["a"], col["d"])),
-            "c_vs_b_pct": fmt_pct(pct(col["b"], col["c"])),
-            "d_vs_c_pct": fmt_pct(pct(col["c"], col["d"])),
+            "b_vs_a_pct": fmt_pct(pct(col["a"], col["b"], f"{cell} colmat b/a")),
+            "c_vs_a_pct": fmt_pct(pct(col["a"], col["c"], f"{cell} colmat c/a")),
+            "d_vs_a_pct": fmt_pct(pct(col["a"], col["d"], f"{cell} colmat d/a")),
+            "c_vs_b_pct": fmt_pct(pct(col["b"], col["c"], f"{cell} colmat c/b")),
+            "d_vs_c_pct": fmt_pct(pct(col["c"], col["d"], f"{cell} colmat d/c")),
             "a_faer_ms": f"{faer['a']:.6f}",
             "b_faer_ms": f"{faer['b']:.6f}",
             "c_faer_ms": f"{faer['c']:.6f}",
             "d_faer_ms": f"{faer['d']:.6f}",
-            "b_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["b"])),
-            "c_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["c"])),
-            "d_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["d"])),
+            "b_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["b"], f"{cell} faer b/a")),
+            "c_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["c"], f"{cell} faer c/a")),
+            "d_faer_vs_a_pct": fmt_pct(pct(faer["a"], faer["d"], f"{cell} faer d/a")),
+            "a_cpu_set": arm_cpu_set["a"], "b_cpu_set": arm_cpu_set["b"],
+            "c_cpu_set": arm_cpu_set["c"], "d_cpu_set": arm_cpu_set["d"],
+            "a_not_sampled": arm_not_sampled["a"], "b_not_sampled": arm_not_sampled["b"],
+            "c_not_sampled": arm_not_sampled["c"], "d_not_sampled": arm_not_sampled["d"],
+            "affinity_status": affinity_status,
+            "a_below_floor": arm_below["a"], "b_below_floor": arm_below["b"],
+            "c_below_floor": arm_below["c"], "d_below_floor": arm_below["d"],
+            "below_floor_total": below_total,
             "allocation_ok": str(allocation_ok),
             "frequency_ok": str(frequency_ok),
         })
         print(
             f"{cell}: colmat a={col['a']:.6f} b={col['b']:.6f} c={col['c']:.6f} d={col['d']:.6f} ms "
-            f"(b/a {pct(col['a'], col['b']):+.2f}%, c/a {pct(col['a'], col['c']):+.2f}%, "
-            f"d/a {pct(col['a'], col['d']):+.2f}%, d/c {pct(col['c'], col['d']):+.2f}%)"
+            f"(b/a {pct(col['a'], col['b'], 'b/a'):+.2f}%, c/a {pct(col['a'], col['c'], 'c/a'):+.2f}%, "
+            f"d/a {pct(col['a'], col['d'], 'd/a'):+.2f}%, d/c {pct(col['c'], col['d'], 'd/c'):+.2f}%); "
+            f"affinity={affinity_status} below_floor={below_total}"
         )
 
         keys = set()
@@ -228,7 +594,8 @@ def main():
         for key in sorted(keys):
             regime, family, dtype, order, m, n, k, batch, threads, engine = key
             med = {
-                arm: median_or_zero([c.get(key) for c in arm_cases[arm]])
+                arm: strict_median([c.get(key) for c in arm_cases[arm]],
+                                   f"{cell} arm {arm} case {key}")
                 for arm in ARMS
             }
             case_out.append({
@@ -237,11 +604,11 @@ def main():
                 "threads": threads, "engine": engine,
                 "a_ms": f"{med['a']:.6f}", "b_ms": f"{med['b']:.6f}",
                 "c_ms": f"{med['c']:.6f}", "d_ms": f"{med['d']:.6f}",
-                "b_vs_a_pct": fmt_pct(pct(med["a"], med["b"])),
-                "c_vs_a_pct": fmt_pct(pct(med["a"], med["c"])),
-                "d_vs_a_pct": fmt_pct(pct(med["a"], med["d"])),
-                "c_vs_b_pct": fmt_pct(pct(med["b"], med["c"])),
-                "d_vs_c_pct": fmt_pct(pct(med["c"], med["d"])),
+                "b_vs_a_pct": fmt_pct(pct(med["a"], med["b"], f"{cell} case b/a")),
+                "c_vs_a_pct": fmt_pct(pct(med["a"], med["c"], f"{cell} case c/a")),
+                "d_vs_a_pct": fmt_pct(pct(med["a"], med["d"], f"{cell} case d/a")),
+                "c_vs_b_pct": fmt_pct(pct(med["b"], med["c"], f"{cell} case c/b")),
+                "d_vs_c_pct": fmt_pct(pct(med["c"], med["d"], f"{cell} case d/c")),
             })
 
     with (out / "rows.tsv").open("w", newline="") as fh:

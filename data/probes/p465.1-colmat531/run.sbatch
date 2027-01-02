@@ -9,9 +9,10 @@
 # One p465.1 bisection cell per exclusive evo2 perf Slurm job.
 # The job measures the four colmat arms (a 0.35.0, b 0.36.0, c 0.37.0,
 # d main + threadteam main cc9a71b) back-to-back in one allocation, alternating
-# a b c d / d c b a / a b c d (three rounds, one process set per arm-round).
+# a b c d / d c b a / a b c d: three arm-rounds, each with --aa 3 process sets,
+# so nine process sets per arm per cell.
 #
-# Usage: sbatch run.sbatch <cell-id>
+# Usage: sbatch run.sbatch cell <cell-id> [rounds]
 #        P465_REHEARSE=1 bash run.sbatch rehearse <cell-id> [rounds]
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-${P465_WORK_ROOT:-$HOME/work/p465.1-colmat531}}"
@@ -93,6 +94,7 @@ case "$CELL" in
     *) echo "ERROR: unknown cell '$CELL'" >&2; exit 2 ;;
 esac
 
+export P465_HARNESS="$HARNESS"
 if [[ "$REHEARSE" == "1" ]]; then
     # The evo worker has 8 allocated CPUs and MKL clamps a 16T row to its 12 online
     # CPUs, so the evo rehearsal measures the same shapes/dtypes/orders at 8T.
@@ -104,7 +106,6 @@ if [[ "$REHEARSE" == "1" ]]; then
     export PINNED_IDLE_SECONDS=${PINNED_IDLE_SECONDS:-1}
     export PINNED_RETRIES=1
     export CARGO_BUILD_JOBS=${P465_BUILD_JOBS:-4}
-    export P465_HARNESS="$HARNESS"
     echo "p465.1 rehearsal init: job=${SLURM_JOB_ID:-unset} mode=$mode cell=$CELL rounds=$ROUNDS host=$(hostname) nproc=$(nproc) harness=$(git -C "$HARNESS" rev-parse HEAD) toolkit=$(git -C "$TOOLKIT" rev-parse HEAD)"
 else
     source "$HARNESS/scripts/evo2/common.sh"
@@ -119,7 +120,8 @@ fi
 check_revs
 mkdir -p "$ROOT/results/$CELL" "$ROOT/logs"
 
-printf 'cell\tarm\tround\tlabel\tjob_id\trc\tstarted_at\n' > "$ROOT/results/$CELL/runs.tsv"
+RUNS_TSV="$ROOT/results/$CELL/runs-${SLURM_JOB_ID:-manual}.tsv"
+printf 'cell\tarm\tround\tlabel\tjob_id\trc\tstarted_at\n' > "$RUNS_TSV"
 
 arm_checkout() {
     case "$1" in
@@ -157,11 +159,11 @@ run_arm_round() {
     else
         evo2_check_power_state / before
         evo2_idle_gate "$HARNESS" "$allocated_cpus" python3
-        (cd "$HARNESS" && python3 scripts/record_run.py "${args[@]}") || rc=$?
+        (cd "$HARNESS" && python3 "$ROOT/record_run_p465.py" "${args[@]}") || rc=$?
         evo2_check_power_state / after
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$CELL" "$arm" "$round" "$label" "${SLURM_JOB_ID:-manual}" "$rc" "$(date -Iseconds)" \
-        >> "$ROOT/results/$CELL/runs.tsv"
+        >> "$RUNS_TSV"
     echo "p465.1 record_run: cell=$CELL arm=$arm round=$round label=$label rc=$rc"
 
     local -a found=()

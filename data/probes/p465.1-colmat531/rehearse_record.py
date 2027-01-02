@@ -4,7 +4,7 @@
 The evo rehearsal runs the same cell path on the 8-CPU evo worker host (boost on,
 fewer CPUs than the 16-CPU evo2 profile). Host identity, placement, boost
 judgement, observer/ancestor audits and the allocation judge are bypassed; the
-CPU set for the 16T row is this process's allowed CPUs (oversubscribed). Every
+CPU set for the 8T row is this process's allowed CPUs (oversubscribed). Every
 other step (build, verify, timing, manifest, validate, report) is the real
 record_run path, invoked with the same arguments as the evo2 job.
 """
@@ -12,6 +12,10 @@ import importlib.util
 import os
 import pathlib
 import sys
+
+from record_run_p465 import install_sidecar_fix  # noqa: E402
+
+install_sidecar_fix()
 
 H = pathlib.Path(os.environ.get("P465_HARNESS", str(pathlib.Path(__file__).resolve().parent / "harness")))
 spec = importlib.util.spec_from_file_location("record_run_shim", H / "scripts" / "record_run.py")

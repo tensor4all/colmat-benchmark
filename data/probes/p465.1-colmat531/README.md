@@ -3,8 +3,8 @@
 Four colmat-rs arms on evo2 (`evo2-zen5-16c-smt-off`, 16 CPUs, SMT off, boost 0,
 governor performance, 3.0 GHz cap), three cells at 16 threads, one exclusive
 `perf` Slurm job per cell. Each job measures all four arms alternating
-`a b c d / d c b a / a b c d` (three rounds, one process set per arm-round),
-vendor arm MKL, upstream faer
+`a b c d / d c b a / a b c d` (three arm-rounds, each with `--aa 3` process
+sets, so nine process sets per arm per cell), vendor arm MKL, upstream faer
 `0539947ffb757a739d7e703a7d2fa0c792a909c1` (`faer-v0.24.4`), harness
 `8237bb8201f196ad799a0f0598a8930057ef8da7`, campaign-toolkit
 `764e66540baf6577ccf2da340e620173637961b9`.
@@ -114,6 +114,32 @@ cd ~/work/p465.1-colmat531
 python3 harvest.py --work-root . --out harvest
 ```
 
-`harvest.py` writes `rows.tsv` (one row per cell: per-arm round counts, active
-MHz median, colmat and faer round-total medians, b/a, c/a, d/a, c/b, d/c ratios)
-and `case-ratios.tsv` (per-case per-engine medians for all four arms).
+`harvest.py` is strict: it exits non-zero on missing metadata, a revision/dirty
+or failed_cells mismatch against the probe pins, a missing arm or round, a
+non-ok timing row, zero frequency samples, or a sampled CPU set that differs
+from the declared set. It writes `rows.tsv` (one row per cell: per-arm round and
+sample counts, active MHz median, colmat and faer round-total medians, b/a, c/a,
+d/a, c/b, d/c ratios, per-arm observed CPU sets, per-arm `not_sampled` sidecar
+counts, `affinity_status`, and per-arm/total frequency samples below the
+2.85 GHz floor) and `case-ratios.tsv` (per-case per-engine medians for all four
+arms). A timing CSV with no `<csv>.affinity` sidecar is recorded as
+`not_sampled` (distinct from `ok` and from a mismatch), never as a silent `ok`.
+
+## Affinity check fix (probe-owned)
+
+The check that failed jobs 11261-11263 lives upstream in campaign-toolkit
+(`campaign_toolkit/record_run.py` and `campaign_toolkit/allocation.py`,
+pinned at `764e66540baf6577ccf2da340e620173637961b9`), not in the probe/harness
+copies. Upstream v2 appends the verify CSV to `cell_csvs`, so `allocation.judge`
+counts it as a measured cell, but the verify merge path never calls
+`_consolidate_sidecars()`: the verify CSV is the one of four cells with no
+`<csv>.affinity` sidecar (the hidden `.verify-*.part0.csv.affinity` written by
+the driver is present and says `0-15`). `record_run_p465.py` is the probe-owned
+wrapper used by `run.sbatch` for real jobs (and imported by
+`rehearse_record.py`): it consolidates sidecars for every merged CSV and falls
+back to the hidden part sidecar if needed, keeping the check fully active (a
+differing sampled set still fails). The minimal upstream fix is to call
+`_consolidate_sidecars(part_paths, csv_path)` after `_merge_csv_parts()` in the
+verify merge branch of `record_run.py` (or to leave the verify CSV out of
+`cell_csvs`), and to distinguish a missing sidecar as `not_sampled` in the
+manifest schema/judge instead of a problem.

@@ -155,7 +155,11 @@ lapack-openblas 19; by dtype f32 201, f64 191, c32 125, c64 110 (f64/c64 are
 20 us. The colmat regressions are not limited to sub-20 us dispatch-dominated
 rows: 76 colmat rows above +3% have `before_ms` >= 20 us, including gemm-mid
 384³ c64 (+15.0% to +16.1%, ~0.57 -> 0.66 ms) and 768³ f64 (up to +15.7%,
-~1.18 -> 1.37 ms) across all three 16T cells, gemm-tall 4096×240×16 f64/c64
-rows (+12.1% to +14.9%, ~0.14–0.32 ms), and all six 16T gemm-large f64 1024³
-rows (+5.33% to +6.52%, ~2.33 -> 2.47 ms). The per-cell totals above include
-these regressions; the two small 16T cells exceed the band.
+~1.18 -> 1.37 ms) across all three 16T cells, and all six 16T gemm-large f64
+1024³ rows (+5.33% to +6.52%, ~2.33 -> 2.47 ms). At 16T the gemm-tall
+4096×240×16 f64/c64 colmat rows are −18.54% to +3.27% (positive rows +0.01% to
++3.27%, ~0.070–0.151 ms); the +12% to +15% gemm-tall regressions are at 4T and
+8T (`small-openblas-4t` f64 c +12.08%, `small-aocl-4t` f64 c +12.72%,
+`small-openblas-4t` f64 f +13.73%, `small-mkl-8t` f64 c +14.46%,
+`small-openblas-8t` c64 f +14.86%). The per-cell totals above include these
+regressions; the two small 16T cells exceed the band.
