@@ -7,8 +7,8 @@
 #SBATCH --mem=29000M
 #SBATCH -t 00:55:00
 # One p281.6 cell (suite, vendor, thread row) per exclusive evo2 perf Slurm job.
-# Runs the gemm grid before (7b9ad9af, colmat 0.35.0) and after (ab8af9df,
-# colmat 0.37.0) back-to-back inside one allocation, with the in-job frequency
+# Runs the gemm grid before (7b9ad9af145a9ee61eff22def10fdc9453562398, colmat 0.35.0)
+# and after (ab8af9df84e730a7fffcbe39fb53e5db096a528d, colmat 0.37.0) back-to-back inside one allocation, with the in-job frequency
 # sampler and idle/power gates around each arm.
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$HOME/work/p281.6}"

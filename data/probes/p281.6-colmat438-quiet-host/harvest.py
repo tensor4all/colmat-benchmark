@@ -7,7 +7,6 @@ Usage (on the submission host, where ~/work/p281.6/results lives):
 """
 import argparse
 import csv
-import glob
 import re
 import statistics
 from pathlib import Path
@@ -59,7 +58,7 @@ def read_meta(run_dir):
 
 def mhz_stats(run_dir):
     vals = []
-    for f in sorted(run_dir.glob("run[0-9]-*.freq.csv")):
+    for f in sorted(run_dir.glob("run[0-9]*-*.freq.csv")):
         with f.open(newline="") as fh:
             for row in csv.DictReader(fh):
                 v = int(row["freq_khz"])
@@ -74,12 +73,12 @@ def mhz_stats(run_dir):
 def read_arm(run_dir):
     rounds = {}
     cases = {}
-    for f in sorted(run_dir.glob("run[0-9]-*.csv")):
+    for f in sorted(run_dir.glob("run[0-9]*-*.csv")):
         if f.name.endswith(".freq.csv"):
             continue
         m = re.match(r"run(\d+)-", f.name)
         rnd = int(m.group(1))
-        sums = {}
+        sums = rounds.setdefault(rnd, {})
         with f.open(newline="") as fh:
             for row in csv.DictReader(fh):
                 if row.get("status") != "ok":
@@ -92,7 +91,6 @@ def read_arm(run_dir):
                     row["m"], row["n"], row["k"], row["batch"], eng,
                 )
                 cases.setdefault(key, {})[rnd] = total
-        rounds[rnd] = sums
     engine_totals = {}
     if rounds:
         engines = sorted({e for s in rounds.values() for e in s})

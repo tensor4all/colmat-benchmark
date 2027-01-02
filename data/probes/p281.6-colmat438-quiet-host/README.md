@@ -104,24 +104,29 @@ this probe directory when recording the outcome.
 Harvested on evo2 from `~/work/p281.6` (21 cells, 3960 case ratios; `rows.tsv`,
 `case-ratios.tsv` and `results/` in this directory, with `/home/` paths and the
 user name sanitized). All cells report `allocation_ok=True` and
-`frequency_ok=True`; active MHz medians are ~2966–2979 MHz on both arms. The
-committed `harvest.py` skips `run*.freq.csv` files in `read_arm` (the original
-glob `run[0-9]-*.csv` also matched them and discarded the run totals).
+`frequency_ok=True`; active MHz medians are ~2966–2979 MHz on both arms.
+`harvest.py` sums each round's `total_ms` across every regime CSV of an arm
+(`run[0-9]*-*.csv`, skipping `*.freq.csv`), so the 12 small cells report the
+all-four-regime total (`gemm-small`, `gemm-mid`, `gemm-tall`, `gemm-wide`); the
+9 large cells have one regime (`gemm-large`). An earlier harvest reset the
+per-round sums on each file and reported only `gemm-wide` for the small cells;
+`rows.tsv`, the table and the verdict below are regenerated from the same
+committed results with all regimes accumulated.
 
 | cell | job | before ms | after ms | colmat ratio | faer % | vendor % | within 3% |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `small-mkl-1t` | 10946 | 5.719874 | 5.739770 | 1.0035 (+0.35%) | -0.28% | +0.07% | True |
-| `small-mkl-4t` | 10947 | 1.452417 | 1.460203 | 1.0054 (+0.54%) | -0.58% | -0.09% | True |
-| `small-mkl-8t` | 10948 | 0.733686 | 0.741287 | 1.0104 (+1.04%) | -2.48% | -1.14% | True |
-| `small-mkl-16t` | 10949 | 0.416866 | 0.422349 | 1.0132 (+1.32%) | +0.22% | -11.24% | True |
-| `small-openblas-1t` | 10950 | 5.717828 | 5.728408 | 1.0019 (+0.19%) | -0.06% | -0.10% | True |
-| `small-openblas-4t` | 10951 | 1.453284 | 1.460005 | 1.0046 (+0.46%) | -0.22% | +0.25% | True |
-| `small-openblas-8t` | 10952 | 0.733058 | 0.740898 | 1.0107 (+1.07%) | +0.46% | +0.47% | True |
-| `small-openblas-16t` | 10953 | 0.414957 | 0.424608 | 1.0233 (+2.33%) | -0.46% | +0.44% | True |
-| `small-aocl-1t` | 10954 | 5.720517 | 5.721879 | 1.0002 (+0.02%) | +0.03% | +0.22% | True |
-| `small-aocl-4t` | 10955 | 1.448895 | 1.453654 | 1.0033 (+0.33%) | +0.69% | -0.09% | True |
-| `small-aocl-8t` | 10956 | 0.733535 | 0.736777 | 1.0044 (+0.44%) | -0.56% | +0.30% | True |
-| `small-aocl-16t` | 10957 | 0.429267 | 0.420330 | 0.9792 (-2.08%) | +0.86% | +0.83% | True |
+| `small-mkl-1t` | 10946 | 243.115286 | 243.095070 | 0.9999 (-0.01%) | +0.04% | +0.06% | True |
+| `small-mkl-4t` | 10947 | 61.788880 | 61.941080 | 1.0025 (+0.25%) | +0.10% | +0.04% | True |
+| `small-mkl-8t` | 10948 | 31.987280 | 32.076975 | 1.0028 (+0.28%) | -0.41% | +0.02% | True |
+| `small-mkl-16t` | 10949 | 22.899815 | 23.876277 | 1.0426 (+4.26%) | +0.35% | -0.07% | False |
+| `small-openblas-1t` | 10950 | 242.778321 | 243.206236 | 1.0018 (+0.18%) | +0.11% | +0.17% | True |
+| `small-openblas-4t` | 10951 | 61.779775 | 61.910704 | 1.0021 (+0.21%) | +0.04% | +0.08% | True |
+| `small-openblas-8t` | 10952 | 31.951031 | 32.067052 | 1.0036 (+0.36%) | +0.16% | -0.09% | True |
+| `small-openblas-16t` | 10953 | 22.869856 | 23.875395 | 1.0440 (+4.40%) | +0.69% | -0.08% | False |
+| `small-aocl-1t` | 10954 | 242.837437 | 242.728460 | 0.9996 (-0.04%) | +0.00% | +1.53% | True |
+| `small-aocl-4t` | 10955 | 61.714441 | 61.800441 | 1.0014 (+0.14%) | -0.09% | -0.56% | True |
+| `small-aocl-8t` | 10956 | 31.980110 | 32.009800 | 1.0009 (+0.09%) | +0.37% | +0.80% | True |
+| `small-aocl-16t` | 10957 | 22.957620 | 23.645441 | 1.0300 (+3.00%) | -0.16% | +0.07% | True |
 | `large-mkl-4t` | 10959 | 264.581311 | 264.189628 | 0.9985 (-0.15%) | -0.30% | +0.06% | True |
 | `large-mkl-8t` | 10960 | 134.878384 | 134.583275 | 0.9978 (-0.22%) | +0.11% | -2.53% | True |
 | `large-mkl-16t` | 10961 | 76.981136 | 77.472647 | 1.0064 (+0.64%) | +0.17% | -0.98% | True |
@@ -132,10 +137,25 @@ glob `run[0-9]-*.csv` also matched them and discarded the run totals).
 | `large-aocl-8t` | 10966 | 134.389787 | 134.343488 | 0.9997 (-0.03%) | -0.26% | -0.42% | True |
 | `large-aocl-16t` | 10967 | 77.198776 | 77.485909 | 1.0037 (+0.37%) | +0.01% | -1.02% | True |
 
-**16T verdict**: all six 16T cells are inside the ±3% band (small mkl +1.32%,
-openblas +2.33%, aocl -2.08%; large mkl +0.64%, openblas +0.71%, aocl +0.37%);
-no cell exceeds 1.03. The largest 16T move is `small-openblas-16t` at 1.0233.
-No cell-level round-total ratio is above 1.03. At the individual-case level,
-627 of 3960 case rows exceed ±3% (mostly sub-20 us dispatch-dominated `gemm-small`
-c32/f32 rows, plus some `gemm-large` vendor rows); the per-cell totals above
-stay within the band.
+**16T verdict**: two of the six 16T cells exceed the ±3% band on the all-regime
+round total: `small-mkl-16t` +4.26% (ratio 1.0426) and `small-openblas-16t`
++4.40% (ratio 1.0440). `small-aocl-16t` is at +3.00% (2.996%, inside the band
+by 0.004 pp). The three large 16T cells remain inside the band
+(`large-mkl-16t` +0.64%, `large-openblas-16t` +0.71%, `large-aocl-16t` +0.37%).
+The other nine small cells (1T/4T/8T) remain within ±0.4% (−0.04% to +0.36%),
+and the 4T/8T large cells within ±0.42%. Per-regime colmat round-total changes
+in the three small 16T cells: `gemm-small` +10.03% (mkl), +9.95% (openblas),
++10.03% (aocl); `gemm-mid` +4.57%, +3.79%, +3.60%; `gemm-tall` +0.92%, +3.50%,
+−1.77%; `gemm-wide` +1.32%, +2.33%, −2.08%.
+
+At the individual-case level, 627 of 3960 case rows exceed ±3%: by engine colmat
+329 (291 above +3%, 38 below −3%), faer 174, lapack-aocl 80, lapack-mkl 25,
+lapack-openblas 19; by dtype f32 201, f64 191, c32 125, c64 110 (f64/c64 are
+301 of 627). 386 of the 627 have `before_ms` below 20 us; 241 are at or above
+20 us. The colmat regressions are not limited to sub-20 us dispatch-dominated
+rows: 76 colmat rows above +3% have `before_ms` >= 20 us, including gemm-mid
+384³ c64 (+15.0% to +16.1%, ~0.57 -> 0.66 ms) and 768³ f64 (up to +15.7%,
+~1.18 -> 1.37 ms) across all three 16T cells, gemm-tall 4096×240×16 f64/c64
+rows (+12.1% to +14.9%, ~0.14–0.32 ms), and all six 16T gemm-large f64 1024³
+rows (+5.33% to +6.52%, ~2.33 -> 2.47 ms). The per-cell totals above include
+these regressions; the two small 16T cells exceed the band.
