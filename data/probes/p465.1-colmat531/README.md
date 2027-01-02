@@ -178,9 +178,12 @@ previous harvest: after running the command above for the three active cells,
 the `tall-4096x240x16` row of `rows.tsv` and its 12 `case-ratios.tsv` rows were
 appended unchanged from the prior harvest (both files are committed here).
 
-Harvest results (`rows.tsv`, medians over nine process sets per arm; all cells
-have `affinity_status=ok`, `allocation_ok=True`, `frequency_ok=True`, and both
-orders plus all three engines in `case-ratios.tsv`):
+The original a/b/c/d harvest results (jobs 11267-11276; medians over nine
+process sets per arm; all cells have `affinity_status=ok`,
+`allocation_ok=True`, `frequency_ok=True`, and both orders plus all three
+engines in `case-ratios.tsv`) are kept here as the record. The committed
+`rows.tsv`, `case-ratios.tsv` and `jobs.tsv` files now hold the R1-R3 harvest
+(jobs 11280-11282, arms b/c/r1) described below.
 
 | cell | job | a ms | b ms | c ms | d ms | b/a | c/a | d/a | c/b | d/c | below floor |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -269,3 +272,33 @@ The harvest remains strict: missing metadata, a revision/dirty or failed_cells
 mismatch, a missing active arm or round, a non-ok timing row, zero frequency
 samples, or a sampled CPU set differing from the declared set exits non-zero;
 sub-2.85 GHz samples stay visible in the rows.
+
+Jobs (submitted 2027-01-02T16:37:59Z from `~/work/p465.1-colmat531-r1r3`):
+
+| cell | job | dependency | time limit | nice |
+|---|---:|---|---|---|
+| `mid-384-c64` | 11280 | none | 00:20:00 | 12000 |
+| `mid-768-f64` | 11281 | afterany:11280 | 00:10:00 | 11000 |
+| `cube-1024-f64` | 11282 | afterany:11281 | 00:20:00 | 12000 |
+
+All three completed (exit 0) and were harvested with the command above
+(`rc=0`, 3 rows, 18 case ratios). The committed `rows.tsv`,
+`case-ratios.tsv`, `jobs.tsv` and the three sanitized logs
+(`logs/mid-384-c64-11280.out`, `logs/mid-768-f64-11281.out`,
+`logs/cube-1024-f64-11282.out`) hold that harvest; `binaries.sha256` includes
+the r1 binary sha (`6da5e5c01c9850c272b3a1f70c0a24c45529bbf4a3be4046a485cc59999ea0fa`).
+All cells have `affinity_status=ok`, `allocation_ok=True`,
+`frequency_ok=True` and `not_sampled=0`; both orders and all three engines are
+in `case-ratios.tsv`.
+
+| cell | job | b ms | c ms | r1 ms | r1/b | r1/c | c/b | b faer ms | c faer ms | r1 faer ms | b faer/c | c faer/b | r1 faer/b | r1 faer/c | below floor |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mid-384-c64` | 11280 | 1.138043 | 1.315158 | 1.138482 | +0.04 % | -13.43 % | +15.56 % | 1.862659 | 1.867989 | 1.865917 | -0.29 % | +0.29 % | +0.17 % | -0.11 % | 0 |
+| `mid-768-f64` | 11281 | 2.372716 | 2.679336 | 2.370355 | -0.10 % | -11.53 % | +12.92 % | 3.878182 | 3.870897 | 3.880387 | +0.19 % | -0.19 % | +0.06 % | +0.25 % | 0 |
+| `cube-1024-f64` | 11282 | 4.670474 | 4.876730 | 4.666786 | -0.08 % | -4.31 % | +4.42 % | 5.609977 | 5.468819 | 5.447499 | +2.58 % | -2.52 % | -2.90 % | -0.39 % | 8 (b 3, c 2, r1 3) |
+
+Pinning `threadteam` back to 0.6.1 (`r1`, `92851c69`) removes the 0.37.0
+regression in all three cells: `r1/b` is +0.04 %, -0.10 % and -0.08 %
+against `c/b` +15.56 %, +12.92 % and +4.42 %; `r1/c` is -13.43 %, -11.53 %
+and -4.31 %. faer stays within +-2.9 % across arms; the 8 sub-2.85 GHz
+samples in `cube-1024-f64` (b 3, c 2, r1 3) stay visible in the rows.
