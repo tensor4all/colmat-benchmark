@@ -32,6 +32,9 @@ measured at colmat's own API, with upstream `faer` as the baseline row. It has t
 It is not colmat's per-PR gate, not tlinalg/tenferro marshalling (their own benchmarks' rows), and
 not upstream's website bench page. No API change to `colmat` follows from it.
 
+Bench hosts are one table in `campaign_toolkit/hosts.yaml`; `submit-evo2` and
+`submit-evo2-new-suite` take `--host <name>` (default `evo2`) and read the work root and SSH route from it. Weekly runs stay on `evo2`.
+
 ## Families
 
 One row of the table is one `fbench --family` name. The suite that declares a family's shapes, thread

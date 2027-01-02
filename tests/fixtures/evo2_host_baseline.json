@@ -1,0 +1,383 @@
+{
+  "submit_evo2": {
+    "calls": [
+      {
+        "argv": [
+          "--parsable",
+          "--partition=bench",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=16",
+          "--exclusive",
+          "--chdir=<ROOT>/work/colmat-evo2/small-mkl",
+          "--job-name=colmat-evo2-smoke-small-mkl",
+          "--time=01:00:00",
+          "scripts/evo2/run.sbatch",
+          "small",
+          "mkl",
+          "--",
+          "--layout",
+          "c",
+          "--regimes",
+          "linalg-small",
+          "--families",
+          "lu",
+          "--shapes",
+          "32",
+          "--dtypes",
+          "f64",
+          "--threads",
+          "1",
+          "--no-publish"
+        ],
+        "cwd": "<ROOT>/work/colmat-evo2/small-mkl",
+        "estimate": "01:00:00",
+        "id": "500",
+        "observer_env": "8-15",
+        "python": "<ROOT>/bin/fake-python-ok",
+        "smoke": true
+      },
+      {
+        "argv": [
+          "--parsable",
+          "--partition=bench",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=16",
+          "--exclusive",
+          "--chdir=<ROOT>/work/colmat-evo2/small-mkl",
+          "--job-name=colmat-evo2-small-mkl-1t",
+          "--time=01:05:00",
+          "scripts/evo2/run.sbatch",
+          "small",
+          "mkl",
+          "--",
+          "--threads",
+          "1",
+          "--regimes",
+          "linalg-small,gemm-small",
+          "--no-publish"
+        ],
+        "cwd": "<ROOT>/work/colmat-evo2/small-mkl",
+        "estimate": "01:05:00",
+        "id": "501",
+        "observer_env": "8-15",
+        "python": "<ROOT>/bin/fake-python-ok",
+        "smoke": false
+      },
+      {
+        "argv": [
+          "--parsable",
+          "--partition=bench",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=16",
+          "--exclusive",
+          "--chdir=<ROOT>/work/colmat-evo2/small-mkl",
+          "--job-name=colmat-evo2-small-mkl-4t",
+          "--time=01:05:00",
+          "--dependency=afterany:501",
+          "scripts/evo2/run.sbatch",
+          "small",
+          "mkl",
+          "--",
+          "--threads",
+          "4",
+          "--regimes",
+          "linalg-small,gemm-small",
+          "--no-publish"
+        ],
+        "cwd": "<ROOT>/work/colmat-evo2/small-mkl",
+        "estimate": "01:05:00",
+        "id": "502",
+        "observer_env": "12-15",
+        "python": "<ROOT>/bin/fake-python-ok",
+        "smoke": false
+      },
+      {
+        "argv": [
+          "--parsable",
+          "--partition=bench",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=16",
+          "--exclusive",
+          "--chdir=<ROOT>/work/colmat-evo2/small-openblas",
+          "--job-name=colmat-evo2-small-openblas-1t",
+          "--time=01:05:00",
+          "--dependency=afterany:502",
+          "scripts/evo2/run.sbatch",
+          "small",
+          "openblas",
+          "--",
+          "--threads",
+          "1",
+          "--regimes",
+          "gemm-small",
+          "--no-publish"
+        ],
+        "cwd": "<ROOT>/work/colmat-evo2/small-openblas",
+        "estimate": "01:05:00",
+        "id": "503",
+        "observer_env": "8-15",
+        "python": "<ROOT>/bin/fake-python-ok",
+        "smoke": false
+      },
+      {
+        "argv": [
+          "--parsable",
+          "--partition=bench",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=16",
+          "--exclusive",
+          "--chdir=<ROOT>/work/colmat-evo2/small-openblas",
+          "--job-name=colmat-evo2-small-openblas-4t",
+          "--time=01:05:00",
+          "--dependency=afterany:503",
+          "scripts/evo2/run.sbatch",
+          "small",
+          "openblas",
+          "--",
+          "--threads",
+          "4",
+          "--regimes",
+          "gemm-small",
+          "--no-publish"
+        ],
+        "cwd": "<ROOT>/work/colmat-evo2/small-openblas",
+        "estimate": "01:05:00",
+        "id": "504",
+        "observer_env": "12-15",
+        "python": "<ROOT>/bin/fake-python-ok",
+        "smoke": false
+      }
+    ],
+    "dry_stdout": "dry_run smoke=linalg-small/lu/32/f64/c/1T walltime=01:00:00\ndry_run suite=colmat-kernels vendor=mkl threads=1 regimes=linalg-small,gemm-small walltime=01:05:00\ndry_run suite=colmat-kernels vendor=mkl threads=4 regimes=linalg-small,gemm-small walltime=01:05:00\ndry_run suite=colmat-kernels vendor=openblas threads=1 regimes=gemm-small walltime=01:05:00\ndry_run suite=colmat-kernels vendor=openblas threads=4 regimes=gemm-small walltime=01:05:00\n",
+    "live_stdout": "smoke_job_id=500\nproduction_job_id=501\nproduction_job_id=502\nproduction_job_id=503\nproduction_job_id=504\n"
+  },
+  "submit_evo2_new_suite": {
+    "dry_commands": [
+      [
+        "sbatch",
+        "--test-only",
+        "--partition=bench",
+        "--nodes=1",
+        "--ntasks=1",
+        "--cpus-per-task=16",
+        "--exclusive",
+        "--chdir=<ROOT>/work/colmat-evo2/ql-polar-mkl",
+        "--job-name=colmat-evo2-smoke-ql-polar-mkl",
+        "--time=00:30:00",
+        "scripts/evo2/run.sbatch",
+        "ql-polar",
+        "mkl",
+        "--",
+        "--no-publish",
+        "--regimes",
+        "ql-polar-square",
+        "--shapes",
+        "64",
+        "--dtypes",
+        "f64",
+        "--layout",
+        "f"
+      ],
+      [
+        "sbatch",
+        "--test-only",
+        "--partition=bench",
+        "--nodes=1",
+        "--ntasks=1",
+        "--cpus-per-task=16",
+        "--exclusive",
+        "--chdir=<ROOT>/work/colmat-evo2/ql-polar-mkl",
+        "--job-name=colmat-evo2-ql-polar-mkl-1t",
+        "--time=12:00:00",
+        "scripts/evo2/run.sbatch",
+        "ql-polar",
+        "mkl",
+        "--",
+        "--threads",
+        "1",
+        "--no-publish"
+      ],
+      [
+        "sbatch",
+        "--test-only",
+        "--partition=bench",
+        "--nodes=1",
+        "--ntasks=1",
+        "--cpus-per-task=16",
+        "--exclusive",
+        "--chdir=<ROOT>/work/colmat-evo2/ql-polar-mkl",
+        "--job-name=colmat-evo2-ql-polar-mkl-4t",
+        "--time=12:00:00",
+        "scripts/evo2/run.sbatch",
+        "ql-polar",
+        "mkl",
+        "--",
+        "--threads",
+        "4",
+        "--no-publish"
+      ],
+      [
+        "sbatch",
+        "--test-only",
+        "--partition=bench",
+        "--nodes=1",
+        "--ntasks=1",
+        "--cpus-per-task=16",
+        "--exclusive",
+        "--chdir=<ROOT>/work/colmat-evo2/ql-polar-mkl",
+        "--job-name=colmat-evo2-ql-polar-mkl-8t",
+        "--time=12:00:00",
+        "scripts/evo2/run.sbatch",
+        "ql-polar",
+        "mkl",
+        "--",
+        "--threads",
+        "8",
+        "--no-publish"
+      ],
+      [
+        "sbatch",
+        "--test-only",
+        "--partition=bench",
+        "--nodes=1",
+        "--ntasks=1",
+        "--cpus-per-task=16",
+        "--exclusive",
+        "--chdir=<ROOT>/work/colmat-evo2/ql-polar-mkl",
+        "--job-name=colmat-evo2-ql-polar-mkl-16t",
+        "--time=12:00:00",
+        "scripts/evo2/run.sbatch",
+        "ql-polar",
+        "mkl",
+        "--",
+        "--threads",
+        "16",
+        "--no-publish"
+      ]
+    ],
+    "dry_stdout": "dry_run_plan suite=colmat-kernels-ql-polar cell=ql-polar walltime=12:00:00 max_walltime=12:00:00 pins=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ndry_run suite=colmat-kernels-ql-polar vendor=mkl threads=1 walltime=12:00:00 job_name=colmat-evo2-ql-polar-mkl-1t writes=run0-ql-polar-square-1t.csv,run0-ql-polar-tall-1t.csv,run1-ql-polar-square-1t.csv,run1-ql-polar-tall-1t.csv,run2-ql-polar-square-1t.csv,run2-ql-polar-tall-1t.csv\ndry_run suite=colmat-kernels-ql-polar vendor=mkl threads=4 walltime=12:00:00 job_name=colmat-evo2-ql-polar-mkl-4t writes=run0-ql-polar-square-4t.csv,run0-ql-polar-tall-4t.csv,run1-ql-polar-square-4t.csv,run1-ql-polar-tall-4t.csv,run2-ql-polar-square-4t.csv,run2-ql-polar-tall-4t.csv\ndry_run suite=colmat-kernels-ql-polar vendor=mkl threads=8 walltime=12:00:00 job_name=colmat-evo2-ql-polar-mkl-8t writes=run0-ql-polar-square-8t.csv,run0-ql-polar-tall-8t.csv,run1-ql-polar-square-8t.csv,run1-ql-polar-tall-8t.csv,run2-ql-polar-square-8t.csv,run2-ql-polar-tall-8t.csv\ndry_run suite=colmat-kernels-ql-polar vendor=mkl threads=16 walltime=12:00:00 job_name=colmat-evo2-ql-polar-mkl-16t writes=run0-ql-polar-square-16t.csv,run0-ql-polar-tall-16t.csv,run1-ql-polar-square-16t.csv,run1-ql-polar-tall-16t.csv,run2-ql-polar-square-16t.csv,run2-ql-polar-tall-16t.csv\n",
+    "live_stdout": "smoke_job_id=1 vendor=mkl\nproduction_job_id=2 vendor=mkl threads=1\nproduction_job_id=3 vendor=mkl threads=4\nproduction_job_id=4 vendor=mkl threads=8\nproduction_job_id=5 vendor=mkl threads=16\n",
+    "submitted": [
+      "colmat-evo2-smoke-ql-polar-mkl",
+      "colmat-evo2-ql-polar-mkl-1t",
+      "colmat-evo2-ql-polar-mkl-4t",
+      "colmat-evo2-ql-polar-mkl-8t",
+      "colmat-evo2-ql-polar-mkl-16t"
+    ],
+    "submitted_records": [
+      {
+        "args": [
+          "--no-publish",
+          "--regimes",
+          "ql-polar-square",
+          "--shapes",
+          "64",
+          "--dtypes",
+          "f64",
+          "--layout",
+          "f"
+        ],
+        "env": {
+          "EVO2_PYTHON": "/usr/bin/python3"
+        },
+        "named": {
+          "cell": "ql-polar",
+          "checkout": "<ROOT>/work/colmat-evo2/ql-polar-mkl",
+          "job_name": "colmat-evo2-smoke-ql-polar-mkl",
+          "script": "scripts/evo2/run.sbatch",
+          "suite": "colmat-kernels-ql-polar",
+          "vendor": "mkl",
+          "walltime": "00:30:00"
+        }
+      },
+      {
+        "args": [
+          "--threads",
+          "1",
+          "--no-publish"
+        ],
+        "env": {
+          "EVO2_CHAIN_JOBS_TSV": "<ROOT>/work/colmat-evo2/jobs.tsv",
+          "EVO2_PYTHON": "/usr/bin/python3",
+          "EVO2_RECORDER_TASKSET": "8-15"
+        },
+        "named": {
+          "cell": "ql-polar",
+          "checkout": "<ROOT>/work/colmat-evo2/ql-polar-mkl",
+          "job_name": "colmat-evo2-ql-polar-mkl-1t",
+          "script": "scripts/evo2/run.sbatch",
+          "suite": "colmat-kernels-ql-polar",
+          "vendor": "mkl",
+          "walltime": "12:00:00"
+        }
+      },
+      {
+        "args": [
+          "--threads",
+          "4",
+          "--no-publish"
+        ],
+        "env": {
+          "EVO2_CHAIN_JOBS_TSV": "<ROOT>/work/colmat-evo2/jobs.tsv",
+          "EVO2_PYTHON": "/usr/bin/python3",
+          "EVO2_RECORDER_TASKSET": "8-15"
+        },
+        "named": {
+          "cell": "ql-polar",
+          "checkout": "<ROOT>/work/colmat-evo2/ql-polar-mkl",
+          "job_name": "colmat-evo2-ql-polar-mkl-4t",
+          "script": "scripts/evo2/run.sbatch",
+          "suite": "colmat-kernels-ql-polar",
+          "vendor": "mkl",
+          "walltime": "12:00:00"
+        }
+      },
+      {
+        "args": [
+          "--threads",
+          "8",
+          "--no-publish"
+        ],
+        "env": {
+          "EVO2_CHAIN_JOBS_TSV": "<ROOT>/work/colmat-evo2/jobs.tsv",
+          "EVO2_PYTHON": "/usr/bin/python3",
+          "EVO2_RECORDER_TASKSET": "8-15"
+        },
+        "named": {
+          "cell": "ql-polar",
+          "checkout": "<ROOT>/work/colmat-evo2/ql-polar-mkl",
+          "job_name": "colmat-evo2-ql-polar-mkl-8t",
+          "script": "scripts/evo2/run.sbatch",
+          "suite": "colmat-kernels-ql-polar",
+          "vendor": "mkl",
+          "walltime": "12:00:00"
+        }
+      },
+      {
+        "args": [
+          "--threads",
+          "16",
+          "--no-publish"
+        ],
+        "env": {
+          "EVO2_CHAIN_JOBS_TSV": "<ROOT>/work/colmat-evo2/jobs.tsv",
+          "EVO2_PYTHON": "/usr/bin/python3"
+        },
+        "named": {
+          "cell": "ql-polar",
+          "checkout": "<ROOT>/work/colmat-evo2/ql-polar-mkl",
+          "job_name": "colmat-evo2-ql-polar-mkl-16t",
+          "script": "scripts/evo2/run.sbatch",
+          "suite": "colmat-kernels-ql-polar",
+          "vendor": "mkl",
+          "walltime": "12:00:00"
+        }
+      }
+    ]
+  }
+}

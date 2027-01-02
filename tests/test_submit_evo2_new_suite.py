@@ -407,6 +407,50 @@ class SubmitTest(unittest.TestCase):
         for command in self.commands:
             self.assertIn(expected_chdir, command)
 
+    def test_default_evo2_output_and_sbatch_argv_match_recorded_baseline(self):
+        # Recorded before the host table was adopted (tests/fixtures/evo2_host_baseline.json).
+        def norm(text):
+            return str(text).replace(str(self.tmp), "<ROOT>")
+
+        baseline = json.loads(
+            (ROOT / "tests/fixtures/evo2_host_baseline.json").read_text()
+        )["submit_evo2_new_suite"]
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(baseline["dry_stdout"], norm(self.stdout))
+        self.assertEqual(baseline["dry_commands"],
+                         [[norm(a) for a in cmd] for cmd in self.commands])
+        self.assertEqual(self.submit(), 0, self.stderr)
+        self.assertEqual(baseline["live_stdout"], norm(self.stdout))
+        self.assertEqual(baseline["submitted"], self.submitted)
+        actual_records = [{
+            "named": {k: norm(v) for k, v in rec["named"].items()},
+            "args": [norm(a) for a in rec["args"]],
+            "env": {k: norm(v) for k, v in rec["env"].items()},
+        } for rec in self.submitted_records]
+        self.assertEqual(baseline["submitted_records"], actual_records)
+
+    def test_second_host_uses_the_host_table_work_root(self):
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile="evo2-zen5-16c-smt-off",
+            work_root="$HOME/bench-work", notes="made-up second host for tests")
+        work_root = self.tmp / "bench-work" / "colmat-evo2"
+        (work_root / "ql-polar-mkl").mkdir(parents=True)
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}):
+            code = self.submit("--dry-run", "--host", "evo3")
+        self.assertEqual(code, 0, self.stderr)
+        expected = f"--chdir={work_root / 'ql-polar-mkl'}"
+        for command in self.commands:
+            self.assertIn(expected, command)
+
+    def test_unknown_host_is_refused_before_sbatch(self):
+        code = self.submit("--dry-run", "--host", "not-a-host")
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("unknown bench host", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
     def test_work_root_outside_home_work_is_refused(self):
         outside = self.tmp / "outside"
         outside.mkdir()

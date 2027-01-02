@@ -41,6 +41,8 @@ try:
 except ImportError:  # pragma: no cover
     from . import evo2_submit_guard as submit_guard
 
+from campaign_toolkit import hosts as bench_hosts
+
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_PIN = 3
@@ -759,6 +761,32 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
         )
         offset = end
     return lines
+
+
+DEFAULT_CAMPAIGN_DIR = "colmat-evo2"
+
+
+def apply_bench_host(profile: dict, host_arg: str | None = None) -> dict | None:
+    """Apply the toolkit bench host table entry selected by --host or the profile.
+
+    A profile without a host and no --host keeps its own work_root, so fixture and ohtaka
+    profiles are unchanged.  With the default evo2 entry the work root is the same
+    ``$HOME/work/colmat-evo2`` path and every generated sbatch argv stays byte-identical.
+    """
+    host_name = host_arg if host_arg is not None else profile.get("host")
+    if not host_name:
+        return None
+    try:
+        host = bench_hosts.resolve_host(host_name)
+    except bench_hosts.HostError as exc:
+        fail(EXIT_USAGE, str(exc))
+    campaign = profile.get("campaign") or DEFAULT_CAMPAIGN_DIR
+    sb = profile.setdefault("sbatch", {})
+    sb["work_root"] = bench_hosts.work_dir(host, campaign)
+    profile["host"] = host.name
+    profile["host_work_root"] = bench_hosts.work_root(host)
+    profile["ssh_route"] = bench_hosts.ssh_route(host)
+    return host
 
 
 def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> str:
@@ -1817,6 +1845,9 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="suite id, comma separated, or 'all'")
     parser.add_argument("--skip-suite", action="append", choices=allowed_suites, default=[],
                         help="exclude a suite id from the selection (repeatable)")
+    parser.add_argument("--host", default=None,
+                        help="bench host short name from campaign_toolkit/hosts.yaml "
+                             "(default: the profile's host, evo2)")
     parser.add_argument("--vendor", action="append", required=True,
                         help="vendor arm, comma separated, or 'all'")
     parser.add_argument("--regimes", default=None,
@@ -1837,6 +1868,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="minimum valid cells required to stay queued overnight for a "
                              f"multi-cell chain (default: {MIN_QUEUED_VALID_CELLS})")
     args = parser.parse_args(argv)
+    apply_bench_host(profile, args.host)
     if args.smoke_job is not None and not re.fullmatch(r"[0-9A-Za-z_.-]+", args.smoke_job):
         fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
     if args.min_queued < 1:

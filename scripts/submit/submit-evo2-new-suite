@@ -22,8 +22,9 @@ This also holds when Slurm already purged the finished job past `MinJobAge`: a `
 never allows production, and pre-existing partial CSVs (such as leftover files from a timed-out
 job like job 1015) are never accepted as written by a new job.
 
-Checkouts default to the profile's `sbatch.work_root` (`$HOME/work/colmat-evo2`) and must stay
-inside a campaign directory under `$HOME/work/`. The real path of each checkout's `data/results`
+Checkouts default to the bench host table's work root (`$HOME/work/colmat-evo2` on the default
+`evo2`) and must stay inside a campaign directory under the host's work root. The real path of
+each checkout's `data/results`
 and `failed-evidence` must stay inside that campaign directory too. That one rule (inside the
 campaign directory, not necessarily inside the checkout) applies both before submission and when a
 job's receipt is verified. `EVO2_OUTPUT_ROOT` and `PINNED_EVIDENCE_DIR` must be
@@ -166,9 +167,10 @@ def expected_csvs_for_thread(regimes, threads, aa=3):
 
 def resolve_work_root(profile, work_root_arg):
     home_raw = os.environ.get("HOME", "").strip()
-    if not home_raw:
+    allowed_raw = str(profile.get("host_work_root") or "$HOME/work").strip()
+    if "$HOME" in allowed_raw and not home_raw:
         core.fail(core.EXIT_USAGE, "HOME is not set; work-root must live under $HOME/work/")
-    allowed_root = (pathlib.Path(home_raw).expanduser() / "work").resolve()
+    allowed_root = pathlib.Path(core.expand_env(allowed_raw)).resolve()
     raw = str(work_root_arg) if work_root_arg is not None else (profile.get("sbatch") or {}).get("work_root", "")
     expanded = core.expand_env(raw).strip()
     if not expanded:
@@ -507,6 +509,7 @@ def run(args, profile_path=None):
         profile = json.loads(profile_path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         core.fail(core.EXIT_USAGE, f"cannot read host profile {profile_path}: {exc}")
+    core.apply_bench_host(profile, getattr(args, "host", None))
     repo_root = core.resolve_path(profile.get("repo_root", "."), profile_path.parent)
     target = profile["target_profile"]
     if len(args.cell) != 1:
@@ -719,9 +722,12 @@ def main(argv=None, profile_path=None):
     parser.add_argument("--threads", action="append", default=None,
                         help="thread count(s) to submit (comma-separated, repeated, or 'all'; "
                              "default: all declared thread rows for the suite/profile)")
+    parser.add_argument("--host", default=None,
+                        help="bench host short name from campaign_toolkit/hosts.yaml "
+                             "(default: the profile's host, evo2)")
     parser.add_argument("--work-root", default=None,
                         help="parent directory of per-cell checkouts "
-                             "(default: profile sbatch.work_root; must be under $HOME/work/)")
+                             "(default: host work root / campaign; must be under the host work root)")
     parser.add_argument("--walltime", required=True,
                         help="per-job production time limit (Slurm duration, <= 12:00:00)")
     parser.add_argument("--partition-time-limit", default=None,
