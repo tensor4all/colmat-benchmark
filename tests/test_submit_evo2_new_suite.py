@@ -324,7 +324,7 @@ class SubmitTest(unittest.TestCase):
 
     def submit(self, *extra, vendors=("mkl",), work_root="DEFAULT", walltime="12:00:00",
                threads=None, errors=(), profile_path=None, allow_batch=True,
-               scontrol_mode="ok"):
+               scontrol_mode="ok", observed_hostname="EVO-X2"):
         def sbatch(profile, named, args=None, env_overrides=None):
             self.submitted.append(named["job_name"])
             self.submitted_records.append({
@@ -384,6 +384,8 @@ class SubmitTest(unittest.TestCase):
                 mock.patch.object(M.core, "check_one_pin", return_value="a" * 40), \
                 mock.patch.object(M.core, "check_toolkit_import",
                                   return_value=("/usr/bin/python3", "allocated")), \
+                mock.patch.object(M.core, "observed_hostname",
+                                  return_value=observed_hostname), \
                 mock.patch.object(M.core, "submit_sbatch", sbatch), \
                 mock.patch.object(M.core, "validate_record", return_value=list(errors)), \
                 mock.patch.object(M, "job_state", lambda job_id: self.state), \
@@ -406,6 +408,137 @@ class SubmitTest(unittest.TestCase):
         expected_chdir = f"--chdir={self.work_root / 'ql-polar-mkl'}"
         for command in self.commands:
             self.assertIn(expected_chdir, command)
+
+    def test_default_evo2_output_and_sbatch_argv_match_recorded_baseline(self):
+        # Recorded before the host table was adopted (tests/fixtures/evo2_host_baseline.json).
+        def norm(text):
+            return str(text).replace(str(self.tmp), "<ROOT>")
+
+        baseline = json.loads(
+            (ROOT / "tests/fixtures/evo2_host_baseline.json").read_text()
+        )["submit_evo2_new_suite"]
+        self.assertEqual(self.submit("--dry-run"), 0, self.stderr)
+        self.assertEqual(baseline["dry_stdout"], norm(self.stdout))
+        self.assertEqual(baseline["dry_commands"],
+                         [[norm(a) for a in cmd] for cmd in self.commands])
+        self.assertEqual(self.submit(), 0, self.stderr)
+        self.assertEqual(baseline["live_stdout"], norm(self.stdout))
+        self.assertEqual(baseline["submitted"], self.submitted)
+        actual_records = [{
+            "named": {k: norm(v) for k, v in rec["named"].items()},
+            "args": [norm(a) for a in rec["args"]],
+            "env": {k: norm(v) for k, v in rec["env"].items()},
+        } for rec in self.submitted_records]
+        self.assertEqual(baseline["submitted_records"], actual_records)
+
+    def test_second_host_uses_the_host_table_work_root(self):
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile="evo2-zen5-16c-smt-off",
+            work_root="$HOME/bench-work", notes="made-up second host for tests")
+        work_root = self.tmp / "bench-work" / "colmat-evo2"
+        (work_root / "ql-polar-mkl").mkdir(parents=True)
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}):
+            code = self.submit("--dry-run", "--host", "evo3", observed_hostname="EVO-X3")
+        self.assertEqual(code, 0, self.stderr)
+        expected = f"--chdir={work_root / 'ql-polar-mkl'}"
+        for command in self.commands:
+            self.assertIn(expected, command)
+
+    def test_second_host_hostname_mismatch_is_refused_before_sbatch(self):
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile="evo2-zen5-16c-smt-off",
+            work_root="$HOME/bench-work", notes="made-up second host for tests")
+        work_root = self.tmp / "bench-work" / "colmat-evo2"
+        (work_root / "ql-polar-mkl").mkdir(parents=True)
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}):
+            code = self.submit("--dry-run", "--host", "evo3", observed_hostname="EVO-X2")
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("hostname mismatch", self.stderr)
+        self.assertIn("EVO-X3", self.stderr)
+        self.assertIn("EVO-X2", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
+    def test_default_evo2_refuses_second_host_hostname_before_sbatch(self):
+        code = self.submit("--dry-run", observed_hostname="EVO-X3")
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("hostname mismatch", self.stderr)
+        self.assertIn("EVO-X2", self.stderr)
+        self.assertIn("EVO-X3", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
+    def test_dry_run_receipt_includes_host_on_shared_work_root(self):
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile="evo2-zen5-16c-smt-off",
+            work_root="$HOME/work", notes="shares evo2 work root")
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}):
+            self.assertEqual(
+                self.submit("--dry-run", observed_hostname="EVO-X2"), 0, self.stderr)
+            code = self.submit("--host", "evo3", observed_hostname="EVO-X3")
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("no matching passing dry-run receipt", self.stderr)
+        self.assertEqual(self.submitted, [])
+
+    def test_resolve_work_root_rejects_unexpanded_or_unset_home(self):
+        cases = ("${HOME}/work", "~/work", "$BENCH_ROOT/work")
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            for allowed in cases:
+                with self.subTest(allowed=allowed):
+                    with self.assertRaises(M.core.PreflightError) as ctx:
+                        M.resolve_work_root({"host_work_root": allowed}, None)
+                    self.assertEqual(ctx.exception.code, M.core.EXIT_USAGE)
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            with self.assertRaises(M.core.PreflightError) as ctx:
+                M.resolve_work_root(
+                    {"host_work_root": "$HOME/work"},
+                    "$BENCH_ROOT/work/colmat-evo2")
+            self.assertEqual(ctx.exception.code, M.core.EXIT_USAGE)
+            self.assertIn("unset variable", ctx.exception.message)
+            self.assertEqual(
+                self.tmp / "work" / "colmat-evo2",
+                M.resolve_work_root({"host_work_root": "~/work"},
+                                     "~/work/colmat-evo2"))
+
+    def test_work_root_error_example_uses_host_work_root(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            with self.assertRaises(M.core.PreflightError) as ctx:
+                M.resolve_work_root(
+                    {"host_work_root": "$HOME/bench-work", "campaign": "colmat-evo2"},
+                    str(self.tmp / "work" / "colmat-evo2"))
+            self.assertEqual(ctx.exception.code, M.core.EXIT_USAGE)
+            self.assertIn("$HOME/bench-work/colmat-evo2", ctx.exception.message)
+            self.assertNotIn("$HOME/work/colmat-evo2", ctx.exception.message)
+
+    def test_unknown_host_is_refused_before_sbatch(self):
+        code = self.submit("--dry-run", "--host", "not-a-host")
+        self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+        self.assertIn("unknown bench host", self.stderr)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.submitted, [])
+
+    def test_empty_host_option_is_refused_before_sbatch(self):
+        for bad in ("", "   "):
+            with self.subTest(host=bad):
+                code = self.submit("--dry-run", "--host", bad,
+                                   work_root=self.work_root, observed_hostname="EVO-X3")
+                self.assertEqual(code, M.core.EXIT_USAGE, self.stderr)
+                self.assertIn("--host must not be empty", self.stderr)
+                self.assertEqual(self.commands, [])
+                self.assertEqual(self.submitted, [])
+
+    def test_unset_home_error_names_host_work_root(self):
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            with self.assertRaises(M.core.PreflightError) as ctx:
+                M.resolve_work_root({"host_work_root": "$HOME/bench-work"}, None)
+        self.assertEqual(ctx.exception.code, M.core.EXIT_USAGE)
+        self.assertIn("$HOME/bench-work/", ctx.exception.message)
 
     def test_work_root_outside_home_work_is_refused(self):
         outside = self.tmp / "outside"
@@ -1023,6 +1156,7 @@ class RecordingPathTest(unittest.TestCase):
             path_val = str(no_scontrol_bin)
         env_patch = {
             "HOME": str(self.tmp),
+            "PYTHONUSERBASE": os.environ.get("PYTHONUSERBASE") or site.getuserbase(),
             "PATH": path_val,
             "TEST_SLURM_STATE": str(self.state_dir),
             "TEST_GIT_REPO": str(self.git_repo),
@@ -1042,6 +1176,7 @@ class RecordingPathTest(unittest.TestCase):
                 mock.patch.object(M.core, "check_one_pin", return_value=self.commit), \
                 mock.patch.object(M.core, "check_toolkit_import",
                                   return_value=(sys.executable, "allocated")), \
+                mock.patch.object(M.core, "observed_hostname", return_value="EVO-X2"), \
                 contextlib.redirect_stdout(stdout_buf), \
                 contextlib.redirect_stderr(stderr_buf):
             code = M.main(argv)

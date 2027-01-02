@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -418,6 +419,19 @@ printf 'main\\n'
         path = self.root / "profile.json"
         path.write_text(json.dumps(profile))
         return path
+
+    def set_observed_hostname(self, hostname, extra_hosts=()):
+        """Install an offline sitecustomize hook for the subprocess hostname check."""
+        hook = self.root / "host-hook"
+        hook.mkdir(exist_ok=True)
+        lines = ["import socket", "from campaign_toolkit import hosts as bench_hosts",
+                 f"socket.gethostname = lambda: {hostname!r}"]
+        for fields in extra_hosts:
+            lines.append(f"bench_hosts.HOSTS[{fields['name']!r}] = bench_hosts.Host(**{fields!r})")
+        (hook / "sitecustomize.py").write_text("\n".join(lines) + "\n")
+        existing = [p for p in self.env.get("PYTHONPATH", "").split(os.pathsep)
+                    if p and p != str(hook)]
+        self.env["PYTHONPATH"] = os.pathsep.join([str(hook), *existing])
 
     def create_checkouts(self, *pairs):
         for cell, vendor in pairs:
@@ -1071,6 +1085,25 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
         self.assertIn("campaign_toolkit", done.stderr)
         self.assertEqual([], fixture.sbatch_calls())
 
+    def test_missing_campaign_toolkit_import_with_host_profile_is_exit_8(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["host"] = "evo2"
+        fixture.profile.write_text(json.dumps(profile))
+        sabotage = fixture.root / "no-toolkit"
+        (sabotage / "campaign_toolkit").mkdir(parents=True)
+        (sabotage / "campaign_toolkit" / "__init__.py").write_text(
+            "raise ImportError(\"No module named 'campaign_toolkit'\")\n")
+        existing = fixture.env.get("PYTHONPATH", "")
+        fixture.env["PYTHONPATH"] = os.pathsep.join(
+            [str(sabotage)] + ([existing] if existing else []))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl")
+        self.assertEqual(8, done.returncode, done.stderr)
+        self.assertIn("campaign_toolkit", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
     def test_smoke_cell_is_derived_from_grid_and_cli_cell_is_refused(self):
         fixture = Fixture(self)
         fixture.create_checkouts(("small", "mkl"))
@@ -1257,6 +1290,170 @@ class SubmitEvo2PreflightTest(unittest.TestCase):
             "smoke_job_id=500\n" + "".join(f"production_job_id={i}\n" for i in range(501, 505)),
             done.stdout,
         )
+
+    def test_default_evo2_output_and_sbatch_argv_match_recorded_baseline(self):
+        # The recorded output was captured before the host table was adopted (tests/fixtures/
+        # evo2_host_baseline.json).  With the default evo2 host the dry-run text and every
+        # sbatch argv must stay character-for-character the same.
+        fixture = Fixture(self)
+        real = json.loads((ROOT / "scripts/submit/hosts/evo2.json").read_text())
+        profile = json.loads(fixture.profile.read_text())
+        profile["host"] = "evo2"
+        profile["campaign"] = "colmat-evo2"
+        profile["sbatch"].pop("work_root", None)
+        profile["sbatch"]["job_name_prefix"] = real["sbatch"]["job_name_prefix"]
+        profile["sbatch"]["base_args"] = real["sbatch"]["base_args"]
+        profile["sbatch"]["allowed_cells"] = real["sbatch"]["allowed_cells"]
+        fixture.profile.write_text(json.dumps(profile))
+        fixture.env["HOME"] = str(fixture.root)
+        fixture.env["PYTHONUSERBASE"] = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
+        fixture.set_observed_hostname("EVO-X2")
+        fixture.create_checkouts(("small", "mkl"), ("small", "openblas"))
+        for name in ("small-mkl", "small-openblas"):
+            dst = fixture.root / "work" / "colmat-evo2" / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(fixture.repo / "work" / name, dst, dirs_exist_ok=True)
+
+        args = ("--min-queued", "4", "--suite", "colmat-kernels",
+                "--vendor", "mkl", "--vendor", "openblas")
+        dry = fixture.submit(*args, "--dry-run")
+        self.assertEqual(0, dry.returncode, dry.stderr)
+        done = fixture.submit(*args)
+        self.assertEqual(0, done.returncode, done.stderr)
+
+        def norm(text):
+            return str(text).replace(str(fixture.root), "<ROOT>")
+
+        baseline = json.loads((ROOT / "tests/fixtures/evo2_host_baseline.json").read_text())["submit_evo2"]
+        self.assertEqual(baseline["dry_stdout"], norm(dry.stdout))
+        self.assertEqual(baseline["live_stdout"], norm(done.stdout))
+        actual = [{
+            "id": c["id"], "smoke": c["smoke"],
+            "argv": [norm(a) for a in c["argv"]], "cwd": norm(c["cwd"]),
+            "observer_env": c["observer_env"], "python": norm(c["python"]),
+            "estimate": c["estimate"],
+        } for c in fixture.sbatch_calls()]
+        self.assertEqual(baseline["calls"], actual)
+
+    def test_second_host_uses_the_host_table_work_root(self):
+        profile = {
+            "host": "evo3", "campaign": "colmat-evo2",
+            "sbatch": {"work_root": "$HOME/work/colmat-evo2"},
+        }
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile=PROFILE_NAME,
+            work_root="$HOME/bench-work", notes="made-up second host for tests")
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}), \
+                mock.patch.object(preflight_core, "observed_hostname", return_value="EVO-X3"):
+            preflight_core.apply_bench_host(profile)
+        self.assertEqual("$HOME/bench-work/colmat-evo2", profile["sbatch"]["work_root"])
+        self.assertEqual("$HOME/bench-work", profile["host_work_root"])
+        self.assertEqual("evo3", profile["host"])
+        self.assertNotIn("ssh_route", profile)
+
+    def test_second_host_hostname_mismatch_is_refused(self):
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile=PROFILE_NAME,
+            work_root="$HOME/bench-work", notes="made-up second host for tests")
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}), \
+                mock.patch.object(preflight_core, "observed_hostname", return_value="EVO-X2"):
+            with self.assertRaises(preflight_core.PreflightError) as ctx:
+                preflight_core.apply_bench_host({"host": "evo3", "campaign": "colmat-evo2"})
+        self.assertEqual(preflight_core.EXIT_USAGE, ctx.exception.code)
+        self.assertIn("hostname mismatch", ctx.exception.message)
+        self.assertIn("EVO-X3", ctx.exception.message)
+        self.assertIn("EVO-X2", ctx.exception.message)
+
+    def test_second_host_hostname_match_is_accepted(self):
+        from campaign_toolkit import hosts as bench_hosts
+        second = bench_hosts.Host(
+            name="evo3", ssh_route="evo3", ssh_route_env="EVO3_SSH",
+            hostname="EVO-X3", hardware_profile=PROFILE_NAME,
+            work_root="$HOME/bench-work", notes="made-up second host for tests")
+        profile = {"host": "evo3", "campaign": "colmat-evo2"}
+        with mock.patch.dict(bench_hosts.HOSTS, {"evo3": second}), \
+                mock.patch.object(preflight_core, "observed_hostname", return_value="EVO-X3"):
+            preflight_core.apply_bench_host(profile)
+        self.assertEqual("$HOME/bench-work/colmat-evo2", profile["sbatch"]["work_root"])
+        self.assertEqual("evo3", profile["host"])
+
+    def test_hostname_mismatch_on_default_evo2_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["host"] = "evo2"
+        fixture.profile.write_text(json.dumps(profile))
+        fixture.set_observed_hostname("EVO-X3")
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl", "--dry-run")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("hostname mismatch", done.stderr)
+        self.assertIn("EVO-X2", done.stderr)
+        self.assertIn("EVO-X3", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_host_option_second_host_mismatch_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        second = {
+            "name": "evo3", "ssh_route": "evo3", "ssh_route_env": "EVO3_SSH",
+            "hostname": "EVO-X3", "hardware_profile": PROFILE_NAME,
+            "work_root": "$HOME/bench-work", "notes": "made-up second host for tests",
+        }
+        fixture.set_observed_hostname("EVO-X2", extra_hosts=(second,))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--host", "evo3", "--dry-run")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("hostname mismatch", done.stderr)
+        self.assertIn("EVO-X3", done.stderr)
+        self.assertIn("EVO-X2", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_unknown_host_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        profile = json.loads(fixture.profile.read_text())
+        profile["host"] = "evo2"
+        fixture.profile.write_text(json.dumps(profile))
+        done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                              "--host", "not-a-host", "--dry-run")
+        self.assertEqual(2, done.returncode, done.stderr)
+        self.assertIn("unknown bench host", done.stderr)
+        self.assertEqual([], fixture.sbatch_calls())
+
+    def test_empty_host_option_is_refused_before_sbatch(self):
+        fixture = Fixture(self)
+        fixture.create_checkouts(("small", "mkl"))
+        profile = json.loads(fixture.profile.read_text())
+        profile["host"] = "evo2"
+        fixture.profile.write_text(json.dumps(profile))
+        for bad in ("", "   "):
+            with self.subTest(host=bad):
+                done = fixture.submit("--suite", "colmat-kernels", "--vendor", "mkl",
+                                      "--host", bad, "--dry-run")
+                self.assertEqual(2, done.returncode, done.stderr)
+                self.assertIn("--host must not be empty", done.stderr)
+                self.assertEqual([], fixture.sbatch_calls())
+
+    def test_empty_host_option_is_refused_by_apply_bench_host(self):
+        for bad in ("", " \t "):
+            with self.subTest(host=bad):
+                with self.assertRaises(preflight_core.PreflightError) as ctx:
+                    preflight_core.apply_bench_host(
+                        {"host": "evo2", "campaign": "colmat-evo2"}, bad)
+                self.assertEqual(preflight_core.EXIT_USAGE, ctx.exception.code)
+                self.assertIn("--host must not be empty", ctx.exception.message)
+
+    def test_hostname_oserror_fails_cleanly_with_exit_usage(self):
+        profile = {"host": "evo2", "campaign": "colmat-evo2"}
+        with mock.patch.object(preflight_core, "observed_hostname",
+                               side_effect=OSError("gethostname failed")):
+            with self.assertRaises(preflight_core.PreflightError) as ctx:
+                preflight_core.apply_bench_host(profile)
+        self.assertEqual(preflight_core.EXIT_USAGE, ctx.exception.code)
+        self.assertIn("cannot determine the local hostname", ctx.exception.message)
 
     def test_profile_without_exclusive_is_refused_before_sbatch(self):
         fixture = Fixture(self)

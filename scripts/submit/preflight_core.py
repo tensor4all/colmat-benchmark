@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,7 @@ try:
     import evo2_submit_guard as submit_guard
 except ImportError:  # pragma: no cover
     from . import evo2_submit_guard as submit_guard
+
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -759,6 +761,60 @@ def split_plan(profile: dict, suite: str, vendor: str, cells: list[dict]) -> lis
         )
         offset = end
     return lines
+
+
+DEFAULT_CAMPAIGN_DIR = "colmat-evo2"
+
+
+def observed_hostname() -> str:
+    """Local hostname checked against the bench host table (patchable in offline tests)."""
+    return socket.gethostname()
+
+
+def apply_bench_host(profile: dict, host_arg: str | None = None) -> dict | None:
+    """Apply the toolkit bench host table entry selected by --host or the profile.
+
+    A profile without a host and no --host keeps its own work_root, so fixture and ohtaka
+    profiles are unchanged.  When a host is selected (by --host or profile["host"]), the
+    host table entry takes precedence over any sbatch.work_root in the profile: the work
+    root is derived from the host's work_root and campaign.  The local hostname must match
+    the selected host entry or the run stops with EXIT_USAGE.  With the default evo2 entry
+    the work root is the same ``$HOME/work/colmat-evo2`` path and every generated sbatch
+    argv stays byte-identical.
+    """
+    if host_arg is not None:
+        host_name = str(host_arg).strip()
+        if not host_name:
+            fail(EXIT_USAGE, "--host must not be empty")
+    else:
+        host_name = profile.get("host")
+        if not host_name:
+            return None
+    try:
+        from campaign_toolkit import hosts as bench_hosts
+    except ImportError as exc:
+        fail(EXIT_TOOLKIT, f"cannot import campaign_toolkit.hosts: {exc}")
+    except RuntimeError as exc:
+        # HostError (a RuntimeError) raised while hosts._load_table() runs at import.
+        fail(EXIT_USAGE, f"cannot load campaign_toolkit host table: {exc}")
+    try:
+        host = bench_hosts.resolve_host(host_name)
+    except bench_hosts.HostError as exc:
+        fail(EXIT_USAGE, str(exc))
+    try:
+        observed = observed_hostname()
+    except OSError as exc:
+        fail(EXIT_USAGE, f"cannot determine the local hostname: {exc}")
+    try:
+        bench_hosts.check_hostname(host, observed)
+    except bench_hosts.HostError as exc:
+        fail(EXIT_USAGE, str(exc))
+    campaign = profile.get("campaign") or DEFAULT_CAMPAIGN_DIR
+    sb = profile.setdefault("sbatch", {})
+    sb["work_root"] = bench_hosts.work_dir(host, campaign)
+    profile["host"] = host.name
+    profile["host_work_root"] = bench_hosts.work_root(host)
+    return host
 
 
 def job_checkout(profile: dict, repo_root: pathlib.Path, cell: str, vendor: str) -> str:
@@ -1817,6 +1873,9 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="suite id, comma separated, or 'all'")
     parser.add_argument("--skip-suite", action="append", choices=allowed_suites, default=[],
                         help="exclude a suite id from the selection (repeatable)")
+    parser.add_argument("--host", default=None,
+                        help="bench host short name from campaign_toolkit/hosts.yaml "
+                             "(default: the profile's host, evo2)")
     parser.add_argument("--vendor", action="append", required=True,
                         help="vendor arm, comma separated, or 'all'")
     parser.add_argument("--regimes", default=None,
@@ -1837,6 +1896,7 @@ def run(argv: list[str], profile_path: pathlib.Path) -> int:
                         help="minimum valid cells required to stay queued overnight for a "
                              f"multi-cell chain (default: {MIN_QUEUED_VALID_CELLS})")
     args = parser.parse_args(argv)
+    apply_bench_host(profile, args.host)
     if args.smoke_job is not None and not re.fullmatch(r"[0-9A-Za-z_.-]+", args.smoke_job):
         fail(EXIT_USAGE, f"invalid --smoke-job id {args.smoke_job!r}")
     if args.min_queued < 1:
